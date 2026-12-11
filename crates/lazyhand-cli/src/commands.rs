@@ -1,0 +1,31 @@
+pub(crate) mod check;
+pub(crate) mod init_lsp;
+pub(crate) mod providers;
+pub(crate) mod repl;
+pub(crate) mod run;
+pub(crate) mod test;
+pub(crate) mod trace;
+
+use std::process::ExitCode;
+
+use anyhow::Result;
+use lazyhand_format::generate_manifest_schema;
+
+use crate::cli::Commands;
+
+pub(crate) async fn dispatch(command: Commands) -> Result<ExitCode> {
+    match command {
+        Commands::Check(args) => check::execute(args).await,
+        Commands::Run(args) => run::execute(args).await,
+        Commands::Test(args) => test::execute(args).await,
+        Commands::Trace(args) => trace::execute(args),
+        Commands::Repl(args) => repl::execute(args).await,
+        Commands::Providers(args) => providers::execute(args).await,
+        Commands::InitLsp(args) => init_lsp::execute(args),
+        Commands::Schema => {
+            let schema = generate_manifest_schema();
+            println!("{}", serde_json::to_string_pretty(&schema)?);
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}

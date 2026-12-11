@@ -82,7 +82,6 @@ fn cli_run_vuln_triage_with_stubs_and_judge_fixtures_and_trace() {
         .stdout(predicate::str::contains("0.93"))
         .stdout(predicate::str::contains("high"));
 
-    // Verify `lazyhand trace <file>` renders the recorded tree
     AssertCommand::new(lazyhand_bin())
         .arg("trace")
         .arg(&trace_file)
@@ -91,7 +90,6 @@ fn cli_run_vuln_triage_with_stubs_and_judge_fixtures_and_trace() {
         .stdout(predicate::str::contains("lazyhand.run"))
         .stdout(predicate::str::contains("lazyhand.judge"));
 
-    // Denied write outside ./work falls back to ./work/report.md
     AssertCommand::new(lazyhand_bin())
         .arg("run")
         .arg(&example)
@@ -141,14 +139,11 @@ fn cli_check_watch_reacts_to_edits_without_executing() {
         .spawn()
         .expect("spawn lazyhand check --watch");
 
-    // Let initial check complete and watcher register
     std::thread::sleep(Duration::from_millis(350));
 
-    // Introduce a Lua syntax error
     std::fs::write(h.root().join("harness.lua"), "function broken(\n").unwrap();
     std::thread::sleep(Duration::from_millis(550));
 
-    // Fix it again
     std::fs::write(
         h.root().join("harness.lua"),
         "function harness.main() return { ok = true } end\n",
@@ -222,10 +217,8 @@ end
         .spawn()
         .expect("spawn lazyhand run --hot");
 
-    // Let first run finish (it also writes ./work/side_effect.txt which MUST NOT cause a reload loop)
     std::thread::sleep(Duration::from_millis(500));
 
-    // Edit harness.lua to return v2 -> must reload and re-run
     std::fs::write(
         h.root().join("harness.lua"),
         r#"
@@ -261,7 +254,6 @@ end
         stdout.contains("\"v2\""),
         "expected v2 output after hot reload, got:\n{stdout}\nstderr:\n{stderr}"
     );
-    // Ensure ./work side effect didn't cause infinite reload loops
     let run_count = stdout.matches("status=Ok").count();
     assert_eq!(
         run_count, 2,

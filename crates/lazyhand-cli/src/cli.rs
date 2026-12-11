@@ -1,0 +1,47 @@
+use clap::{Parser, Subcommand};
+
+use crate::commands::check::CheckArgs;
+use crate::commands::init_lsp::InitLspArgs;
+use crate::commands::providers::ProvidersArgs;
+use crate::commands::repl::ReplArgs;
+use crate::commands::run::RunArgs;
+use crate::commands::test::TestArgs;
+use crate::commands::trace::TraceArgs;
+
+#[derive(Parser)]
+#[command(
+    name = "lazyhand",
+    version,
+    about = "Run hand-written Lua harnesses under permissions, limits, approvals, typed judge() calls, and OpenTelemetry traces"
+)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub(crate) command: Commands,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum Commands {
+    /// Validate manifest.yaml, prompts, require() modules, and Lua syntax without executing the harness.
+    Check(CheckArgs),
+
+    /// Run a harness package.
+    Run(RunArgs),
+
+    /// Run tests/*.test.lua inside the embedded runtime with mocked capabilities.
+    Test(TestArgs),
+
+    /// Pretty-print a recorded trace file (or `last` for the most recent run).
+    Trace(TraceArgs),
+
+    /// Interactive Lua REPL loaded with the harness environment in dry-run mode.
+    Repl(ReplArgs),
+
+    /// Inspect and diagnose configured model providers.
+    Providers(ProvidersArgs),
+
+    /// Write LuaLS typings (lazyhand.d.lua, .luarc.json) and manifest.schema.json into a harness directory.
+    InitLsp(InitLspArgs),
+
+    /// Print the JSON Schema for manifest.yaml.
+    Schema,
+}

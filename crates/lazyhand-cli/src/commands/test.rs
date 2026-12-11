@@ -1,0 +1,54 @@
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+use camino::Utf8Path;
+use clap::Args;
+use lazyhand_format::HarnessPackage;
+use lazyhand_runtime::run_lua_tests;
+use lazyhand_secrets::EnvSecretProvider;
+
+#[derive(Args)]
+pub(crate) struct TestArgs {
+    /// Path to the harness folder.
+    pub(crate) dir: PathBuf,
+}
+
+pub(crate) async fn execute(args: TestArgs) -> Result<ExitCode> {
+    let utf8 = Utf8Path::from_path(&args.dir).context("harness path is not UTF-8")?;
+    let pkg = HarnessPackage::load(utf8)?;
+    if pkg.test_files.is_empty() {
+        println!(
+            "No tests/*.test.lua files found in `{}`.",
+            args.dir.display()
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let secrets = Arc::new(EnvSecretProvider);
+    let suite = run_lua_tests(&pkg, secrets).await?;
+    for case in &suite.cases {
+        if case.passed {
+            println!("  PASS {} ({}ms)", case.name, case.duration_ms);
+        } else {
+            println!(
+                "  FAIL {} ({}ms): {}",
+                case.name,
+                case.duration_ms,
+                case.error.as_deref().unwrap_or("unknown error")
+            );
+        }
+    }
+    println!(
+        "\n{} passed, {} failed ({} total)",
+        suite.passed_count(),
+        suite.failed_count(),
+        suite.cases.len()
+    );
+    if suite.all_passed() {
+        Ok(ExitCode::SUCCESS)
+    } else {
+        Ok(ExitCode::FAILURE)
+    }
+}
