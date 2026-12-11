@@ -1,8 +1,10 @@
 use async_trait::async_trait;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::types::{
+use crate::chat_schema::{
     build_chat_system_prompt, build_questions_json_schema, parse_chat_structured_answers,
+};
+use crate::types::{
     CallContext, DecisionProvider, DecisionRequest, DecisionResponse, ProviderCaps, ProviderError,
     Usage,
 };
@@ -178,7 +180,6 @@ impl DecisionProvider for OllamaProvider {
             json!({ "role": "user", "content": user_content }),
         ];
 
-        // First attempt, with one retry on invalid structured JSON output.
         for attempt in 0..2 {
             let (content, usage, model, raw) = self.call_chat(&messages, &schema, cx).await?;
             match parse_chat_structured_answers(&self.id, &content, &req.questions, &schema) {

@@ -86,7 +86,6 @@ impl TempHarnessBuilder {
     }
 }
 
-/// Alias for in-memory secret provider in tests.
 pub type FakeSecrets = MapSecretProvider;
 
 /// Build a `MockProvider` pre-loaded with scripted `(prompt_name, answers)` entries.

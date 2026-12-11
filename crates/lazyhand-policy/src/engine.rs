@@ -1,11 +1,12 @@
+mod matcher;
+
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use lazyhand_format::{
-    ActionKind, ApprovalChannelType, ApprovalConfigSpec, EffectiveConfig, GrantDuration, GrantSpec,
-    RuleEffect, WhenSpec,
+    ApprovalChannelType, ApprovalConfigSpec, EffectiveConfig, GrantDuration, GrantSpec, RuleEffect,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -15,8 +16,10 @@ use crate::action::Action;
 use crate::approval::{
     ApprovalChannel, ApprovalKind, ApprovalOutcome, ApprovalRequest, AutoChannel, TerminalChannel,
 };
-use crate::limits::{AccessMode, FolderRule, HostEnforcer, LimitEnforcer, LimitError};
+use crate::limits::{AccessMode, HostEnforcer, LimitEnforcer, LimitError};
 use crate::resolver::PathResolver;
+
+use matcher::{CompiledGrant, CompiledRule, CompiledWhen};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Verdict {
@@ -98,176 +101,6 @@ pub struct PermissionRequest {
     pub details: Value,
 }
 
-struct CompiledWhen {
-    programs: Option<Vec<ProgramMatcher>>,
-    dirs: Option<Vec<FolderRule>>,
-    paths_within: Option<Vec<FolderRule>>,
-    hosts: Option<Vec<String>>,
-    providers: Option<Vec<String>>,
-    secrets: Option<Vec<String>>,
-    custom_names: Option<Vec<String>>,
-    valid: bool,
-}
-
-#[derive(Debug, Clone)]
-enum ProgramMatcher {
-    Any,
-    Resolved { canonical: PathBuf, raw_name: String },
-}
-
-impl CompiledWhen {
-    fn compile(spec: &WhenSpec, resolver: &PathResolver) -> Self {
-        let mut valid = true;
-
-        let programs = spec.program.as_ref().map(|list| {
-            let mut out = Vec::new();
-            for p in list {
-                if p == "*" {
-                    out.push(ProgramMatcher::Any);
-                } else if let Ok(canon) = resolver.resolve_program(p) {
-                    out.push(ProgramMatcher::Resolved {
-                        canonical: canon,
-                        raw_name: p.clone(),
-                    });
-                }
-            }
-            // If every program failed to resolve, this condition matches nothing (fail closed).
-            if out.is_empty() && !list.is_empty() {
-                valid = false;
-            }
-            out
-        });
-
-        let dirs = spec.dir.as_ref().map(|list| {
-            let mut out = Vec::new();
-            for d in list {
-                if let Ok(r) = FolderRule::compile(d, resolver) {
-                    out.push(r);
-                }
-            }
-            if out.is_empty() && !list.is_empty() {
-                valid = false;
-            }
-            out
-        });
-
-        let paths_within = spec.path_within.as_ref().map(|list| {
-            let mut out = Vec::new();
-            for d in list {
-                if let Ok(r) = FolderRule::compile(d, resolver) {
-                    out.push(r);
-                }
-            }
-            if out.is_empty() && !list.is_empty() {
-                valid = false;
-            }
-            out
-        });
-
-        Self {
-            programs,
-            dirs,
-            paths_within,
-            hosts: spec.host.clone(),
-            providers: spec.provider.clone(),
-            secrets: spec.secret.clone(),
-            custom_names: spec.custom_name.clone(),
-            valid,
-        }
-    }
-
-    fn matches(&self, action: &Action) -> bool {
-        if !self.valid {
-            return false;
-        }
-        match action {
-            Action::FsRead { path } | Action::FsWrite { path } => {
-                if let Some(rules) = &self.paths_within {
-                    if !rules.iter().any(|r| r.matches(path)) {
-                        return false;
-                    }
-                }
-                true
-            }
-            Action::ShellRun {
-                program,
-                program_name,
-                cwd,
-                ..
-            } => {
-                if let Some(progs) = &self.programs {
-                    let ok = progs.iter().any(|pm| match pm {
-                        ProgramMatcher::Any => true,
-                        ProgramMatcher::Resolved {
-                            canonical,
-                            raw_name,
-                        } => canonical == program || raw_name == program_name,
-                    });
-                    if !ok {
-                        return false;
-                    }
-                }
-                if let Some(dirs) = &self.dirs {
-                    if !dirs.iter().any(|d| d.matches(cwd)) {
-                        return false;
-                    }
-                }
-                true
-            }
-            Action::HttpRequest { host, .. } => {
-                if let Some(hosts) = &self.hosts {
-                    if !hosts.iter().any(|h| HostEnforcer::host_matches(h, host)) {
-                        return false;
-                    }
-                }
-                true
-            }
-            Action::JudgeCall { provider, .. } => {
-                if let Some(provs) = &self.providers {
-                    if !provs.iter().any(|p| p == "*" || p == provider) {
-                        return false;
-                    }
-                }
-                true
-            }
-            Action::SecretUse { name } => {
-                if let Some(secrets) = &self.secrets {
-                    if !secrets.iter().any(|s| s == "*" || s == name) {
-                        return false;
-                    }
-                }
-                true
-            }
-            Action::DisableStrictMode => true,
-            Action::Custom { name, .. } => {
-                if let Some(names) = &self.custom_names {
-                    if !names.iter().any(|n| n == "*" || n == name) {
-                        return false;
-                    }
-                }
-                true
-            }
-        }
-    }
-}
-
-struct CompiledGrant {
-    id: String,
-    action: ActionKind,
-    when: CompiledWhen,
-    duration: GrantDuration,
-    max_uses: Option<u32>,
-}
-
-struct CompiledRule {
-    id: String,
-    action: ActionKind,
-    when: CompiledWhen,
-    channel: String,
-    effect: RuleEffect,
-    reason: Option<String>,
-}
-
 struct ChannelEntry {
     channel: Arc<dyn ApprovalChannel>,
     timeout: Duration,
@@ -338,10 +171,7 @@ impl PolicyEngine {
                 id: r.id.clone().unwrap_or_else(|| format!("rule-{i}")),
                 action: r.action,
                 when: CompiledWhen::compile(&r.when, &resolver),
-                channel: r
-                    .channel
-                    .clone()
-                    .unwrap_or_else(|| default_channel.clone()),
+                channel: r.channel.clone().unwrap_or_else(|| default_channel.clone()),
                 effect: r.effect,
                 reason: r.reason.clone(),
             };
@@ -406,17 +236,11 @@ impl PolicyEngine {
             .insert(name.into(), ChannelEntry { channel, timeout });
     }
 
-    /// Pure policy evaluation:
-    /// 1. Explicit deny rules
-    /// 2. One-time approvals already granted for this exact action
-    /// 3. Active grants (respecting `Once` and `max_uses`)
-    /// 4. Approval rules (ask)
-    /// 5. Special case: `DisableStrictMode` always asks on default channel if not explicitly denied/granted
-    /// 6. Default deny
+    /// Evaluate policy in precedence order: explicit deny -> one-time approval -> active grants
+    /// -> ask rules -> strict-mode loosening ask -> default deny.
     pub fn evaluate(&self, action: &Action) -> Verdict {
         let kind = action.kind();
 
-        // 1. Explicit deny
         for rule in &self.deny_rules {
             if rule.action == kind && rule.when.matches(action) {
                 return Verdict::Deny {
@@ -428,7 +252,6 @@ impl PolicyEngine {
             }
         }
 
-        // 2. Pending one-time approval (from a prior permissions.request)
         {
             let approved = self.approved_once.lock().unwrap();
             if approved.iter().any(|e| &e.action == action) {
@@ -438,25 +261,24 @@ impl PolicyEngine {
             }
         }
 
-        // 3. Declared grants
-        let uses = self.grant_uses.lock().unwrap();
-        for g in &self.grants {
-            if g.action == kind && g.when.matches(action) {
-                let count = uses.get(&g.id).copied().unwrap_or(0);
-                let exhausted = match g.duration {
-                    GrantDuration::Once => count >= 1,
-                    GrantDuration::Ongoing => g.max_uses.is_some_and(|max| count >= max),
-                };
-                if !exhausted {
-                    return Verdict::Allow {
-                        grant: g.id.clone(),
+        {
+            let uses = self.grant_uses.lock().unwrap();
+            for g in &self.grants {
+                if g.action == kind && g.when.matches(action) {
+                    let count = uses.get(&g.id).copied().unwrap_or(0);
+                    let exhausted = match g.duration {
+                        GrantDuration::Once => count >= 1,
+                        GrantDuration::Ongoing => g.max_uses.is_some_and(|max| count >= max),
                     };
+                    if !exhausted {
+                        return Verdict::Allow {
+                            grant: g.id.clone(),
+                        };
+                    }
                 }
             }
         }
-        drop(uses);
 
-        // 4. Approval rules (ask)
         for rule in &self.ask_rules {
             if rule.action == kind && rule.when.matches(action) {
                 return Verdict::Ask {
@@ -466,7 +288,6 @@ impl PolicyEngine {
             }
         }
 
-        // 5. Disabling strict mode always requires approval if not covered
         if matches!(action, Action::DisableStrictMode) {
             return Verdict::Ask {
                 rule: "strict-mode-loosening".into(),
@@ -474,7 +295,6 @@ impl PolicyEngine {
             };
         }
 
-        // 6. Default deny
         Verdict::Deny {
             reason: format!(
                 "no grant or approval rule covers {} ({})",
@@ -515,8 +335,7 @@ impl PolicyEngine {
         }
     }
 
-    /// Evaluate and, if `Ask`, consult the approval channel.
-    /// Consumes a `Once` grant or one-time approval if allowed.
+    /// Evaluate and, if `Ask`, consult the approval channel. Consumes `Once` grants on allow.
     pub async fn authorize(
         &self,
         action: Action,
@@ -576,10 +395,8 @@ impl PolicyEngine {
         }
     }
 
-    /// Explicit form for `permissions.request{...}` from Lua.
-    /// Returns the outcome instead of throwing an error; if approved by a channel,
-    /// installs a one-time approval for that exact action so the immediately following
-    /// capability call proceeds without prompting a second time.
+    /// Explicit approval request for `permissions.request{...}`. Installs a one-time approval for
+    /// the exact action when approved so the immediate follow-up capability call does not re-prompt.
     pub async fn request(
         &self,
         req: PermissionRequest,
@@ -646,9 +463,7 @@ impl PolicyEngine {
         }
     }
 
-    /// Enforce folder limits on a path. An explicit one-time channel approval for that
-    /// exact action authorizes that single path access; declared grants and unapproved
-    /// accesses must stay within `limits.folders`.
+    /// Enforce `limits.folders` unless this exact path access was explicitly approved via a channel.
     pub fn check_path_limit(
         &self,
         resolved: &Path,

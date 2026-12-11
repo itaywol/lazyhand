@@ -48,21 +48,49 @@ impl LuaTestSuiteResult {
     }
 }
 
-/// Run all `tests/*.test.lua` files in a harness package inside the embedded Lua runtime
-/// with mocked shell, http, judge, and approval capabilities.
+struct TestHarnessState {
+    mocks: Arc<TestMockState>,
+    judge_mock: Arc<MockProvider>,
+    approval_script: Arc<Mutex<ApprovalScript>>,
+    last_sandbox_dir: Arc<Mutex<Option<tempfile::TempDir>>>,
+}
+
+impl TestHarnessState {
+    fn new() -> Self {
+        Self {
+            mocks: Arc::new(TestMockState::default()),
+            judge_mock: Arc::new(MockProvider::new("test-mock")),
+            approval_script: Arc::new(Mutex::new(ApprovalScript {
+                default: ApprovalOutcome::Denied,
+                rules: Vec::new(),
+            })),
+            last_sandbox_dir: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    fn reset_case(&self) {
+        self.mocks.shell_mocks.lock().unwrap().clear();
+        self.mocks.http_mocks.lock().unwrap().clear();
+        self.mocks.reset_calls();
+        *self.approval_script.lock().unwrap() = ApprovalScript {
+            default: ApprovalOutcome::Denied,
+            rules: Vec::new(),
+        };
+    }
+}
+
+/// Execute all `tests/*.test.lua` suites in a harness package with mocked capabilities.
 pub async fn run_lua_tests(
     pkg: &HarnessPackage,
     secrets: Arc<dyn SecretProvider>,
 ) -> Result<LuaTestSuiteResult, RuntimeError> {
     let mut suite = LuaTestSuiteResult::default();
-
     for test_file in &pkg.test_files {
         let test_src = std::fs::read_to_string(test_file)?;
         let file_results =
             run_single_test_file(pkg, test_file.as_str(), &test_src, Arc::clone(&secrets)).await?;
         suite.cases.extend(file_results);
     }
-
     Ok(suite)
 }
 
@@ -74,310 +102,18 @@ async fn run_single_test_file(
 ) -> Result<Vec<LuaTestCaseResult>, RuntimeError> {
     let lua = Lua::new();
     apply_strict_mode(&lua, pkg.root.as_std_path(), None)?;
+    preload_test_module(&lua)?;
 
-    // Register built-in `lazyhand.test` in package.preload
-    {
-        let pkg_tbl: Table = lua.globals().get("package")?;
-        let preload: Table = pkg_tbl.get("preload")?;
-        let loader = lua
-            .load(LAZYHAND_TEST_LUA)
-            .set_name("lazyhand/test.lua")
-            .set_mode(ChunkMode::Text)
-            .into_function()?;
-        preload.set("lazyhand.test", loader)?;
-    }
+    let state = TestHarnessState::new();
+    register_mock_bridges(&lua, pkg, &state)?;
+    register_fs_bridges(&lua, pkg, &state)?;
+    register_run_bridge(&lua, pkg, &state, secrets)?;
 
-    // Shared mutable mock state for the current test case
-    let mocks = Arc::new(TestMockState::default());
-    let judge_mock = Arc::new(MockProvider::new("test-mock"));
-    let approval_script: Arc<Mutex<ApprovalScript>> = Arc::new(Mutex::new(ApprovalScript {
-        default: ApprovalOutcome::Denied,
-        rules: Vec::new(),
-    }));
-    let last_sandbox_dir: Arc<Mutex<Option<tempfile::TempDir>>> = Arc::new(Mutex::new(None));
-
-    // __lh_test_mock_shell(matcher, result)
-    {
-        let m = Arc::clone(&mocks);
-        lua.globals().set(
-            "__lh_test_mock_shell",
-            lua.create_function(move |_, (matcher, result): (Table, Table)| {
-                let program: String = matcher.get("program")?;
-                let args: Option<Vec<String>> = matcher.get("args")?;
-                let exit_code: i32 = result.get::<Option<i32>>("exit_code")?.unwrap_or(0);
-                let stdout: String = result
-                    .get::<Option<String>>("stdout")?
-                    .unwrap_or_default();
-                let stderr: String = result
-                    .get::<Option<String>>("stderr")?
-                    .unwrap_or_default();
-                m.shell_mocks.lock().unwrap().push(ShellStub {
-                    program,
-                    args,
-                    exit_code,
-                    stdout,
-                    stderr,
-                });
-                Ok(())
-            })?,
-        )?;
-    }
-
-    // __lh_test_mock_http(matcher, result)
-    {
-        let m = Arc::clone(&mocks);
-        lua.globals().set(
-            "__lh_test_mock_http",
-            lua.create_function(move |_, (matcher, result): (Table, Table)| {
-                let method: Option<String> = matcher.get("method")?;
-                let url_contains: Option<String> = matcher.get("url")?;
-                let status: u16 = result.get::<Option<u16>>("status")?.unwrap_or(200);
-                let headers: HashMap<String, String> = result
-                    .get::<Option<HashMap<String, String>>>("headers")?
-                    .unwrap_or_default();
-                let body: String = result.get::<Option<String>>("body")?.unwrap_or_default();
-                m.http_mocks.lock().unwrap().push(HttpStub {
-                    method,
-                    url_contains,
-                    status,
-                    headers,
-                    body,
-                });
-                Ok(())
-            })?,
-        )?;
-    }
-
-    // __lh_test_mock_judge(prompt_name, answers_tbl)
-    {
-        let jm = Arc::clone(&judge_mock);
-        let prompts = pkg.prompts.clone();
-        lua.globals().set(
-            "__lh_test_mock_judge",
-            lua.create_function(move |lua, (prompt_name, answers_tbl): (String, Table)| {
-                let tpl = prompts.get(&prompt_name);
-                let mut answers = IndexMap::new();
-                for pair in answers_tbl.pairs::<String, Table>() {
-                    let (qname, atbl) = pair?;
-                    let val: JsonValue = lua.from_value(atbl.get::<LuaValue>("value")?)?;
-                    let prob: Option<f64> = atbl.get("probability")?;
-                    let probs_val: LuaValue = atbl.get("probabilities")?;
-
-                    let q_type = tpl.and_then(|t| t.meta.questions.get(&qname));
-                    let ans = match (q_type, &val) {
-                        (Some(Question::Noul { .. }), _) | (None, JsonValue::Bool(_)) => {
-                            Answer::Noul {
-                                value: val.as_bool().unwrap_or(false),
-                                probability: prob,
-                            }
-                        }
-                        (Some(Question::Score { .. }), _) | (None, JsonValue::Number(_)) => {
-                            let probs: Option<Vec<f64>> = match probs_val {
-                                LuaValue::Nil => None,
-                                v => lua.from_value(v).ok(),
-                            };
-                            Answer::Score {
-                                value: val.as_f64().unwrap_or(0.0),
-                                probabilities: probs,
-                            }
-                        }
-                        _ => {
-                            let probs: Option<IndexMap<String, f64>> = match probs_val {
-                                LuaValue::Nil => None,
-                                v => lua.from_value(v).ok(),
-                            };
-                            Answer::Choice {
-                                value: val
-                                    .as_str()
-                                    .map(String::from)
-                                    .unwrap_or_else(|| val.to_string()),
-                                probabilities: probs,
-                            }
-                        }
-                    };
-                    answers.insert(qname, ans);
-                }
-                jm.set_sticky_response(
-                    prompt_name,
-                    MockProvider::simple_response("mock-test", answers),
-                );
-                Ok(())
-            })?,
-        )?;
-    }
-
-    // __lh_test_mock_approvals(rules_tbl)
-    {
-        let app = Arc::clone(&approval_script);
-        lua.globals().set(
-            "__lh_test_mock_approvals",
-            lua.create_function(move |_, tbl: Table| {
-                let mut default_outcome = ApprovalOutcome::Denied;
-                let mut rules = Vec::new();
-                for pair in tbl.pairs::<String, String>() {
-                    let (k, v) = pair?;
-                    let outcome = parse_outcome(&v)?;
-                    if k == "default" {
-                        default_outcome = outcome;
-                    } else {
-                        rules.push(ScriptRule {
-                            action: k,
-                            target_glob: None,
-                            outcome,
-                        });
-                    }
-                }
-                *app.lock().unwrap() = ApprovalScript {
-                    default: default_outcome,
-                    rules,
-                };
-                Ok(())
-            })?,
-        )?;
-    }
-
-    // __lh_test_fixture(rel_path)
-    {
-        let fixtures_root = pkg.root.as_std_path().join("tests").join("fixtures");
-        lua.globals().set(
-            "__lh_test_fixture",
-            lua.create_function(move |_, rel: String| {
-                let p = fixtures_root.join(&rel);
-                std::fs::read_to_string(&p).map_err(|e| {
-                    mlua::Error::RuntimeError(format!(
-                        "failed to read test fixture `{}`: {e}",
-                        p.display()
-                    ))
-                })
-            })?,
-        )?;
-    }
-
-    // __lh_test_fs_read(path) / __lh_test_fs_exists(path)
-    {
-        let sb = Arc::clone(&last_sandbox_dir);
-        lua.globals().set(
-            "__lh_test_fs_read",
-            lua.create_function(move |_, rel: String| {
-                let guard = sb.lock().unwrap();
-                let base = guard.as_ref().map(|d| d.path()).ok_or_else(|| {
-                    mlua::Error::RuntimeError("t.fs.read called before t.run".into())
-                })?;
-                let target = if Path::new(&rel).is_absolute() {
-                    PathBuf::from(&rel)
-                } else {
-                    base.join(&rel)
-                };
-                std::fs::read_to_string(&target).map_err(|e| {
-                    mlua::Error::RuntimeError(format!(
-                        "t.fs.read(`{}`) failed: {e}",
-                        target.display()
-                    ))
-                })
-            })?,
-        )?;
-    }
-    {
-        let sb = Arc::clone(&last_sandbox_dir);
-        lua.globals().set(
-            "__lh_test_fs_exists",
-            lua.create_function(move |_, rel: String| {
-                let guard = sb.lock().unwrap();
-                let Some(dir) = guard.as_ref() else {
-                    return Ok(false);
-                };
-                let target = if Path::new(&rel).is_absolute() {
-                    PathBuf::from(&rel)
-                } else {
-                    dir.path().join(&rel)
-                };
-                Ok(target.exists())
-            })?,
-        )?;
-    }
-
-    // __lh_test_run(inputs_tbl)
-    {
-        let pkg_clone = pkg.clone();
-        let m_clone = Arc::clone(&mocks);
-        let jm_clone = Arc::clone(&judge_mock);
-        let app_clone = Arc::clone(&approval_script);
-        let sec_clone = Arc::clone(&secrets);
-        let sb_clone = Arc::clone(&last_sandbox_dir);
-
-        lua.globals().set(
-            "__lh_test_run",
-            lua.create_async_function(move |lua, inputs_tbl: Table| {
-                let pkg_clone = pkg_clone.clone();
-                let m_clone = Arc::clone(&m_clone);
-                let jm_clone = Arc::clone(&jm_clone);
-                let app_clone = Arc::clone(&app_clone);
-                let sec_clone = Arc::clone(&sec_clone);
-                let sb_clone = Arc::clone(&sb_clone);
-                async move {
-                    m_clone.reset_calls();
-                    let inputs_json: JsonValue = lua.from_value(LuaValue::Table(inputs_tbl))?;
-                    let mut inputs = IndexMap::new();
-                    if let Some(obj) = inputs_json.as_object() {
-                        for (k, v) in obj {
-                            inputs.insert(k.clone(), v.clone());
-                        }
-                    }
-
-                    // Prepare isolated sandbox directory so tests never pollute the repo `./work`
-                    let sandbox = prepare_test_sandbox(pkg_clone.root.as_std_path())
-                        .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
-                    let sandbox_path = sandbox.path().to_path_buf();
-
-                    let mut reg = ProviderRegistry::new();
-                    for alias in &pkg_clone.manifest.providers.allow {
-                        reg.register(alias.clone(), Arc::clone(&jm_clone) as _);
-                    }
-                    if let Some(def) = &pkg_clone.manifest.providers.default {
-                        reg.register(def.clone(), Arc::clone(&jm_clone) as _);
-                    }
-                    reg.register("ollama", Arc::clone(&jm_clone) as _);
-                    reg.register("mock", Arc::clone(&jm_clone) as _);
-
-                    let script = app_clone.lock().unwrap().clone();
-                    let channel = Arc::new(ScriptedChannel::from_script(script));
-
-                    let rt = Runtime::new(reg, sec_clone);
-                    let run_res = rt
-                        .run(
-                            &pkg_clone,
-                            RunOptions {
-                                inputs,
-                                mode: RunMode::Test,
-                                approval_channel: Some(channel),
-                                test_mocks: Some(Arc::clone(&m_clone)),
-                                work_base_override: Some(sandbox_path),
-                                ..Default::default()
-                            },
-                        )
-                        .await
-                        .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
-
-                    *sb_clone.lock().unwrap() = Some(sandbox);
-
-                    let calls = m_clone.calls.lock().unwrap().clone();
-                    let res_tbl = lua.create_table()?;
-                    res_tbl.set("outputs", lua.to_value(&run_res.outputs)?)?;
-                    res_tbl.set("calls", lua.to_value(&calls)?)?;
-                    res_tbl.set("trace", lua.to_value(&run_res.spans)?)?;
-                    Ok(res_tbl)
-                }
-            })?,
-        )?;
-    }
-
-    // Load test file (registers tests via `t.test(...)`)
     lua.load(test_src)
         .set_name(test_file)
         .set_mode(ChunkMode::Text)
         .exec()?;
 
-    // Retrieve registered tests from `require("lazyhand.test")._get_tests()`
     let req_fn: Function = lua.globals().get("require")?;
     let test_mod: Table = req_fn.call("lazyhand.test")?;
     let get_tests: Function = test_mod.get("_get_tests")?;
@@ -389,14 +125,7 @@ async fn run_single_test_file(
         let name: String = entry.get("name")?;
         let func: Function = entry.get("fn")?;
 
-        // Reset mocks before each test case
-        mocks.shell_mocks.lock().unwrap().clear();
-        mocks.http_mocks.lock().unwrap().clear();
-        mocks.reset_calls();
-        *approval_script.lock().unwrap() = ApprovalScript {
-            default: ApprovalOutcome::Denied,
-            rules: Vec::new(),
-        };
+        state.reset_case();
 
         let started = std::time::Instant::now();
         let outcome = func.call_async::<()>(()).await;
@@ -423,6 +152,283 @@ async fn run_single_test_file(
     Ok(results)
 }
 
+fn preload_test_module(lua: &Lua) -> mlua::Result<()> {
+    let pkg_tbl: Table = lua.globals().get("package")?;
+    let preload: Table = pkg_tbl.get("preload")?;
+    let loader = lua
+        .load(LAZYHAND_TEST_LUA)
+        .set_name("lazyhand/test.lua")
+        .set_mode(ChunkMode::Text)
+        .into_function()?;
+    preload.set("lazyhand.test", loader)
+}
+
+fn register_mock_bridges(
+    lua: &Lua,
+    pkg: &HarnessPackage,
+    state: &TestHarnessState,
+) -> mlua::Result<()> {
+    let m = Arc::clone(&state.mocks);
+    lua.globals().set(
+        "__lh_test_mock_shell",
+        lua.create_function(move |_, (matcher, result): (Table, Table)| {
+            let program: String = matcher.get("program")?;
+            let args: Option<Vec<String>> = matcher.get("args")?;
+            let exit_code: i32 = result.get::<Option<i32>>("exit_code")?.unwrap_or(0);
+            let stdout: String = result.get::<Option<String>>("stdout")?.unwrap_or_default();
+            let stderr: String = result.get::<Option<String>>("stderr")?.unwrap_or_default();
+            m.shell_mocks.lock().unwrap().push(ShellStub {
+                program,
+                args,
+                exit_code,
+                stdout,
+                stderr,
+            });
+            Ok(())
+        })?,
+    )?;
+
+    let m = Arc::clone(&state.mocks);
+    lua.globals().set(
+        "__lh_test_mock_http",
+        lua.create_function(move |_, (matcher, result): (Table, Table)| {
+            let method: Option<String> = matcher.get("method")?;
+            let url_contains: Option<String> = matcher.get("url")?;
+            let status: u16 = result.get::<Option<u16>>("status")?.unwrap_or(200);
+            let headers: HashMap<String, String> = result
+                .get::<Option<HashMap<String, String>>>("headers")?
+                .unwrap_or_default();
+            let body: String = result.get::<Option<String>>("body")?.unwrap_or_default();
+            m.http_mocks.lock().unwrap().push(HttpStub {
+                method,
+                url_contains,
+                status,
+                headers,
+                body,
+            });
+            Ok(())
+        })?,
+    )?;
+
+    let jm = Arc::clone(&state.judge_mock);
+    let prompts = pkg.prompts.clone();
+    lua.globals().set(
+        "__lh_test_mock_judge",
+        lua.create_function(move |lua, (prompt_name, answers_tbl): (String, Table)| {
+            let tpl = prompts.get(&prompt_name);
+            let mut answers = IndexMap::new();
+            for pair in answers_tbl.pairs::<String, Table>() {
+                let (qname, atbl) = pair?;
+                let val: JsonValue = lua.from_value(atbl.get::<LuaValue>("value")?)?;
+                let prob: Option<f64> = atbl.get("probability")?;
+                let probs_val: LuaValue = atbl.get("probabilities")?;
+
+                let q_type = tpl.and_then(|t| t.meta.questions.get(&qname));
+                let ans = match (q_type, &val) {
+                    (Some(Question::Noul { .. }), _) | (None, JsonValue::Bool(_)) => Answer::Noul {
+                        value: val.as_bool().unwrap_or(false),
+                        probability: prob,
+                    },
+                    (Some(Question::Score { .. }), _) | (None, JsonValue::Number(_)) => {
+                        let probs: Option<Vec<f64>> = match probs_val {
+                            LuaValue::Nil => None,
+                            v => lua.from_value(v).ok(),
+                        };
+                        Answer::Score {
+                            value: val.as_f64().unwrap_or(0.0),
+                            probabilities: probs,
+                        }
+                    }
+                    _ => {
+                        let probs: Option<IndexMap<String, f64>> = match probs_val {
+                            LuaValue::Nil => None,
+                            v => lua.from_value(v).ok(),
+                        };
+                        Answer::Choice {
+                            value: val
+                                .as_str()
+                                .map(String::from)
+                                .unwrap_or_else(|| val.to_string()),
+                            probabilities: probs,
+                        }
+                    }
+                };
+                answers.insert(qname, ans);
+            }
+            jm.set_sticky_response(
+                prompt_name,
+                MockProvider::simple_response("mock-test", answers),
+            );
+            Ok(())
+        })?,
+    )?;
+
+    let app = Arc::clone(&state.approval_script);
+    lua.globals().set(
+        "__lh_test_mock_approvals",
+        lua.create_function(move |_, tbl: Table| {
+            let mut default_outcome = ApprovalOutcome::Denied;
+            let mut rules = Vec::new();
+            for pair in tbl.pairs::<String, String>() {
+                let (k, v) = pair?;
+                let outcome = parse_outcome(&v)?;
+                if k == "default" {
+                    default_outcome = outcome;
+                } else {
+                    rules.push(ScriptRule {
+                        action: k,
+                        target_glob: None,
+                        outcome,
+                    });
+                }
+            }
+            *app.lock().unwrap() = ApprovalScript {
+                default: default_outcome,
+                rules,
+            };
+            Ok(())
+        })?,
+    )?;
+
+    Ok(())
+}
+
+fn register_fs_bridges(
+    lua: &Lua,
+    pkg: &HarnessPackage,
+    state: &TestHarnessState,
+) -> mlua::Result<()> {
+    let fixtures_root = pkg.root.as_std_path().join("tests").join("fixtures");
+    lua.globals().set(
+        "__lh_test_fixture",
+        lua.create_function(move |_, rel: String| {
+            let p = fixtures_root.join(&rel);
+            std::fs::read_to_string(&p).map_err(|e| {
+                mlua::Error::RuntimeError(format!(
+                    "failed to read test fixture `{}`: {e}",
+                    p.display()
+                ))
+            })
+        })?,
+    )?;
+
+    let sb = Arc::clone(&state.last_sandbox_dir);
+    lua.globals().set(
+        "__lh_test_fs_read",
+        lua.create_function(move |_, rel: String| {
+            let guard = sb.lock().unwrap();
+            let base = guard
+                .as_ref()
+                .map(|d| d.path())
+                .ok_or_else(|| mlua::Error::RuntimeError("t.fs.read called before t.run".into()))?;
+            let target = if Path::new(&rel).is_absolute() {
+                PathBuf::from(&rel)
+            } else {
+                base.join(&rel)
+            };
+            std::fs::read_to_string(&target).map_err(|e| {
+                mlua::Error::RuntimeError(format!("t.fs.read(`{}`) failed: {e}", target.display()))
+            })
+        })?,
+    )?;
+
+    let sb = Arc::clone(&state.last_sandbox_dir);
+    lua.globals().set(
+        "__lh_test_fs_exists",
+        lua.create_function(move |_, rel: String| {
+            let guard = sb.lock().unwrap();
+            let Some(dir) = guard.as_ref() else {
+                return Ok(false);
+            };
+            let target = if Path::new(&rel).is_absolute() {
+                PathBuf::from(&rel)
+            } else {
+                dir.path().join(&rel)
+            };
+            Ok(target.exists())
+        })?,
+    )?;
+
+    Ok(())
+}
+
+fn register_run_bridge(
+    lua: &Lua,
+    pkg: &HarnessPackage,
+    state: &TestHarnessState,
+    secrets: Arc<dyn SecretProvider>,
+) -> mlua::Result<()> {
+    let pkg_clone = pkg.clone();
+    let m_clone = Arc::clone(&state.mocks);
+    let jm_clone = Arc::clone(&state.judge_mock);
+    let app_clone = Arc::clone(&state.approval_script);
+    let sb_clone = Arc::clone(&state.last_sandbox_dir);
+
+    lua.globals().set(
+        "__lh_test_run",
+        lua.create_async_function(move |lua, inputs_tbl: Table| {
+            let pkg_clone = pkg_clone.clone();
+            let m_clone = Arc::clone(&m_clone);
+            let jm_clone = Arc::clone(&jm_clone);
+            let app_clone = Arc::clone(&app_clone);
+            let sec_clone = Arc::clone(&secrets);
+            let sb_clone = Arc::clone(&sb_clone);
+            async move {
+                m_clone.reset_calls();
+                let inputs_json: JsonValue = lua.from_value(LuaValue::Table(inputs_tbl))?;
+                let mut inputs = IndexMap::new();
+                if let Some(obj) = inputs_json.as_object() {
+                    for (k, v) in obj {
+                        inputs.insert(k.clone(), v.clone());
+                    }
+                }
+
+                let sandbox = prepare_test_sandbox(pkg_clone.root.as_std_path())
+                    .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
+                let sandbox_path = sandbox.path().to_path_buf();
+
+                let mut reg = ProviderRegistry::new();
+                for alias in &pkg_clone.manifest.providers.allow {
+                    reg.register(alias.clone(), Arc::clone(&jm_clone) as _);
+                }
+                if let Some(def) = &pkg_clone.manifest.providers.default {
+                    reg.register(def.clone(), Arc::clone(&jm_clone) as _);
+                }
+                reg.register("ollama", Arc::clone(&jm_clone) as _);
+                reg.register("mock", Arc::clone(&jm_clone) as _);
+
+                let script = app_clone.lock().unwrap().clone();
+                let channel = Arc::new(ScriptedChannel::from_script(script));
+
+                let rt = Runtime::new(reg, sec_clone);
+                let run_res = rt
+                    .run(
+                        &pkg_clone,
+                        RunOptions {
+                            inputs,
+                            mode: RunMode::Test,
+                            approval_channel: Some(channel),
+                            test_mocks: Some(Arc::clone(&m_clone)),
+                            work_base_override: Some(sandbox_path),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
+
+                *sb_clone.lock().unwrap() = Some(sandbox);
+
+                let calls = m_clone.calls.lock().unwrap().clone();
+                let res_tbl = lua.create_table()?;
+                res_tbl.set("outputs", lua.to_value(&run_res.outputs)?)?;
+                res_tbl.set("calls", lua.to_value(&calls)?)?;
+                res_tbl.set("trace", lua.to_value(&run_res.spans)?)?;
+                Ok(res_tbl)
+            }
+        })?,
+    )
+}
+
 fn parse_outcome(s: &str) -> mlua::Result<ApprovalOutcome> {
     match s.to_ascii_lowercase().as_str() {
         "approved" | "allow" => Ok(ApprovalOutcome::Approved),
@@ -435,11 +441,12 @@ fn parse_outcome(s: &str) -> mlua::Result<ApprovalOutcome> {
     }
 }
 
+/// Isolate `./work` in a temp directory while linking read-only harness entries (such as
+/// `fixtures` and `prompts`) so relative paths continue to resolve.
 fn prepare_test_sandbox(harness_root: &Path) -> std::io::Result<tempfile::TempDir> {
     let tmp = tempfile::tempdir()?;
     std::fs::create_dir_all(tmp.path().join("work"))?;
 
-    // Symlink read-only directories like `fixtures` and `prompts` so relative paths resolve cleanly
     for entry in std::fs::read_dir(harness_root)? {
         let entry = entry?;
         let fname = entry.file_name();

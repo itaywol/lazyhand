@@ -1,8 +1,8 @@
-pub mod action;
-pub mod approval;
-pub mod engine;
-pub mod limits;
-pub mod resolver;
+mod action;
+mod approval;
+mod engine;
+mod limits;
+mod resolver;
 
 pub use action::Action;
 pub use approval::{
@@ -39,18 +39,16 @@ mod tests {
         limits.folders.write = vec!["./work".into()];
         let enforcer = Arc::new(HostEnforcer::new(&limits, &resolver));
 
-        let grants = vec![
-            GrantSpec {
-                id: Some("write-work-once".into()),
-                action: lazyhand_format::ActionKind::FsWrite,
-                when: WhenSpec {
-                    path_within: Some(vec!["./work".into()]),
-                    ..Default::default()
-                },
-                duration: GrantDuration::Once,
-                max_uses: None,
+        let grants = vec![GrantSpec {
+            id: Some("write-work-once".into()),
+            action: lazyhand_format::ActionKind::FsWrite,
+            when: WhenSpec {
+                path_within: Some(vec!["./work".into()]),
+                ..Default::default()
             },
-        ];
+            duration: GrantDuration::Once,
+            max_uses: None,
+        }];
 
         let approvals = ApprovalConfigSpec {
             default_channel: Some("terminal".into()),
@@ -82,34 +80,43 @@ mod tests {
             ApprovalOutcome::Approved,
             ApprovalOutcome::Denied,
         ]));
-        let engine = PolicyEngine::new(&grants, &approvals, resolver.clone(), enforcer, Some(scripted));
+        let engine = PolicyEngine::new(
+            &grants,
+            &approvals,
+            resolver.clone(),
+            enforcer,
+            Some(scripted),
+        );
 
-        // 1. Explicit deny beats grant
         let forbidden = resolver.resolve_path("./work/forbidden.txt").unwrap();
         assert!(matches!(
             engine.evaluate(&Action::FsWrite { path: forbidden }),
             Verdict::Deny { .. }
         ));
 
-        // 2. First write in ./work matches Once grant
         let ok_file = resolver.resolve_path("./work/report.md").unwrap();
         assert!(matches!(
-            engine.evaluate(&Action::FsWrite { path: ok_file.clone() }),
+            engine.evaluate(&Action::FsWrite {
+                path: ok_file.clone()
+            }),
             Verdict::Allow { .. }
         ));
         engine
-            .authorize(Action::FsWrite { path: ok_file.clone() }, "run-1", "write")
+            .authorize(
+                Action::FsWrite {
+                    path: ok_file.clone(),
+                },
+                "run-1",
+                "write",
+            )
             .await
             .unwrap();
 
-        // 3. Second write in ./work sees Once grant exhausted -> falls through to Ask!
         assert!(matches!(
-            engine.evaluate(&Action::FsWrite { path: ok_file.clone() }),
+            engine.evaluate(&Action::FsWrite { path: ok_file }),
             Verdict::Ask { .. }
         ));
 
-        // 4. permissions.request outside ./work asks channel -> Approved (1st in queue),
-        //    and allows immediate subsequent authorize once!
         let outside = tmp.path().join("outside.md");
         let (outcome, _) = engine
             .request(
@@ -126,12 +133,17 @@ mod tests {
         assert_eq!(outcome, RequestOutcome::Approved);
 
         let rec = engine
-            .authorize(Action::FsWrite { path: outside.clone() }, "run-1", "write")
+            .authorize(
+                Action::FsWrite {
+                    path: outside.clone(),
+                },
+                "run-1",
+                "write",
+            )
             .await
             .unwrap();
         assert!(rec.approved_by_channel);
 
-        // Next write to `outside` asks again and gets Denied (2nd in queue)
         let err = engine
             .authorize(Action::FsWrite { path: outside }, "run-1", "write")
             .await
@@ -157,11 +169,9 @@ mod tests {
         limits.folders.read = vec!["./".into()];
         let enforcer = HostEnforcer::new(&limits, &resolver);
 
-        // `../secret/key.txt` must be rejected
         let escaped = resolver.resolve_path("../secret/key.txt").unwrap();
         assert!(enforcer.check_path(&escaped, AccessMode::Read).is_err());
 
-        // Symlink inside allowed pointing outside must be rejected after canonicalization
         #[cfg(unix)]
         {
             let linked = resolver.resolve_path("./link.txt").unwrap();
@@ -178,8 +188,10 @@ mod tests {
         let enforcer = HostEnforcer::new(&empty_limits, &resolver);
         assert!(enforcer.check_host("localhost").is_err());
 
-        let mut limits = LimitsSpec::default();
-        limits.hosts = vec!["127.0.0.1".into(), "*.example.com".into()];
+        let limits = LimitsSpec {
+            hosts: vec!["127.0.0.1".into(), "*.example.com".into()],
+            ..Default::default()
+        };
         let enforcer = HostEnforcer::new(&limits, &resolver);
         assert!(enforcer.check_host("127.0.0.1").is_ok());
         assert!(enforcer.check_host("api.example.com").is_ok());

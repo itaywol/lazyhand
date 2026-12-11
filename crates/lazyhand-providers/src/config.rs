@@ -46,21 +46,19 @@ impl UserConfig {
         let mut cfg = Self::default();
         let mut loaded_paths = Vec::new();
 
-        // 1. User-level config (~/.config/lazyhand/lazyhand.toml)
-        if let Some(user_path) = Self::default_config_path() {
-            if user_path.exists() {
-                let text = std::fs::read_to_string(&user_path)
-                    .map_err(|e| format!("failed to read {}: {e}", user_path.display()))?;
-                let parsed: UserConfig = toml::from_str(&text)
-                    .map_err(|e| format!("invalid TOML in {}: {e}", user_path.display()))?;
-                for (k, v) in parsed.providers {
-                    cfg.providers.insert(k, v);
-                }
-                loaded_paths.push(user_path);
+        if let Some(user_path) = Self::default_config_path()
+            && user_path.exists()
+        {
+            let text = std::fs::read_to_string(&user_path)
+                .map_err(|e| format!("failed to read {}: {e}", user_path.display()))?;
+            let parsed: UserConfig = toml::from_str(&text)
+                .map_err(|e| format!("invalid TOML in {}: {e}", user_path.display()))?;
+            for (k, v) in parsed.providers {
+                cfg.providers.insert(k, v);
             }
+            loaded_paths.push(user_path);
         }
 
-        // 2. Optional project-level config (./lazyhand.toml)
         if let Some(root) = project_root {
             let proj_path = root.join("lazyhand.toml");
             if proj_path.exists() {
@@ -75,7 +73,6 @@ impl UserConfig {
             }
         }
 
-        // 3. Ensure default Ollama entry exists for WSL (http://127.0.0.1:11434)
         let ollama_env_url = resolve_ollama_env_url();
         if let Some(existing) = cfg.providers.get_mut("ollama") {
             if let Some(env_url) = &ollama_env_url {
@@ -103,10 +100,10 @@ impl UserConfig {
 
 /// Resolve Ollama URL override from `LAZYHAND_PROVIDER_OLLAMA_URL` or `OLLAMA_HOST`.
 pub fn resolve_ollama_env_url() -> Option<String> {
-    if let Ok(url) = std::env::var("LAZYHAND_PROVIDER_OLLAMA_URL") {
-        if !url.trim().is_empty() {
-            return Some(url.trim().trim_end_matches('/').to_string());
-        }
+    if let Ok(url) = std::env::var("LAZYHAND_PROVIDER_OLLAMA_URL")
+        && !url.trim().is_empty()
+    {
+        return Some(url.trim().trim_end_matches('/').to_string());
     }
     if let Ok(host) = std::env::var("OLLAMA_HOST") {
         let h = host.trim();

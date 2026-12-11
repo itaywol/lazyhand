@@ -67,7 +67,9 @@ pub enum FormatError {
         message: String,
     },
 
-    #[error("config override error on `{field}`: Lua cannot widen configured value `{configured}` to `{lua_value}` ({reason})")]
+    #[error(
+        "config override error on `{field}`: Lua cannot widen configured value `{configured}` to `{lua_value}` ({reason})"
+    )]
     ConfigLoosening {
         field: String,
         configured: String,
@@ -137,6 +139,10 @@ impl std::fmt::Display for Diagnostic {
             DiagnosticLevel::Error => "error",
             DiagnosticLevel::Warning => "warning",
         };
-        write!(f, "{}[{}] {}: {}", lvl, self.code, self.location, self.message)
+        write!(
+            f,
+            "{}[{}] {}: {}",
+            lvl, self.code, self.location, self.message
+        )
     }
 }

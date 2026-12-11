@@ -1,24 +1,26 @@
-pub mod capabilities;
-pub mod engine;
-pub mod error;
-pub mod step;
-pub mod strict;
-pub mod stubs;
-pub mod test_runner;
-pub mod watcher;
+mod capabilities;
+mod engine;
+mod error;
+mod repl;
+mod step;
+mod strict;
+mod stubs;
+mod test_runner;
+mod watcher;
 
 pub use capabilities::{CallCounts, CheckRecord, SecretHandle, SensitiveValue, TestMockState};
-pub use engine::{ReplSession, RunMode, RunOptions, RunResult, RunStatus, Runtime};
+pub use engine::{RunMode, RunOptions, RunResult, RunStatus, Runtime};
 pub use error::RuntimeError;
+pub use repl::ReplSession;
 pub use step::{StepAction, StepController};
 pub use strict::{apply_strict_mode, check_lua_syntax, setup_non_strict_package_path};
 pub use stubs::{DryRunStubs, HttpStub, ShellStub};
-pub use test_runner::{run_lua_tests, LuaTestCaseResult, LuaTestSuiteResult, LAZYHAND_TEST_LUA};
-pub use watcher::{is_watched_path, start_debounced_watcher, WatcherHandle, DEFAULT_DEBOUNCE_MS};
+pub use test_runner::{LAZYHAND_TEST_LUA, LuaTestCaseResult, LuaTestSuiteResult, run_lua_tests};
+pub use watcher::{DEFAULT_DEBOUNCE_MS, WatcherHandle, is_watched_path, start_debounced_watcher};
 
 pub const LAZYHAND_D_LUA: &str = include_str!("../../../lua/lazyhand.d.lua");
 
-/// Run full static checks on a harness package: manifest & prompt checks + Lua syntax checks.
+/// Run static checks on a harness package: manifest, prompts, module graph, and Lua syntax.
 pub fn check_package(pkg: &lazyhand_format::HarnessPackage) -> Vec<lazyhand_format::Diagnostic> {
     let mut diags = pkg.check();
     diags.extend(check_lua_syntax(pkg));
@@ -104,7 +106,10 @@ end
             manifest,
             lua,
             &[],
-            &[("lib/math_helper.lua", "return { add = function(a, b) return a + b end }")],
+            &[(
+                "lib/math_helper.lua",
+                "return { add = function(a, b) return a + b end }",
+            )],
         );
         assert!(check_package(&pkg).is_empty());
 
@@ -118,7 +123,6 @@ end
         assert_eq!(res.outputs["helper_val"], json!(42));
         assert_eq!(res.outputs["bytecode_blocked"], json!(true));
         assert_eq!(res.outputs["escape_blocked"], json!(true));
-        // Module load recorded in trace
         assert!(res.spans.iter().any(|s| s.name == "lazyhand.module"));
     }
 
@@ -161,7 +165,6 @@ end
         let pkg = write_harness(tmp.path(), manifest, lua, &[], &[]);
         let rt = Runtime::new(ProviderRegistry::new(), Arc::new(MapSecretProvider::new()));
 
-        // Denied by default / deny channel -> refused before main
         let err = rt
             .run(
                 &pkg,
@@ -174,7 +177,6 @@ end
             .unwrap_err();
         assert!(matches!(err, RuntimeError::Policy(_)));
 
-        // Approved -> runs with strict_mode = false and io present
         let res = rt
             .run(
                 &pkg,
@@ -221,10 +223,12 @@ end
 "#;
 
         let mut reg = ProviderRegistry::new();
-        reg.register("ollama", Arc::new(OllamaProvider::new("ollama", server.uri(), "test")));
+        reg.register(
+            "ollama",
+            Arc::new(OllamaProvider::new("ollama", server.uri(), "test")),
+        );
         let rt = Runtime::new(reg, Arc::new(MapSecretProvider::new()));
 
-        // Case 1: limitRuntimeHosts: true with hosts: [] -> refused!
         let tmp1 = tempfile::tempdir().unwrap();
         let m1 = r#"
 schema: lazyhand/1
@@ -244,7 +248,6 @@ providers:
         let err = rt.run(&pkg1, RunOptions::default()).await.unwrap_err();
         assert!(err.to_string().contains("limitRuntimeHosts"));
 
-        // Case 2: limitRuntimeHosts: false (default) with hosts: [] -> allowed!
         let tmp2 = tempfile::tempdir().unwrap();
         let m2 = r#"
 schema: lazyhand/1
@@ -342,29 +345,43 @@ end
         std::fs::create_dir_all(&work_dir).unwrap();
         std::fs::create_dir_all(&prompts_dir).unwrap();
         std::fs::write(tmp.path().join("manifest.yaml"), "schema: lazyhand/1\n").unwrap();
-        std::fs::write(tmp.path().join("harness.lua"), "function harness.main() return {} end\n")
-            .unwrap();
+        std::fs::write(
+            tmp.path().join("harness.lua"),
+            "function harness.main() return {} end\n",
+        )
+        .unwrap();
 
-        // Pure filter checks
-        assert!(is_watched_path(tmp.path(), &[], &tmp.path().join("harness.lua")));
-        assert!(is_watched_path(tmp.path(), &[], &tmp.path().join("manifest.yaml")));
+        assert!(is_watched_path(
+            tmp.path(),
+            &[],
+            &tmp.path().join("harness.lua")
+        ));
+        assert!(is_watched_path(
+            tmp.path(),
+            &[],
+            &tmp.path().join("manifest.yaml")
+        ));
         assert!(is_watched_path(tmp.path(), &[], &prompts_dir.join("p.md")));
-        assert!(!is_watched_path(tmp.path(), &[], &work_dir.join("report.md")));
-        assert!(!is_watched_path(tmp.path(), &[], &tmp.path().join("run.trace.jsonl")));
+        assert!(!is_watched_path(
+            tmp.path(),
+            &[],
+            &work_dir.join("report.md")
+        ));
+        assert!(!is_watched_path(
+            tmp.path(),
+            &[],
+            &tmp.path().join("run.trace.jsonl")
+        ));
 
-        // Real debounced watcher test
         let (_handle, mut rx) =
             start_debounced_watcher(tmp.path().to_path_buf(), vec![], 80).unwrap();
 
-        // Give OS watcher a brief moment to register
         tokio::time::sleep(Duration::from_millis(80)).await;
 
-        // Write inside ./work -> MUST NOT trigger
         std::fs::write(work_dir.join("report.md"), "ignored").unwrap();
         let no_event = tokio::time::timeout(Duration::from_millis(250), rx.recv()).await;
         assert!(no_event.is_err(), "writes inside ./work must be ignored");
 
-        // Write harness.lua -> MUST trigger
         std::fs::write(tmp.path().join("harness.lua"), "-- updated\n").unwrap();
         let changed = tokio::time::timeout(Duration::from_secs(3), rx.recv())
             .await

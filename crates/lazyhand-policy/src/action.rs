@@ -55,16 +55,8 @@ impl Action {
         match self {
             Action::FsRead { path } | Action::FsWrite { path } => path.display().to_string(),
             Action::ShellRun {
-                program,
-                args,
-                cwd,
-                ..
-            } => format!(
-                "{} {:?} (cwd={})",
-                program.display(),
-                args,
-                cwd.display()
-            ),
+                program, args, cwd, ..
+            } => format!("{} {:?} (cwd={})", program.display(), args, cwd.display()),
             Action::HttpRequest { method, url, .. } => format!("{method} {url}"),
             Action::JudgeCall { provider, prompt } => format!("{provider}:{prompt}"),
             Action::SecretUse { name } => name.clone(),

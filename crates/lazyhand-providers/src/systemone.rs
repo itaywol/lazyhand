@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use indexmap::IndexMap;
 use lazyhand_format::Question;
 use lazyhand_secrets::{SecretName, SecretProvider};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::types::{
     Answer, CallContext, DecisionProvider, DecisionRequest, DecisionResponse, ProviderCaps,
@@ -53,7 +53,10 @@ impl SystemOneProvider {
                     m.insert("type".into(), json!("noul"));
                     m.insert("instructions".into(), json!(instructions));
                     if let Some(c) = criteria {
-                        m.insert("criteria".into(), serde_json::to_value(c).unwrap_or(Value::Null));
+                        m.insert(
+                            "criteria".into(),
+                            serde_json::to_value(c).unwrap_or(Value::Null),
+                        );
                     }
                     Value::Object(m)
                 }
@@ -196,7 +199,10 @@ impl SystemOneProvider {
                 .and_then(Value::as_u64),
             output_tokens: raw
                 .get("usage")
-                .and_then(|u| u.get("output_tokens").or_else(|| u.get("completion_tokens")))
+                .and_then(|u| {
+                    u.get("output_tokens")
+                        .or_else(|| u.get("completion_tokens"))
+                })
                 .and_then(Value::as_u64),
         };
         let model = raw
@@ -240,14 +246,14 @@ impl DecisionProvider for SystemOneProvider {
     ) -> Result<DecisionResponse, ProviderError> {
         let mut http_req = self.client.post(&self.base_url);
         if let Some(secret_name) = &self.api_key_secret {
-            let secret = self
-                .secrets
-                .resolve(secret_name)
-                .await
-                .map_err(|e| ProviderError::Secret {
-                    provider: self.id.clone(),
-                    message: e.to_string(),
-                })?;
+            let secret =
+                self.secrets
+                    .resolve(secret_name)
+                    .await
+                    .map_err(|e| ProviderError::Secret {
+                        provider: self.id.clone(),
+                        message: e.to_string(),
+                    })?;
             cx.redactor.register_secret(&secret);
             http_req = http_req.bearer_auth(secret.expose());
         }

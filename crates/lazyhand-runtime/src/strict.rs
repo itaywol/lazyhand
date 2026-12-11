@@ -8,37 +8,34 @@ use mlua::chunk::ChunkMode;
 use mlua::{Function, Lua, Table, Value as LuaValue};
 use serde_json::Value as JsonValue;
 
-/// Apply Lazyhand strict mode to a Lua 5.5/5.4 state (section 3.9, on by default):
-/// - Removes `io`, `debug`
-/// - Removes `os.execute`, `os.remove`, `os.rename`, `os.exit`, `os.getenv`, `os.tmpname`
-/// - Removes `package.loadlib`, empties `package.cpath`
-/// - Sets `package.path` inside harness root only
-/// - Replaces `package.searchers` with preload + safe text-only in-folder Lua searcher
-/// - Reimplements `dofile` and `loadfile` to text-only `.lua` files inside harness root
-/// - Restricts `load` to text mode (`"t"`) only (rejects bytecode)
+/// Restrict a Lua state to text-only code and in-folder modules: removes `io`, `debug`,
+/// dangerous `os.*` functions, native loaders, and bytecode loading.
 pub fn apply_strict_mode(
     lua: &Lua,
     harness_root: &Path,
     trace: Option<TraceRecorder>,
 ) -> mlua::Result<()> {
     let globals = lua.globals();
-    let canon_root = dunce::canonicalize(harness_root)
-        .unwrap_or_else(|_| harness_root.to_path_buf());
+    let canon_root =
+        dunce::canonicalize(harness_root).unwrap_or_else(|_| harness_root.to_path_buf());
 
-    // Remove `io` and `debug` completely
     globals.set("io", LuaValue::Nil)?;
     globals.set("debug", LuaValue::Nil)?;
 
-    // Restrict `os` table: keep time, date, clock, difftime; remove dangerous functions
     if let Ok(os_tbl) = globals.get::<Table>("os") {
         for key in [
-            "execute", "remove", "rename", "exit", "getenv", "tmpname", "setlocale",
+            "execute",
+            "remove",
+            "rename",
+            "exit",
+            "getenv",
+            "tmpname",
+            "setlocale",
         ] {
             os_tbl.set(key, LuaValue::Nil)?;
         }
     }
 
-    // Restrict `load` to text mode only (reject bytecode)
     if let Ok(orig_load) = globals.get::<Function>("load") {
         let safe_load = lua.create_function(
             move |_,
@@ -48,19 +45,19 @@ pub fn apply_strict_mode(
                 Option<String>,
                 Option<LuaValue>,
             )| {
-                if let Some(m) = &mode {
-                    if m.contains('b') {
-                        return Err(mlua::Error::RuntimeError(
-                            "strict mode forbids loading precompiled Lua bytecode".into(),
-                        ));
-                    }
+                if let Some(m) = &mode
+                    && m.contains('b')
+                {
+                    return Err(mlua::Error::RuntimeError(
+                        "strict mode forbids loading precompiled Lua bytecode".into(),
+                    ));
                 }
-                if let LuaValue::String(s) = &chunk {
-                    if s.as_bytes().starts_with(b"\x1bLua") {
-                        return Err(mlua::Error::RuntimeError(
-                            "strict mode forbids loading precompiled Lua bytecode".into(),
-                        ));
-                    }
+                if let LuaValue::String(s) = &chunk
+                    && s.as_bytes().starts_with(b"\x1bLua")
+                {
+                    return Err(mlua::Error::RuntimeError(
+                        "strict mode forbids loading precompiled Lua bytecode".into(),
+                    ));
                 }
                 let text_mode = Some("t".to_string());
                 match env {
@@ -72,17 +69,16 @@ pub fn apply_strict_mode(
         globals.set("load", safe_load)?;
     }
 
-    // Reimplement `loadfile` and `dofile` to load only text `.lua` files inside harness root
     let root_for_loadfile = canon_root.clone();
     let trace_for_loadfile = trace.clone();
     let safe_loadfile = lua.create_function(
         move |lua, (path, mode, env): (String, Option<String>, Option<Table>)| {
-            if let Some(m) = &mode {
-                if m.contains('b') {
-                    return Err(mlua::Error::RuntimeError(
-                        "strict mode forbids loading precompiled Lua bytecode".into(),
-                    ));
-                }
+            if let Some(m) = &mode
+                && m.contains('b')
+            {
+                return Err(mlua::Error::RuntimeError(
+                    "strict mode forbids loading precompiled Lua bytecode".into(),
+                ));
             }
             let resolved = resolve_safe_lua_file(&root_for_loadfile, &path)?;
             let src = std::fs::read_to_string(&resolved).map_err(|e| {
@@ -114,13 +110,12 @@ pub fn apply_strict_mode(
     globals.set("loadfile", safe_loadfile.clone())?;
 
     let safe_dofile = lua.create_function(move |_, path: String| {
-        let func: Function = safe_loadfile.call((path, Option::<String>::None, Option::<Table>::None))?;
+        let func: Function =
+            safe_loadfile.call((path, Option::<String>::None, Option::<Table>::None))?;
         func.call::<mlua::MultiValue>(())
     })?;
     globals.set("dofile", safe_dofile)?;
 
-    // Restrict `package`: remove loadlib, clear cpath, set path inside harness root,
-    // replace `package.searchers` with preload + safe in-folder Lua searcher.
     if let Ok(pkg_tbl) = globals.get::<Table>("package") {
         pkg_tbl.set("loadlib", LuaValue::Nil)?;
         pkg_tbl.set("cpath", "")?;
@@ -132,7 +127,6 @@ pub fn apply_strict_mode(
 
         let searchers = lua.create_table()?;
 
-        // Searcher 1: package.preload (allows runtime-provided built-ins like `lazyhand.test`)
         let preload_searcher = lua.create_function(|lua, modname: String| {
             let pkg: Table = lua.globals().get("package")?;
             let preload: Table = pkg.get("preload")?;
@@ -150,7 +144,6 @@ pub fn apply_strict_mode(
         })?;
         searchers.set(1, preload_searcher)?;
 
-        // Searcher 2: safe text-only Lua file loader restricted to harness_root
         let root_for_searcher = canon_root.clone();
         let trace_for_searcher = trace;
         let lua_file_searcher = lua.create_function(move |lua, modname: String| {
@@ -232,10 +225,10 @@ pub fn apply_strict_mode(
     Ok(())
 }
 
-/// Configure `package.path` when strict mode is explicitly disabled (after approval).
+/// Prepend harness module directories to `package.path` when strict mode is disabled.
 pub fn setup_non_strict_package_path(lua: &Lua, harness_root: &Path) -> mlua::Result<()> {
-    let canon_root = dunce::canonicalize(harness_root)
-        .unwrap_or_else(|_| harness_root.to_path_buf());
+    let canon_root =
+        dunce::canonicalize(harness_root).unwrap_or_else(|_| harness_root.to_path_buf());
     if let Ok(pkg_tbl) = lua.globals().get::<Table>("package") {
         let existing: String = pkg_tbl.get("path").unwrap_or_default();
         let r = canon_root.display();
@@ -306,13 +299,13 @@ fn check_single_lua_file(lua: &Lua, path: &Utf8Path, diags: &mut Vec<Diagnostic>
 }
 
 fn parse_lua_error_line(msg: &str) -> Option<usize> {
-    // Lua syntax errors look like: `syntax error: [string "..."]:12: ...`
     for part in msg.split(':') {
         let trimmed = part.trim();
-        if !trimmed.is_empty() && trimmed.chars().all(|c| c.is_ascii_digit()) {
-            if let Ok(n) = trimmed.parse::<usize>() {
-                return Some(n);
-            }
+        if !trimmed.is_empty()
+            && trimmed.chars().all(|c| c.is_ascii_digit())
+            && let Ok(n) = trimmed.parse::<usize>()
+        {
+            return Some(n);
         }
     }
     None

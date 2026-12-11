@@ -5,8 +5,8 @@ use sha2::{Digest, Sha256};
 
 use crate::error::FormatError;
 use crate::manifest::{
-    ApprovalConfigSpec, ByteSizeSpec, DurationSpec, FolderLimitsSpec, GrantSpec, LimitsSpec,
-    Manifest, ProviderPolicy, WhenSpec,
+    ApprovalConfigSpec, ByteSizeSpec, DurationSpec, GrantDuration, GrantSpec, LimitsSpec, Manifest,
+    ProviderPolicy, WhenSpec,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,8 +18,7 @@ pub enum Relation {
 }
 
 pub trait Tighten {
-    /// Compare `other` (proposed override) against `self` (configured baseline).
-    /// Returns `Tighter` if `other` is strictly more restrictive than `self`.
+    /// Compare a proposed override (`other`) against a configured baseline (`self`).
     fn relation(&self, other: &Self) -> Relation;
 }
 
@@ -68,7 +67,6 @@ impl Tighten for u32 {
     }
 }
 
-/// For `limit_runtime_hosts` and `strict`: `true` is tighter than `false`.
 pub fn relation_bool_true_is_tighter(base: bool, other: bool) -> Relation {
     match (base, other) {
         (false, true) => Relation::Tighter,
@@ -77,7 +75,6 @@ pub fn relation_bool_true_is_tighter(base: bool, other: bool) -> Relation {
     }
 }
 
-/// Compare two allow-lists: a subset is tighter; adding anything not in baseline is looser/incomparable.
 pub fn relation_allowlist(base: &[String], other: &[String]) -> Relation {
     let base_set: HashSet<&str> = base.iter().map(String::as_str).collect();
     let other_set: HashSet<&str> = other.iter().map(String::as_str).collect();
@@ -106,15 +103,12 @@ fn grant_covered_by(candidate: &GrantSpec, base: &GrantSpec) -> bool {
     if candidate.action != base.action {
         return false;
     }
-    // Duration: Once is tighter than Ongoing; Ongoing cannot tighten Once.
-    use crate::manifest::GrantDuration;
     if matches!(
         (base.duration, candidate.duration),
         (GrantDuration::Once, GrantDuration::Ongoing)
     ) {
         return false;
     }
-    // max_uses: candidate cannot exceed base.
     match (base.max_uses, candidate.max_uses) {
         (Some(b), Some(c)) if c > b => return false,
         (Some(_), None) => return false,
@@ -122,7 +116,7 @@ fn grant_covered_by(candidate: &GrantSpec, base: &GrantSpec) -> bool {
     }
 
     let check_when = |b: &WhenSpec, c: &WhenSpec| {
-        let fields = [
+        [
             opt_allowlist_relation(&b.program, &c.program),
             opt_allowlist_relation(&b.dir, &c.dir),
             opt_allowlist_relation(&b.path_within, &c.path_within),
@@ -130,10 +124,9 @@ fn grant_covered_by(candidate: &GrantSpec, base: &GrantSpec) -> bool {
             opt_allowlist_relation(&b.provider, &c.provider),
             opt_allowlist_relation(&b.secret, &c.secret),
             opt_allowlist_relation(&b.custom_name, &c.custom_name),
-        ];
-        fields
-            .iter()
-            .all(|r| matches!(r, Relation::Equal | Relation::Tighter))
+        ]
+        .iter()
+        .all(|r| matches!(r, Relation::Equal | Relation::Tighter))
     };
 
     check_when(&base.when, &candidate.when)
@@ -214,6 +207,36 @@ impl MergeReport {
     pub fn has_loosening(&self) -> bool {
         !self.loosened.is_empty()
     }
+
+    fn apply<T>(
+        &mut self,
+        field: &str,
+        rel: Relation,
+        configured: String,
+        lua_value: String,
+        target: &mut T,
+        proposed: T,
+    ) {
+        match rel {
+            Relation::Tighter => {
+                self.tightened.push(Tightening {
+                    field: field.into(),
+                    configured,
+                    lua_value,
+                });
+                *target = proposed;
+            }
+            Relation::Equal => {}
+            Relation::Looser | Relation::Incomparable => {
+                self.loosened.push(Loosening {
+                    field: field.into(),
+                    configured,
+                    lua_value,
+                    relation: rel,
+                });
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -250,7 +273,7 @@ impl EffectiveConfig {
     }
 }
 
-pub fn hex_encode(bytes: &[u8]) -> String {
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
     for b in bytes {
         use std::fmt::Write;
@@ -259,301 +282,205 @@ pub fn hex_encode(bytes: &[u8]) -> String {
     s
 }
 
-/// Merge manifest configuration with a Lua `ConfigOverride`, classifying every change as
-/// tightening or loosening/incomparable. Does NOT apply loosening overrides to `EffectiveConfig`.
+/// Merge a Lua `ConfigOverride` onto `manifest`, applying only tightenings and recording any
+/// loosenings or incomparable overrides in the returned report.
 pub fn merge(manifest: &Manifest, over: ConfigOverride) -> (EffectiveConfig, MergeReport) {
     let mut effective = EffectiveConfig::from_manifest(manifest);
     let mut report = MergeReport::default();
 
-    // strict
     if let Some(ov_strict) = over.strict {
-        match relation_bool_true_is_tighter(effective.strict, ov_strict) {
-            Relation::Tighter => {
-                report.tightened.push(Tightening {
-                    field: "strict".into(),
-                    configured: effective.strict.to_string(),
-                    lua_value: ov_strict.to_string(),
-                });
-                effective.strict = ov_strict;
-            }
-            Relation::Equal => {}
-            rel @ (Relation::Looser | Relation::Incomparable) => {
-                report.loosened.push(Loosening {
-                    field: "strict".into(),
-                    configured: effective.strict.to_string(),
-                    lua_value: ov_strict.to_string(),
-                    relation: rel,
-                });
-            }
-        }
+        let rel = relation_bool_true_is_tighter(effective.strict, ov_strict);
+        let configured = effective.strict.to_string();
+        report.apply(
+            "strict",
+            rel,
+            configured,
+            ov_strict.to_string(),
+            &mut effective.strict,
+            ov_strict,
+        );
     }
 
-    // limits
     if let Some(lim) = over.limits {
         if let Some(ov_timeout) = lim.timeout {
-            match effective.limits.timeout.relation(&ov_timeout) {
-                Relation::Tighter => {
-                    report.tightened.push(Tightening {
-                        field: "limits.timeout".into(),
-                        configured: effective.limits.timeout.to_string(),
-                        lua_value: ov_timeout.to_string(),
-                    });
-                    effective.limits.timeout = ov_timeout;
-                }
-                Relation::Equal => {}
-                rel @ (Relation::Looser | Relation::Incomparable) => {
-                    report.loosened.push(Loosening {
-                        field: "limits.timeout".into(),
-                        configured: effective.limits.timeout.to_string(),
-                        lua_value: ov_timeout.to_string(),
-                        relation: rel,
-                    });
-                }
-            }
+            let rel = effective.limits.timeout.relation(&ov_timeout);
+            let configured = effective.limits.timeout.to_string();
+            report.apply(
+                "limits.timeout",
+                rel,
+                configured,
+                ov_timeout.to_string(),
+                &mut effective.limits.timeout,
+                ov_timeout,
+            );
         }
 
         if let Some(ov_mem) = lim.memory {
             let proposed = Some(ov_mem);
-            match effective.limits.memory.relation(&proposed) {
-                Relation::Tighter => {
-                    report.tightened.push(Tightening {
-                        field: "limits.memory".into(),
-                        configured: effective
-                            .limits
-                            .memory
-                            .map(|m| m.to_string())
-                            .unwrap_or_else(|| "none".into()),
-                        lua_value: ov_mem.to_string(),
-                    });
-                    effective.limits.memory = proposed;
-                }
-                Relation::Equal => {}
-                rel @ (Relation::Looser | Relation::Incomparable) => {
-                    report.loosened.push(Loosening {
-                        field: "limits.memory".into(),
-                        configured: effective
-                            .limits
-                            .memory
-                            .map(|m| m.to_string())
-                            .unwrap_or_else(|| "none".into()),
-                        lua_value: ov_mem.to_string(),
-                        relation: rel,
-                    });
-                }
-            }
+            let rel = effective.limits.memory.relation(&proposed);
+            let configured = effective
+                .limits
+                .memory
+                .map(|m| m.to_string())
+                .unwrap_or_else(|| "none".into());
+            report.apply(
+                "limits.memory",
+                rel,
+                configured,
+                ov_mem.to_string(),
+                &mut effective.limits.memory,
+                proposed,
+            );
         }
 
         if let Some(folders) = lim.folders {
             if let Some(ov_read) = folders.read {
-                match relation_allowlist(&effective.limits.folders.read, &ov_read) {
-                    Relation::Tighter => {
-                        report.tightened.push(Tightening {
-                            field: "limits.folders.read".into(),
-                            configured: format!("{:?}", effective.limits.folders.read),
-                            lua_value: format!("{:?}", ov_read),
-                        });
-                        effective.limits.folders.read = ov_read;
-                    }
-                    Relation::Equal => {}
-                    rel @ (Relation::Looser | Relation::Incomparable) => {
-                        report.loosened.push(Loosening {
-                            field: "limits.folders.read".into(),
-                            configured: format!("{:?}", effective.limits.folders.read),
-                            lua_value: format!("{:?}", ov_read),
-                            relation: rel,
-                        });
-                    }
-                }
+                let rel = relation_allowlist(&effective.limits.folders.read, &ov_read);
+                let configured = format!("{:?}", effective.limits.folders.read);
+                let lua_val = format!("{:?}", ov_read);
+                report.apply(
+                    "limits.folders.read",
+                    rel,
+                    configured,
+                    lua_val,
+                    &mut effective.limits.folders.read,
+                    ov_read,
+                );
             }
             if let Some(ov_write) = folders.write {
-                match relation_allowlist(&effective.limits.folders.write, &ov_write) {
-                    Relation::Tighter => {
-                        report.tightened.push(Tightening {
-                            field: "limits.folders.write".into(),
-                            configured: format!("{:?}", effective.limits.folders.write),
-                            lua_value: format!("{:?}", ov_write),
-                        });
-                        effective.limits.folders.write = ov_write;
-                    }
-                    Relation::Equal => {}
-                    rel @ (Relation::Looser | Relation::Incomparable) => {
-                        report.loosened.push(Loosening {
-                            field: "limits.folders.write".into(),
-                            configured: format!("{:?}", effective.limits.folders.write),
-                            lua_value: format!("{:?}", ov_write),
-                            relation: rel,
-                        });
-                    }
-                }
+                let rel = relation_allowlist(&effective.limits.folders.write, &ov_write);
+                let configured = format!("{:?}", effective.limits.folders.write);
+                let lua_val = format!("{:?}", ov_write);
+                report.apply(
+                    "limits.folders.write",
+                    rel,
+                    configured,
+                    lua_val,
+                    &mut effective.limits.folders.write,
+                    ov_write,
+                );
             }
         }
 
         if let Some(ov_hosts) = lim.hosts {
-            match relation_allowlist(&effective.limits.hosts, &ov_hosts) {
-                Relation::Tighter => {
-                    report.tightened.push(Tightening {
-                        field: "limits.hosts".into(),
-                        configured: format!("{:?}", effective.limits.hosts),
-                        lua_value: format!("{:?}", ov_hosts),
-                    });
-                    effective.limits.hosts = ov_hosts;
-                }
-                Relation::Equal => {}
-                rel @ (Relation::Looser | Relation::Incomparable) => {
-                    report.loosened.push(Loosening {
-                        field: "limits.hosts".into(),
-                        configured: format!("{:?}", effective.limits.hosts),
-                        lua_value: format!("{:?}", ov_hosts),
-                        relation: rel,
-                    });
-                }
-            }
+            let rel = relation_allowlist(&effective.limits.hosts, &ov_hosts);
+            let configured = format!("{:?}", effective.limits.hosts);
+            let lua_val = format!("{:?}", ov_hosts);
+            report.apply(
+                "limits.hosts",
+                rel,
+                configured,
+                lua_val,
+                &mut effective.limits.hosts,
+                ov_hosts,
+            );
         }
 
         if let Some(ov_lrh) = lim.limit_runtime_hosts {
-            match relation_bool_true_is_tighter(effective.limits.limit_runtime_hosts, ov_lrh) {
-                Relation::Tighter => {
-                    report.tightened.push(Tightening {
-                        field: "limits.limitRuntimeHosts".into(),
-                        configured: effective.limits.limit_runtime_hosts.to_string(),
-                        lua_value: ov_lrh.to_string(),
-                    });
-                    effective.limits.limit_runtime_hosts = ov_lrh;
-                }
-                Relation::Equal => {}
-                rel @ (Relation::Looser | Relation::Incomparable) => {
-                    report.loosened.push(Loosening {
-                        field: "limits.limitRuntimeHosts".into(),
-                        configured: effective.limits.limit_runtime_hosts.to_string(),
-                        lua_value: ov_lrh.to_string(),
-                        relation: rel,
-                    });
-                }
-            }
+            let rel = relation_bool_true_is_tighter(effective.limits.limit_runtime_hosts, ov_lrh);
+            let configured = effective.limits.limit_runtime_hosts.to_string();
+            report.apply(
+                "limits.limitRuntimeHosts",
+                rel,
+                configured,
+                ov_lrh.to_string(),
+                &mut effective.limits.limit_runtime_hosts,
+                ov_lrh,
+            );
         }
 
         if let Some(ov_out) = lim.max_output_bytes {
-            match effective.limits.max_output_bytes.relation(&ov_out) {
-                Relation::Tighter => {
-                    report.tightened.push(Tightening {
-                        field: "limits.max_output_bytes".into(),
-                        configured: effective.limits.max_output_bytes.to_string(),
-                        lua_value: ov_out.to_string(),
-                    });
-                    effective.limits.max_output_bytes = ov_out;
-                }
-                Relation::Equal => {}
-                rel @ (Relation::Looser | Relation::Incomparable) => {
-                    report.loosened.push(Loosening {
-                        field: "limits.max_output_bytes".into(),
-                        configured: effective.limits.max_output_bytes.to_string(),
-                        lua_value: ov_out.to_string(),
-                        relation: rel,
-                    });
-                }
-            }
+            let rel = effective.limits.max_output_bytes.relation(&ov_out);
+            let configured = effective.limits.max_output_bytes.to_string();
+            report.apply(
+                "limits.max_output_bytes",
+                rel,
+                configured,
+                ov_out.to_string(),
+                &mut effective.limits.max_output_bytes,
+                ov_out,
+            );
         }
 
         if let Some(ov_jc) = lim.max_judge_calls {
-            match effective.limits.max_judge_calls.relation(&ov_jc) {
-                Relation::Tighter => {
-                    report.tightened.push(Tightening {
-                        field: "limits.max_judge_calls".into(),
-                        configured: effective.limits.max_judge_calls.to_string(),
-                        lua_value: ov_jc.to_string(),
-                    });
-                    effective.limits.max_judge_calls = ov_jc;
-                }
-                Relation::Equal => {}
-                rel @ (Relation::Looser | Relation::Incomparable) => {
-                    report.loosened.push(Loosening {
-                        field: "limits.max_judge_calls".into(),
-                        configured: effective.limits.max_judge_calls.to_string(),
-                        lua_value: ov_jc.to_string(),
-                        relation: rel,
-                    });
-                }
-            }
+            let rel = effective.limits.max_judge_calls.relation(&ov_jc);
+            let configured = effective.limits.max_judge_calls.to_string();
+            report.apply(
+                "limits.max_judge_calls",
+                rel,
+                configured,
+                ov_jc.to_string(),
+                &mut effective.limits.max_judge_calls,
+                ov_jc,
+            );
         }
     }
 
-    // providers
     if let Some(prov) = over.providers {
         if let Some(ov_allow) = prov.allow {
-            match relation_allowlist(&effective.providers.allow, &ov_allow) {
-                Relation::Tighter => {
-                    report.tightened.push(Tightening {
-                        field: "providers.allow".into(),
-                        configured: format!("{:?}", effective.providers.allow),
-                        lua_value: format!("{:?}", ov_allow),
-                    });
-                    effective.providers.allow = ov_allow;
-                }
-                Relation::Equal => {}
-                rel @ (Relation::Looser | Relation::Incomparable) => {
-                    report.loosened.push(Loosening {
-                        field: "providers.allow".into(),
-                        configured: format!("{:?}", effective.providers.allow),
-                        lua_value: format!("{:?}", ov_allow),
-                        relation: rel,
-                    });
-                }
-            }
+            let rel = relation_allowlist(&effective.providers.allow, &ov_allow);
+            let configured = format!("{:?}", effective.providers.allow);
+            let lua_val = format!("{:?}", ov_allow);
+            report.apply(
+                "providers.allow",
+                rel,
+                configured,
+                lua_val,
+                &mut effective.providers.allow,
+                ov_allow,
+            );
         }
         if let Some(ov_default) = prov.default {
-            if effective.providers.default.as_deref() == Some(ov_default.as_str()) {
-                // Equal
+            let rel = if effective.providers.default.as_deref() == Some(ov_default.as_str()) {
+                Relation::Equal
             } else if effective.providers.allow.contains(&ov_default) {
-                report.tightened.push(Tightening {
-                    field: "providers.default".into(),
-                    configured: format!("{:?}", effective.providers.default),
-                    lua_value: ov_default.clone(),
-                });
-                effective.providers.default = Some(ov_default);
+                Relation::Tighter
             } else {
-                report.loosened.push(Loosening {
-                    field: "providers.default".into(),
-                    configured: format!("{:?}", effective.providers.default),
-                    lua_value: ov_default,
-                    relation: Relation::Looser,
-                });
-            }
+                Relation::Looser
+            };
+            let configured = format!("{:?}", effective.providers.default);
+            let lua_val = ov_default.clone();
+            report.apply(
+                "providers.default",
+                rel,
+                configured,
+                lua_val,
+                &mut effective.providers.default,
+                Some(ov_default),
+            );
         }
     }
 
-    // grants: every grant in Lua override must be covered by an existing manifest grant
     if let Some(ov_grants) = over.grants {
-        let all_covered = ov_grants
-            .iter()
-            .all(|cand| effective.grants.iter().any(|base| grant_covered_by(cand, base)));
-        if ov_grants == effective.grants {
-            // Equal
-        } else if all_covered {
-            report.tightened.push(Tightening {
-                field: "grants".into(),
-                configured: format!("{} grant(s)", effective.grants.len()),
-                lua_value: format!("{} grant(s)", ov_grants.len()),
-            });
-            effective.grants = ov_grants;
+        let rel = if ov_grants == effective.grants {
+            Relation::Equal
+        } else if ov_grants.iter().all(|cand| {
+            effective
+                .grants
+                .iter()
+                .any(|base| grant_covered_by(cand, base))
+        }) {
+            Relation::Tighter
         } else {
-            report.loosened.push(Loosening {
-                field: "grants".into(),
-                configured: format!("{} grant(s)", effective.grants.len()),
-                lua_value: format!("{} grant(s)", ov_grants.len()),
-                relation: Relation::Incomparable,
-            });
-        }
+            Relation::Incomparable
+        };
+        let configured = format!("{} grant(s)", effective.grants.len());
+        let lua_val = format!("{} grant(s)", ov_grants.len());
+        report.apply(
+            "grants",
+            rel,
+            configured,
+            lua_val,
+            &mut effective.grants,
+            ov_grants,
+        );
     }
 
-    // Silence unused import warning for FolderLimitsSpec if not directly named
-    let _: &FolderLimitsSpec = &effective.limits.folders;
     effective.recompute_hash();
     (effective, report)
 }
 
-/// Apply the narrowing rule (section 0.1 & 3.3):
-/// Tightening applies silently. Any loosening or incomparable override is rejected
-/// with a `FormatError::ConfigLoosening` before the run starts.
+/// Apply narrowing merge and reject any loosening or incomparable override.
 pub fn merge_strict(
     manifest: &Manifest,
     over: ConfigOverride,

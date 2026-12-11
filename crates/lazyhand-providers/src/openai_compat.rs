@@ -2,10 +2,12 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use lazyhand_secrets::{SecretName, SecretProvider};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::types::{
+use crate::chat_schema::{
     build_chat_system_prompt, build_questions_json_schema, parse_chat_structured_answers,
+};
+use crate::types::{
     CallContext, DecisionProvider, DecisionRequest, DecisionResponse, ProviderCaps, ProviderError,
     Usage,
 };
@@ -56,14 +58,14 @@ impl OpenAiCompatProvider {
     ) -> Result<(String, Usage, String, Value), ProviderError> {
         let mut http_req = self.client.post(self.endpoint());
         if let Some(secret_name) = &self.api_key_secret {
-            let secret = self
-                .secrets
-                .resolve(secret_name)
-                .await
-                .map_err(|e| ProviderError::Secret {
-                    provider: self.id.clone(),
-                    message: e.to_string(),
-                })?;
+            let secret =
+                self.secrets
+                    .resolve(secret_name)
+                    .await
+                    .map_err(|e| ProviderError::Secret {
+                        provider: self.id.clone(),
+                        message: e.to_string(),
+                    })?;
             cx.redactor.register_secret(&secret);
             http_req = http_req.bearer_auth(secret.expose());
         }

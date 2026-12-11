@@ -1,0 +1,153 @@
+use std::sync::Arc;
+
+use lazyhand_policy::{Action, PermissionRequest};
+use lazyhand_providers::extract_host_from_url;
+use mlua::{Lua, LuaSerdeExt, Table, Value as LuaValue};
+use serde_json::Value as JsonValue;
+
+use crate::capabilities::{Capability, CapabilityCx};
+
+pub(super) struct PermissionsCapability;
+
+impl Capability for PermissionsCapability {
+    fn register(&self, lua: &Lua, cx: Arc<CapabilityCx>) -> mlua::Result<()> {
+        let tbl = lua.create_table()?;
+        let cx_p = Arc::clone(&cx);
+        tbl.set(
+            "request",
+            lua.create_async_function(move |lua, opts: Table| {
+                let cx = Arc::clone(&cx_p);
+                async move {
+                    let action_str: String = opts.get("action")?;
+                    let reason: String = opts
+                        .get::<Option<String>>("reason")?
+                        .unwrap_or_else(|| format!("harness requested {action_str}"));
+                    let details: JsonValue = match opts.get::<LuaValue>("details")? {
+                        LuaValue::Nil => JsonValue::Null,
+                        v => lua.from_value(v)?,
+                    };
+
+                    let action = parse_requested_action(&action_str, &opts, &details, &cx)?;
+                    cx.check_step(
+                        "permissions.request",
+                        &format!(
+                            "action={} target={}",
+                            action.kind(),
+                            action.target_summary()
+                        ),
+                    )?;
+
+                    if let Some(m) = &cx.test_mocks {
+                        m.calls.lock().unwrap().approvals += 1;
+                    }
+
+                    let (outcome, auth) = cx
+                        .policy
+                        .request(
+                            PermissionRequest {
+                                action: action.clone(),
+                                reason,
+                                details,
+                            },
+                            &cx.run_id,
+                        )
+                        .await;
+
+                    if let Some(ch) = &auth.channel_used {
+                        cx.record_approval_span(
+                            &action.kind().to_string(),
+                            ch,
+                            outcome.as_str(),
+                            auth.wait_ms,
+                        );
+                    }
+
+                    let res = lua.create_table()?;
+                    res.set("status", outcome.as_str())?;
+                    Ok(res)
+                }
+            })?,
+        )?;
+
+        lua.globals().set("permissions", tbl)?;
+        Ok(())
+    }
+}
+
+fn parse_requested_action(
+    action_str: &str,
+    opts: &Table,
+    details: &JsonValue,
+    cx: &CapabilityCx,
+) -> mlua::Result<Action> {
+    let action = match action_str {
+        "fs.read" => {
+            let p: String = opts.get("path")?;
+            let resolved = cx
+                .policy
+                .resolver()
+                .resolve_path(&p)
+                .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
+            Action::FsRead { path: resolved }
+        }
+        "fs.write" => {
+            let p: String = opts.get("path")?;
+            let resolved = cx
+                .policy
+                .resolver()
+                .resolve_path(&p)
+                .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
+            Action::FsWrite { path: resolved }
+        }
+        "shell.run" => {
+            let prog: String = opts.get("program")?;
+            let args: Vec<String> = opts.get::<Option<Vec<String>>>("args")?.unwrap_or_default();
+            let cwd_raw: String = opts
+                .get::<Option<String>>("cwd")?
+                .unwrap_or_else(|| "./".into());
+            let resolved_prog = cx
+                .policy
+                .resolver()
+                .resolve_program(&prog)
+                .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
+            let resolved_cwd = cx
+                .policy
+                .resolver()
+                .resolve_path(&cwd_raw)
+                .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
+            Action::ShellRun {
+                program: resolved_prog,
+                program_name: prog,
+                args,
+                cwd: resolved_cwd,
+            }
+        }
+        "http.request" => {
+            let method: String = opts
+                .get::<Option<String>>("method")?
+                .unwrap_or_else(|| "GET".into());
+            let url: String = opts.get("url")?;
+            let host = extract_host_from_url(&url).unwrap_or_default();
+            Action::HttpRequest { method, url, host }
+        }
+        "judge.call" => {
+            let provider: String = opts.get("provider")?;
+            let prompt: String = opts.get::<Option<String>>("prompt")?.unwrap_or_default();
+            Action::JudgeCall { provider, prompt }
+        }
+        "secret.use" => {
+            let name: String = opts.get("name")?;
+            Action::SecretUse { name }
+        }
+        other => {
+            let name: String = opts
+                .get::<Option<String>>("name")?
+                .unwrap_or_else(|| other.to_string());
+            Action::Custom {
+                name,
+                details: details.clone(),
+            }
+        }
+    };
+    Ok(action)
+}

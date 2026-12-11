@@ -1,24 +1,29 @@
-pub mod config;
-pub mod mock;
-pub mod ollama;
-pub mod openai_compat;
-pub mod registry;
-pub mod systemone;
-pub mod types;
+mod chat_schema;
+mod config;
+mod doctor;
+mod mock;
+mod ollama;
+mod openai_compat;
+mod registry;
+mod systemone;
+mod types;
 
-pub use config::{
-    resolve_ollama_env_url, ApiKeyConfig, ProviderDef, ProviderKind, UserConfig,
-    DEFAULT_OLLAMA_MODEL, DEFAULT_OLLAMA_URL,
+pub use chat_schema::{
+    build_chat_system_prompt, build_questions_json_schema, parse_chat_structured_answers,
 };
-pub use mock::{fixture_filename, MockProvider, RecordedFixture, RecordingProvider};
-pub use ollama::{wsl_ollama_hints, OllamaProvider};
+pub use config::{
+    ApiKeyConfig, DEFAULT_OLLAMA_MODEL, DEFAULT_OLLAMA_URL, ProviderDef, ProviderKind, UserConfig,
+    resolve_ollama_env_url,
+};
+pub use doctor::{DoctorEntry, run_providers_doctor};
+pub use mock::{MockProvider, RecordedFixture, RecordingProvider, fixture_filename};
+pub use ollama::{OllamaProvider, wsl_ollama_hints};
 pub use openai_compat::OpenAiCompatProvider;
-pub use registry::{extract_host_from_url, run_providers_doctor, DoctorEntry, ProviderRegistry};
+pub use registry::{ProviderRegistry, extract_host_from_url};
 pub use systemone::SystemOneProvider;
 pub use types::{
-    build_chat_system_prompt, build_questions_json_schema, parse_chat_structured_answers, Answer,
-    CallContext, DecisionProvider, DecisionRequest, DecisionResponse, ProviderCaps, ProviderError,
-    Usage,
+    Answer, CallContext, DecisionProvider, DecisionRequest, DecisionResponse, ProviderCaps,
+    ProviderError, Usage,
 };
 
 #[cfg(test)]
@@ -225,7 +230,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Replay from directory succeeds
         let replay = MockProvider::from_fixture_dir("fixtures", tmp.path());
         let replayed = replay
             .decide(req.clone(), &CallContext::default())
@@ -239,7 +243,6 @@ mod tests {
             }
         );
 
-        // Changing prompt hash / key hash reports stale fixture
         let mut stale_req = req;
         stale_req.fixture_key_hash = "different_hash".into();
         let err = replay

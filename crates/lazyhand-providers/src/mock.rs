@@ -81,7 +81,10 @@ impl MockProvider {
         }
     }
 
-    fn lookup_fixture(&self, req: &DecisionRequest) -> Result<Option<DecisionResponse>, ProviderError> {
+    fn lookup_fixture(
+        &self,
+        req: &DecisionRequest,
+    ) -> Result<Option<DecisionResponse>, ProviderError> {
         let Some(dir) = &self.fixture_dir else {
             return Ok(None);
         };
@@ -94,10 +97,11 @@ impl MockProvider {
 
         let exact_file = dir.join(fixture_filename(&req.prompt_name, &req.fixture_key_hash));
         if exact_file.exists() {
-            let text = std::fs::read_to_string(&exact_file).map_err(|e| ProviderError::Fixture {
-                prompt: req.prompt_name.clone(),
-                message: format!("failed to read fixture {}: {e}", exact_file.display()),
-            })?;
+            let text =
+                std::fs::read_to_string(&exact_file).map_err(|e| ProviderError::Fixture {
+                    prompt: req.prompt_name.clone(),
+                    message: format!("failed to read fixture {}: {e}", exact_file.display()),
+                })?;
             let rec: RecordedFixture =
                 serde_json::from_str(&text).map_err(|e| ProviderError::Fixture {
                     prompt: req.prompt_name.clone(),
@@ -120,26 +124,25 @@ impl MockProvider {
                 if path.extension().and_then(|s| s.to_str()) != Some("json") {
                     continue;
                 }
-                if let Ok(text) = std::fs::read_to_string(&path) {
-                    if let Ok(rec) = serde_json::from_str::<RecordedFixture>(&text) {
-                        if rec.prompt_name == req.prompt_name {
-                            if rec.fixture_key_hash == req.fixture_key_hash {
-                                let raw = serde_json::to_value(&rec).unwrap_or(Value::Null);
-                                return Ok(Some(DecisionResponse {
-                                    answers: rec.answers,
-                                    usage: rec.usage,
-                                    model: rec.model,
-                                    raw,
-                                }));
-                            }
-                            stale_files.push(format!(
-                                "{} (recorded hash {}, prompt hash {})",
-                                path.file_name().unwrap_or_default().to_string_lossy(),
-                                rec.fixture_key_hash,
-                                rec.prompt_hash
-                            ));
-                        }
+                if let Ok(text) = std::fs::read_to_string(&path)
+                    && let Ok(rec) = serde_json::from_str::<RecordedFixture>(&text)
+                    && rec.prompt_name == req.prompt_name
+                {
+                    if rec.fixture_key_hash == req.fixture_key_hash {
+                        let raw = serde_json::to_value(&rec).unwrap_or(Value::Null);
+                        return Ok(Some(DecisionResponse {
+                            answers: rec.answers,
+                            usage: rec.usage,
+                            model: rec.model,
+                            raw,
+                        }));
                     }
+                    stale_files.push(format!(
+                        "{} (recorded hash {}, prompt hash {})",
+                        path.file_name().unwrap_or_default().to_string_lossy(),
+                        rec.fixture_key_hash,
+                        rec.prompt_hash
+                    ));
                 }
             }
         }
@@ -172,7 +175,13 @@ impl MockProvider {
 pub fn fixture_filename(prompt_name: &str, fixture_key_hash: &str) -> String {
     let safe_name: String = prompt_name
         .chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     let short = &fixture_key_hash[..fixture_key_hash.len().min(16)];
     format!("{safe_name}-{short}.json")
@@ -198,23 +207,20 @@ impl DecisionProvider for MockProvider {
         req: DecisionRequest,
         _cx: &CallContext,
     ) -> Result<DecisionResponse, ProviderError> {
-        // 1. Queued one-shot response
         {
             let mut map = self.by_prompt.lock().unwrap();
-            if let Some(q) = map.get_mut(&req.prompt_name) {
-                if let Some(resp) = q.pop_front() {
-                    return Ok(resp);
-                }
+            if let Some(q) = map.get_mut(&req.prompt_name)
+                && let Some(resp) = q.pop_front()
+            {
+                return Ok(resp);
             }
         }
-        // 2. Sticky response
         {
             let map = self.sticky_by_prompt.lock().unwrap();
             if let Some(resp) = map.get(&req.prompt_name) {
                 return Ok(resp.clone());
             }
         }
-        // 3. Fixture directory
         if let Some(resp) = self.lookup_fixture(&req)? {
             return Ok(resp);
         }
@@ -226,8 +232,7 @@ impl DecisionProvider for MockProvider {
     }
 }
 
-/// Wraps any provider and records each request/response as a fixture file on disk,
-/// always censoring sensitive inputs (decided 11 Dec 2026).
+/// Wraps a provider to record each request/response as a fixture file on disk.
 pub struct RecordingProvider {
     inner: Arc<dyn DecisionProvider>,
     output_dir: PathBuf,
@@ -255,7 +260,6 @@ impl RecordingProvider {
             prompt_name: req.prompt_name.clone(),
             prompt_hash: req.prompt_hash.clone(),
             fixture_key_hash: req.fixture_key_hash.clone(),
-            // `req.sanitized_inputs` already has `[sensitive]` for every sensitive field.
             inputs: req.sanitized_inputs.clone(),
             model: resp.model.clone(),
             answers: resp.answers.clone(),

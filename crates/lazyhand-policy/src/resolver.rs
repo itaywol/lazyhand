@@ -42,7 +42,6 @@ impl PathResolver {
         &self.base_dir
     }
 
-    /// Expand `@input.<name>` placeholders in a path or pattern string.
     pub fn expand_input_ref(&self, raw: &str) -> Result<String, ResolverError> {
         if let Some(rest) = raw.strip_prefix("@input.") {
             let (name, suffix) = match rest.find(['/', '\\']) {
@@ -60,9 +59,7 @@ impl PathResolver {
     }
 
     /// Resolve a path to a canonical, symlink-resolved, `..`-free path.
-    /// For non-existent targets (e.g. a file to be written), resolves the nearest
-    /// existing ancestor and appends the normalized remaining components.
-    /// Fails closed if no ancestor can be resolved.
+    /// For non-existent targets, canonicalizes the nearest existing ancestor and reattaches the tail.
     pub fn resolve_path(&self, raw: &str) -> Result<PathBuf, ResolverError> {
         let expanded = self.expand_input_ref(raw)?;
         let candidate = Path::new(&expanded);
@@ -72,18 +69,15 @@ impl PathResolver {
             self.base_dir.join(candidate)
         };
 
-        // Fast path: path exists on disk
         if let Ok(canon) = dunce::canonicalize(&joined) {
             return Ok(canon);
         }
 
-        // Normalize lexical components first so `a/b/../c` doesn't probe non-existent `b`
         let lex = lexical_normalize(&joined);
         if let Ok(canon) = dunce::canonicalize(&lex) {
             return Ok(canon);
         }
 
-        // Walk up ancestors until an existing path is found, canonicalize it, and reattach tail
         let mut cur = lex.as_path();
         let mut tail: Vec<std::ffi::OsString> = Vec::new();
         while !cur.exists() {
@@ -118,7 +112,6 @@ impl PathResolver {
         Ok(resolved)
     }
 
-    /// Resolve a program name via `which` (or canonicalize explicit path) BEFORE policy matching.
     pub fn resolve_program(&self, raw: &str) -> Result<PathBuf, ResolverError> {
         if raw.is_empty() {
             return Err(ResolverError::UnresolvableProgram {

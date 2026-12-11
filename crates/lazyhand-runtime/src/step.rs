@@ -51,7 +51,6 @@ impl StepController {
         let read = stdin.lock().read_line(&mut line);
         match read {
             Ok(0) | Err(_) => {
-                // Non-interactive stdin: continue
                 self.enabled.store(false, Ordering::SeqCst);
                 StepAction::Continue
             }
