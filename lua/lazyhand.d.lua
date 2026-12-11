@@ -1,0 +1,189 @@
+---@meta
+--- Lazyhand LuaLS type definitions for harness authoring.
+
+---@class LazyhandHarness
+---@field config fun(overrides: LazyhandConfigOverride)
+---@field main fun(inputs: table<string, any>): table<string, any>
+harness = {}
+
+---@class LazyhandFolderLimitsOverride
+---@field read? string[]
+---@field write? string[]
+
+---@class LazyhandLimitsOverride
+---@field timeout? string|integer
+---@field memory? string|integer
+---@field folders? LazyhandFolderLimitsOverride
+---@field hosts? string[]
+---@field limitRuntimeHosts? boolean
+---@field max_output_bytes? integer
+---@field max_judge_calls? integer
+
+---@class LazyhandProvidersOverride
+---@field default? string
+---@field allow? string[]
+
+---@class LazyhandConfigOverride
+---@field strict? boolean
+---@field limits? LazyhandLimitsOverride
+---@field providers? LazyhandProvidersOverride
+
+---@class LazyhandFs
+fs = {}
+
+---@param path string
+---@return string
+function fs.read(path) end
+
+---@param path string
+---@param content string
+---@return boolean
+function fs.write(path, content) end
+
+---@param path string
+---@return string[]
+function fs.list(path) end
+
+---@param path string
+---@return boolean
+function fs.exists(path) end
+
+---@class ShellRunArgs
+---@field program string
+---@field args? string[]
+---@field cwd? string
+---@field env? table<string, string|SecretRef>
+---@field timeout? string|integer
+
+---@class ShellRunResult
+---@field exit_code integer
+---@field stdout string
+---@field stderr string
+
+---@class LazyhandShell
+shell = {}
+
+---@param opts ShellRunArgs
+---@return ShellRunResult
+function shell.run(opts) end
+
+---@class HttpRequestArgs
+---@field method? string
+---@field url string
+---@field headers? table<string, string|SecretRef>
+---@field body? string
+---@field timeout? string|integer
+
+---@class HttpResponse
+---@field status integer
+---@field headers table<string, string>
+---@field body string
+
+---@class LazyhandHttp
+http = {}
+
+---@param opts HttpRequestArgs
+---@return HttpResponse
+function http.request(opts) end
+
+---@class LazyhandJson
+json = {}
+
+---@param value any
+---@return string
+function json.encode(value) end
+
+---@param text string
+---@return any
+function json.decode(text) end
+
+---@class JudgeArgs
+---@field prompt string
+---@field inputs? table<string, any>
+---@field provider? string
+
+---@class JudgeAnswer
+---@field value any
+---@field probability? number
+---@field probabilities? table<string, number>|number[]
+
+---@param opts JudgeArgs
+---@return table<string, JudgeAnswer>
+function judge(opts) end
+
+---@class PermissionRequestArgs
+---@field action string
+---@field path? string
+---@field program? string
+---@field host? string
+---@field provider? string
+---@field secret? string
+---@field name? string
+---@field reason? string
+---@field details? table<string, any>
+
+---@class PermissionRequestResult
+---@field status "approved"|"denied"|"timeout"|"unavailable"
+
+---@class LazyhandPermissions
+permissions = {}
+
+---@param opts PermissionRequestArgs
+---@return PermissionRequestResult
+function permissions.request(opts) end
+
+---@class SecretRef
+local SecretRef = {}
+
+---@class LazyhandSecrets
+secrets = {}
+
+---@param name string
+---@return SecretRef
+function secrets.ref(name) end
+
+---@param ref SecretRef
+---@return SecretRef
+function secrets.bearer(ref) end
+
+---@class LazyhandLog
+log = {}
+
+---@param msg string
+---@param fields? table<string, any>
+function log.info(msg, fields) end
+
+---@param msg string
+---@param fields? table<string, any>
+function log.warn(msg, fields) end
+
+---@param msg string
+---@param fields? table<string, any>
+function log.error(msg, fields) end
+
+---@param msg string
+---@param fields? table<string, any>
+function log.debug(msg, fields) end
+
+---@class SensitiveValue
+local SensitiveValue = {}
+
+--- Mark a value as sensitive so logs, traces, error messages and recorded fixtures censor it.
+---@param value any
+---@return SensitiveValue
+function sensitive(value) end
+
+---@class LazyhandCheck
+check = {}
+
+---@param name string
+---@param passed boolean
+---@param details? table<string, any>
+function check.record(name, passed, details) end
+
+--- Group work under a named `lazyhand.step` telemetry span.
+---@generic T
+---@param name string
+---@param fn fun(): T
+---@return T
+function step(name, fn) end
