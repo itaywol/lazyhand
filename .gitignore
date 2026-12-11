@@ -1,0 +1,6 @@
+/target
+**/*.rs.bk
+*.pdb
+.lazyhand/
+examples/vuln-triage/work/
+examples/vuln-triage/fixtures/sample-repo/target/

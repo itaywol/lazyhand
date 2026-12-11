@@ -1,0 +1,74 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/lazyhand-format",
+    "crates/lazyhand-secrets",
+    "crates/lazyhand-telemetry",
+    "crates/lazyhand-policy",
+    "crates/lazyhand-providers",
+    "crates/lazyhand-runtime",
+    "crates/lazyhand-testkit",
+    "crates/lazyhand-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+lazyhand-format = { path = "crates/lazyhand-format" }
+lazyhand-secrets = { path = "crates/lazyhand-secrets" }
+lazyhand-telemetry = { path = "crates/lazyhand-telemetry" }
+lazyhand-policy = { path = "crates/lazyhand-policy" }
+lazyhand-providers = { path = "crates/lazyhand-providers" }
+lazyhand-runtime = { path = "crates/lazyhand-runtime" }
+lazyhand-testkit = { path = "crates/lazyhand-testkit" }
+
+mlua = { version = "0.12.3", default-features = false, features = ["vendored", "async", "serde", "send"] }
+tokio = { version = "1.54.1", features = ["full"] }
+tokio-util = { version = "0.7.20", features = ["rt"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "charset", "http2"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+serde-saphyr = "3.0.0"
+toml = "1.2.3"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+anyhow = "1.0.105"
+thiserror = "2.0.21"
+async-trait = "0.1.92"
+indexmap = { version = "2.14.2", features = ["serde"] }
+camino = { version = "1.2.6", features = ["serde1"] }
+dunce = "1.0.5"
+which = "8.0.7"
+globset = "0.4.22"
+sha2 = "0.11.3"
+zeroize = { version = "1.9.2", features = ["derive"] }
+schemars = { version = "1.2.3", features = ["derive", "preserve_order"] }
+jsonschema = { version = "0.65.0", default-features = false }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt", "json", "registry"] }
+opentelemetry = "0.33.1"
+opentelemetry_sdk = { version = "0.33.1", features = ["rt-tokio", "trace"] }
+opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["http-proto", "reqwest-client", "reqwest-rustls", "trace"] }
+opentelemetry-stdout = { version = "0.33.2", default-features = false, features = ["trace"] }
+tracing-opentelemetry = "0.34.0"
+inquire = "0.9.5"
+rustyline = "19.0.0"
+dirs = "7.0.0"
+notify = "9.0.0"
+notify-debouncer-mini = "0.8.0"
+uuid = { version = "1.29.3", features = ["v4", "serde"] }
+chrono = { version = "0.4.46", features = ["serde"] }
+humantime = "2.4.0"
+bytesize = { version = "2.7.0", features = ["serde"] }
+url = { version = "2.5.4", features = ["serde"] }
+
+# Dev / test dependencies
+tempfile = "3.27.0"
+assert_cmd = "2.2.2"
+predicates = "3.1.4"
+insta = { version = "1.49.0", features = ["yaml", "json"] }
+proptest = "1.12.0"
+wiremock = "0.6.5"
