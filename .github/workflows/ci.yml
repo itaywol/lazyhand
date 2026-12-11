@@ -20,9 +20,7 @@ jobs:
       matrix:
         lua: [lua55, lua54]
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/checkout@v7
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
       - name: Run workspace tests (lua55)
