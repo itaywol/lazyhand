@@ -1,0 +1,33 @@
+{
+  "prompt_name": "triage-finding",
+  "prompt_hash": "a4b07c426788b02e09e2a57462d0f8d6",
+  "fixture_key_hash": "d817dc22da1331a1ce615ca8",
+  "inputs": {
+    "id": "RUSTSEC-2026-0001",
+    "package": "example-parser",
+    "version": "0.4.1",
+    "title": "Out-of-bounds read when parsing crafted input frames",
+    "description": "Versions prior to 0.4.2 do not validate frame length headers before indexing into the internal buffer, allowing remote attackers to trigger a crash or leak adjacent memory."
+  },
+  "model": "jev-1.14",
+  "answers": {
+    "needs_attention": {
+      "type": "noul",
+      "value": true,
+      "probability": 0.93
+    },
+    "severity": {
+      "type": "choice",
+      "value": "high",
+      "probabilities": {
+        "low": 0.02,
+        "medium": 0.11,
+        "high": 0.87
+      }
+    }
+  },
+  "usage": {
+    "input_tokens": 114,
+    "output_tokens": 0
+  }
+}

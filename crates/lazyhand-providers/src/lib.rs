@@ -1,0 +1,331 @@
+mod chat_schema;
+mod config;
+mod doctor;
+mod mock;
+mod ollama;
+mod openai_compat;
+mod registry;
+mod systemone;
+mod types;
+
+pub use chat_schema::{
+    build_chat_system_prompt, build_questions_json_schema, parse_chat_structured_answers,
+};
+pub use config::{
+    ApiKeyConfig, DEFAULT_OLLAMA_MODEL, DEFAULT_OLLAMA_URL, ProviderDef, ProviderKind, UserConfig,
+    resolve_ollama_env_url,
+};
+pub use doctor::{DoctorEntry, run_providers_doctor};
+pub use mock::{MockProvider, RecordedFixture, RecordingProvider, fixture_filename};
+pub use ollama::{OllamaProvider, wsl_ollama_hints};
+pub use openai_compat::OpenAiCompatProvider;
+pub use registry::{ProviderRegistry, extract_host_from_url};
+pub use systemone::SystemOneProvider;
+pub use types::{
+    Answer, CallContext, DecisionProvider, DecisionRequest, DecisionResponse, ProviderCaps,
+    ProviderError, Usage,
+};
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use indexmap::IndexMap;
+    use lazyhand_format::{NoulCriteria, Question};
+    use lazyhand_secrets::{MapSecretProvider, SecretName};
+    use serde_json::json;
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::*;
+
+    fn sample_request() -> DecisionRequest {
+        let mut questions = IndexMap::new();
+        questions.insert(
+            "needs_attention".into(),
+            Question::Noul {
+                instructions: "Needs attention?".into(),
+                criteria: Some(NoulCriteria {
+                    yes: Some("Actionable".into()),
+                    no: Some("Benign".into()),
+                }),
+            },
+        );
+        questions.insert(
+            "severity".into(),
+            Question::Choice {
+                instructions: "Severity?".into(),
+                criteria: IndexMap::from([
+                    ("low".into(), "Minor".into()),
+                    ("high".into(), "Serious".into()),
+                ]),
+            },
+        );
+        questions.insert(
+            "confidence".into(),
+            Question::Score {
+                instructions: "Confidence 0..2".into(),
+                criteria: vec!["low".into(), "med".into(), "high".into()],
+            },
+        );
+        DecisionRequest {
+            prompt_name: "triage-finding".into(),
+            prompt_hash: "abc123".into(),
+            fixture_key_hash: "key999".into(),
+            state: json!("Advisory RUSTSEC-0001"),
+            instructions: Some("Be conservative.".into()),
+            questions,
+            sanitized_inputs: IndexMap::from([
+                ("id".into(), json!("RUSTSEC-0001")),
+                ("api_response".into(), json!("[sensitive]")),
+            ]),
+        }
+    }
+
+    #[tokio::test]
+    async fn systemone_provider_sends_bearer_and_returns_native_probabilities() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/systemone"))
+            .and(header("authorization", "Bearer jev-secret-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "model": "jev-1.14",
+                "answers": {
+                    "needs_attention": { "value": true, "probability": 0.91 },
+                    "severity": { "value": "high", "probabilities": { "low": 0.09, "high": 0.91 } },
+                    "confidence": { "value": 2, "probabilities": [0.05, 0.15, 0.80] }
+                },
+                "usage": { "input_tokens": 120 }
+            })))
+            .mount(&server)
+            .await;
+
+        let secrets = Arc::new(MapSecretProvider::new().with("JEV_KEY", "jev-secret-key"));
+        let prov = SystemOneProvider::new(
+            "jev",
+            format!("{}/v1/systemone", server.uri()),
+            "jev-1.14",
+            Some(SecretName::from("JEV_KEY")),
+            secrets,
+        );
+
+        let resp = prov
+            .decide(sample_request(), &CallContext::default())
+            .await
+            .unwrap();
+        assert_eq!(resp.model, "jev-1.14");
+        assert_eq!(
+            resp.answers["needs_attention"],
+            Answer::Noul {
+                value: true,
+                probability: Some(0.91)
+            }
+        );
+        assert!(matches!(
+            &resp.answers["severity"],
+            Answer::Choice { value, probabilities: Some(_) } if value == "high"
+        ));
+        assert!(matches!(
+            &resp.answers["confidence"],
+            Answer::Score { value, probabilities: Some(_) } if (*value - 2.0).abs() < 1e-9
+        ));
+    }
+
+    #[tokio::test]
+    async fn ollama_provider_retries_once_on_invalid_json_and_omits_probability() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/chat"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "model": "gpt-oss:20b",
+                "message": { "content": "not json at all" }
+            })))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/api/chat"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "model": "gpt-oss:20b",
+                "message": { "content": "```json\n{\"needs_attention\": true, \"severity\": \"high\", \"confidence\": 2}\n```" },
+                "prompt_eval_count": 50,
+                "eval_count": 12
+            })))
+            .mount(&server)
+            .await;
+
+        let prov = OllamaProvider::new("ollama", server.uri(), "gpt-oss:20b");
+        let resp = prov
+            .decide(sample_request(), &CallContext::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.answers["needs_attention"],
+            Answer::Noul {
+                value: true,
+                probability: None
+            }
+        );
+        assert_eq!(
+            resp.answers["severity"],
+            Answer::Choice {
+                value: "high".into(),
+                probabilities: None
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn openai_compat_provider_falls_back_on_400_and_omits_probabilities() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(400).set_body_string("json_schema unsupported"))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .and(header("authorization", "Bearer groq-token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "model": "openai/gpt-oss-20b",
+                "choices": [{
+                    "message": {
+                        "content": "{\"needs_attention\": false, \"severity\": \"low\", \"confidence\": 1}"
+                    }
+                }],
+                "usage": { "prompt_tokens": 80, "completion_tokens": 10 }
+            })))
+            .mount(&server)
+            .await;
+
+        let secrets = Arc::new(MapSecretProvider::new().with("GROQ_KEY", "groq-token"));
+        let prov = OpenAiCompatProvider::new(
+            "groq",
+            format!("{}/v1", server.uri()),
+            "openai/gpt-oss-20b",
+            Some(SecretName::from("GROQ_KEY")),
+            secrets,
+        );
+
+        let resp = prov
+            .decide(sample_request(), &CallContext::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.answers["needs_attention"],
+            Answer::Noul {
+                value: false,
+                probability: None
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn recording_and_replay_fixtures_censor_sensitive_and_detect_staleness() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mock = Arc::new(MockProvider::new("mock"));
+        mock.set_sticky_response(
+            "triage-finding",
+            MockProvider::simple_response(
+                "jev-1.14",
+                IndexMap::from([(
+                    "needs_attention".into(),
+                    Answer::Noul {
+                        value: true,
+                        probability: Some(0.88),
+                    },
+                )]),
+            ),
+        );
+
+        let rec = RecordingProvider::new(mock, tmp.path());
+        let req = sample_request();
+        rec.decide(req.clone(), &CallContext::default())
+            .await
+            .unwrap();
+
+        let replay = MockProvider::from_fixture_dir("fixtures", tmp.path());
+        let replayed = replay
+            .decide(req.clone(), &CallContext::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            replayed.answers["needs_attention"],
+            Answer::Noul {
+                value: true,
+                probability: Some(0.88)
+            }
+        );
+
+        let mut stale_req = req;
+        stale_req.fixture_key_hash = "different_hash".into();
+        let err = replay
+            .decide(stale_req, &CallContext::default())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("stale fixture"));
+    }
+
+    #[tokio::test]
+    async fn config_registry_and_doctor() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/tags"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "models": [{ "name": "gpt-oss:20b" }]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("HEAD"))
+            .and(path("/v1"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("lazyhand.toml"),
+            format!(
+                r#"
+[providers.ollama]
+kind = "ollama"
+base_url = "{uri}"
+model = "gpt-oss:20b"
+
+[providers.mock]
+kind = "mock"
+
+[providers.compat]
+kind = "openai_compat"
+base_url = "{uri}/v1"
+model = "gpt-4o-mini"
+api_key = {{ secret = "OPENAI_KEY" }}
+"#,
+                uri = server.uri()
+            ),
+        )
+        .unwrap();
+
+        let (cfg, loaded) = UserConfig::load_with_defaults(Some(tmp.path())).unwrap();
+        assert!(!loaded.is_empty());
+        let secrets = Arc::new(MapSecretProvider::new().with("OPENAI_KEY", "sk-test"));
+        let reg = ProviderRegistry::from_user_config(&cfg, Arc::clone(&secrets) as _);
+        assert!(reg.get("ollama").is_ok());
+        assert!(reg.get("compat").is_ok());
+        assert!(reg.get("missing").is_err());
+
+        let report = run_providers_doctor(&cfg, secrets.as_ref()).await;
+        assert!(report.iter().all(|e| e.reachable), "report={report:?}");
+        assert_eq!(
+            report
+                .iter()
+                .find(|e| e.alias == "compat")
+                .unwrap()
+                .api_key_present,
+            Some(true)
+        );
+    }
+}

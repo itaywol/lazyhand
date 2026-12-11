@@ -1,0 +1,138 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use async_trait::async_trait;
+use lazyhand_secrets::{SecretName, SecretProvider};
+use serde_json::{Value, json};
+
+use crate::chat_schema::{decide_chat_json, post_json};
+use crate::types::{
+    CallContext, DecisionProvider, DecisionRequest, DecisionResponse, ProviderCaps, ProviderError,
+    Usage,
+};
+
+/// Adapter for OpenAI-compatible chat completion APIs. Probabilities are always `None`.
+pub struct OpenAiCompatProvider {
+    id: String,
+    base_url: String,
+    model: String,
+    api_key_secret: Option<SecretName>,
+    secrets: Arc<dyn SecretProvider>,
+    client: reqwest::Client,
+}
+
+impl OpenAiCompatProvider {
+    pub fn new(
+        id: impl Into<String>,
+        base_url: impl Into<String>,
+        model: impl Into<String>,
+        api_key_secret: Option<SecretName>,
+        secrets: Arc<dyn SecretProvider>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            base_url: base_url.into().trim_end_matches('/').to_string(),
+            model: model.into(),
+            api_key_secret,
+            secrets,
+            client: reqwest::Client::new(),
+        }
+    }
+
+    fn endpoint(&self) -> String {
+        if self.base_url.ends_with("/chat/completions") {
+            self.base_url.clone()
+        } else {
+            format!("{}/chat/completions", self.base_url)
+        }
+    }
+
+    async fn call_completions(
+        &self,
+        messages: &[Value],
+        schema: &Value,
+        use_response_format: bool,
+        cx: &CallContext,
+    ) -> Result<(String, Usage, String, Value), ProviderError> {
+        let mut body = json!({
+            "model": self.model,
+            "temperature": 0.0,
+            "messages": messages,
+        });
+        if use_response_format {
+            body["response_format"] = json!({
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "lazyhand_decision",
+                    "strict": true,
+                    "schema": schema,
+                }
+            });
+        }
+
+        let api_key = self
+            .api_key_secret
+            .as_ref()
+            .map(|name| (name, self.secrets.as_ref()));
+        let raw = post_json(&self.client, &self.id, &self.endpoint(), &body, api_key, cx).await?;
+
+        let content = raw["choices"][0]["message"]["content"]
+            .as_str()
+            .ok_or_else(|| ProviderError::InvalidOutput {
+                provider: self.id.clone(),
+                message: "response missing `choices[0].message.content`".into(),
+            })?
+            .to_string();
+
+        let usage = Usage {
+            input_tokens: raw["usage"]["prompt_tokens"].as_u64(),
+            output_tokens: raw["usage"]["completion_tokens"].as_u64(),
+        };
+        let model = raw["model"].as_str().unwrap_or(&self.model).to_string();
+        Ok((content, usage, model, raw))
+    }
+}
+
+#[async_trait]
+impl DecisionProvider for OpenAiCompatProvider {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn capabilities(&self) -> ProviderCaps {
+        ProviderCaps {
+            native_probabilities: false,
+            structured_output: true,
+            max_context: None,
+            uses_network: true,
+        }
+    }
+
+    fn base_url(&self) -> Option<&str> {
+        Some(&self.base_url)
+    }
+
+    async fn decide(
+        &self,
+        req: DecisionRequest,
+        cx: &CallContext,
+    ) -> Result<DecisionResponse, ProviderError> {
+        let use_rf = Arc::new(AtomicBool::new(true));
+        decide_chat_json(&self.id, req, |messages, schema| {
+            let use_rf = Arc::clone(&use_rf);
+            async move {
+                let rf = use_rf.load(Ordering::Relaxed);
+                match self.call_completions(&messages, &schema, rf, cx).await {
+                    Ok(v) => Ok(v),
+                    Err(ProviderError::ApiStatus { status: 400, .. }) if rf => {
+                        // Fallback when a provider does not support `response_format: json_schema`.
+                        use_rf.store(false, Ordering::Relaxed);
+                        self.call_completions(&messages, &schema, false, cx).await
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+        })
+        .await
+    }
+}

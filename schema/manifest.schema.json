@@ -1,0 +1,553 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Manifest",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "#/$defs/SchemaVersion"
+    },
+    "name": {
+      "type": "string"
+    },
+    "version": {
+      "type": "string"
+    },
+    "description": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "strict": {
+      "type": "boolean",
+      "default": true
+    },
+    "inputs": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/ParamSpec"
+      },
+      "default": {}
+    },
+    "outputs": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/ParamSpec"
+      },
+      "default": {}
+    },
+    "limits": {
+      "$ref": "#/$defs/LimitsSpec",
+      "default": {
+        "timeout": "5m",
+        "memory": null,
+        "folders": {
+          "read": [],
+          "write": []
+        },
+        "hosts": [],
+        "limitRuntimeHosts": false,
+        "max_output_bytes": 10485760,
+        "max_judge_calls": 100
+      }
+    },
+    "grants": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/GrantSpec"
+      },
+      "default": []
+    },
+    "approvals": {
+      "$ref": "#/$defs/ApprovalConfigSpec",
+      "default": {
+        "default_channel": null,
+        "channels": {},
+        "rules": []
+      }
+    },
+    "providers": {
+      "$ref": "#/$defs/ProviderPolicy",
+      "default": {
+        "default": null,
+        "allow": []
+      }
+    },
+    "secrets": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/SecretDecl"
+      },
+      "default": {}
+    },
+    "mcp_servers": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/McpDecl"
+      },
+      "default": []
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "name",
+    "version"
+  ],
+  "$defs": {
+    "SchemaVersion": {
+      "type": "string",
+      "enum": [
+        "lazyhand/1"
+      ]
+    },
+    "ParamSpec": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/ParamType"
+        },
+        "required": {
+          "type": "boolean",
+          "default": false
+        },
+        "default": {
+          "default": null
+        },
+        "max_chars": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0,
+          "default": null
+        },
+        "sensitive": {
+          "type": "boolean",
+          "default": false
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ]
+    },
+    "ParamType": {
+      "type": "string",
+      "enum": [
+        "string",
+        "number",
+        "integer",
+        "boolean",
+        "path",
+        "array",
+        "object",
+        "any"
+      ]
+    },
+    "LimitsSpec": {
+      "type": "object",
+      "properties": {
+        "timeout": {
+          "$ref": "#/$defs/DurationSpec",
+          "default": "5m"
+        },
+        "memory": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ByteSizeSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "folders": {
+          "$ref": "#/$defs/FolderLimitsSpec",
+          "default": {
+            "read": [],
+            "write": []
+          }
+        },
+        "hosts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "limitRuntimeHosts": {
+          "type": "boolean",
+          "default": false
+        },
+        "max_output_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 10485760
+        },
+        "max_judge_calls": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 100
+        }
+      },
+      "additionalProperties": false
+    },
+    "DurationSpec": {
+      "type": "string"
+    },
+    "ByteSizeSpec": {
+      "type": "string"
+    },
+    "FolderLimitsSpec": {
+      "type": "object",
+      "properties": {
+        "read": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "write": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      },
+      "additionalProperties": false
+    },
+    "GrantSpec": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "action": {
+          "$ref": "#/$defs/ActionKind"
+        },
+        "when": {
+          "$ref": "#/$defs/WhenSpec",
+          "default": {
+            "program": null,
+            "dir": null,
+            "path_within": null,
+            "host": null,
+            "provider": null,
+            "secret": null,
+            "custom_name": null
+          }
+        },
+        "duration": {
+          "$ref": "#/$defs/GrantDuration",
+          "default": "ongoing"
+        },
+        "max_uses": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "default": null
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "action"
+      ]
+    },
+    "ActionKind": {
+      "type": "string",
+      "enum": [
+        "fs.read",
+        "fs.write",
+        "shell.run",
+        "http.request",
+        "judge.call",
+        "secret.use",
+        "strict.disable",
+        "custom"
+      ]
+    },
+    "WhenSpec": {
+      "type": "object",
+      "properties": {
+        "program": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "default": null
+        },
+        "dir": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "default": null
+        },
+        "path_within": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "default": null
+        },
+        "host": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "default": null
+        },
+        "provider": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "default": null
+        },
+        "secret": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "default": null
+        },
+        "custom_name": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "GrantDuration": {
+      "type": "string",
+      "enum": [
+        "once",
+        "ongoing"
+      ]
+    },
+    "ApprovalConfigSpec": {
+      "type": "object",
+      "properties": {
+        "default_channel": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "channels": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ApprovalChannelSpec"
+          },
+          "default": {}
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ApprovalRuleSpec"
+          },
+          "default": []
+        }
+      },
+      "additionalProperties": false
+    },
+    "ApprovalChannelSpec": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/ApprovalChannelType"
+        },
+        "timeout": {
+          "$ref": "#/$defs/DurationSpec",
+          "default": "2m"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ]
+    },
+    "ApprovalChannelType": {
+      "type": "string",
+      "enum": [
+        "terminal",
+        "scripted",
+        "deny",
+        "allow"
+      ]
+    },
+    "ApprovalRuleSpec": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "action": {
+          "$ref": "#/$defs/ActionKind"
+        },
+        "when": {
+          "$ref": "#/$defs/WhenSpec",
+          "default": {
+            "program": null,
+            "dir": null,
+            "path_within": null,
+            "host": null,
+            "provider": null,
+            "secret": null,
+            "custom_name": null
+          }
+        },
+        "channel": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "effect": {
+          "$ref": "#/$defs/RuleEffect",
+          "default": "ask"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "action"
+      ]
+    },
+    "RuleEffect": {
+      "type": "string",
+      "enum": [
+        "ask",
+        "deny"
+      ]
+    },
+    "ProviderPolicy": {
+      "type": "object",
+      "properties": {
+        "default": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "allow": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      },
+      "additionalProperties": false
+    },
+    "SecretDecl": {
+      "type": "object",
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "required": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "McpDecl": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "command": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    }
+  }
+}

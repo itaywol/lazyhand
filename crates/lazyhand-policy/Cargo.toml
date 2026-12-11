@@ -1,0 +1,24 @@
+[package]
+name = "lazyhand-policy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+camino.workspace = true
+dunce.workspace = true
+globset.workspace = true
+indexmap.workspace = true
+inquire.workspace = true
+lazyhand-format.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+which.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

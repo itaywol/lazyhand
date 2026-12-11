@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Test (${{ matrix.lua }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        lua: [lua55, lua54]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+      - name: Run workspace tests (lua55)
+        if: matrix.lua == 'lua55'
+        run: cargo test --workspace
+      - name: Run workspace tests (lua54)
+        if: matrix.lua == 'lua54'
+        run: |
+          cargo test -p lazyhand-runtime --no-default-features --features lua54
+          cargo test -p lazyhand-cli --no-default-features --features lua54
+      - name: Verify vuln-triage example check and test
+        if: matrix.lua == 'lua55'
+        run: |
+          cargo run -p lazyhand-cli -- check examples/vuln-triage
+          cargo run -p lazyhand-cli -- test examples/vuln-triage

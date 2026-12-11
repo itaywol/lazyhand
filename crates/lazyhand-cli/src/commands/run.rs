@@ -1,0 +1,197 @@
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+use camino::Utf8Path;
+use clap::Args;
+use lazyhand_format::HarnessPackage;
+use lazyhand_runtime::{
+    DEFAULT_DEBOUNCE_MS, DryRunStubs, RunMode, RunOptions, RunResult, RunStatus, Runtime,
+    start_debounced_watcher,
+};
+use lazyhand_secrets::EnvSecretProvider;
+use lazyhand_telemetry::{
+    OtelGuard, TraceTarget, format_trace_tree, init_otlp_tracer, init_stdout_otel_tracer,
+};
+use tokio_util::sync::CancellationToken;
+
+use crate::inputs::parse_cli_inputs;
+use crate::runtime_setup::{build_provider_registry, parse_approval_channel, spawn_ctrl_c_token};
+use crate::trace_io::{default_last_trace_path, write_spans_jsonl};
+use crate::watch;
+
+#[derive(Args, Clone)]
+pub(crate) struct RunArgs {
+    /// Path to the harness folder.
+    pub(crate) dir: PathBuf,
+
+    /// Input key=value pairs (repeatable).
+    #[arg(long = "input", short = 'i')]
+    pub(crate) inputs: Vec<String>,
+
+    /// Dry-run mode: reads allowed, mutating capabilities logged and stubbed.
+    #[arg(long)]
+    pub(crate) dry_run: bool,
+
+    /// Canned stub results YAML/JSON file for --dry-run.
+    #[arg(long)]
+    pub(crate) stubs: Option<PathBuf>,
+
+    /// Approval mode: deny, allow, terminal, or path to a script.yaml/json file.
+    #[arg(long, default_value = "deny")]
+    pub(crate) approve: String,
+
+    /// Override default model provider alias for this run.
+    #[arg(long)]
+    pub(crate) provider: Option<String>,
+
+    /// Replay judge() answers from recorded fixtures in this directory (no network).
+    #[arg(long)]
+    pub(crate) judge_fixtures: Option<PathBuf>,
+
+    /// Record real judge() answers as fixtures into this directory.
+    #[arg(long)]
+    pub(crate) record_judge: Option<PathBuf>,
+
+    /// Trace output target: console, file:<path>, otlp:<url>, stdout-otel, or none.
+    #[arg(long, default_value = "none")]
+    pub(crate) trace: String,
+
+    /// Pause before every capability call and wait for next/continue/quit.
+    #[arg(long)]
+    pub(crate) step: bool,
+
+    /// With --step, also pause on every Lua source line.
+    #[arg(long)]
+    pub(crate) step_lines: bool,
+
+    /// Turn strict mode off (loosening: requires approval before the run starts).
+    #[arg(long)]
+    pub(crate) no_strict: bool,
+
+    /// Reload and re-run whenever watched harness files change (cancels in-flight runs).
+    #[arg(long)]
+    pub(crate) hot: bool,
+
+    /// Do not clear the terminal between --hot reloads.
+    #[arg(long)]
+    pub(crate) no_clear: bool,
+}
+
+pub(crate) async fn execute(args: RunArgs) -> Result<ExitCode> {
+    let trace_target = TraceTarget::parse(&args.trace)?;
+    let _otel_guard: Option<OtelGuard> = match &trace_target {
+        TraceTarget::Otlp(url) => Some(init_otlp_tracer(url)?),
+        TraceTarget::StdoutOtel => Some(init_stdout_otel_tracer()?),
+        _ => None,
+    };
+
+    if args.hot {
+        let extra_configs = watch::collect_config_paths(&args.dir);
+        let (_watcher, change_rx) =
+            start_debounced_watcher(args.dir.clone(), extra_configs, DEFAULT_DEBOUNCE_MS)
+                .map_err(|e| anyhow::anyhow!(e))?;
+
+        let shutdown = spawn_ctrl_c_token();
+        let args_arc = Arc::new(args.clone());
+        let tt_arc = Arc::new(trace_target);
+        watch::run_hot_loop(
+            args.dir.clone(),
+            args.no_clear,
+            shutdown,
+            change_rx,
+            move |pkg, cancel| {
+                let a = Arc::clone(&args_arc);
+                let tt = Arc::clone(&tt_arc);
+                async move { execute_single_run(&a, pkg, cancel, &tt).await }
+            },
+            |_| {},
+        )
+        .await?;
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let utf8 = Utf8Path::from_path(&args.dir).context("harness path is not UTF-8")?;
+    let pkg = HarnessPackage::load(utf8)?;
+    let cancel = spawn_ctrl_c_token();
+
+    let res = execute_single_run(&args, pkg, cancel, &trace_target).await?;
+    if res.status == RunStatus::Ok {
+        Ok(ExitCode::SUCCESS)
+    } else {
+        Ok(ExitCode::FAILURE)
+    }
+}
+
+async fn execute_single_run(
+    args: &RunArgs,
+    pkg: HarnessPackage,
+    cancel: CancellationToken,
+    trace_target: &TraceTarget,
+) -> Result<RunResult> {
+    let inputs = parse_cli_inputs(&args.inputs, &pkg)?;
+    let approval_channel = parse_approval_channel(&args.approve)?;
+    let stubs = match &args.stubs {
+        Some(p) => DryRunStubs::load(p).map_err(|e| anyhow::anyhow!(e))?,
+        None => DryRunStubs::default(),
+    };
+    let secrets = Arc::new(EnvSecretProvider);
+    let providers = build_provider_registry(
+        &args.dir,
+        &pkg,
+        &args.judge_fixtures,
+        &args.record_judge,
+        Arc::clone(&secrets),
+    )?;
+
+    let rt = Runtime::new(providers, secrets);
+    let mode = if args.dry_run {
+        RunMode::DryRun
+    } else {
+        RunMode::Normal
+    };
+
+    let result = rt
+        .run(
+            &pkg,
+            RunOptions {
+                inputs,
+                mode,
+                provider_override: args.provider.clone(),
+                no_strict: args.no_strict,
+                stubs,
+                step_mode: args.step,
+                step_lines: args.step_lines,
+                cancel,
+                approval_channel: Some(approval_channel),
+                test_mocks: None,
+                work_base_override: None,
+            },
+        )
+        .await?;
+
+    let last_path = default_last_trace_path();
+    let _ = write_spans_jsonl(&last_path, &result.spans);
+
+    match trace_target {
+        TraceTarget::Console => println!("{}", format_trace_tree(&result.spans)),
+        TraceTarget::File(path) => write_spans_jsonl(path, &result.spans)?,
+        TraceTarget::None | TraceTarget::Otlp(_) | TraceTarget::StdoutOtel => {}
+    }
+
+    println!(
+        "Run {} (status={:?}, trace_id={})",
+        result.run_id, result.status, result.trace_id
+    );
+    for c in &result.checks {
+        println!(
+            "  check {}: {}",
+            c.name,
+            if c.passed { "PASS" } else { "FAIL" }
+        );
+    }
+    println!("{}", serde_json::to_string_pretty(&result.outputs)?);
+
+    Ok(result)
+}

@@ -1,0 +1,46 @@
+schema: lazyhand/1
+name: vuln-triage
+version: 0.1.0
+description: Build a Rust repo, run cargo audit, judge each finding, write a report.
+
+inputs:
+  repo:        { type: path,   required: true }
+  report_path: { type: path,   default: ./work/report.md }
+outputs:
+  status:      { type: string }
+  report_path: { type: path }
+  findings:    { type: array }
+
+limits:
+  timeout: 15m
+  memory: 1GiB
+  folders:
+    read:  ["@input.repo", "./"]
+    write: ["./work"]
+  hosts: []                      # the harness itself makes no HTTP calls
+  # limitRuntimeHosts: true      # optional: also check provider hosts against limits.hosts (see 3.9)
+  max_judge_calls: 50
+
+grants:
+  - action: fs.read
+    when: { path_within: ["@input.repo", "./"] }
+  - action: fs.write
+    when: { path_within: ["./work"] }
+  - action: shell.run
+    when: { program: ["cargo"], dir: ["@input.repo"] }
+  - action: judge.call
+    when: { provider: ["jev", "ollama"] }
+
+approvals:
+  default_channel: terminal
+  channels:
+    terminal: { type: terminal, timeout: 120s }
+  rules:
+    - action: fs.write            # any write NOT covered by a grant asks the terminal
+      channel: terminal
+
+providers:
+  default: ollama                 # aliases are defined in the user's lazyhand.toml
+  allow: [ollama, jev]
+
+secrets: {}                       # provider keys are named in lazyhand.toml, not here

@@ -1,0 +1,164 @@
+use std::io::Read;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use assert_cmd::Command as AssertCommand;
+use lazyhand_testkit::TempHarness;
+use predicates::prelude::*;
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+fn lazyhand_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_lazyhand"))
+}
+
+#[test]
+fn cli_check_and_test_vuln_triage_example() {
+    let example = repo_root().join("examples/vuln-triage");
+
+    AssertCommand::new(lazyhand_bin())
+        .arg("check")
+        .arg(&example)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("OK (0 errors, 0 warnings)"));
+
+    AssertCommand::new(lazyhand_bin())
+        .arg("test")
+        .arg(&example)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("4 passed, 0 failed"));
+}
+
+#[test]
+fn cli_run_vuln_triage_with_stubs_and_judge_fixtures_and_trace() {
+    let example = repo_root().join("examples/vuln-triage");
+    let sample_repo = example.join("fixtures/sample-repo");
+    let stubs = example.join("tests/fixtures/stubs.yaml");
+    let fixtures = example.join("tests/fixtures/judge");
+    let tmp = tempfile::tempdir().unwrap();
+    let trace_file = tmp.path().join("run.trace.jsonl");
+
+    AssertCommand::new(lazyhand_bin())
+        .arg("run")
+        .arg(&example)
+        .arg("--input")
+        .arg(format!("repo={}", sample_repo.display()))
+        .arg("--dry-run")
+        .arg("--stubs")
+        .arg(&stubs)
+        .arg("--judge-fixtures")
+        .arg(&fixtures)
+        .arg("--approve")
+        .arg("deny")
+        .arg("--trace")
+        .arg(format!("file:{}", trace_file.display()))
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("RUSTSEC-2026-0001"))
+        .stdout(predicate::str::contains("0.93"))
+        .stdout(predicate::str::contains("high"));
+
+    AssertCommand::new(lazyhand_bin())
+        .arg("trace")
+        .arg(&trace_file)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("lazyhand.run"))
+        .stdout(predicate::str::contains("lazyhand.judge"));
+
+    AssertCommand::new(lazyhand_bin())
+        .arg("run")
+        .arg(&example)
+        .arg("--input")
+        .arg(format!("repo={}", sample_repo.display()))
+        .arg("--input")
+        .arg("report_path=/elsewhere/report.md")
+        .arg("--dry-run")
+        .arg("--stubs")
+        .arg(&stubs)
+        .arg("--judge-fixtures")
+        .arg(&fixtures)
+        .arg("--approve")
+        .arg("deny")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("./work/report.md"));
+}
+
+#[test]
+fn cli_init_lsp_writes_typings_luarc_and_schema() {
+    let tmp = tempfile::tempdir().unwrap();
+    AssertCommand::new(lazyhand_bin())
+        .arg("init-lsp")
+        .arg(tmp.path())
+        .assert()
+        .success();
+
+    assert!(tmp.path().join("lazyhand.d.lua").exists());
+    assert!(tmp.path().join(".luarc.json").exists());
+    assert!(tmp.path().join("manifest.schema.json").exists());
+}
+
+#[test]
+fn cli_check_watch_reacts_to_edits_without_executing() {
+    let h = TempHarness::builder()
+        .lua("function harness.main() error('must never execute during check') end\n")
+        .build();
+
+    let mut child = Command::new(lazyhand_bin())
+        .arg("check")
+        .arg(h.root())
+        .arg("--watch")
+        .arg("--no-clear")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn lazyhand check --watch");
+
+    std::thread::sleep(Duration::from_millis(350));
+
+    std::fs::write(h.root().join("harness.lua"), "function broken(\n").unwrap();
+    std::thread::sleep(Duration::from_millis(550));
+
+    std::fs::write(
+        h.root().join("harness.lua"),
+        "function harness.main() return { ok = true } end\n",
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(550));
+
+    let _ = child.kill();
+    let _ = child.wait();
+
+    let mut stdout = String::new();
+    let mut stderr = String::new();
+    if let Some(mut out) = child.stdout.take() {
+        let _ = out.read_to_string(&mut stdout);
+    }
+    if let Some(mut err) = child.stderr.take() {
+        let _ = err.read_to_string(&mut stderr);
+    }
+
+    assert!(
+        stdout.contains("OK (0 errors, 0 warnings)"),
+        "expected initial OK in stdout, got:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stdout.contains("FAILED"),
+        "expected FAILED re-check after syntax error, got:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        !stdout.contains("must never execute") && !stderr.contains("must never execute"),
+        "check --watch must never execute the harness"
+    );
+}
