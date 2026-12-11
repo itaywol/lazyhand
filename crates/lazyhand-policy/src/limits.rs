@@ -1,0 +1,232 @@
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use globset::{Glob, GlobMatcher};
+use lazyhand_format::LimitsSpec;
+use thiserror::Error;
+use tokio_util::sync::CancellationToken;
+
+use crate::resolver::{PathResolver, ResolverError};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccessMode {
+    Read,
+    Write,
+}
+
+#[derive(Debug, Error)]
+pub enum LimitError {
+    #[error("run exceeded timeout of {0:?}")]
+    Timeout(Duration),
+
+    #[error("path `{path}` is outside allowed {mode:?} folders")]
+    PathNotAllowed { path: String, mode: AccessMode },
+
+    #[error("host `{host}` is not allowed by limits.hosts")]
+    HostNotAllowed { host: String },
+
+    #[error("judge call limit exceeded ({used} > {max})")]
+    MaxJudgeCallsExceeded { used: u32, max: u32 },
+
+    #[error("output size limit exceeded ({actual} bytes > {max} bytes)")]
+    MaxOutputBytesExceeded { actual: u64, max: u64 },
+
+    #[error("path resolution error: {0}")]
+    Resolver(#[from] ResolverError),
+}
+
+#[derive(Debug, Clone)]
+pub enum FolderRule {
+    Prefix(PathBuf),
+    Glob(GlobMatcher),
+}
+
+impl FolderRule {
+    pub fn compile(raw: &str, resolver: &PathResolver) -> Result<Self, ResolverError> {
+        let expanded = resolver.expand_input_ref(raw)?;
+        if expanded.contains('*') || expanded.contains('?') || expanded.contains('[') {
+            let abs = if Path::new(&expanded).is_absolute() {
+                expanded
+            } else {
+                resolver.base_dir().join(&expanded).display().to_string()
+            };
+            let glob = Glob::new(&abs).map_err(|e| ResolverError::UnresolvablePath {
+                path: raw.to_string(),
+                reason: e.to_string(),
+            })?;
+            Ok(FolderRule::Glob(glob.compile_matcher()))
+        } else {
+            let resolved = resolver.resolve_path(raw)?;
+            Ok(FolderRule::Prefix(resolved))
+        }
+    }
+
+    pub fn matches(&self, resolved: &Path) -> bool {
+        match self {
+            FolderRule::Prefix(prefix) => resolved.starts_with(prefix),
+            FolderRule::Glob(matcher) => matcher.is_match(resolved),
+        }
+    }
+}
+
+pub struct EnforcerHandle {
+    pub cancel: CancellationToken,
+    timer_task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for EnforcerHandle {
+    fn drop(&mut self) {
+        if let Some(t) = self.timer_task.take() {
+            t.abort();
+        }
+    }
+}
+
+pub trait LimitEnforcer: Send + Sync {
+    fn start(&self, parent_cancel: CancellationToken) -> EnforcerHandle;
+    fn check_path(&self, resolved: &Path, mode: AccessMode) -> Result<(), LimitError>;
+    fn check_host(&self, host: &str) -> Result<(), LimitError>;
+    fn check_judge_call(&self) -> Result<u32, LimitError>;
+    fn check_output_bytes(&self, len: u64) -> Result<(), LimitError>;
+    fn limit_runtime_hosts(&self) -> bool;
+    fn memory_limit_bytes(&self) -> Option<usize>;
+    fn max_output_bytes(&self) -> u64;
+}
+
+pub struct HostEnforcer {
+    timeout: Duration,
+    memory_bytes: Option<usize>,
+    read_rules: Vec<FolderRule>,
+    write_rules: Vec<FolderRule>,
+    hosts: Vec<String>,
+    limit_runtime_hosts: bool,
+    max_output_bytes: u64,
+    max_judge_calls: u32,
+    judge_calls: AtomicU32,
+}
+
+impl HostEnforcer {
+    pub fn new(limits: &LimitsSpec, resolver: &PathResolver) -> Self {
+        let read_rules = limits
+            .folders
+            .read
+            .iter()
+            .filter_map(|p| FolderRule::compile(p, resolver).ok())
+            .collect();
+        let write_rules = limits
+            .folders
+            .write
+            .iter()
+            .filter_map(|p| FolderRule::compile(p, resolver).ok())
+            .collect();
+
+        Self {
+            timeout: limits.timeout.as_duration(),
+            memory_bytes: limits.memory.map(|m| m.as_u64() as usize),
+            read_rules,
+            write_rules,
+            hosts: limits
+                .hosts
+                .iter()
+                .map(|h| h.to_ascii_lowercase())
+                .collect(),
+            limit_runtime_hosts: limits.limit_runtime_hosts,
+            max_output_bytes: limits.max_output_bytes,
+            max_judge_calls: limits.max_judge_calls,
+            judge_calls: AtomicU32::new(0),
+        }
+    }
+
+    pub fn host_matches(pattern: &str, host: &str) -> bool {
+        let pat = pattern.to_ascii_lowercase();
+        let h = host.to_ascii_lowercase();
+        if pat == "*" || pat == h {
+            return true;
+        }
+        if let Some(suffix) = pat.strip_prefix("*.") {
+            return h.ends_with(&format!(".{suffix}")) && h.len() > suffix.len() + 1;
+        }
+        false
+    }
+}
+
+impl LimitEnforcer for HostEnforcer {
+    fn start(&self, parent_cancel: CancellationToken) -> EnforcerHandle {
+        let cancel = parent_cancel.child_token();
+        let timer_cancel = cancel.clone();
+        let timeout = self.timeout;
+        let timer_task = tokio::spawn(async move {
+            tokio::select! {
+                _ = tokio::time::sleep(timeout) => {
+                    timer_cancel.cancel();
+                }
+                _ = timer_cancel.cancelled() => {}
+            }
+        });
+        EnforcerHandle {
+            cancel,
+            timer_task: Some(timer_task),
+        }
+    }
+
+    fn check_path(&self, resolved: &Path, mode: AccessMode) -> Result<(), LimitError> {
+        let rules = match mode {
+            AccessMode::Read => &self.read_rules,
+            AccessMode::Write => &self.write_rules,
+        };
+        if rules.iter().any(|r| r.matches(resolved)) {
+            Ok(())
+        } else {
+            Err(LimitError::PathNotAllowed {
+                path: resolved.display().to_string(),
+                mode,
+            })
+        }
+    }
+
+    fn check_host(&self, host: &str) -> Result<(), LimitError> {
+        if self.hosts.iter().any(|p| Self::host_matches(p, host)) {
+            Ok(())
+        } else {
+            Err(LimitError::HostNotAllowed {
+                host: host.to_string(),
+            })
+        }
+    }
+
+    fn check_judge_call(&self) -> Result<u32, LimitError> {
+        let next = self.judge_calls.fetch_add(1, Ordering::SeqCst) + 1;
+        if next > self.max_judge_calls {
+            Err(LimitError::MaxJudgeCallsExceeded {
+                used: next,
+                max: self.max_judge_calls,
+            })
+        } else {
+            Ok(next)
+        }
+    }
+
+    fn check_output_bytes(&self, len: u64) -> Result<(), LimitError> {
+        if len > self.max_output_bytes {
+            Err(LimitError::MaxOutputBytesExceeded {
+                actual: len,
+                max: self.max_output_bytes,
+            })
+        } else {
+            Ok(())
+        }
+    }
+
+    fn limit_runtime_hosts(&self) -> bool {
+        self.limit_runtime_hosts
+    }
+
+    fn memory_limit_bytes(&self) -> Option<usize> {
+        self.memory_bytes
+    }
+
+    fn max_output_bytes(&self) -> u64 {
+        self.max_output_bytes
+    }
+}
