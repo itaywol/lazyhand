@@ -2,10 +2,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use camino::Utf8Path;
-use indexmap::IndexMap;
 use lazyhand_format::HarnessPackage;
-use lazyhand_policy::{ApprovalOutcome, ScriptedChannel};
-use lazyhand_providers::{Answer, DecisionResponse, MockProvider, ProviderRegistry};
+use lazyhand_providers::ProviderRegistry;
 use lazyhand_runtime::{RunOptions, RunResult, Runtime};
 use lazyhand_secrets::MapSecretProvider;
 use lazyhand_telemetry::SpanRecord;
@@ -88,33 +86,6 @@ impl TempHarnessBuilder {
 
 pub type FakeSecrets = MapSecretProvider;
 
-/// Build a `MockProvider` pre-loaded with scripted `(prompt_name, answers)` entries.
-pub fn mock_provider_script(
-    alias: &str,
-    entries: impl IntoIterator<Item = (&'static str, IndexMap<String, Answer>)>,
-) -> Arc<MockProvider> {
-    let mp = Arc::new(MockProvider::new(alias));
-    for (prompt_name, answers) in entries {
-        mp.push_response(
-            prompt_name,
-            DecisionResponse {
-                answers,
-                usage: Default::default(),
-                model: "mock-1".into(),
-                raw: Value::Null,
-            },
-        );
-    }
-    mp
-}
-
-/// Build a scripted approval channel from a sequence of outcomes.
-pub fn scripted_approvals(
-    outcomes: impl IntoIterator<Item = ApprovalOutcome>,
-) -> Arc<ScriptedChannel> {
-    Arc::new(ScriptedChannel::from_queue(outcomes))
-}
-
 /// Fluent span assertion wrapper for captured `SpanRecord`s.
 pub struct InMemoryTrace {
     spans: Vec<SpanRecord>,
@@ -125,14 +96,6 @@ impl InMemoryTrace {
         Self {
             spans: res.spans.clone(),
         }
-    }
-
-    pub fn from_spans(spans: Vec<SpanRecord>) -> Self {
-        Self { spans }
-    }
-
-    pub fn spans(&self) -> &[SpanRecord] {
-        &self.spans
     }
 
     pub fn assert_span(&self, name: &str) -> SpanAssertion<'_> {
@@ -185,7 +148,7 @@ impl<'a> SpanAssertion<'a> {
     }
 }
 
-/// Helper to run a `TempHarness` quickly with a mock provider and scripted approvals.
+/// Helper to run a `TempHarness` quickly with a provider registry and fake secrets.
 pub async fn run_temp_harness(
     harness: &TempHarness,
     providers: ProviderRegistry,
@@ -211,8 +174,7 @@ mod tests {
             RunOptions::default(),
         )
         .await;
-        let trace = InMemoryTrace::from_result(&res);
-        trace
+        InMemoryTrace::from_result(&res)
             .assert_span("lazyhand.run")
             .attr("harness.name", "test-harness")
             .attr("strict_mode", true)

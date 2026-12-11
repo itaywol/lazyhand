@@ -31,7 +31,7 @@ mod tests {
     use std::sync::Arc;
 
     use indexmap::IndexMap;
-    use lazyhand_format::Question;
+    use lazyhand_format::{NoulCriteria, Question};
     use lazyhand_secrets::{MapSecretProvider, SecretName};
     use serde_json::json;
     use wiremock::matchers::{header, method, path};
@@ -45,17 +45,27 @@ mod tests {
             "needs_attention".into(),
             Question::Noul {
                 instructions: "Needs attention?".into(),
-                criteria: None,
+                criteria: Some(NoulCriteria {
+                    yes: Some("Actionable".into()),
+                    no: Some("Benign".into()),
+                }),
             },
         );
-        let mut sev_criteria = IndexMap::new();
-        sev_criteria.insert("low".into(), "Minor".into());
-        sev_criteria.insert("high".into(), "Serious".into());
         questions.insert(
             "severity".into(),
             Question::Choice {
                 instructions: "Severity?".into(),
-                criteria: sev_criteria,
+                criteria: IndexMap::from([
+                    ("low".into(), "Minor".into()),
+                    ("high".into(), "Serious".into()),
+                ]),
+            },
+        );
+        questions.insert(
+            "confidence".into(),
+            Question::Score {
+                instructions: "Confidence 0..2".into(),
+                criteria: vec!["low".into(), "med".into(), "high".into()],
             },
         );
         DecisionRequest {
@@ -63,7 +73,7 @@ mod tests {
             prompt_hash: "abc123".into(),
             fixture_key_hash: "key999".into(),
             state: json!("Advisory RUSTSEC-0001"),
-            instructions: None,
+            instructions: Some("Be conservative.".into()),
             questions,
             sanitized_inputs: IndexMap::from([
                 ("id".into(), json!("RUSTSEC-0001")),
@@ -82,7 +92,8 @@ mod tests {
                 "model": "jev-1.14",
                 "answers": {
                     "needs_attention": { "value": true, "probability": 0.91 },
-                    "severity": { "value": "high", "probabilities": { "low": 0.09, "high": 0.91 } }
+                    "severity": { "value": "high", "probabilities": { "low": 0.09, "high": 0.91 } },
+                    "confidence": { "value": 2, "probabilities": [0.05, 0.15, 0.80] }
                 },
                 "usage": { "input_tokens": 120 }
             })))
@@ -110,16 +121,14 @@ mod tests {
                 probability: Some(0.91)
             }
         );
-        match &resp.answers["severity"] {
-            Answer::Choice {
-                value,
-                probabilities,
-            } => {
-                assert_eq!(value, "high");
-                assert!(probabilities.is_some());
-            }
-            other => panic!("unexpected answer: {other:?}"),
-        }
+        assert!(matches!(
+            &resp.answers["severity"],
+            Answer::Choice { value, probabilities: Some(_) } if value == "high"
+        ));
+        assert!(matches!(
+            &resp.answers["confidence"],
+            Answer::Score { value, probabilities: Some(_) } if (*value - 2.0).abs() < 1e-9
+        ));
     }
 
     #[tokio::test]
@@ -139,7 +148,7 @@ mod tests {
             .and(path("/api/chat"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "model": "gpt-oss:20b",
-                "message": { "content": "{\"needs_attention\": true, \"severity\": \"high\"}" },
+                "message": { "content": "```json\n{\"needs_attention\": true, \"severity\": \"high\", \"confidence\": 2}\n```" },
                 "prompt_eval_count": 50,
                 "eval_count": 12
             })))
@@ -168,8 +177,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn openai_compat_provider_parses_structured_output_without_probabilities() {
+    async fn openai_compat_provider_falls_back_on_400_and_omits_probabilities() {
         let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(400).set_body_string("json_schema unsupported"))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+
         Mock::given(method("POST"))
             .and(path("/v1/chat/completions"))
             .and(header("authorization", "Bearer groq-token"))
@@ -177,7 +193,7 @@ mod tests {
                 "model": "openai/gpt-oss-20b",
                 "choices": [{
                     "message": {
-                        "content": "{\"needs_attention\": false, \"severity\": \"low\"}"
+                        "content": "{\"needs_attention\": false, \"severity\": \"low\", \"confidence\": 1}"
                     }
                 }],
                 "usage": { "prompt_tokens": 80, "completion_tokens": 10 }
@@ -211,17 +227,18 @@ mod tests {
     async fn recording_and_replay_fixtures_censor_sensitive_and_detect_staleness() {
         let tmp = tempfile::tempdir().unwrap();
         let mock = Arc::new(MockProvider::new("mock"));
-        let mut ans = IndexMap::new();
-        ans.insert(
-            "needs_attention".into(),
-            Answer::Noul {
-                value: true,
-                probability: Some(0.88),
-            },
-        );
         mock.set_sticky_response(
             "triage-finding",
-            MockProvider::simple_response("jev-1.14", ans),
+            MockProvider::simple_response(
+                "jev-1.14",
+                IndexMap::from([(
+                    "needs_attention".into(),
+                    Answer::Noul {
+                        value: true,
+                        probability: Some(0.88),
+                    },
+                )]),
+            ),
         );
 
         let rec = RecordingProvider::new(mock, tmp.path());
@@ -250,5 +267,65 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("stale fixture"));
+    }
+
+    #[tokio::test]
+    async fn config_registry_and_doctor() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/tags"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "models": [{ "name": "gpt-oss:20b" }]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("HEAD"))
+            .and(path("/v1"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("lazyhand.toml"),
+            format!(
+                r#"
+[providers.ollama]
+kind = "ollama"
+base_url = "{uri}"
+model = "gpt-oss:20b"
+
+[providers.mock]
+kind = "mock"
+
+[providers.compat]
+kind = "openai_compat"
+base_url = "{uri}/v1"
+model = "gpt-4o-mini"
+api_key = {{ secret = "OPENAI_KEY" }}
+"#,
+                uri = server.uri()
+            ),
+        )
+        .unwrap();
+
+        let (cfg, loaded) = UserConfig::load_with_defaults(Some(tmp.path())).unwrap();
+        assert!(!loaded.is_empty());
+        let secrets = Arc::new(MapSecretProvider::new().with("OPENAI_KEY", "sk-test"));
+        let reg = ProviderRegistry::from_user_config(&cfg, Arc::clone(&secrets) as _);
+        assert!(reg.get("ollama").is_ok());
+        assert!(reg.get("compat").is_ok());
+        assert!(reg.get("missing").is_err());
+
+        let report = run_providers_doctor(&cfg, secrets.as_ref()).await;
+        assert!(report.iter().all(|e| e.reachable), "report={report:?}");
+        assert_eq!(
+            report
+                .iter()
+                .find(|e| e.alias == "compat")
+                .unwrap()
+                .api_key_present,
+            Some(true)
+        );
     }
 }

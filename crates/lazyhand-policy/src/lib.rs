@@ -29,7 +29,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn policy_order_deny_grant_ask_default_and_once_grant() {
+    async fn policy_order_grants_approvals_and_scripted_channel() {
         let tmp = tempfile::tempdir().unwrap();
         let work = tmp.path().join("work");
         std::fs::create_dir_all(&work).unwrap();
@@ -111,7 +111,6 @@ mod tests {
             )
             .await
             .unwrap();
-
         assert!(matches!(
             engine.evaluate(&Action::FsWrite { path: ok_file }),
             Verdict::Ask { .. }
@@ -149,10 +148,40 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, PermissionError::ApprovalRejected { .. }));
+
+        let script_path = tmp.path().join("approvals.yaml");
+        std::fs::write(
+            &script_path,
+            "default: denied\nrules:\n  - action: fs.write\n    target_glob: \"*allowed*\"\n    outcome: approved\n",
+        )
+        .unwrap();
+        let file_ch = ScriptedChannel::from_file(&script_path).unwrap();
+        let ask_req = |p: &str| ApprovalRequest {
+            kind: ApprovalKind::Action,
+            action: Some(Action::FsWrite { path: p.into() }),
+            reason: "test".into(),
+            run_id: "r1".into(),
+            details: Value::Null,
+        };
+        assert_eq!(
+            file_ch
+                .ask(
+                    ask_req("/tmp/allowed.txt"),
+                    std::time::Duration::from_secs(1)
+                )
+                .await,
+            ApprovalOutcome::Approved
+        );
+        assert_eq!(
+            file_ch
+                .ask(ask_req("/tmp/other.txt"), std::time::Duration::from_secs(1))
+                .await,
+            ApprovalOutcome::Denied
+        );
     }
 
     #[test]
-    fn path_resolver_blocks_dotdot_and_symlink_escape() {
+    fn resolver_and_host_enforcer_limits() {
         let tmp = tempfile::tempdir().unwrap();
         let allowed = tmp.path().join("allowed");
         let secret_dir = tmp.path().join("secret");
@@ -164,38 +193,53 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(&secret_file, allowed.join("link.txt")).unwrap();
 
-        let resolver = PathResolver::new(&allowed, HashMap::new());
-        let mut limits = LimitsSpec::default();
-        limits.folders.read = vec!["./".into()];
+        let resolver = PathResolver::new(
+            &allowed,
+            HashMap::from([("repo".into(), allowed.display().to_string())]),
+        );
+        let limits = LimitsSpec {
+            folders: lazyhand_format::FolderLimitsSpec {
+                read: vec!["@input.repo".into()],
+                write: vec!["./*.md".into()],
+            },
+            hosts: vec!["127.0.0.1".into(), "*.example.com".into()],
+            max_output_bytes: 100,
+            max_judge_calls: 1,
+            ..Default::default()
+        };
         let enforcer = HostEnforcer::new(&limits, &resolver);
 
         let escaped = resolver.resolve_path("../secret/key.txt").unwrap();
         assert!(enforcer.check_path(&escaped, AccessMode::Read).is_err());
+        assert!(resolver.expand_input_ref("@input.missing").is_err());
+        assert!(resolver.resolve_program("").is_err());
 
         #[cfg(unix)]
         {
             let linked = resolver.resolve_path("./link.txt").unwrap();
             assert!(enforcer.check_path(&linked, AccessMode::Read).is_err());
         }
-    }
 
-    #[test]
-    fn host_enforcer_checks_exact_wildcard_and_empty() {
-        let tmp = tempfile::tempdir().unwrap();
-        let resolver = PathResolver::new(tmp.path(), HashMap::new());
+        let md_path = resolver.resolve_path("./notes.md").unwrap();
+        assert!(enforcer.check_path(&md_path, AccessMode::Write).is_ok());
 
-        let empty_limits = LimitsSpec::default();
-        let enforcer = HostEnforcer::new(&empty_limits, &resolver);
-        assert!(enforcer.check_host("localhost").is_err());
+        for (host, expected_ok) in [
+            ("127.0.0.1", true),
+            ("api.example.com", true),
+            ("API.EXAMPLE.COM", true),
+            ("example.com", false),
+            ("evil.com", false),
+        ] {
+            assert_eq!(
+                enforcer.check_host(host).is_ok(),
+                expected_ok,
+                "host={host}"
+            );
+        }
 
-        let limits = LimitsSpec {
-            hosts: vec!["127.0.0.1".into(), "*.example.com".into()],
-            ..Default::default()
-        };
-        let enforcer = HostEnforcer::new(&limits, &resolver);
-        assert!(enforcer.check_host("127.0.0.1").is_ok());
-        assert!(enforcer.check_host("api.example.com").is_ok());
-        assert!(enforcer.check_host("example.com").is_err());
-        assert!(enforcer.check_host("evil.com").is_err());
+        assert!(enforcer.check_judge_call().is_ok());
+        assert!(enforcer.check_judge_call().is_err());
+        assert!(enforcer.check_output_bytes(100).is_ok());
+        assert!(enforcer.check_output_bytes(101).is_err());
     }
 }

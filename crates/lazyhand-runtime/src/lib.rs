@@ -389,4 +389,94 @@ end
             .expect("channel open");
         assert!(changed.ends_with("harness.lua"));
     }
+
+    #[tokio::test]
+    async fn capabilities_fs_shell_http_secrets_and_repl() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/echo"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("x-echo", "ok-sk-secret-token")
+                    .set_body_string("{\"reply\":\"seen sk-secret-token\"}"),
+            )
+            .mount(&server)
+            .await;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let manifest = r#"
+schema: lazyhand/1
+name: caps-test
+version: 0.1.0
+limits:
+  timeout: 30s
+  folders:
+    read: ["./"]
+    write: ["./work"]
+  hosts: ["127.0.0.1", "localhost"]
+grants:
+  - action: fs.read
+    when: { path_within: ["./"] }
+  - action: fs.write
+    when: { path_within: ["./work"] }
+  - action: shell.run
+    when: { program: ["echo"] }
+  - action: http.request
+    when: { host: ["127.0.0.1", "localhost"] }
+  - action: secret.use
+    when: { secret: ["API_KEY"] }
+"#;
+        let lua = format!(
+            r#"
+function harness.main()
+  return step("all-caps", function()
+    fs.write("./work/data.txt", "hello")
+    local content = fs.read("./work/data.txt")
+    local exists = fs.exists("./work/data.txt")
+    local files = fs.list("./work")
+    local sec = secrets.ref("API_KEY")
+    local sh = shell.run {{ program = "echo", args = {{ "ran" }}, env = {{ TOKEN = sec }} }}
+    local res = http.request {{
+      method = "POST",
+      url = "{uri}/echo",
+      headers = {{ Authorization = secrets.bearer(sec), ["X-Plain"] = "1" }},
+      body = json.encode({{ ping = true }}),
+    }}
+    local decoded = json.decode(res.body)
+    check.record("http_ok", res.status == 200)
+    return {{
+      content = content,
+      exists = exists,
+      file_count = #files,
+      shell_exit = sh.exit_code,
+      shell_out = sh.stdout,
+      http_status = res.status,
+      reply = decoded.reply,
+      sec_str = tostring(sec),
+    }}
+  end)
+end
+"#,
+            uri = server.uri()
+        );
+        let pkg = write_harness(tmp.path(), manifest, &lua, &[], &[]);
+        let secrets = Arc::new(MapSecretProvider::new().with("API_KEY", "sk-secret-token"));
+        let rt = Runtime::new(ProviderRegistry::new(), secrets);
+
+        let res = rt.run(&pkg, RunOptions::default()).await.unwrap();
+        assert_eq!(res.status, RunStatus::Ok);
+        assert_eq!(res.outputs["content"], json!("hello"));
+        assert_eq!(res.outputs["exists"], json!(true));
+        assert_eq!(res.outputs["file_count"], json!(1));
+        assert_eq!(res.outputs["shell_exit"], json!(0));
+        assert_eq!(res.outputs["http_status"], json!(200));
+        assert_eq!(res.outputs["sec_str"], json!("[redacted]"));
+        assert_eq!(res.outputs["reply"], json!("seen [redacted]"));
+        assert_eq!(res.checks.len(), 1);
+        assert!(res.checks[0].passed);
+
+        let repl = rt.build_repl_session(&pkg, None, None).unwrap();
+        assert_eq!(repl.eval_line("1 + 2").await.unwrap(), Some("3".into()));
+        assert_eq!(repl.eval_line("local x = 1").await.unwrap(), None);
+    }
 }

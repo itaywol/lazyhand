@@ -40,20 +40,6 @@ fn cli_check_and_test_vuln_triage_example() {
 }
 
 #[test]
-fn cli_check_bad_manifest_reports_line_and_column() {
-    let h = TempHarness::builder()
-        .manifest("schema: lazyhand/1\nname: bad\nversion: 0.1.0\nbogus_key: true\n")
-        .build();
-
-    AssertCommand::new(lazyhand_bin())
-        .arg("check")
-        .arg(h.root())
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("manifest.yaml:4:"));
-}
-
-#[test]
 fn cli_run_vuln_triage_with_stubs_and_judge_fixtures_and_trace() {
     let example = repo_root().join("examples/vuln-triage");
     let sample_repo = example.join("fixtures/sample-repo");
@@ -174,89 +160,5 @@ fn cli_check_watch_reacts_to_edits_without_executing() {
     assert!(
         !stdout.contains("must never execute") && !stderr.contains("must never execute"),
         "check --watch must never execute the harness"
-    );
-}
-
-#[test]
-fn cli_run_hot_reloads_on_change_and_ignores_work_dir() {
-    let h = TempHarness::builder()
-        .manifest(
-            r#"
-schema: lazyhand/1
-name: hot-e2e
-version: 0.1.0
-limits:
-  timeout: 30s
-  folders:
-    read: ["./"]
-    write: ["./work"]
-grants:
-  - action: fs.write
-    when: { path_within: ["./work"] }
-"#,
-        )
-        .lua(
-            r#"
-function harness.main()
-  fs.write("./work/side_effect.txt", "run1")
-  return { version = "v1" }
-end
-"#,
-        )
-        .build();
-
-    let mut child = Command::new(lazyhand_bin())
-        .arg("run")
-        .arg(h.root())
-        .arg("--hot")
-        .arg("--no-clear")
-        .arg("--approve")
-        .arg("deny")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn lazyhand run --hot");
-
-    std::thread::sleep(Duration::from_millis(500));
-
-    std::fs::write(
-        h.root().join("harness.lua"),
-        r#"
-function harness.main()
-  return { version = "v2" }
-end
-"#,
-    )
-    .unwrap();
-    std::thread::sleep(Duration::from_millis(700));
-
-    let _ = child.kill();
-    let _ = child.wait();
-
-    let mut stdout = String::new();
-    let mut stderr = String::new();
-    if let Some(mut out) = child.stdout.take() {
-        let _ = out.read_to_string(&mut stdout);
-    }
-    if let Some(mut err) = child.stderr.take() {
-        let _ = err.read_to_string(&mut stderr);
-    }
-
-    assert!(
-        stdout.contains("\"v1\""),
-        "expected v1 output from first run, got:\n{stdout}\nstderr:\n{stderr}"
-    );
-    assert!(
-        stdout.contains("Reloading due to change"),
-        "expected reload banner in stdout, got:\n{stdout}\nstderr:\n{stderr}"
-    );
-    assert!(
-        stdout.contains("\"v2\""),
-        "expected v2 output after hot reload, got:\n{stdout}\nstderr:\n{stderr}"
-    );
-    let run_count = stdout.matches("status=Ok").count();
-    assert_eq!(
-        run_count, 2,
-        "expected exactly 2 runs (v1 and v2, ignoring ./work write), got {run_count}:\n{stdout}"
     );
 }

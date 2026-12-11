@@ -13,6 +13,12 @@ Lazyhand is a Rust runtime for running hand-written Lua harnesses under explicit
 cargo test --workspace
 ```
 
+Code coverage (requires `cargo-llvm-cov` and `llvm-tools-preview`):
+
+```bash
+cargo cov
+```
+
 Install the CLI locally:
 
 ```bash

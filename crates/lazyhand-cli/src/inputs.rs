@@ -50,3 +50,79 @@ pub(crate) fn parse_cli_inputs(
     }
     Ok(map)
 }
+
+#[cfg(test)]
+mod tests {
+    use camino::Utf8Path;
+    use serde_json::json;
+
+    use super::*;
+    use crate::runtime_setup::parse_approval_channel;
+
+    #[test]
+    fn parses_typed_cli_inputs_and_approval_channels() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("manifest.yaml"),
+            r#"
+schema: lazyhand/1
+name: input-test
+version: 0.1.0
+inputs:
+  flag: { type: boolean }
+  count: { type: integer }
+  ratio: { type: number }
+  items: { type: array }
+  meta: { type: object }
+  file: { type: path }
+  note: { type: string }
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("harness.lua"),
+            "function harness.main() return {} end\n",
+        )
+        .unwrap();
+        let pkg = HarnessPackage::load(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
+
+        let parsed = parse_cli_inputs(
+            &[
+                "flag=true".into(),
+                "count=42".into(),
+                "ratio=1.5".into(),
+                "items=[1,2]".into(),
+                "meta={\"a\":1}".into(),
+                "file=/nonexistent/path".into(),
+                "note=hi".into(),
+            ],
+            &pkg,
+        )
+        .unwrap();
+        assert_eq!(parsed["flag"], json!(true));
+        assert_eq!(parsed["count"], json!(42));
+        assert_eq!(parsed["ratio"], json!(1.5));
+        assert_eq!(parsed["items"], json!([1, 2]));
+        assert_eq!(parsed["meta"], json!({"a": 1}));
+        assert_eq!(parsed["file"], json!("/nonexistent/path"));
+        assert_eq!(parsed["note"], json!("hi"));
+
+        for bad in [
+            "no_equals",
+            "flag=maybe",
+            "count=abc",
+            "ratio=NaN",
+            "items=bad",
+        ] {
+            assert!(
+                parse_cli_inputs(&[bad.into()], &pkg).is_err(),
+                "expected error for {bad}"
+            );
+        }
+
+        for mode in ["deny", "allow", "terminal"] {
+            assert!(parse_approval_channel(mode).is_ok());
+        }
+        assert!(parse_approval_channel("/definitely/missing/script.yaml").is_err());
+    }
+}
