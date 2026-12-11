@@ -29,11 +29,8 @@ fn strip_lua_comments(src: &str) -> String {
             continue;
         }
         if ch == '-' && chars.peek() == Some(&'-') {
-            for c in chars.by_ref() {
-                if c == '\n' {
-                    out.push('\n');
-                    break;
-                }
+            if chars.by_ref().any(|c| c == '\n') {
+                out.push('\n');
             }
             continue;
         }
@@ -46,6 +43,23 @@ fn line_at_offset(src: &str, offset: usize) -> usize {
     src[..offset].bytes().filter(|&b| b == b'\n').count() + 1
 }
 
+fn is_ident_boundary_before(s: &str, pos: usize, allow_dot: bool) -> bool {
+    pos == 0
+        || !s[..pos]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_' || (allow_dot && c == '.'))
+}
+
+fn extract_table_arg(after: &str) -> Option<&str> {
+    let trimmed = after.trim_start();
+    let table_start = trimmed
+        .strip_prefix('(')
+        .map(str::trim_start)
+        .unwrap_or(trimmed);
+    extract_balanced_braces(table_start)
+}
+
 /// Scan literal `require("foo")` and `require 'foo'` calls.
 pub fn scan_require_calls(src: &str) -> Vec<(String, usize)> {
     let clean = strip_lua_comments(src);
@@ -53,19 +67,12 @@ pub fn scan_require_calls(src: &str) -> Vec<(String, usize)> {
     let mut idx = 0;
     while let Some(pos) = clean[idx..].find("require") {
         let abs = idx + pos;
-        let prev_ok = abs == 0
-            || !clean[..abs]
-                .chars()
-                .next_back()
-                .map(|c| c.is_alphanumeric() || c == '_' || c == '.')
-                .unwrap_or(false);
         let after = &clean[abs + "require".len()..];
         let next_ok = after
             .chars()
             .next()
-            .map(|c| c.is_whitespace() || c == '(' || c == '"' || c == '\'')
-            .unwrap_or(false);
-        if prev_ok && next_ok {
+            .is_some_and(|c| c.is_whitespace() || c == '(' || c == '"' || c == '\'');
+        if is_ident_boundary_before(&clean, abs, true) && next_ok {
             let trimmed = after.trim_start();
             let inner = trimmed.strip_prefix('(').unwrap_or(trimmed).trim_start();
             if let Some(lit) = parse_lua_string_literal(inner) {
@@ -84,26 +91,8 @@ pub fn scan_judge_calls(src: &str) -> Vec<ScannedJudgeCall> {
     let mut idx = 0;
     while let Some(pos) = clean[idx..].find("judge") {
         let abs = idx + pos;
-        let prev_ok = abs == 0
-            || !clean[..abs]
-                .chars()
-                .next_back()
-                .map(|c| c.is_alphanumeric() || c == '_' || c == '.')
-                .unwrap_or(false);
-        let after = &clean[abs + "judge".len()..];
-        let trimmed = after.trim_start();
-        let table_start = if let Some(rest) = trimmed.strip_prefix('(') {
-            let r2 = rest.trim_start();
-            r2.starts_with('{').then_some(r2)
-        } else if trimmed.starts_with('{') {
-            Some(trimmed)
-        } else {
-            None
-        };
-
-        if prev_ok
-            && let Some(tbl_slice) = table_start
-            && let Some(body) = extract_balanced_braces(tbl_slice)
+        if is_ident_boundary_before(&clean, abs, true)
+            && let Some(body) = extract_table_arg(&clean[abs + "judge".len()..])
             && let Some(prompt) = extract_string_field(body, "prompt")
         {
             let input_keys = extract_table_field(body, "inputs").map(extract_top_level_table_keys);
@@ -125,18 +114,7 @@ pub fn scan_shell_programs(src: &str) -> Vec<(String, usize)> {
     let mut idx = 0;
     while let Some(pos) = clean[idx..].find("shell.run") {
         let abs = idx + pos;
-        let after = &clean[abs + "shell.run".len()..];
-        let trimmed = after.trim_start();
-        let table_start = if let Some(rest) = trimmed.strip_prefix('(') {
-            let r2 = rest.trim_start();
-            r2.starts_with('{').then_some(r2)
-        } else if trimmed.starts_with('{') {
-            Some(trimmed)
-        } else {
-            None
-        };
-        if let Some(tbl_slice) = table_start
-            && let Some(body) = extract_balanced_braces(tbl_slice)
+        if let Some(body) = extract_table_arg(&clean[abs + "shell.run".len()..])
             && let Some(prog) = extract_string_field(body, "program")
         {
             results.push((prog, line_at_offset(&clean, abs)));
@@ -202,29 +180,23 @@ fn extract_balanced_braces(s: &str) -> Option<&str> {
 
 fn find_top_level_field_rhs<'a>(table_body: &'a str, field: &str) -> Option<&'a str> {
     let mut depth = 0usize;
-    let bytes = table_body.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'{' => depth += 1,
-            b'}' => depth = depth.saturating_sub(1),
+    for (i, ch) in table_body.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
             _ => {}
         }
-        if depth == 0 && table_body[i..].starts_with(field) {
-            let prev_ok = i == 0
-                || !table_body[..i]
-                    .chars()
-                    .next_back()
-                    .map(|c| c.is_alphanumeric() || c == '_')
-                    .unwrap_or(false);
-            let after = &table_body[i + field.len()..];
-            let trimmed = after.trim_start();
-            if prev_ok && trimmed.starts_with('=') && !trimmed.starts_with("==") {
-                return Some(trimmed[1..].trim_start());
+        if depth == 0
+            && table_body[i..].starts_with(field)
+            && is_ident_boundary_before(table_body, i, false)
+        {
+            let trimmed = table_body[i + field.len()..].trim_start();
+            if let Some(rhs) = trimmed.strip_prefix('=')
+                && !rhs.starts_with('=')
+            {
+                return Some(rhs.trim_start());
             }
         }
-        let ch = table_body[i..].chars().next().unwrap();
-        i += ch.len_utf8();
     }
     None
 }
@@ -234,9 +206,7 @@ fn extract_string_field(table_body: &str, field: &str) -> Option<String> {
 }
 
 fn extract_table_field<'a>(table_body: &'a str, field: &str) -> Option<&'a str> {
-    find_top_level_field_rhs(table_body, field)
-        .filter(|rhs| rhs.starts_with('{'))
-        .and_then(extract_balanced_braces)
+    find_top_level_field_rhs(table_body, field).and_then(extract_balanced_braces)
 }
 
 fn extract_top_level_table_keys(table_body: &str) -> Vec<String> {
@@ -278,18 +248,12 @@ fn extract_top_level_table_keys(table_body: &str) -> Vec<String> {
                     }
                 }
             }
-            ',' | ';' if depth == 0 => {
-                token_start = None;
-            }
+            ',' | ';' if depth == 0 => token_start = None,
             c if depth == 0 && (c.is_alphanumeric() || c == '_') => {
-                if token_start.is_none() {
-                    token_start = Some(i);
-                }
+                token_start.get_or_insert(i);
             }
             c if depth == 0 && c.is_whitespace() => {}
-            _ => {
-                token_start = None;
-            }
+            _ => token_start = None,
         }
     }
     keys

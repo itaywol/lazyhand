@@ -1,9 +1,7 @@
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-use crate::chat_schema::{
-    build_chat_system_prompt, build_questions_json_schema, parse_chat_structured_answers,
-};
+use crate::chat_schema::{decide_chat_json, post_json};
 use crate::types::{
     CallContext, DecisionProvider, DecisionRequest, DecisionResponse, ProviderCaps, ProviderError,
     Usage,
@@ -51,12 +49,11 @@ impl OllamaProvider {
             return Err(format!("HTTP {} from {url}", resp.status()));
         }
         let body: Value = resp.json().await.map_err(|e| e.to_string())?;
-        let models = body
-            .get("models")
-            .and_then(Value::as_array)
+        let models = body["models"]
+            .as_array()
             .map(|arr| {
                 arr.iter()
-                    .filter_map(|m| m.get("name").and_then(Value::as_str).map(String::from))
+                    .filter_map(|m| m["name"].as_str().map(String::from))
                     .collect()
             })
             .unwrap_or_default();
@@ -75,44 +72,12 @@ impl OllamaProvider {
             "stream": false,
             "format": schema,
             "messages": messages,
-            "options": {
-                "temperature": 0.0
-            }
+            "options": { "temperature": 0.0 }
         });
 
-        let send_fut = self.client.post(&url).json(&body).send();
-        let resp = tokio::select! {
-            _ = cx.cancel.cancelled() => {
-                return Err(ProviderError::Cancelled { provider: self.id.clone() });
-            }
-            res = send_fut => res.map_err(|e| ProviderError::Http {
-                provider: self.id.clone(),
-                message: cx.redactor.redact(&e.to_string()),
-            })?,
-        };
-
-        let status = resp.status();
-        let text = resp.text().await.map_err(|e| ProviderError::Http {
-            provider: self.id.clone(),
-            message: cx.redactor.redact(&e.to_string()),
-        })?;
-        if !status.is_success() {
-            return Err(ProviderError::ApiStatus {
-                provider: self.id.clone(),
-                status: status.as_u16(),
-                body: cx.redactor.redact(&text),
-            });
-        }
-
-        let raw: Value = serde_json::from_str(&text).map_err(|e| ProviderError::InvalidOutput {
-            provider: self.id.clone(),
-            message: format!("Ollama response was not valid JSON: {e}"),
-        })?;
-
-        let content = raw
-            .get("message")
-            .and_then(|m| m.get("content"))
-            .and_then(Value::as_str)
+        let raw = post_json(&self.client, &self.id, &url, &body, None, cx).await?;
+        let content = raw["message"]["content"]
+            .as_str()
             .ok_or_else(|| ProviderError::InvalidOutput {
                 provider: self.id.clone(),
                 message: "Ollama response missing `message.content`".into(),
@@ -120,27 +85,17 @@ impl OllamaProvider {
             .to_string();
 
         let usage = Usage {
-            input_tokens: raw.get("prompt_eval_count").and_then(Value::as_u64),
-            output_tokens: raw.get("eval_count").and_then(Value::as_u64),
+            input_tokens: raw["prompt_eval_count"].as_u64(),
+            output_tokens: raw["eval_count"].as_u64(),
         };
-        let model = raw
-            .get("model")
-            .and_then(Value::as_str)
-            .unwrap_or(&self.model)
-            .to_string();
-
+        let model = raw["model"].as_str().unwrap_or(&self.model).to_string();
         Ok((content, usage, model, raw))
     }
 }
 
 pub fn wsl_ollama_hints(base_url: &str) -> String {
     format!(
-        "Could not reach Ollama at {base_url}. WSL troubleshooting hints:\n\
-         - Same WSL distro (default): http://127.0.0.1:11434 (ensure `ollama serve` is running)\n\
-         - Windows host -> Ollama in WSL (NAT): try http://localhost:11434 or `wsl.exe hostname -I`\n\
-         - WSL -> Ollama for Windows (NAT): use Windows host IP from `ip route show | grep -i default | awk '{{ print $3 }}'` and set OLLAMA_HOST=0.0.0.0:11434 on Windows\n\
-         - WSL2 mirrored networking (`networkingMode=mirrored` in .wslconfig): http://127.0.0.1:11434 in both directions\n\
-         - Override with LAZYHAND_PROVIDER_OLLAMA_URL or OLLAMA_HOST or ~/.config/lazyhand/lazyhand.toml"
+        "Could not reach Ollama at {base_url}. Ensure `ollama serve` is running, or override with LAZYHAND_PROVIDER_OLLAMA_URL, OLLAMA_HOST, or ~/.config/lazyhand/lazyhand.toml."
     )
 }
 
@@ -168,42 +123,9 @@ impl DecisionProvider for OllamaProvider {
         req: DecisionRequest,
         cx: &CallContext,
     ) -> Result<DecisionResponse, ProviderError> {
-        let schema = build_questions_json_schema(&req.questions);
-        let sys_prompt = build_chat_system_prompt(&req);
-        let user_content = match &req.state {
-            Value::String(s) => s.clone(),
-            other => other.to_string(),
-        };
-
-        let mut messages = vec![
-            json!({ "role": "system", "content": sys_prompt }),
-            json!({ "role": "user", "content": user_content }),
-        ];
-
-        for attempt in 0..2 {
-            let (content, usage, model, raw) = self.call_chat(&messages, &schema, cx).await?;
-            match parse_chat_structured_answers(&self.id, &content, &req.questions, &schema) {
-                Ok((answers, _)) => {
-                    return Ok(DecisionResponse {
-                        answers,
-                        usage,
-                        model,
-                        raw,
-                    });
-                }
-                Err(err) if attempt == 0 => {
-                    messages.push(json!({ "role": "assistant", "content": content }));
-                    messages.push(json!({
-                        "role": "user",
-                        "content": format!(
-                            "Your previous output failed schema validation: {err}. Respond ONLY with a valid JSON object matching the schema."
-                        )
-                    }));
-                }
-                Err(err) => return Err(err),
-            }
-        }
-
-        unreachable!()
+        decide_chat_json(&self.id, req, |messages, schema| async move {
+            self.call_chat(&messages, &schema, cx).await
+        })
+        .await
     }
 }

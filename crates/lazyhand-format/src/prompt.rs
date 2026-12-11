@@ -9,7 +9,7 @@ use thiserror::Error;
 
 use crate::error::{Diagnostic, FormatError, SourceLocation};
 use crate::manifest::ParamSpec;
-use crate::merge::hex_encode;
+use crate::merge::{hex_encode, sha256_hex_prefix};
 use crate::yaml::parse_yaml;
 
 pub const DEFAULT_MAX_INPUT_CHARS: usize = 16_000;
@@ -28,7 +28,7 @@ pub struct NoulCriteria {
 pub enum Question {
     Noul {
         instructions: String,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         criteria: Option<NoulCriteria>,
     },
     Choice {
@@ -147,19 +147,17 @@ pub struct PlaceholderRef {
 /// Neutralize any occurrence of `</input` (case-insensitive) inside data so a value
 /// cannot close its `<input name="...">...</input>` marker block.
 pub fn neutralize_data_markers(raw: &str) -> String {
+    const NEEDLE: &[u8] = b"</input";
     let mut out = String::with_capacity(raw.len());
     let bytes = raw.as_bytes();
-    let needle = b"</input";
     let mut i = 0;
     while i < bytes.len() {
-        if i + needle.len() <= bytes.len()
-            && bytes[i..i + needle.len()]
-                .iter()
-                .zip(needle.iter())
-                .all(|(a, b)| a.to_ascii_lowercase() == *b)
+        if bytes[i..]
+            .get(..NEEDLE.len())
+            .is_some_and(|w| w.eq_ignore_ascii_case(NEEDLE))
         {
             out.push_str("< /input");
-            i += needle.len();
+            i += NEEDLE.len();
         } else {
             let ch = raw[i..].chars().next().unwrap();
             out.push(ch);
@@ -173,9 +171,7 @@ pub const DATA_FRAMING_PREFIX: &str = "Data values below are enclosed in <input 
 
 impl PromptTemplate {
     pub fn parse(path: &Utf8Path, content: &str) -> Result<Self, FormatError> {
-        let mut hasher = Sha256::new();
-        hasher.update(content.as_bytes());
-        let hash = hex_encode(&hasher.finalize()[..16]);
+        let hash = sha256_hex_prefix(content.as_bytes(), 16);
 
         let normalized = content.replace("\r\n", "\n");
         let rest =
@@ -234,43 +230,25 @@ impl PromptTemplate {
                 i += 1;
                 continue;
             }
-            if i + 2 < bytes.len()
-                && &bytes[i..i + 3] == b"{{{"
-                && let Some(rel_end) = self.body[i + 3..].find("}}}")
-            {
-                let inner = self.body[i + 3..i + 3 + rel_end].trim().to_string();
+            let matched = [("{{{", "}}}", true), ("{{", "}}", false)]
+                .into_iter()
+                .find_map(|(open, close, is_triple)| {
+                    self.body[i..].strip_prefix(open).and_then(|after| {
+                        after
+                            .find(close)
+                            .map(|end| (&after[..end], open.len() + end + close.len(), is_triple))
+                    })
+                });
+
+            if let Some((inner, consumed, is_triple_braces)) = matched {
                 refs.push(PlaceholderRef {
-                    name: inner,
+                    name: inner.trim().to_string(),
                     line,
                     column: col,
-                    is_triple_braces: true,
+                    is_triple_braces,
                 });
-                let consumed = 3 + rel_end + 3;
-                for b in &bytes[i..i + consumed] {
-                    if *b == b'\n' {
-                        line += 1;
-                        col = 1;
-                    } else {
-                        col += 1;
-                    }
-                }
-                i += consumed;
-                continue;
-            }
-            if i + 1 < bytes.len()
-                && &bytes[i..i + 2] == b"{{"
-                && let Some(rel_end) = self.body[i + 2..].find("}}")
-            {
-                let inner = self.body[i + 2..i + 2 + rel_end].trim().to_string();
-                refs.push(PlaceholderRef {
-                    name: inner,
-                    line,
-                    column: col,
-                    is_triple_braces: false,
-                });
-                let consumed = 2 + rel_end + 2;
-                for b in &bytes[i..i + consumed] {
-                    if *b == b'\n' {
+                for &b in &bytes[i..i + consumed] {
+                    if b == b'\n' {
                         line += 1;
                         col = 1;
                     } else {
@@ -413,34 +391,30 @@ impl PromptTemplate {
             fixture_hasher.update(name.as_bytes());
             fixture_hasher.update(b"=");
 
-            if is_sensitive {
+            let display = if is_sensitive {
                 if !raw_str.is_empty() {
                     sensitive_values.push(raw_str.clone());
                 }
                 fixture_hasher.update(b"[sensitive]");
-                sanitized_inputs.insert(
-                    name.clone(),
-                    SanitizedInput {
-                        size_chars: char_len,
-                        sensitive: true,
-                        display: "[sensitive]".into(),
-                    },
-                );
+                "[sensitive]".into()
             } else {
                 fixture_hasher.update(raw_str.as_bytes());
-                sanitized_inputs.insert(
-                    name.clone(),
-                    SanitizedInput {
-                        size_chars: char_len,
-                        sensitive: false,
-                        display: raw_str.clone(),
-                    },
-                );
-            }
+                raw_str.clone()
+            };
+            sanitized_inputs.insert(
+                name.clone(),
+                SanitizedInput {
+                    size_chars: char_len,
+                    sensitive: is_sensitive,
+                    display,
+                },
+            );
 
             let neutralized = neutralize_data_markers(&raw_str);
-            let wrapped = format!("<input name=\"{name}\">{neutralized}</input>");
-            string_values.insert(name.clone(), wrapped);
+            string_values.insert(
+                name.clone(),
+                format!("<input name=\"{name}\">{neutralized}</input>"),
+            );
         }
 
         // Single-pass substitution prevents re-expanding placeholders inside input values.
@@ -449,16 +423,13 @@ impl PromptTemplate {
         let bytes = self.body.as_bytes();
         let mut i = 0;
         while i < bytes.len() {
-            if i + 1 < bytes.len()
-                && &bytes[i..i + 2] == b"{{"
-                && let Some(rel_end) = self.body[i + 2..].find("}}")
+            if let Some(after) = self.body[i..].strip_prefix("{{")
+                && let Some(rel_end) = after.find("}}")
+                && let Some(replacement) = string_values.get(after[..rel_end].trim())
             {
-                let var_name = self.body[i + 2..i + 2 + rel_end].trim();
-                if let Some(replacement) = string_values.get(var_name) {
-                    rendered.push_str(replacement);
-                    i += 2 + rel_end + 2;
-                    continue;
-                }
+                rendered.push_str(replacement);
+                i += 2 + rel_end + 2;
+                continue;
             }
             let ch = self.body[i..].chars().next().unwrap();
             rendered.push(ch);

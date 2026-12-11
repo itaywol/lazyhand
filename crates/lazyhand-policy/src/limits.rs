@@ -49,7 +49,8 @@ impl FolderRule {
             let abs = if Path::new(&expanded).is_absolute() {
                 expanded
             } else {
-                resolver.base_dir().join(&expanded).display().to_string()
+                let rel = expanded.trim_start_matches("./");
+                resolver.base_dir().join(rel).display().to_string()
             };
             let glob = Glob::new(&abs).map_err(|e| ResolverError::UnresolvablePath {
                 path: raw.to_string(),
@@ -139,13 +140,13 @@ impl HostEnforcer {
     }
 
     pub fn host_matches(pattern: &str, host: &str) -> bool {
-        let pat = pattern.to_ascii_lowercase();
-        let h = host.to_ascii_lowercase();
-        if pat == "*" || pat == h {
+        if pattern == "*" || pattern.eq_ignore_ascii_case(host) {
             return true;
         }
-        if let Some(suffix) = pat.strip_prefix("*.") {
-            return h.ends_with(&format!(".{suffix}")) && h.len() > suffix.len() + 1;
+        if let Some(suffix) = pattern.strip_prefix("*.") {
+            return host.len() > suffix.len() + 1
+                && host.as_bytes()[host.len() - suffix.len() - 1] == b'.'
+                && host[host.len() - suffix.len()..].eq_ignore_ascii_case(suffix);
         }
         false
     }

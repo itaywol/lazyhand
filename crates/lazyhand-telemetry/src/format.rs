@@ -26,11 +26,7 @@ pub fn format_trace_tree(spans: &[SpanRecord]) -> String {
         list.sort_by_key(|s| s.start_time);
     }
 
-    let mut out = String::new();
-    if let Some(first) = spans.first() {
-        out.push_str(&format!("Trace {}\n", first.trace_id));
-    }
-
+    let mut out = format!("Trace {}\n", spans[0].trace_id);
     if let Some(roots) = children.get(&None) {
         for (idx, root) in roots.iter().enumerate() {
             render_node(root, "", idx + 1 == roots.len(), &children, &mut out);
@@ -67,89 +63,57 @@ fn render_node(
     }
 }
 
+fn push_kv(parts: &mut Vec<String>, attrs: &BTreeMap<String, Value>, key: &str, label: &str) {
+    if let Some(v) = attrs.get(key) {
+        let formatted = match v {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        if label.is_empty() {
+            parts.push(formatted);
+        } else {
+            parts.push(format!("{label}={formatted}"));
+        }
+    }
+}
+
 fn summarize_span(span: &SpanRecord) -> String {
+    let attrs = &span.attributes;
     let mut parts = Vec::new();
+
     match span.name.as_str() {
         "lazyhand.run" => {
-            if let Some(v) = span.attributes.get("harness.name").and_then(Value::as_str) {
-                parts.push(format!("harness={v}"));
-            }
-            if let Some(v) = span.attributes.get("run.mode").and_then(Value::as_str) {
-                parts.push(format!("mode={v}"));
-            }
-            if let Some(v) = span.attributes.get("strict_mode").and_then(Value::as_bool) {
-                parts.push(format!("strict={v}"));
-            }
+            push_kv(&mut parts, attrs, "harness.name", "harness");
+            push_kv(&mut parts, attrs, "run.mode", "mode");
+            push_kv(&mut parts, attrs, "strict_mode", "strict");
         }
-        "lazyhand.step" => {
-            if let Some(v) = span.attributes.get("step.name").and_then(Value::as_str) {
-                parts.push(format!("step={v}"));
-            }
-        }
+        "lazyhand.step" => push_kv(&mut parts, attrs, "step.name", "step"),
         "lazyhand.capability" => {
-            if let Some(v) = span.attributes.get("action.kind").and_then(Value::as_str) {
-                parts.push(v.to_string());
-            }
-            if let Some(v) = span.attributes.get("target").and_then(Value::as_str) {
-                parts.push(format!("target={v}"));
-            }
-            if let Some(v) = span.attributes.get("verdict").and_then(Value::as_str) {
-                parts.push(format!("verdict={v}"));
-            }
-            if let Some(v) = span.attributes.get("exit_code").and_then(Value::as_i64) {
-                parts.push(format!("exit={v}"));
-            }
+            push_kv(&mut parts, attrs, "action.kind", "");
+            push_kv(&mut parts, attrs, "target", "target");
+            push_kv(&mut parts, attrs, "verdict", "verdict");
+            push_kv(&mut parts, attrs, "exit_code", "exit");
         }
         "lazyhand.judge" => {
-            if let Some(v) = span.attributes.get("prompt.name").and_then(Value::as_str) {
-                parts.push(format!("prompt={v}"));
-            }
-            if let Some(v) = span
-                .attributes
-                .get("provider.alias")
-                .and_then(Value::as_str)
-            {
-                parts.push(format!("provider={v}"));
-            }
-            if let Some(v) = span.attributes.get("model").and_then(Value::as_str) {
-                parts.push(format!("model={v}"));
-            }
-            if let Some(v) = span.attributes.get("answers") {
-                parts.push(format!("answers={v}"));
-            }
+            push_kv(&mut parts, attrs, "prompt.name", "prompt");
+            push_kv(&mut parts, attrs, "provider.alias", "provider");
+            push_kv(&mut parts, attrs, "model", "model");
+            push_kv(&mut parts, attrs, "answers", "answers");
         }
         "lazyhand.approval" => {
-            if let Some(v) = span
-                .attributes
-                .get("approval.channel")
-                .and_then(Value::as_str)
-            {
-                parts.push(format!("channel={v}"));
-            }
-            if let Some(v) = span
-                .attributes
-                .get("approval.outcome")
-                .and_then(Value::as_str)
-            {
-                parts.push(format!("outcome={v}"));
-            }
-            if let Some(v) = span.attributes.get("wait_ms").and_then(Value::as_u64) {
+            push_kv(&mut parts, attrs, "approval.channel", "channel");
+            push_kv(&mut parts, attrs, "approval.outcome", "outcome");
+            if let Some(v) = attrs.get("wait_ms").and_then(Value::as_u64) {
                 parts.push(format!("wait={v}ms"));
             }
         }
         "lazyhand.log" => {
-            if let Some(lvl) = span.attributes.get("level").and_then(Value::as_str) {
+            if let Some(lvl) = attrs.get("level").and_then(Value::as_str) {
                 parts.push(format!("[{lvl}]"));
             }
-            if let Some(msg) = span.attributes.get("message").and_then(Value::as_str) {
-                parts.push(msg.to_string());
-            }
+            push_kv(&mut parts, attrs, "message", "");
         }
-        "lazyhand.module" => {
-            if let Some(m) = span.attributes.get("module.name").and_then(Value::as_str) {
-                parts.push(format!("module={m}"));
-            }
-        }
+        "lazyhand.module" => push_kv(&mut parts, attrs, "module.name", "module"),
         _ => {}
     }
 

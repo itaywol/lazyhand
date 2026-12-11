@@ -8,6 +8,36 @@ use mlua::chunk::ChunkMode;
 use mlua::{Function, Lua, Table, Value as LuaValue};
 use serde_json::Value as JsonValue;
 
+fn reject_bytecode_mode(mode: &Option<String>) -> mlua::Result<()> {
+    if mode.as_deref().is_some_and(|m| m.contains('b')) {
+        return Err(mlua::Error::RuntimeError(
+            "strict mode forbids loading precompiled Lua bytecode".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn record_module_span(trace: &Option<TraceRecorder>, name: &str, resolved: &Path) {
+    if let Some(t) = trace {
+        let s = t.start_span(
+            "lazyhand.module",
+            BTreeMap::from([
+                ("module.name".into(), JsonValue::String(name.to_string())),
+                (
+                    "module.path".into(),
+                    JsonValue::String(resolved.display().to_string()),
+                ),
+            ]),
+        );
+        s.finish();
+    }
+}
+
+fn harness_package_path(canon_root: &Path) -> String {
+    let r = canon_root.display();
+    format!("{r}/?.lua;{r}/?/init.lua;{r}/lib/?.lua;{r}/lib/?/init.lua")
+}
+
 /// Restrict a Lua state to text-only code and in-folder modules: removes `io`, `debug`,
 /// dangerous `os.*` functions, native loaders, and bytecode loading.
 pub fn apply_strict_mode(
@@ -45,13 +75,7 @@ pub fn apply_strict_mode(
                 Option<String>,
                 Option<LuaValue>,
             )| {
-                if let Some(m) = &mode
-                    && m.contains('b')
-                {
-                    return Err(mlua::Error::RuntimeError(
-                        "strict mode forbids loading precompiled Lua bytecode".into(),
-                    ));
-                }
+                reject_bytecode_mode(&mode)?;
                 if let LuaValue::String(s) = &chunk
                     && s.as_bytes().starts_with(b"\x1bLua")
                 {
@@ -73,30 +97,12 @@ pub fn apply_strict_mode(
     let trace_for_loadfile = trace.clone();
     let safe_loadfile = lua.create_function(
         move |lua, (path, mode, env): (String, Option<String>, Option<Table>)| {
-            if let Some(m) = &mode
-                && m.contains('b')
-            {
-                return Err(mlua::Error::RuntimeError(
-                    "strict mode forbids loading precompiled Lua bytecode".into(),
-                ));
-            }
+            reject_bytecode_mode(&mode)?;
             let resolved = resolve_safe_lua_file(&root_for_loadfile, &path)?;
             let src = std::fs::read_to_string(&resolved).map_err(|e| {
                 mlua::Error::RuntimeError(format!("failed to read `{}`: {e}", resolved.display()))
             })?;
-            if let Some(t) = &trace_for_loadfile {
-                let s = t.start_span(
-                    "lazyhand.module",
-                    BTreeMap::from([
-                        ("module.name".into(), JsonValue::String(path.clone())),
-                        (
-                            "module.path".into(),
-                            JsonValue::String(resolved.display().to_string()),
-                        ),
-                    ]),
-                );
-                s.finish();
-            }
+            record_module_span(&trace_for_loadfile, &path, &resolved);
             let mut chunk = lua
                 .load(&src)
                 .set_name(resolved.display().to_string())
@@ -119,11 +125,7 @@ pub fn apply_strict_mode(
     if let Ok(pkg_tbl) = globals.get::<Table>("package") {
         pkg_tbl.set("loadlib", LuaValue::Nil)?;
         pkg_tbl.set("cpath", "")?;
-        let r = canon_root.display();
-        pkg_tbl.set(
-            "path",
-            format!("{r}/?.lua;{r}/?/init.lua;{r}/lib/?.lua;{r}/lib/?/init.lua"),
-        )?;
+        pkg_tbl.set("path", harness_package_path(&canon_root))?;
 
         let searchers = lua.create_table()?;
 
@@ -145,7 +147,6 @@ pub fn apply_strict_mode(
         searchers.set(1, preload_searcher)?;
 
         let root_for_searcher = canon_root.clone();
-        let trace_for_searcher = trace;
         let lua_file_searcher = lua.create_function(move |lua, modname: String| {
             if modname.is_empty()
                 || modname.contains('/')
@@ -184,19 +185,7 @@ pub fn apply_strict_mode(
                             "failed to read module '{modname}': {e}"
                         ))
                     })?;
-                    if let Some(t) = &trace_for_searcher {
-                        let s = t.start_span(
-                            "lazyhand.module",
-                            BTreeMap::from([
-                                ("module.name".into(), JsonValue::String(modname.clone())),
-                                (
-                                    "module.path".into(),
-                                    JsonValue::String(resolved.display().to_string()),
-                                ),
-                            ]),
-                        );
-                        s.finish();
-                    }
+                    record_module_span(&trace, &modname, &resolved);
                     let func = lua
                         .load(&src)
                         .set_name(resolved.display().to_string())
@@ -231,8 +220,7 @@ pub fn setup_non_strict_package_path(lua: &Lua, harness_root: &Path) -> mlua::Re
         dunce::canonicalize(harness_root).unwrap_or_else(|_| harness_root.to_path_buf());
     if let Ok(pkg_tbl) = lua.globals().get::<Table>("package") {
         let existing: String = pkg_tbl.get("path").unwrap_or_default();
-        let r = canon_root.display();
-        let prefix = format!("{r}/?.lua;{r}/?/init.lua;{r}/lib/?.lua;{r}/lib/?/init.lua");
+        let prefix = harness_package_path(&canon_root);
         let combined = if existing.is_empty() {
             prefix
         } else {
@@ -289,8 +277,7 @@ fn check_single_lua_file(lua: &Lua, path: &Utf8Path, diags: &mut Vec<Diagnostic>
         .into_function()
     {
         let msg = err.to_string();
-        let line = parse_lua_error_line(&msg);
-        let loc = match line {
+        let loc = match parse_lua_error_line(&msg) {
             Some(l) => SourceLocation::with_pos(path.to_path_buf(), l, 1),
             None => SourceLocation::file(path.to_path_buf()),
         };
@@ -299,14 +286,9 @@ fn check_single_lua_file(lua: &Lua, path: &Utf8Path, diags: &mut Vec<Diagnostic>
 }
 
 fn parse_lua_error_line(msg: &str) -> Option<usize> {
-    for part in msg.split(':') {
-        let trimmed = part.trim();
-        if !trimmed.is_empty()
-            && trimmed.chars().all(|c| c.is_ascii_digit())
-            && let Ok(n) = trimmed.parse::<usize>()
-        {
-            return Some(n);
-        }
-    }
-    None
+    msg.split(':').map(str::trim).find_map(|part| {
+        (!part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
+            .then(|| part.parse().ok())
+            .flatten()
+    })
 }

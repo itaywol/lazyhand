@@ -42,6 +42,23 @@ pub struct SpanRecord {
     pub events: Vec<SpanEvent>,
 }
 
+pub fn write_spans_jsonl(path: &Path, spans: &[SpanRecord]) -> Result<(), TelemetryError> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut f = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(path)?;
+    for span in spans {
+        writeln!(f, "{}", serde_json::to_string(span)?)?;
+    }
+    Ok(())
+}
+
 /// Recursively scrub string values inside a JSON tree using `redactor`.
 pub fn redact_json_value(redactor: &Redactor, val: Value) -> Value {
     match val {
@@ -188,21 +205,7 @@ impl TraceRecorder {
     }
 
     pub fn write_jsonl(&self, path: &Path) -> Result<(), TelemetryError> {
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)?;
-        }
-        let mut f = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(path)?;
-        for span in self.spans() {
-            let line = serde_json::to_string(&span)?;
-            writeln!(f, "{line}")?;
-        }
-        Ok(())
+        write_spans_jsonl(path, &self.spans())
     }
 
     pub fn read_jsonl(path: &Path) -> Result<Vec<SpanRecord>, TelemetryError> {

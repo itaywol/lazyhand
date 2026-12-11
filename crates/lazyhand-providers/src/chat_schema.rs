@@ -1,8 +1,112 @@
+use std::future::Future;
+
 use indexmap::IndexMap;
 use lazyhand_format::Question;
+use lazyhand_secrets::{SecretName, SecretProvider};
 use serde_json::{Value, json};
 
-use crate::types::{Answer, DecisionRequest, ProviderError};
+use crate::types::{Answer, CallContext, DecisionRequest, DecisionResponse, ProviderError, Usage};
+
+/// Send an HTTP JSON POST with optional bearer secret, cancellation, and secret redaction.
+pub(crate) async fn post_json(
+    client: &reqwest::Client,
+    provider_id: &str,
+    url: &str,
+    body: &Value,
+    api_key: Option<(&SecretName, &dyn SecretProvider)>,
+    cx: &CallContext,
+) -> Result<Value, ProviderError> {
+    let mut http_req = client.post(url);
+    if let Some((secret_name, secrets)) = api_key {
+        let secret = secrets
+            .resolve(secret_name)
+            .await
+            .map_err(|e| ProviderError::Secret {
+                provider: provider_id.to_string(),
+                message: e.to_string(),
+            })?;
+        cx.redactor.register_secret(&secret);
+        http_req = http_req.bearer_auth(secret.expose());
+    }
+
+    let send_fut = http_req.json(body).send();
+    let resp = tokio::select! {
+        _ = cx.cancel.cancelled() => {
+            return Err(ProviderError::Cancelled { provider: provider_id.to_string() });
+        }
+        res = send_fut => res.map_err(|e| ProviderError::Http {
+            provider: provider_id.to_string(),
+            message: cx.redactor.redact(&e.to_string()),
+        })?,
+    };
+
+    let status = resp.status();
+    let text = resp.text().await.map_err(|e| ProviderError::Http {
+        provider: provider_id.to_string(),
+        message: cx.redactor.redact(&e.to_string()),
+    })?;
+    if !status.is_success() {
+        return Err(ProviderError::ApiStatus {
+            provider: provider_id.to_string(),
+            status: status.as_u16(),
+            body: cx.redactor.redact(&text),
+        });
+    }
+
+    serde_json::from_str(&text).map_err(|e| ProviderError::InvalidOutput {
+        provider: provider_id.to_string(),
+        message: format!("response was not valid JSON: {e}"),
+    })
+}
+
+/// Run a chat-model decision call with one schema-validation retry.
+pub(crate) async fn decide_chat_json<F, Fut>(
+    provider_id: &str,
+    req: DecisionRequest,
+    mut call: F,
+) -> Result<DecisionResponse, ProviderError>
+where
+    F: FnMut(Vec<Value>, Value) -> Fut,
+    Fut: Future<Output = Result<(String, Usage, String, Value), ProviderError>>,
+{
+    let schema = build_questions_json_schema(&req.questions);
+    let sys_prompt = build_chat_system_prompt(&req);
+    let user_content = match &req.state {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    };
+
+    let mut messages = vec![
+        json!({ "role": "system", "content": sys_prompt }),
+        json!({ "role": "user", "content": user_content }),
+    ];
+
+    for attempt in 0..2 {
+        let (content, usage, model, raw) = call(messages.clone(), schema.clone()).await?;
+        match parse_chat_structured_answers(provider_id, &content, &req.questions, &schema) {
+            Ok((answers, _)) => {
+                return Ok(DecisionResponse {
+                    answers,
+                    usage,
+                    model,
+                    raw,
+                });
+            }
+            Err(err) if attempt == 0 => {
+                messages.push(json!({ "role": "assistant", "content": content }));
+                messages.push(json!({
+                    "role": "user",
+                    "content": format!(
+                        "Your previous output failed schema validation: {err}. Respond ONLY with a valid JSON object matching the schema."
+                    )
+                }));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+
+    unreachable!()
+}
 
 /// Build a strict JSON Schema describing the expected answers object for chat models.
 pub fn build_questions_json_schema(questions: &IndexMap<String, Question>) -> Value {
@@ -19,15 +123,11 @@ pub fn build_questions_json_schema(questions: &IndexMap<String, Question>) -> Va
             Question::Choice {
                 instructions,
                 criteria,
-            } => {
-                let choices: Vec<Value> =
-                    criteria.keys().map(|k| Value::String(k.clone())).collect();
-                json!({
-                    "type": "string",
-                    "enum": choices,
-                    "description": instructions,
-                })
-            }
+            } => json!({
+                "type": "string",
+                "enum": criteria.keys().collect::<Vec<_>>(),
+                "description": instructions,
+            }),
             Question::Score {
                 instructions,
                 criteria,
@@ -112,61 +212,47 @@ pub fn parse_chat_structured_answers(
     questions: &IndexMap<String, Question>,
     schema: &Value,
 ) -> Result<(IndexMap<String, Answer>, Value), ProviderError> {
-    let trimmed = strip_code_fences(raw_text);
-    let parsed: Value =
-        serde_json::from_str(trimmed).map_err(|e| ProviderError::InvalidOutput {
-            provider: provider.to_string(),
-            message: format!("response is not valid JSON: {e}"),
-        })?;
+    let invalid = |msg: String| ProviderError::InvalidOutput {
+        provider: provider.to_string(),
+        message: msg,
+    };
 
-    let validator =
-        jsonschema::validator_for(schema).map_err(|e| ProviderError::InvalidOutput {
-            provider: provider.to_string(),
-            message: format!("failed to compile question schema: {e}"),
-        })?;
+    let parsed: Value = serde_json::from_str(strip_code_fences(raw_text))
+        .map_err(|e| invalid(format!("response is not valid JSON: {e}")))?;
+
+    let validator = jsonschema::validator_for(schema)
+        .map_err(|e| invalid(format!("failed to compile question schema: {e}")))?;
     if let Err(err) = validator.validate(&parsed) {
-        return Err(ProviderError::InvalidOutput {
-            provider: provider.to_string(),
-            message: format!("JSON schema validation failed: {err}"),
-        });
+        return Err(invalid(format!("JSON schema validation failed: {err}")));
     }
 
     let obj = parsed
         .as_object()
-        .ok_or_else(|| ProviderError::InvalidOutput {
-            provider: provider.to_string(),
-            message: "expected top-level JSON object".into(),
-        })?;
+        .ok_or_else(|| invalid("expected top-level JSON object".into()))?;
 
     let mut answers = IndexMap::new();
     for (name, q) in questions {
-        let val = obj.get(name).ok_or_else(|| ProviderError::InvalidOutput {
-            provider: provider.to_string(),
-            message: format!("missing answer for question `{name}`"),
-        })?;
+        let val = obj
+            .get(name)
+            .ok_or_else(|| invalid(format!("missing answer for question `{name}`")))?;
         let ans = match q {
             Question::Noul { .. } => Answer::Noul {
-                value: val.as_bool().ok_or_else(|| ProviderError::InvalidOutput {
-                    provider: provider.to_string(),
-                    message: format!("expected boolean for `{name}`"),
-                })?,
+                value: val
+                    .as_bool()
+                    .ok_or_else(|| invalid(format!("expected boolean for `{name}`")))?,
                 probability: None,
             },
             Question::Choice { .. } => Answer::Choice {
                 value: val
                     .as_str()
-                    .ok_or_else(|| ProviderError::InvalidOutput {
-                        provider: provider.to_string(),
-                        message: format!("expected string choice for `{name}`"),
-                    })?
+                    .ok_or_else(|| invalid(format!("expected string choice for `{name}`")))?
                     .to_string(),
                 probabilities: None,
             },
             Question::Score { .. } => Answer::Score {
-                value: val.as_f64().ok_or_else(|| ProviderError::InvalidOutput {
-                    provider: provider.to_string(),
-                    message: format!("expected numeric score for `{name}`"),
-                })?,
+                value: val
+                    .as_f64()
+                    .ok_or_else(|| invalid(format!("expected numeric score for `{name}`")))?,
                 probabilities: None,
             },
         };
@@ -179,10 +265,7 @@ pub fn parse_chat_structured_answers(
 fn strip_code_fences(s: &str) -> &str {
     let t = s.trim();
     if let Some(rest) = t.strip_prefix("```") {
-        let after_lang = match rest.find('\n') {
-            Some(idx) => &rest[idx + 1..],
-            None => rest,
-        };
+        let after_lang = rest.find('\n').map_or(rest, |idx| &rest[idx + 1..]);
         after_lang
             .trim_end()
             .strip_suffix("```")

@@ -60,10 +60,7 @@ impl TestHarnessState {
         Self {
             mocks: Arc::new(TestMockState::default()),
             judge_mock: Arc::new(MockProvider::new("test-mock")),
-            approval_script: Arc::new(Mutex::new(ApprovalScript {
-                default: ApprovalOutcome::Denied,
-                rules: Vec::new(),
-            })),
+            approval_script: Arc::new(Mutex::new(ApprovalScript::default())),
             last_sandbox_dir: Arc::new(Mutex::new(None)),
         }
     }
@@ -72,10 +69,7 @@ impl TestHarnessState {
         self.mocks.shell_mocks.lock().unwrap().clear();
         self.mocks.http_mocks.lock().unwrap().clear();
         self.mocks.reset_calls();
-        *self.approval_script.lock().unwrap() = ApprovalScript {
-            default: ApprovalOutcome::Denied,
-            rules: Vec::new(),
-        };
+        *self.approval_script.lock().unwrap() = ApprovalScript::default();
     }
 }
 
@@ -293,6 +287,15 @@ fn register_mock_bridges(
     Ok(())
 }
 
+fn resolve_sandbox_path(base: &Path, rel: &str) -> PathBuf {
+    let p = Path::new(rel);
+    if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        base.join(p)
+    }
+}
+
 fn register_fs_bridges(
     lua: &Lua,
     pkg: &HarnessPackage,
@@ -321,11 +324,7 @@ fn register_fs_bridges(
                 .as_ref()
                 .map(|d| d.path())
                 .ok_or_else(|| mlua::Error::RuntimeError("t.fs.read called before t.run".into()))?;
-            let target = if Path::new(&rel).is_absolute() {
-                PathBuf::from(&rel)
-            } else {
-                base.join(&rel)
-            };
+            let target = resolve_sandbox_path(base, &rel);
             std::fs::read_to_string(&target).map_err(|e| {
                 mlua::Error::RuntimeError(format!("t.fs.read(`{}`) failed: {e}", target.display()))
             })
@@ -337,15 +336,9 @@ fn register_fs_bridges(
         "__lh_test_fs_exists",
         lua.create_function(move |_, rel: String| {
             let guard = sb.lock().unwrap();
-            let Some(dir) = guard.as_ref() else {
-                return Ok(false);
-            };
-            let target = if Path::new(&rel).is_absolute() {
-                PathBuf::from(&rel)
-            } else {
-                dir.path().join(&rel)
-            };
-            Ok(target.exists())
+            Ok(guard
+                .as_ref()
+                .is_some_and(|dir| resolve_sandbox_path(dir.path(), &rel).exists()))
         })?,
     )?;
 

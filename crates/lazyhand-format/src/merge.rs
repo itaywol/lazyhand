@@ -1,4 +1,6 @@
+use std::cmp::Ordering;
 use std::collections::HashSet;
+use std::fmt::{Debug, Display};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -17,6 +19,16 @@ pub enum Relation {
     Incomparable,
 }
 
+impl Relation {
+    fn from_ordering(ord: Ordering) -> Self {
+        match ord {
+            Ordering::Less => Relation::Tighter,
+            Ordering::Equal => Relation::Equal,
+            Ordering::Greater => Relation::Looser,
+        }
+    }
+}
+
 pub trait Tighten {
     /// Compare a proposed override (`other`) against a configured baseline (`self`).
     fn relation(&self, other: &Self) -> Relation;
@@ -24,11 +36,7 @@ pub trait Tighten {
 
 impl Tighten for DurationSpec {
     fn relation(&self, other: &Self) -> Relation {
-        match other.0.cmp(&self.0) {
-            std::cmp::Ordering::Less => Relation::Tighter,
-            std::cmp::Ordering::Equal => Relation::Equal,
-            std::cmp::Ordering::Greater => Relation::Looser,
-        }
+        Relation::from_ordering(other.0.cmp(&self.0))
     }
 }
 
@@ -38,32 +46,20 @@ impl Tighten for Option<ByteSizeSpec> {
             (None, None) => Relation::Equal,
             (None, Some(_)) => Relation::Tighter,
             (Some(_), None) => Relation::Looser,
-            (Some(base), Some(ov)) => match ov.0.cmp(&base.0) {
-                std::cmp::Ordering::Less => Relation::Tighter,
-                std::cmp::Ordering::Equal => Relation::Equal,
-                std::cmp::Ordering::Greater => Relation::Looser,
-            },
+            (Some(base), Some(ov)) => Relation::from_ordering(ov.0.cmp(&base.0)),
         }
     }
 }
 
 impl Tighten for u64 {
     fn relation(&self, other: &Self) -> Relation {
-        match other.cmp(self) {
-            std::cmp::Ordering::Less => Relation::Tighter,
-            std::cmp::Ordering::Equal => Relation::Equal,
-            std::cmp::Ordering::Greater => Relation::Looser,
-        }
+        Relation::from_ordering(other.cmp(self))
     }
 }
 
 impl Tighten for u32 {
     fn relation(&self, other: &Self) -> Relation {
-        match other.cmp(self) {
-            std::cmp::Ordering::Less => Relation::Tighter,
-            std::cmp::Ordering::Equal => Relation::Equal,
-            std::cmp::Ordering::Greater => Relation::Looser,
-        }
+        Relation::from_ordering(other.cmp(self))
     }
 }
 
@@ -100,36 +96,29 @@ fn opt_allowlist_relation(base: &Option<Vec<String>>, other: &Option<Vec<String>
 }
 
 fn grant_covered_by(candidate: &GrantSpec, base: &GrantSpec) -> bool {
-    if candidate.action != base.action {
+    if candidate.action != base.action
+        || matches!(
+            (base.duration, candidate.duration),
+            (GrantDuration::Once, GrantDuration::Ongoing)
+        )
+        || matches!((base.max_uses, candidate.max_uses), (Some(b), Some(c)) if c > b)
+        || matches!((base.max_uses, candidate.max_uses), (Some(_), None))
+    {
         return false;
     }
-    if matches!(
-        (base.duration, candidate.duration),
-        (GrantDuration::Once, GrantDuration::Ongoing)
-    ) {
-        return false;
-    }
-    match (base.max_uses, candidate.max_uses) {
-        (Some(b), Some(c)) if c > b => return false,
-        (Some(_), None) => return false,
-        _ => {}
-    }
 
-    let check_when = |b: &WhenSpec, c: &WhenSpec| {
-        [
-            opt_allowlist_relation(&b.program, &c.program),
-            opt_allowlist_relation(&b.dir, &c.dir),
-            opt_allowlist_relation(&b.path_within, &c.path_within),
-            opt_allowlist_relation(&b.host, &c.host),
-            opt_allowlist_relation(&b.provider, &c.provider),
-            opt_allowlist_relation(&b.secret, &c.secret),
-            opt_allowlist_relation(&b.custom_name, &c.custom_name),
-        ]
-        .iter()
-        .all(|r| matches!(r, Relation::Equal | Relation::Tighter))
-    };
-
-    check_when(&base.when, &candidate.when)
+    let (b, c): (&WhenSpec, &WhenSpec) = (&base.when, &candidate.when);
+    [
+        opt_allowlist_relation(&b.program, &c.program),
+        opt_allowlist_relation(&b.dir, &c.dir),
+        opt_allowlist_relation(&b.path_within, &c.path_within),
+        opt_allowlist_relation(&b.host, &c.host),
+        opt_allowlist_relation(&b.provider, &c.provider),
+        opt_allowlist_relation(&b.secret, &c.secret),
+        opt_allowlist_relation(&b.custom_name, &c.custom_name),
+    ]
+    .iter()
+    .all(|r| matches!(r, Relation::Equal | Relation::Tighter))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -237,6 +226,37 @@ impl MergeReport {
             }
         }
     }
+
+    fn apply_tighten<T: Tighten + Display>(&mut self, field: &str, target: &mut T, proposed: T) {
+        let rel = target.relation(&proposed);
+        self.apply(
+            field,
+            rel,
+            target.to_string(),
+            proposed.to_string(),
+            target,
+            proposed,
+        );
+    }
+
+    fn apply_bool(&mut self, field: &str, target: &mut bool, proposed: bool) {
+        let rel = relation_bool_true_is_tighter(*target, proposed);
+        self.apply(
+            field,
+            rel,
+            target.to_string(),
+            proposed.to_string(),
+            target,
+            proposed,
+        );
+    }
+
+    fn apply_allowlist(&mut self, field: &str, target: &mut Vec<String>, proposed: Vec<String>) {
+        let rel = relation_allowlist(target, &proposed);
+        let configured = format!("{target:?}");
+        let lua_val = format!("{proposed:?}");
+        self.apply(field, rel, configured, lua_val, target, proposed);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -266,20 +286,22 @@ impl EffectiveConfig {
     pub fn recompute_hash(&mut self) {
         self.config_hash.clear();
         let bytes = serde_json::to_vec(self).unwrap_or_default();
-        let mut hasher = Sha256::new();
-        hasher.update(&bytes);
-        let digest = hasher.finalize();
-        self.config_hash = hex_encode(&digest[..12]);
+        self.config_hash = sha256_hex_prefix(&bytes, 12);
     }
 }
 
 pub(crate) fn hex_encode(bytes: &[u8]) -> String {
+    use std::fmt::Write;
     let mut s = String::with_capacity(bytes.len() * 2);
     for b in bytes {
-        use std::fmt::Write;
-        let _ = write!(&mut s, "{:02x}", b);
+        let _ = write!(&mut s, "{b:02x}");
     }
     s
+}
+
+pub(crate) fn sha256_hex_prefix(data: &[u8], prefix_bytes: usize) -> String {
+    let digest = Sha256::digest(data);
+    hex_encode(&digest[..prefix_bytes.min(digest.len())])
 }
 
 /// Merge a Lua `ConfigOverride` onto `manifest`, applying only tightenings and recording any
@@ -289,40 +311,20 @@ pub fn merge(manifest: &Manifest, over: ConfigOverride) -> (EffectiveConfig, Mer
     let mut report = MergeReport::default();
 
     if let Some(ov_strict) = over.strict {
-        let rel = relation_bool_true_is_tighter(effective.strict, ov_strict);
-        let configured = effective.strict.to_string();
-        report.apply(
-            "strict",
-            rel,
-            configured,
-            ov_strict.to_string(),
-            &mut effective.strict,
-            ov_strict,
-        );
+        report.apply_bool("strict", &mut effective.strict, ov_strict);
     }
 
     if let Some(lim) = over.limits {
         if let Some(ov_timeout) = lim.timeout {
-            let rel = effective.limits.timeout.relation(&ov_timeout);
-            let configured = effective.limits.timeout.to_string();
-            report.apply(
-                "limits.timeout",
-                rel,
-                configured,
-                ov_timeout.to_string(),
-                &mut effective.limits.timeout,
-                ov_timeout,
-            );
+            report.apply_tighten("limits.timeout", &mut effective.limits.timeout, ov_timeout);
         }
-
         if let Some(ov_mem) = lim.memory {
             let proposed = Some(ov_mem);
             let rel = effective.limits.memory.relation(&proposed);
             let configured = effective
                 .limits
                 .memory
-                .map(|m| m.to_string())
-                .unwrap_or_else(|| "none".into());
+                .map_or_else(|| "none".into(), |m| m.to_string());
             report.apply(
                 "limits.memory",
                 rel,
@@ -332,84 +334,42 @@ pub fn merge(manifest: &Manifest, over: ConfigOverride) -> (EffectiveConfig, Mer
                 proposed,
             );
         }
-
         if let Some(folders) = lim.folders {
             if let Some(ov_read) = folders.read {
-                let rel = relation_allowlist(&effective.limits.folders.read, &ov_read);
-                let configured = format!("{:?}", effective.limits.folders.read);
-                let lua_val = format!("{:?}", ov_read);
-                report.apply(
+                report.apply_allowlist(
                     "limits.folders.read",
-                    rel,
-                    configured,
-                    lua_val,
                     &mut effective.limits.folders.read,
                     ov_read,
                 );
             }
             if let Some(ov_write) = folders.write {
-                let rel = relation_allowlist(&effective.limits.folders.write, &ov_write);
-                let configured = format!("{:?}", effective.limits.folders.write);
-                let lua_val = format!("{:?}", ov_write);
-                report.apply(
+                report.apply_allowlist(
                     "limits.folders.write",
-                    rel,
-                    configured,
-                    lua_val,
                     &mut effective.limits.folders.write,
                     ov_write,
                 );
             }
         }
-
         if let Some(ov_hosts) = lim.hosts {
-            let rel = relation_allowlist(&effective.limits.hosts, &ov_hosts);
-            let configured = format!("{:?}", effective.limits.hosts);
-            let lua_val = format!("{:?}", ov_hosts);
-            report.apply(
-                "limits.hosts",
-                rel,
-                configured,
-                lua_val,
-                &mut effective.limits.hosts,
-                ov_hosts,
-            );
+            report.apply_allowlist("limits.hosts", &mut effective.limits.hosts, ov_hosts);
         }
-
         if let Some(ov_lrh) = lim.limit_runtime_hosts {
-            let rel = relation_bool_true_is_tighter(effective.limits.limit_runtime_hosts, ov_lrh);
-            let configured = effective.limits.limit_runtime_hosts.to_string();
-            report.apply(
+            report.apply_bool(
                 "limits.limitRuntimeHosts",
-                rel,
-                configured,
-                ov_lrh.to_string(),
                 &mut effective.limits.limit_runtime_hosts,
                 ov_lrh,
             );
         }
-
         if let Some(ov_out) = lim.max_output_bytes {
-            let rel = effective.limits.max_output_bytes.relation(&ov_out);
-            let configured = effective.limits.max_output_bytes.to_string();
-            report.apply(
+            report.apply_tighten(
                 "limits.max_output_bytes",
-                rel,
-                configured,
-                ov_out.to_string(),
                 &mut effective.limits.max_output_bytes,
                 ov_out,
             );
         }
-
         if let Some(ov_jc) = lim.max_judge_calls {
-            let rel = effective.limits.max_judge_calls.relation(&ov_jc);
-            let configured = effective.limits.max_judge_calls.to_string();
-            report.apply(
+            report.apply_tighten(
                 "limits.max_judge_calls",
-                rel,
-                configured,
-                ov_jc.to_string(),
                 &mut effective.limits.max_judge_calls,
                 ov_jc,
             );
@@ -418,17 +378,7 @@ pub fn merge(manifest: &Manifest, over: ConfigOverride) -> (EffectiveConfig, Mer
 
     if let Some(prov) = over.providers {
         if let Some(ov_allow) = prov.allow {
-            let rel = relation_allowlist(&effective.providers.allow, &ov_allow);
-            let configured = format!("{:?}", effective.providers.allow);
-            let lua_val = format!("{:?}", ov_allow);
-            report.apply(
-                "providers.allow",
-                rel,
-                configured,
-                lua_val,
-                &mut effective.providers.allow,
-                ov_allow,
-            );
+            report.apply_allowlist("providers.allow", &mut effective.providers.allow, ov_allow);
         }
         if let Some(ov_default) = prov.default {
             let rel = if effective.providers.default.as_deref() == Some(ov_default.as_str()) {

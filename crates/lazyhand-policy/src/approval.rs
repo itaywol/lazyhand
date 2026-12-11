@@ -19,10 +19,11 @@ pub enum ApprovalKind {
     DisableStrictMode,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ApprovalOutcome {
     Approved,
+    #[default]
     Denied,
     Timeout,
     Unavailable,
@@ -107,8 +108,7 @@ impl ApprovalChannel for TerminalChannel {
             Err(_) => ApprovalOutcome::Timeout,
             Ok(Err(_)) => ApprovalOutcome::Unavailable,
             Ok(Ok(Ok(true))) => ApprovalOutcome::Approved,
-            Ok(Ok(Ok(false))) => ApprovalOutcome::Denied,
-            Ok(Ok(Err(_))) => ApprovalOutcome::Denied,
+            Ok(Ok(Ok(false) | Err(_))) => ApprovalOutcome::Denied,
         }
     }
 }
@@ -162,16 +162,12 @@ pub struct ScriptRule {
     pub outcome: ApprovalOutcome,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ApprovalScript {
-    #[serde(default = "default_deny")]
+    #[serde(default)]
     pub default: ApprovalOutcome,
     #[serde(default)]
     pub rules: Vec<ScriptRule>,
-}
-
-fn default_deny() -> ApprovalOutcome {
-    ApprovalOutcome::Denied
 }
 
 /// Scripted approval channel for tests and `--approve <script.yaml>`.

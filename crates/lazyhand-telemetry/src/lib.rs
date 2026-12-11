@@ -8,6 +8,7 @@ pub use format::format_trace_tree;
 pub use otel::{OtelGuard, TraceTarget, init_otlp_tracer, init_stdout_otel_tracer};
 pub use recorder::{
     ActiveSpan, SpanEvent, SpanRecord, SpanStatus, TraceRecorder, redact_json_value,
+    write_spans_jsonl,
 };
 
 #[derive(Debug, Error)]

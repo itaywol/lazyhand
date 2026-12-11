@@ -15,6 +15,28 @@ enum ProgramMatcher {
     },
 }
 
+fn compile_folder_rules(
+    spec: &Option<Vec<String>>,
+    resolver: &PathResolver,
+    valid: &mut bool,
+) -> Option<Vec<FolderRule>> {
+    spec.as_ref().map(|list| {
+        let out: Vec<_> = list
+            .iter()
+            .filter_map(|d| FolderRule::compile(d, resolver).ok())
+            .collect();
+        if out.is_empty() && !list.is_empty() {
+            *valid = false;
+        }
+        out
+    })
+}
+
+fn matches_wildcard(list: &Option<Vec<String>>, value: &str) -> bool {
+    list.as_ref()
+        .is_none_or(|items| items.iter().any(|item| item == "*" || item == value))
+}
+
 pub(super) struct CompiledWhen {
     programs: Option<Vec<ProgramMatcher>>,
     dirs: Option<Vec<FolderRule>>,
@@ -31,17 +53,21 @@ impl CompiledWhen {
         let mut valid = true;
 
         let programs = spec.program.as_ref().map(|list| {
-            let mut out = Vec::new();
-            for p in list {
-                if p == "*" {
-                    out.push(ProgramMatcher::Any);
-                } else if let Ok(canon) = resolver.resolve_program(p) {
-                    out.push(ProgramMatcher::Resolved {
-                        canonical: canon,
-                        raw_name: p.clone(),
-                    });
-                }
-            }
+            let out: Vec<_> =
+                list.iter()
+                    .filter_map(|p| {
+                        if p == "*" {
+                            Some(ProgramMatcher::Any)
+                        } else {
+                            resolver.resolve_program(p).ok().map(|canonical| {
+                                ProgramMatcher::Resolved {
+                                    canonical,
+                                    raw_name: p.clone(),
+                                }
+                            })
+                        }
+                    })
+                    .collect();
             // Fail closed if none of the declared programs resolved.
             if out.is_empty() && !list.is_empty() {
                 valid = false;
@@ -49,31 +75,8 @@ impl CompiledWhen {
             out
         });
 
-        let dirs = spec.dir.as_ref().map(|list| {
-            let mut out = Vec::new();
-            for d in list {
-                if let Ok(r) = FolderRule::compile(d, resolver) {
-                    out.push(r);
-                }
-            }
-            if out.is_empty() && !list.is_empty() {
-                valid = false;
-            }
-            out
-        });
-
-        let paths_within = spec.path_within.as_ref().map(|list| {
-            let mut out = Vec::new();
-            for d in list {
-                if let Ok(r) = FolderRule::compile(d, resolver) {
-                    out.push(r);
-                }
-            }
-            if out.is_empty() && !list.is_empty() {
-                valid = false;
-            }
-            out
-        });
+        let dirs = compile_folder_rules(&spec.dir, resolver, &mut valid);
+        let paths_within = compile_folder_rules(&spec.path_within, resolver, &mut valid);
 
         Self {
             programs,
@@ -102,42 +105,29 @@ impl CompiledWhen {
                 cwd,
                 ..
             } => {
-                if let Some(progs) = &self.programs {
-                    let ok = progs.iter().any(|pm| match pm {
+                let prog_ok = self.programs.as_ref().is_none_or(|progs| {
+                    progs.iter().any(|pm| match pm {
                         ProgramMatcher::Any => true,
                         ProgramMatcher::Resolved {
                             canonical,
                             raw_name,
                         } => canonical == program || raw_name == program_name,
-                    });
-                    if !ok {
-                        return false;
-                    }
-                }
-                if let Some(dirs) = &self.dirs
-                    && !dirs.iter().any(|d| d.matches(cwd))
-                {
-                    return false;
-                }
-                true
+                    })
+                });
+                let dir_ok = self
+                    .dirs
+                    .as_ref()
+                    .is_none_or(|dirs| dirs.iter().any(|d| d.matches(cwd)));
+                prog_ok && dir_ok
             }
             Action::HttpRequest { host, .. } => self
                 .hosts
                 .as_ref()
                 .is_none_or(|hosts| hosts.iter().any(|h| HostEnforcer::host_matches(h, host))),
-            Action::JudgeCall { provider, .. } => self
-                .providers
-                .as_ref()
-                .is_none_or(|provs| provs.iter().any(|p| p == "*" || p == provider)),
-            Action::SecretUse { name } => self
-                .secrets
-                .as_ref()
-                .is_none_or(|secrets| secrets.iter().any(|s| s == "*" || s == name)),
+            Action::JudgeCall { provider, .. } => matches_wildcard(&self.providers, provider),
+            Action::SecretUse { name } => matches_wildcard(&self.secrets, name),
             Action::DisableStrictMode => true,
-            Action::Custom { name, .. } => self
-                .custom_names
-                .as_ref()
-                .is_none_or(|names| names.iter().any(|n| n == "*" || n == name)),
+            Action::Custom { name, .. } => matches_wildcard(&self.custom_names, name),
         }
     }
 }

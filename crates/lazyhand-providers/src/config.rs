@@ -46,37 +46,26 @@ impl UserConfig {
         let mut cfg = Self::default();
         let mut loaded_paths = Vec::new();
 
-        if let Some(user_path) = Self::default_config_path()
-            && user_path.exists()
-        {
-            let text = std::fs::read_to_string(&user_path)
-                .map_err(|e| format!("failed to read {}: {e}", user_path.display()))?;
+        let candidates = [
+            Self::default_config_path(),
+            project_root.map(|r| r.join("lazyhand.toml")),
+        ];
+        for path in candidates.into_iter().flatten() {
+            if !path.exists() {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path)
+                .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
             let parsed: UserConfig = toml::from_str(&text)
-                .map_err(|e| format!("invalid TOML in {}: {e}", user_path.display()))?;
-            for (k, v) in parsed.providers {
-                cfg.providers.insert(k, v);
-            }
-            loaded_paths.push(user_path);
-        }
-
-        if let Some(root) = project_root {
-            let proj_path = root.join("lazyhand.toml");
-            if proj_path.exists() {
-                let text = std::fs::read_to_string(&proj_path)
-                    .map_err(|e| format!("failed to read {}: {e}", proj_path.display()))?;
-                let parsed: UserConfig = toml::from_str(&text)
-                    .map_err(|e| format!("invalid TOML in {}: {e}", proj_path.display()))?;
-                for (k, v) in parsed.providers {
-                    cfg.providers.insert(k, v);
-                }
-                loaded_paths.push(proj_path);
-            }
+                .map_err(|e| format!("invalid TOML in {}: {e}", path.display()))?;
+            cfg.providers.extend(parsed.providers);
+            loaded_paths.push(path);
         }
 
         let ollama_env_url = resolve_ollama_env_url();
         if let Some(existing) = cfg.providers.get_mut("ollama") {
-            if let Some(env_url) = &ollama_env_url {
-                existing.base_url = Some(env_url.clone());
+            if let Some(env_url) = ollama_env_url {
+                existing.base_url = Some(env_url);
             } else if existing.base_url.is_none() {
                 existing.base_url = Some(DEFAULT_OLLAMA_URL.into());
             }

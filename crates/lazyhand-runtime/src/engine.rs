@@ -22,9 +22,10 @@ use crate::step::{StepAction, StepController};
 use crate::strict::{apply_strict_mode, setup_non_strict_package_path};
 use crate::stubs::DryRunStubs;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RunMode {
+    #[default]
     Normal,
     DryRun,
     Test,
@@ -60,6 +61,7 @@ pub struct RunResult {
     pub error: Option<String>,
 }
 
+#[derive(Default)]
 pub struct RunOptions {
     pub inputs: IndexMap<String, JsonValue>,
     pub mode: RunMode,
@@ -72,24 +74,6 @@ pub struct RunOptions {
     pub approval_channel: Option<Arc<dyn ApprovalChannel>>,
     pub test_mocks: Option<Arc<TestMockState>>,
     pub work_base_override: Option<PathBuf>,
-}
-
-impl Default for RunOptions {
-    fn default() -> Self {
-        Self {
-            inputs: IndexMap::new(),
-            mode: RunMode::Normal,
-            provider_override: None,
-            no_strict: false,
-            stubs: DryRunStubs::default(),
-            step_mode: false,
-            step_lines: false,
-            cancel: CancellationToken::new(),
-            approval_channel: None,
-            test_mocks: None,
-            work_base_override: None,
-        }
-    }
 }
 
 pub struct Runtime {
@@ -337,25 +321,22 @@ impl Runtime {
 
 fn install_config_phase_guards(lua: &Lua) -> mlua::Result<()> {
     for cap_name in ["fs", "shell", "http", "judge", "permissions", "secrets"] {
-        let cname = cap_name.to_string();
+        let msg = format!(
+            "capability `{cap_name}` cannot be used during the config phase (call it inside harness.main)"
+        );
         let guard = lua.create_table()?;
         let mt = lua.create_table()?;
-        let c1 = cname.clone();
+        let m1 = msg.clone();
         mt.set(
             "__index",
-            lua.create_function(move |_, (_t, _k): (LuaValue, LuaValue)| -> mlua::Result<LuaValue> {
-                Err(mlua::Error::RuntimeError(format!(
-                    "capability `{c1}` cannot be used during the config phase (call it inside harness.main)"
-                )))
+            lua.create_function(move |_, _: mlua::MultiValue| -> mlua::Result<LuaValue> {
+                Err(mlua::Error::RuntimeError(m1.clone()))
             })?,
         )?;
-        let c2 = cname;
         mt.set(
             "__call",
             lua.create_function(move |_, _: mlua::MultiValue| -> mlua::Result<LuaValue> {
-                Err(mlua::Error::RuntimeError(format!(
-                    "capability `{c2}` cannot be used during the config phase (call it inside harness.main)"
-                )))
+                Err(mlua::Error::RuntimeError(msg.clone()))
             })?,
         )?;
         guard.set_metatable(Some(mt))?;

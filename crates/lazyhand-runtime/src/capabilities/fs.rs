@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use lazyhand_policy::{AccessMode, Action};
-use lazyhand_telemetry::SpanStatus;
+use lazyhand_telemetry::{ActiveSpan, SpanStatus};
 use mlua::{Lua, LuaSerdeExt};
 use serde_json::json;
 
@@ -10,6 +11,69 @@ use crate::capabilities::{Capability, CapabilityCx};
 use crate::engine::RunMode;
 
 pub(super) struct FsCapability;
+
+async fn authorize_fs_path(
+    cx: &CapabilityCx,
+    raw_path: &str,
+    mode: AccessMode,
+    reason: &str,
+) -> mlua::Result<(PathBuf, Option<ActiveSpan>)> {
+    let resolved = cx
+        .policy
+        .resolver()
+        .resolve_path(raw_path)
+        .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
+    let (action, kind_str) = match mode {
+        AccessMode::Read => (
+            Action::FsRead {
+                path: resolved.clone(),
+            },
+            "fs.read",
+        ),
+        AccessMode::Write => (
+            Action::FsWrite {
+                path: resolved.clone(),
+            },
+            "fs.write",
+        ),
+    };
+    let verdict = cx.policy.evaluate(&action);
+    cx.check_step(
+        kind_str,
+        &format!("path={} verdict={}", resolved.display(), verdict.label()),
+    )?;
+
+    let mut span = cx.trace.start_span(
+        "lazyhand.capability",
+        BTreeMap::from([
+            ("capability".into(), json!("fs")),
+            ("action.kind".into(), json!(kind_str)),
+            ("target".into(), json!(resolved.display().to_string())),
+            ("verdict".into(), json!(verdict.label())),
+        ]),
+    );
+
+    let auth = cx
+        .policy
+        .authorize(action, &cx.run_id, reason)
+        .await
+        .map_err(|e| {
+            span.set_status(SpanStatus::Error);
+            mlua::Error::RuntimeError(e.to_string())
+        })?;
+    if let (Some(ch), Some(out)) = (&auth.channel_used, auth.approval_outcome) {
+        cx.record_approval_span(kind_str, ch, out.as_str(), auth.wait_ms);
+    }
+
+    cx.policy
+        .check_path_limit(&resolved, mode, auth.approved_by_channel)
+        .map_err(|e| {
+            span.set_status(SpanStatus::Error);
+            mlua::Error::RuntimeError(e.to_string())
+        })?;
+
+    Ok((resolved, Some(span)))
+}
 
 impl Capability for FsCapability {
     fn register(&self, lua: &Lua, cx: Arc<CapabilityCx>) -> mlua::Result<()> {
@@ -21,48 +85,14 @@ impl Capability for FsCapability {
             lua.create_async_function(move |_, path: String| {
                 let cx = Arc::clone(&cx_r);
                 async move {
-                    let resolved = cx
-                        .policy
-                        .resolver()
-                        .resolve_path(&path)
-                        .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
-                    let action = Action::FsRead {
-                        path: resolved.clone(),
-                    };
-                    let verdict = cx.policy.evaluate(&action);
-                    cx.check_step(
-                        "fs.read",
-                        &format!("path={} verdict={}", resolved.display(), verdict.label()),
-                    )?;
-
-                    let mut span = cx.trace.start_span(
-                        "lazyhand.capability",
-                        BTreeMap::from([
-                            ("capability".into(), json!("fs")),
-                            ("action.kind".into(), json!("fs.read")),
-                            ("target".into(), json!(resolved.display().to_string())),
-                            ("verdict".into(), json!(verdict.label())),
-                        ]),
-                    );
-
-                    let auth = cx
-                        .policy
-                        .authorize(action, &cx.run_id, &format!("read file `{path}`"))
-                        .await
-                        .map_err(|e| {
-                            span.set_status(SpanStatus::Error);
-                            mlua::Error::RuntimeError(e.to_string())
-                        })?;
-                    if let (Some(ch), Some(out)) = (&auth.channel_used, auth.approval_outcome) {
-                        cx.record_approval_span("fs.read", ch, out.as_str(), auth.wait_ms);
-                    }
-
-                    cx.policy
-                        .check_path_limit(&resolved, AccessMode::Read, auth.approved_by_channel)
-                        .map_err(|e| {
-                            span.set_status(SpanStatus::Error);
-                            mlua::Error::RuntimeError(e.to_string())
-                        })?;
+                    let (resolved, span) = authorize_fs_path(
+                        &cx,
+                        &path,
+                        AccessMode::Read,
+                        &format!("read file `{path}`"),
+                    )
+                    .await?;
+                    let mut span = span.unwrap();
 
                     if let Some(m) = &cx.test_mocks {
                         m.calls.lock().unwrap().fs_read += 1;
@@ -82,9 +112,8 @@ impl Capability for FsCapability {
                             span.set_status(SpanStatus::Error);
                             mlua::Error::RuntimeError(e.to_string())
                         })?;
-                    let text = String::from_utf8_lossy(&bytes).to_string();
                     span.finish();
-                    Ok(text)
+                    Ok(String::from_utf8_lossy(&bytes).to_string())
                 }
             })?,
         )?;
@@ -95,54 +124,15 @@ impl Capability for FsCapability {
             lua.create_async_function(move |_, (path, content): (String, String)| {
                 let cx = Arc::clone(&cx_w);
                 async move {
-                    let resolved = cx
-                        .policy
-                        .resolver()
-                        .resolve_path(&path)
-                        .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
-                    let action = Action::FsWrite {
-                        path: resolved.clone(),
-                    };
-                    let verdict = cx.policy.evaluate(&action);
-                    cx.check_step(
-                        "fs.write",
-                        &format!(
-                            "path={} bytes={} verdict={}",
-                            resolved.display(),
-                            content.len(),
-                            verdict.label()
-                        ),
-                    )?;
-
-                    let mut span = cx.trace.start_span(
-                        "lazyhand.capability",
-                        BTreeMap::from([
-                            ("capability".into(), json!("fs")),
-                            ("action.kind".into(), json!("fs.write")),
-                            ("target".into(), json!(resolved.display().to_string())),
-                            ("verdict".into(), json!(verdict.label())),
-                            ("bytes".into(), json!(content.len())),
-                        ]),
-                    );
-
-                    let auth = cx
-                        .policy
-                        .authorize(action, &cx.run_id, &format!("write file `{path}`"))
-                        .await
-                        .map_err(|e| {
-                            span.set_status(SpanStatus::Error);
-                            mlua::Error::RuntimeError(e.to_string())
-                        })?;
-                    if let (Some(ch), Some(out)) = (&auth.channel_used, auth.approval_outcome) {
-                        cx.record_approval_span("fs.write", ch, out.as_str(), auth.wait_ms);
-                    }
-
-                    cx.policy
-                        .check_path_limit(&resolved, AccessMode::Write, auth.approved_by_channel)
-                        .map_err(|e| {
-                            span.set_status(SpanStatus::Error);
-                            mlua::Error::RuntimeError(e.to_string())
-                        })?;
+                    let (resolved, span) = authorize_fs_path(
+                        &cx,
+                        &path,
+                        AccessMode::Write,
+                        &format!("write file `{path}`"),
+                    )
+                    .await?;
+                    let mut span = span.unwrap();
+                    span.set_attr("bytes", json!(content.len()));
 
                     if let Some(m) = &cx.test_mocks {
                         m.calls.lock().unwrap().fs_write += 1;
@@ -192,23 +182,13 @@ impl Capability for FsCapability {
             lua.create_async_function(move |lua, path: String| {
                 let cx = Arc::clone(&cx_l);
                 async move {
-                    let resolved = cx
-                        .policy
-                        .resolver()
-                        .resolve_path(&path)
-                        .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
-                    let action = Action::FsRead {
-                        path: resolved.clone(),
-                    };
-                    let auth = cx
-                        .policy
-                        .authorize(action, &cx.run_id, &format!("list directory `{path}`"))
-                        .await
-                        .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
-                    cx.policy
-                        .check_path_limit(&resolved, AccessMode::Read, auth.approved_by_channel)
-                        .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
-
+                    let (resolved, _span) = authorize_fs_path(
+                        &cx,
+                        &path,
+                        AccessMode::Read,
+                        &format!("list directory `{path}`"),
+                    )
+                    .await?;
                     let mut names = Vec::new();
                     let mut rd = tokio::fs::read_dir(&resolved)
                         .await
@@ -232,22 +212,13 @@ impl Capability for FsCapability {
             lua.create_async_function(move |_, path: String| {
                 let cx = Arc::clone(&cx_e);
                 async move {
-                    let resolved = cx
-                        .policy
-                        .resolver()
-                        .resolve_path(&path)
-                        .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
-                    let action = Action::FsRead {
-                        path: resolved.clone(),
-                    };
-                    let auth = cx
-                        .policy
-                        .authorize(action, &cx.run_id, &format!("check exists `{path}`"))
-                        .await
-                        .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
-                    cx.policy
-                        .check_path_limit(&resolved, AccessMode::Read, auth.approved_by_channel)
-                        .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
+                    let (resolved, _span) = authorize_fs_path(
+                        &cx,
+                        &path,
+                        AccessMode::Read,
+                        &format!("check exists `{path}`"),
+                    )
+                    .await?;
                     Ok(resolved.exists())
                 }
             })?,

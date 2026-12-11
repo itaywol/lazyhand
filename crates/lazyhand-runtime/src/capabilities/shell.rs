@@ -4,13 +4,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use lazyhand_policy::Action;
-use lazyhand_secrets::SecretRef;
 use lazyhand_telemetry::SpanStatus;
 use mlua::{Lua, Table, Value as LuaValue};
 use serde_json::json;
 use tokio::io::AsyncReadExt;
 
-use crate::capabilities::{Capability, CapabilityCx, SecretHandle};
+use crate::capabilities::{Capability, CapabilityCx, KvWithSecrets, extract_kv_with_secrets};
 use crate::engine::RunMode;
 
 pub(super) struct ShellCapability;
@@ -25,17 +24,16 @@ impl Capability for ShellCapability {
                 let cx = Arc::clone(&cx_s);
                 async move {
                     let program_raw: String = opts.get("program")?;
-                    let args: Vec<String> = opts
-                        .get::<Option<Vec<String>>>("args")?
-                        .unwrap_or_default();
+                    let args: Vec<String> =
+                        opts.get::<Option<Vec<String>>>("args")?.unwrap_or_default();
                     let cwd_raw: String = opts
                         .get::<Option<String>>("cwd")?
                         .unwrap_or_else(|| "./".into());
                     let timeout_opt = parse_timeout(&opts)?;
-                    let ExtractedEnv {
+                    let KvWithSecrets {
                         plain: plain_env,
                         secrets: secret_env,
-                    } = extract_env(&opts)?;
+                    } = extract_kv_with_secrets(&opts, "env")?;
 
                     let resolved_prog = cx
                         .policy
@@ -95,20 +93,21 @@ impl Capability for ShellCapability {
                     }
 
                     if cx.mode == RunMode::Test
-                        && let Some(m) = &cx.test_mocks {
-                            m.calls.lock().unwrap().shell += 1;
-                            if let Some(stub) = m.match_shell(&program_raw, &args) {
-                                span.set_attr("exit_code", json!(stub.exit_code));
-                                span.set_attr("mocked", json!(true));
-                                span.finish();
-                                return shell_result_table(
-                                    &lua,
-                                    stub.exit_code,
-                                    stub.stdout,
-                                    stub.stderr,
-                                );
-                            }
+                        && let Some(m) = &cx.test_mocks
+                    {
+                        m.calls.lock().unwrap().shell += 1;
+                        if let Some(stub) = m.match_shell(&program_raw, &args) {
+                            span.set_attr("exit_code", json!(stub.exit_code));
+                            span.set_attr("mocked", json!(true));
+                            span.finish();
+                            return shell_result_table(
+                                &lua,
+                                stub.exit_code,
+                                stub.stdout,
+                                stub.stderr,
+                            );
                         }
+                    }
 
                     if cx.mode == RunMode::DryRun {
                         let stub = cx.stubs.match_shell(&program_raw, &args);
@@ -123,28 +122,7 @@ impl Capability for ShellCapability {
                         return shell_result_table(&lua, stub.exit_code, stub.stdout, stub.stderr);
                     }
 
-                    let mut resolved_secret_env = Vec::new();
-                    for (k, sref) in secret_env {
-                        let sec_action = Action::SecretUse {
-                            name: sref.name.as_str().to_string(),
-                        };
-                        cx.policy
-                            .authorize(
-                                sec_action,
-                                &cx.run_id,
-                                &format!("use secret `{}` in shell env", sref.name),
-                            )
-                            .await
-                            .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
-                        let sec = cx
-                            .secrets
-                            .resolve(&sref.name)
-                            .await
-                            .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
-                        cx.trace.redactor().register_secret(&sec);
-                        let formatted = sref.format_secret(&sec);
-                        resolved_secret_env.push((k, formatted));
-                    }
+                    let resolved_secret_env = cx.resolve_secret_kv(secret_env, "shell env").await?;
 
                     // Preserve the pre-canonicalization PATH entry (e.g. `.../bin/cargo` symlink to
                     // `rustup`) so multicall binaries receive the expected argv[0].
@@ -160,12 +138,8 @@ impl Capability for ShellCapability {
                         .stdout(Stdio::piped())
                         .stderr(Stdio::piped())
                         .kill_on_drop(true);
-                    for (k, v) in plain_env {
-                        cmd.env(k, v);
-                    }
-                    for (k, v) in &resolved_secret_env {
-                        cmd.env(k, v.as_str());
-                    }
+                    cmd.envs(plain_env);
+                    cmd.envs(resolved_secret_env);
 
                     let mut child = cmd.spawn().map_err(|e| {
                         span.set_status(SpanStatus::Error);
@@ -175,51 +149,32 @@ impl Capability for ShellCapability {
                         ))
                     })?;
 
-                    let mut stdout_pipe = child.stdout.take();
-                    let mut stderr_pipe = child.stderr.take();
                     let max_bytes = cx.policy.enforcer().max_output_bytes() as usize;
+                    let read_stdout = spawn_bounded_reader(child.stdout.take(), max_bytes);
+                    let read_stderr = spawn_bounded_reader(child.stderr.take(), max_bytes);
 
-                    let read_stdout = tokio::spawn(async move {
-                        let mut buf = Vec::new();
-                        if let Some(ref mut p) = stdout_pipe {
-                            let _ = p.take(max_bytes as u64 + 1).read_to_end(&mut buf).await;
+                    let wait_res = tokio::select! {
+                        _ = cx.cancel.cancelled() => {
+                            let _ = child.kill().await;
+                            let _ = child.wait().await;
+                            span.set_status(SpanStatus::Cancelled);
+                            return Err(mlua::Error::RuntimeError("shell.run cancelled".into()));
                         }
-                        buf
-                    });
-                    let read_stderr = tokio::spawn(async move {
-                        let mut buf = Vec::new();
-                        if let Some(ref mut p) = stderr_pipe {
-                            let _ = p.take(max_bytes as u64 + 1).read_to_end(&mut buf).await;
-                        }
-                        buf
-                    });
-
-                    let wait_res = if let Some(dur) = timeout_opt {
-                        tokio::select! {
-                            _ = cx.cancel.cancelled() => {
-                                let _ = child.kill().await;
-                                let _ = child.wait().await;
-                                span.set_status(SpanStatus::Cancelled);
-                                return Err(mlua::Error::RuntimeError("shell.run cancelled".into()));
+                        _ = async {
+                            match timeout_opt {
+                                Some(dur) => tokio::time::sleep(dur).await,
+                                None => std::future::pending::<()>().await,
                             }
-                            _ = tokio::time::sleep(dur) => {
-                                let _ = child.kill().await;
-                                let _ = child.wait().await;
-                                span.set_status(SpanStatus::Error);
-                                return Err(mlua::Error::RuntimeError(format!("shell.run timed out after {dur:?}")));
-                            }
-                            st = child.wait() => st,
+                        } => {
+                            let _ = child.kill().await;
+                            let _ = child.wait().await;
+                            span.set_status(SpanStatus::Error);
+                            return Err(mlua::Error::RuntimeError(format!(
+                                "shell.run timed out after {:?}",
+                                timeout_opt.unwrap()
+                            )));
                         }
-                    } else {
-                        tokio::select! {
-                            _ = cx.cancel.cancelled() => {
-                                let _ = child.kill().await;
-                                let _ = child.wait().await;
-                                span.set_status(SpanStatus::Cancelled);
-                                return Err(mlua::Error::RuntimeError("shell.run cancelled".into()));
-                            }
-                            st = child.wait() => st,
-                        }
+                        st = child.wait() => st,
                     };
 
                     let status = wait_res.map_err(|e| {
@@ -255,53 +210,31 @@ impl Capability for ShellCapability {
     }
 }
 
+fn spawn_bounded_reader<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
+    mut pipe: Option<R>,
+    max_bytes: usize,
+) -> tokio::task::JoinHandle<Vec<u8>> {
+    tokio::spawn(async move {
+        let mut buf = Vec::new();
+        if let Some(ref mut p) = pipe {
+            let _ = p.take(max_bytes as u64 + 1).read_to_end(&mut buf).await;
+        }
+        buf
+    })
+}
+
 fn parse_timeout(opts: &Table) -> mlua::Result<Option<Duration>> {
     match opts.get::<LuaValue>("timeout")? {
         LuaValue::Nil => Ok(None),
         LuaValue::Integer(secs) => Ok(Some(Duration::from_secs(secs.max(0) as u64))),
         LuaValue::Number(secs) => Ok(Some(Duration::from_secs_f64(secs.max(0.0)))),
         LuaValue::String(s) => {
-            let st = s.to_str()?;
-            let dur = humantime::parse_duration(&st)
+            let dur = humantime::parse_duration(&s.to_str()?)
                 .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
             Ok(Some(dur))
         }
         _ => Ok(None),
     }
-}
-
-struct ExtractedEnv {
-    plain: Vec<(String, String)>,
-    secrets: Vec<(String, SecretRef)>,
-}
-
-fn extract_env(opts: &Table) -> mlua::Result<ExtractedEnv> {
-    let mut plain = Vec::new();
-    let mut secrets = Vec::new();
-    if let Some(env_tbl) = opts.get::<Option<Table>>("env")? {
-        for pair in env_tbl.pairs::<String, LuaValue>() {
-            let (k, v) = pair?;
-            match v {
-                LuaValue::String(s) => plain.push((k, s.to_str()?.to_string())),
-                LuaValue::UserData(ud) => {
-                    if let Ok(sh) = ud.borrow::<SecretHandle>() {
-                        secrets.push((k, sh.0.clone()));
-                    } else {
-                        return Err(mlua::Error::RuntimeError(format!(
-                            "unsupported env value type for `{k}`"
-                        )));
-                    }
-                }
-                other => {
-                    return Err(mlua::Error::RuntimeError(format!(
-                        "env `{k}` must be string or secret ref (got {})",
-                        other.type_name()
-                    )));
-                }
-            }
-        }
-    }
-    Ok(ExtractedEnv { plain, secrets })
 }
 
 fn shell_result_table(

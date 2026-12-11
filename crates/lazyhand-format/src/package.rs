@@ -5,11 +5,10 @@ use std::collections::HashSet;
 use camino::{Utf8Path, Utf8PathBuf};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::error::{Diagnostic, FormatError, SourceLocation};
-use crate::manifest::{ActionKind, Manifest};
-use crate::merge::hex_encode;
+use crate::manifest::{ActionKind, Manifest, WhenSpec};
+use crate::merge::sha256_hex_prefix;
 use crate::prompt::PromptTemplate;
 use crate::yaml::parse_yaml;
 
@@ -28,9 +27,7 @@ impl LuaSource {
             location: SourceLocation::file(path.to_path_buf()),
             source,
         })?;
-        let mut hasher = Sha256::new();
-        hasher.update(text.as_bytes());
-        let hash = hex_encode(&hasher.finalize()[..16]);
+        let hash = sha256_hex_prefix(text.as_bytes(), 16);
         Ok(Self {
             path: path.to_path_buf(),
             text,
@@ -58,9 +55,7 @@ impl HarnessPackage {
             })?;
         let manifest: Manifest = parse_yaml(&manifest_path, &manifest_text, 0)?;
 
-        let lua_path = root.join("harness.lua");
-        let lua_source = LuaSource::load(&lua_path)?;
-
+        let lua_source = LuaSource::load(&root.join("harness.lua"))?;
         let prompts = load_prompts(&root.join("prompts"))?;
         let test_files = load_test_files(&root.join("tests"))?;
 
@@ -83,12 +78,31 @@ impl HarnessPackage {
         }
 
         let mut visited = HashSet::new();
-        self.check_lua_file_recursive(
+        let mut files = Vec::new();
+        self.walk_lua_files(
             &self.lua_source.path,
             &self.lua_source.text,
             &mut visited,
+            &mut files,
             &mut diags,
         );
+
+        for (file_path, src) in files {
+            for call in scan_judge_calls(&src) {
+                self.check_judge_call(&file_path, &call, &mut diags);
+            }
+            for (prog, line) in scan_shell_programs(&src) {
+                if !self.is_program_covered(&prog) {
+                    diags.push(Diagnostic::warning(
+                        SourceLocation::with_pos(file_path.clone(), line, 1),
+                        "policy.uncovered_program",
+                        format!(
+                            "shell.run invokes `{prog}` which is not covered by any shell.run grant or approval rule"
+                        ),
+                    ));
+                }
+            }
+        }
 
         diags
     }
@@ -96,16 +110,16 @@ impl HarnessPackage {
     /// Return `harness.lua` and every local `.lua` module statically reachable via `require`.
     pub fn required_lua_files(&self) -> Vec<Utf8PathBuf> {
         let mut visited = HashSet::new();
-        let mut out = Vec::new();
+        let mut files = Vec::new();
         let mut ignored_diags = Vec::new();
-        self.collect_lua_files_recursive(
+        self.walk_lua_files(
             &self.lua_source.path,
             &self.lua_source.text,
             &mut visited,
-            &mut out,
+            &mut files,
             &mut ignored_diags,
         );
-        out
+        files.into_iter().map(|(p, _)| p).collect()
     }
 
     fn check_manifest(&self, diags: &mut Vec<Diagnostic>) {
@@ -150,76 +164,31 @@ impl HarnessPackage {
         }
     }
 
-    fn collect_lua_files_recursive(
+    fn walk_lua_files(
         &self,
         file_path: &Utf8Path,
         src: &str,
         visited: &mut HashSet<Utf8PathBuf>,
-        out: &mut Vec<Utf8PathBuf>,
+        out: &mut Vec<(Utf8PathBuf, String)>,
         diags: &mut Vec<Diagnostic>,
     ) {
         if !visited.insert(file_path.to_path_buf()) {
             return;
         }
-        out.push(file_path.to_path_buf());
-        for (req_name, line) in scan_require_calls(src) {
-            if is_builtin_module(&req_name) {
-                continue;
-            }
-            if let Some(resolved) = self.resolve_local_module(&req_name, file_path, line, diags)
-                && let Ok(text) = std::fs::read_to_string(&resolved)
-            {
-                self.collect_lua_files_recursive(&resolved, &text, visited, out, diags);
-            }
-        }
-    }
-
-    fn check_lua_file_recursive(
-        &self,
-        file_path: &Utf8Path,
-        src: &str,
-        visited: &mut HashSet<Utf8PathBuf>,
-        diags: &mut Vec<Diagnostic>,
-    ) {
-        if !visited.insert(file_path.to_path_buf()) {
-            return;
-        }
-
+        out.push((file_path.to_path_buf(), src.to_string()));
         for (req_name, line) in scan_require_calls(src) {
             if is_builtin_module(&req_name) {
                 continue;
             }
             if let Some(resolved) = self.resolve_local_module(&req_name, file_path, line, diags) {
                 match std::fs::read_to_string(&resolved) {
-                    Ok(text) => {
-                        self.check_lua_file_recursive(&resolved, &text, visited, diags);
-                    }
-                    Err(e) => {
-                        diags.push(Diagnostic::error(
-                            SourceLocation::with_pos(file_path.to_path_buf(), line, 1),
-                            "lua.require_read_error",
-                            format!(
-                                "failed to read required module `{req_name}` ({resolved}): {e}"
-                            ),
-                        ));
-                    }
+                    Ok(text) => self.walk_lua_files(&resolved, &text, visited, out, diags),
+                    Err(e) => diags.push(Diagnostic::error(
+                        SourceLocation::with_pos(file_path.to_path_buf(), line, 1),
+                        "lua.require_read_error",
+                        format!("failed to read required module `{req_name}` ({resolved}): {e}"),
+                    )),
                 }
-            }
-        }
-
-        for call in scan_judge_calls(src) {
-            self.check_judge_call(file_path, &call, diags);
-        }
-
-        for (prog, line) in scan_shell_programs(src) {
-            if !self.is_program_covered(&prog) {
-                diags.push(Diagnostic::warning(
-                    SourceLocation::with_pos(file_path.to_path_buf(), line, 1),
-                    "policy.uncovered_program",
-                    format!(
-                        "shell.run invokes `{prog}` which is not covered by any shell.run grant or approval rule"
-                    ),
-                ));
             }
         }
     }
@@ -280,10 +249,10 @@ impl HarnessPackage {
         line: usize,
         diags: &mut Vec<Diagnostic>,
     ) -> Option<Utf8PathBuf> {
-        if module_name.contains('/')
+        if module_name.is_empty()
+            || module_name.contains('/')
             || module_name.contains('\\')
             || module_name.contains("..")
-            || module_name.is_empty()
         {
             diags.push(Diagnostic::error(
                 SourceLocation::with_pos(caller_file.to_path_buf(), line, 1),
@@ -329,44 +298,48 @@ impl HarnessPackage {
     }
 
     fn is_program_covered(&self, prog: &str) -> bool {
-        let in_grants = self.manifest.grants.iter().any(|g| {
-            g.action == ActionKind::ShellRun
-                && match &g.when.program {
-                    None => true,
-                    Some(list) => list.iter().any(|p| p == prog || p == "*"),
-                }
-        });
-        if in_grants {
-            return true;
-        }
-        self.manifest.approvals.rules.iter().any(|r| {
-            r.action == ActionKind::ShellRun
-                && match &r.when.program {
-                    None => true,
-                    Some(list) => list.iter().any(|p| p == prog || p == "*"),
-                }
-        })
+        let covers = |action: ActionKind, when: &WhenSpec| {
+            action == ActionKind::ShellRun
+                && when
+                    .program
+                    .as_ref()
+                    .is_none_or(|list| list.iter().any(|p| p == prog || p == "*"))
+        };
+        self.manifest
+            .grants
+            .iter()
+            .any(|g| covers(g.action, &g.when))
+            || self
+                .manifest
+                .approvals
+                .rules
+                .iter()
+                .any(|r| covers(r.action, &r.when))
     }
+}
+
+fn sorted_dir_entries(
+    dir: &Utf8Path,
+    predicate: impl Fn(&Utf8Path) -> bool,
+) -> Result<Vec<Utf8PathBuf>, FormatError> {
+    if !dir.exists() {
+        return Ok(Vec::new());
+    }
+    let mut entries: Vec<Utf8PathBuf> = std::fs::read_dir(dir)
+        .map_err(|source| FormatError::Io {
+            location: SourceLocation::file(dir.to_path_buf()),
+            source,
+        })?
+        .filter_map(|e| Utf8PathBuf::from_path_buf(e.ok()?.path()).ok())
+        .filter(|p| predicate(p))
+        .collect();
+    entries.sort();
+    Ok(entries)
 }
 
 fn load_prompts(prompts_dir: &Utf8Path) -> Result<IndexMap<String, PromptTemplate>, FormatError> {
     let mut prompts = IndexMap::new();
-    if !prompts_dir.exists() {
-        return Ok(prompts);
-    }
-
-    let mut entries: Vec<Utf8PathBuf> = std::fs::read_dir(prompts_dir)
-        .map_err(|source| FormatError::Io {
-            location: SourceLocation::file(prompts_dir.to_path_buf()),
-            source,
-        })?
-        .filter_map(|e| e.ok())
-        .filter_map(|e| Utf8PathBuf::from_path_buf(e.path()).ok())
-        .filter(|p| p.extension() == Some("md"))
-        .collect();
-    entries.sort();
-
-    for path in entries {
+    for path in sorted_dir_entries(prompts_dir, |p| p.extension() == Some("md"))? {
         let text = std::fs::read_to_string(&path).map_err(|source| FormatError::Io {
             location: SourceLocation::file(path.clone()),
             source,
@@ -380,25 +353,11 @@ fn load_prompts(prompts_dir: &Utf8Path) -> Result<IndexMap<String, PromptTemplat
         }
         prompts.insert(tpl.meta.name.clone(), tpl);
     }
-
     Ok(prompts)
 }
 
 fn load_test_files(tests_dir: &Utf8Path) -> Result<Vec<Utf8PathBuf>, FormatError> {
-    if !tests_dir.exists() {
-        return Ok(Vec::new());
-    }
-    let mut entries: Vec<Utf8PathBuf> = std::fs::read_dir(tests_dir)
-        .map_err(|source| FormatError::Io {
-            location: SourceLocation::file(tests_dir.to_path_buf()),
-            source,
-        })?
-        .filter_map(|e| e.ok())
-        .filter_map(|e| Utf8PathBuf::from_path_buf(e.path()).ok())
-        .filter(|p| p.as_str().ends_with(".test.lua"))
-        .collect();
-    entries.sort();
-    Ok(entries)
+    sorted_dir_entries(tests_dir, |p| p.as_str().ends_with(".test.lua"))
 }
 
 pub fn is_builtin_module(name: &str) -> bool {

@@ -74,7 +74,7 @@ impl std::fmt::Display for DurationSpec {
 
 impl Serialize for DurationSpec {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&humantime::format_duration(self.0).to_string())
+        serializer.collect_str(self)
     }
 }
 
@@ -123,7 +123,7 @@ impl std::fmt::Display for ByteSizeSpec {
 
 impl Serialize for ByteSizeSpec {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&ByteSize::b(self.0).to_string())
+        serializer.collect_str(self)
     }
 }
 

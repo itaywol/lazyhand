@@ -3,12 +3,11 @@ use std::sync::Arc;
 
 use lazyhand_policy::Action;
 use lazyhand_providers::extract_host_from_url;
-use lazyhand_secrets::SecretRef;
 use lazyhand_telemetry::SpanStatus;
-use mlua::{Lua, LuaSerdeExt, Table, Value as LuaValue};
+use mlua::{Lua, LuaSerdeExt, Table};
 use serde_json::json;
 
-use crate::capabilities::{Capability, CapabilityCx, SecretHandle};
+use crate::capabilities::{Capability, CapabilityCx, KvWithSecrets, extract_kv_with_secrets};
 use crate::engine::RunMode;
 
 pub(super) struct HttpCapability;
@@ -72,10 +71,10 @@ impl Capability for HttpCapability {
                         cx.record_approval_span("http.request", ch, out.as_str(), auth.wait_ms);
                     }
 
-                    let ExtractedHeaders {
+                    let KvWithSecrets {
                         plain: plain_headers,
                         secrets: secret_headers,
-                    } = extract_headers(&opts)?;
+                    } = extract_kv_with_secrets(&opts, "headers")?;
 
                     if cx.mode == RunMode::Test
                         && let Some(m) = &cx.test_mocks
@@ -108,26 +107,8 @@ impl Capability for HttpCapability {
                     for (k, v) in plain_headers {
                         req = req.header(&k, &v);
                     }
-                    for (k, sref) in secret_headers {
-                        let sec_action = Action::SecretUse {
-                            name: sref.name.as_str().to_string(),
-                        };
-                        cx.policy
-                            .authorize(
-                                sec_action,
-                                &cx.run_id,
-                                &format!("use secret `{}` in HTTP header `{k}`", sref.name),
-                            )
-                            .await
-                            .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
-                        let sec = cx
-                            .secrets
-                            .resolve(&sref.name)
-                            .await
-                            .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
-                        cx.trace.redactor().register_secret(&sec);
-                        let formatted = sref.format_secret(&sec);
-                        req = req.header(&k, formatted.as_str());
+                    for (k, v) in cx.resolve_secret_kv(secret_headers, "HTTP header").await? {
+                        req = req.header(&k, &v);
                     }
                     if let Some(b) = body_opt {
                         req = req.body(b);
@@ -145,12 +126,15 @@ impl Capability for HttpCapability {
                     };
 
                     let status = resp.status().as_u16();
-                    let mut resp_headers = HashMap::new();
-                    for (k, v) in resp.headers() {
-                        if let Ok(s) = v.to_str() {
-                            resp_headers.insert(k.to_string(), cx.trace.redactor().redact(s));
-                        }
-                    }
+                    let resp_headers: HashMap<String, String> = resp
+                        .headers()
+                        .iter()
+                        .filter_map(|(k, v)| {
+                            v.to_str()
+                                .ok()
+                                .map(|s| (k.to_string(), cx.trace.redactor().redact(s)))
+                        })
+                        .collect();
                     let body_bytes = resp
                         .bytes()
                         .await
@@ -175,39 +159,6 @@ impl Capability for HttpCapability {
         lua.globals().set("http", tbl)?;
         Ok(())
     }
-}
-
-struct ExtractedHeaders {
-    plain: Vec<(String, String)>,
-    secrets: Vec<(String, SecretRef)>,
-}
-
-fn extract_headers(opts: &Table) -> mlua::Result<ExtractedHeaders> {
-    let mut plain = Vec::new();
-    let mut secrets = Vec::new();
-    if let Some(hdrs) = opts.get::<Option<Table>>("headers")? {
-        for pair in hdrs.pairs::<String, LuaValue>() {
-            let (k, v) = pair?;
-            match v {
-                LuaValue::String(s) => plain.push((k, s.to_str()?.to_string())),
-                LuaValue::UserData(ud) => {
-                    if let Ok(sh) = ud.borrow::<SecretHandle>() {
-                        secrets.push((k, sh.0.clone()));
-                    } else {
-                        return Err(mlua::Error::RuntimeError(format!(
-                            "unsupported header value for `{k}`"
-                        )));
-                    }
-                }
-                _ => {
-                    return Err(mlua::Error::RuntimeError(format!(
-                        "header `{k}` must be string or secret handle"
-                    )));
-                }
-            }
-        }
-    }
-    Ok(ExtractedHeaders { plain, secrets })
 }
 
 fn http_result_table(

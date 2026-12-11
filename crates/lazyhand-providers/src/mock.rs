@@ -24,6 +24,18 @@ pub struct RecordedFixture {
     pub usage: Usage,
 }
 
+impl RecordedFixture {
+    fn into_response(self) -> DecisionResponse {
+        let raw = serde_json::to_value(&self).unwrap_or(Value::Null);
+        DecisionResponse {
+            answers: self.answers,
+            usage: self.usage,
+            model: self.model,
+            raw,
+        }
+    }
+}
+
 /// Mock & recorded-fixture decision provider (no network calls).
 pub struct MockProvider {
     id: String,
@@ -44,14 +56,11 @@ impl MockProvider {
 
     pub fn from_fixture_dir(id: impl Into<String>, dir: impl Into<PathBuf>) -> Self {
         Self {
-            id: id.into(),
-            by_prompt: Mutex::new(HashMap::new()),
-            sticky_by_prompt: Mutex::new(HashMap::new()),
             fixture_dir: Some(dir.into()),
+            ..Self::new(id)
         }
     }
 
-    /// Push a one-shot response for a prompt name (FIFO).
     pub fn push_response(&self, prompt_name: impl Into<String>, resp: DecisionResponse) {
         self.by_prompt
             .lock()
@@ -61,7 +70,6 @@ impl MockProvider {
             .push_back(resp);
     }
 
-    /// Set a repeatable response for a prompt name (used when queue is empty).
     pub fn set_sticky_response(&self, prompt_name: impl Into<String>, resp: DecisionResponse) {
         self.sticky_by_prompt
             .lock()
@@ -88,32 +96,32 @@ impl MockProvider {
         let Some(dir) = &self.fixture_dir else {
             return Ok(None);
         };
+        let fixture_err = |message: String| ProviderError::Fixture {
+            prompt: req.prompt_name.clone(),
+            message,
+        };
         if !dir.exists() {
-            return Err(ProviderError::Fixture {
-                prompt: req.prompt_name.clone(),
-                message: format!("fixture directory `{}` does not exist", dir.display()),
-            });
+            return Err(fixture_err(format!(
+                "fixture directory `{}` does not exist",
+                dir.display()
+            )));
         }
 
         let exact_file = dir.join(fixture_filename(&req.prompt_name, &req.fixture_key_hash));
         if exact_file.exists() {
-            let text =
-                std::fs::read_to_string(&exact_file).map_err(|e| ProviderError::Fixture {
-                    prompt: req.prompt_name.clone(),
-                    message: format!("failed to read fixture {}: {e}", exact_file.display()),
-                })?;
-            let rec: RecordedFixture =
-                serde_json::from_str(&text).map_err(|e| ProviderError::Fixture {
-                    prompt: req.prompt_name.clone(),
-                    message: format!("invalid fixture JSON {}: {e}", exact_file.display()),
-                })?;
-            let raw = serde_json::to_value(&rec).unwrap_or(Value::Null);
-            return Ok(Some(DecisionResponse {
-                answers: rec.answers,
-                usage: rec.usage,
-                model: rec.model,
-                raw,
-            }));
+            let text = std::fs::read_to_string(&exact_file).map_err(|e| {
+                fixture_err(format!(
+                    "failed to read fixture {}: {e}",
+                    exact_file.display()
+                ))
+            })?;
+            let rec: RecordedFixture = serde_json::from_str(&text).map_err(|e| {
+                fixture_err(format!(
+                    "invalid fixture JSON {}: {e}",
+                    exact_file.display()
+                ))
+            })?;
+            return Ok(Some(rec.into_response()));
         }
 
         // Scan directory for stale fixtures matching prompt_name so we report staleness clearly.
@@ -129,13 +137,7 @@ impl MockProvider {
                     && rec.prompt_name == req.prompt_name
                 {
                     if rec.fixture_key_hash == req.fixture_key_hash {
-                        let raw = serde_json::to_value(&rec).unwrap_or(Value::Null);
-                        return Ok(Some(DecisionResponse {
-                            answers: rec.answers,
-                            usage: rec.usage,
-                            model: rec.model,
-                            raw,
-                        }));
+                        return Ok(Some(rec.into_response()));
                     }
                     stale_files.push(format!(
                         "{} (recorded hash {}, prompt hash {})",
@@ -148,27 +150,21 @@ impl MockProvider {
         }
 
         if !stale_files.is_empty() {
-            return Err(ProviderError::Fixture {
-                prompt: req.prompt_name.clone(),
-                message: format!(
-                    "stale fixture for prompt `{}` (expected key hash {}, prompt hash {}); found: {}. Re-record with --record-judge.",
-                    req.prompt_name,
-                    req.fixture_key_hash,
-                    req.prompt_hash,
-                    stale_files.join(", ")
-                ),
-            });
+            return Err(fixture_err(format!(
+                "stale fixture for prompt `{}` (expected key hash {}, prompt hash {}); found: {}. Re-record with --record-judge.",
+                req.prompt_name,
+                req.fixture_key_hash,
+                req.prompt_hash,
+                stale_files.join(", ")
+            )));
         }
 
-        Err(ProviderError::Fixture {
-            prompt: req.prompt_name.clone(),
-            message: format!(
-                "no recorded fixture found in `{}` for prompt `{}` (expected {})",
-                dir.display(),
-                req.prompt_name,
-                exact_file.file_name().unwrap_or_default().to_string_lossy()
-            ),
-        })
+        Err(fixture_err(format!(
+            "no recorded fixture found in `{}` for prompt `{}` (expected {})",
+            dir.display(),
+            req.prompt_name,
+            exact_file.file_name().unwrap_or_default().to_string_lossy()
+        )))
     }
 }
 
@@ -207,19 +203,17 @@ impl DecisionProvider for MockProvider {
         req: DecisionRequest,
         _cx: &CallContext,
     ) -> Result<DecisionResponse, ProviderError> {
+        if let Some(resp) = self
+            .by_prompt
+            .lock()
+            .unwrap()
+            .get_mut(&req.prompt_name)
+            .and_then(VecDeque::pop_front)
         {
-            let mut map = self.by_prompt.lock().unwrap();
-            if let Some(q) = map.get_mut(&req.prompt_name)
-                && let Some(resp) = q.pop_front()
-            {
-                return Ok(resp);
-            }
+            return Ok(resp);
         }
-        {
-            let map = self.sticky_by_prompt.lock().unwrap();
-            if let Some(resp) = map.get(&req.prompt_name) {
-                return Ok(resp.clone());
-            }
+        if let Some(resp) = self.sticky_by_prompt.lock().unwrap().get(&req.prompt_name) {
+            return Ok(resp.clone());
         }
         if let Some(resp) = self.lookup_fixture(&req)? {
             return Ok(resp);
@@ -251,9 +245,15 @@ impl RecordingProvider {
         req: &DecisionRequest,
         resp: &DecisionResponse,
     ) -> Result<PathBuf, ProviderError> {
-        std::fs::create_dir_all(dir).map_err(|e| ProviderError::Fixture {
+        let fixture_err = |message: String| ProviderError::Fixture {
             prompt: req.prompt_name.clone(),
-            message: format!("failed to create fixture dir {}: {e}", dir.display()),
+            message,
+        };
+        std::fs::create_dir_all(dir).map_err(|e| {
+            fixture_err(format!(
+                "failed to create fixture dir {}: {e}",
+                dir.display()
+            ))
         })?;
         let path = dir.join(fixture_filename(&req.prompt_name, &req.fixture_key_hash));
         let rec = RecordedFixture {
@@ -265,14 +265,9 @@ impl RecordingProvider {
             answers: resp.answers.clone(),
             usage: resp.usage.clone(),
         };
-        let json = serde_json::to_string_pretty(&rec).map_err(|e| ProviderError::Fixture {
-            prompt: req.prompt_name.clone(),
-            message: e.to_string(),
-        })?;
-        std::fs::write(&path, json).map_err(|e| ProviderError::Fixture {
-            prompt: req.prompt_name.clone(),
-            message: format!("failed to write fixture {}: {e}", path.display()),
-        })?;
+        let json = serde_json::to_string_pretty(&rec).map_err(|e| fixture_err(e.to_string()))?;
+        std::fs::write(&path, json)
+            .map_err(|e| fixture_err(format!("failed to write fixture {}: {e}", path.display())))?;
         Ok(path)
     }
 }

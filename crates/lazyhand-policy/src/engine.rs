@@ -38,36 +38,7 @@ impl Verdict {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum RequestOutcome {
-    Approved,
-    Denied,
-    Timeout,
-    Unavailable,
-}
-
-impl RequestOutcome {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            RequestOutcome::Approved => "approved",
-            RequestOutcome::Denied => "denied",
-            RequestOutcome::Timeout => "timeout",
-            RequestOutcome::Unavailable => "unavailable",
-        }
-    }
-}
-
-impl From<ApprovalOutcome> for RequestOutcome {
-    fn from(value: ApprovalOutcome) -> Self {
-        match value {
-            ApprovalOutcome::Approved => RequestOutcome::Approved,
-            ApprovalOutcome::Denied => RequestOutcome::Denied,
-            ApprovalOutcome::Timeout => RequestOutcome::Timeout,
-            ApprovalOutcome::Unavailable => RequestOutcome::Unavailable,
-        }
-    }
-}
+pub type RequestOutcome = ApprovalOutcome;
 
 #[derive(Debug, Clone)]
 pub struct AuthRecord {
@@ -106,11 +77,6 @@ struct ChannelEntry {
     timeout: Duration,
 }
 
-#[derive(Debug, Clone)]
-struct ApprovedOnce {
-    action: Action,
-}
-
 pub struct PolicyEngine {
     resolver: PathResolver,
     grants: Vec<CompiledGrant>,
@@ -121,7 +87,7 @@ pub struct PolicyEngine {
     override_channel: Option<Arc<dyn ApprovalChannel>>,
     enforcer: Arc<dyn LimitEnforcer>,
     grant_uses: Mutex<HashMap<String, u32>>,
-    approved_once: Mutex<Vec<ApprovedOnce>>,
+    approved_once: Mutex<Vec<Action>>,
 }
 
 impl PolicyEngine {
@@ -185,9 +151,10 @@ impl PolicyEngine {
         for (name, spec) in &approvals.channels {
             let ch: Arc<dyn ApprovalChannel> = match spec.channel_type {
                 ApprovalChannelType::Terminal => Arc::new(TerminalChannel::new(name.clone())),
-                ApprovalChannelType::Deny => Arc::new(AutoChannel::deny()),
                 ApprovalChannelType::Allow => Arc::new(AutoChannel::allow()),
-                ApprovalChannelType::Scripted => Arc::new(AutoChannel::deny()),
+                ApprovalChannelType::Deny | ApprovalChannelType::Scripted => {
+                    Arc::new(AutoChannel::deny())
+                }
             };
             channels.insert(
                 name.clone(),
@@ -252,13 +219,16 @@ impl PolicyEngine {
             }
         }
 
+        if self
+            .approved_once
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|a| a == action)
         {
-            let approved = self.approved_once.lock().unwrap();
-            if approved.iter().any(|e| &e.action == action) {
-                return Verdict::Allow {
-                    grant: "approval-once".into(),
-                };
-            }
+            return Verdict::Allow {
+                grant: "approval-once".into(),
+            };
         }
 
         {
@@ -307,14 +277,18 @@ impl PolicyEngine {
     fn consume_grant_if_applicable(&self, grant_id: &str, action: &Action) -> bool {
         if grant_id == "approval-once" {
             let mut approved = self.approved_once.lock().unwrap();
-            if let Some(pos) = approved.iter().position(|e| &e.action == action) {
+            if let Some(pos) = approved.iter().position(|a| a == action) {
                 approved.remove(pos);
                 return true;
             }
             return false;
         }
-        let mut uses = self.grant_uses.lock().unwrap();
-        *uses.entry(grant_id.to_string()).or_insert(0) += 1;
+        *self
+            .grant_uses
+            .lock()
+            .unwrap()
+            .entry(grant_id.to_string())
+            .or_insert(0) += 1;
         false
     }
 
@@ -322,17 +296,45 @@ impl PolicyEngine {
         let timeout = self
             .channels
             .get(channel_name)
-            .map(|c| c.timeout)
-            .unwrap_or_else(|| Duration::from_secs(120));
+            .map_or(Duration::from_secs(120), |c| c.timeout);
 
         if let Some(ov) = &self.override_channel {
             return (Arc::clone(ov), timeout);
         }
-        if let Some(entry) = self.channels.get(channel_name) {
-            (Arc::clone(&entry.channel), entry.timeout)
-        } else {
-            (Arc::new(AutoChannel::deny()), timeout)
+        match self.channels.get(channel_name) {
+            Some(entry) => (Arc::clone(&entry.channel), entry.timeout),
+            None => (Arc::new(AutoChannel::deny()), timeout),
         }
+    }
+
+    async fn ask_channel(
+        &self,
+        channel_name: &str,
+        action: &Action,
+        reason: String,
+        run_id: &str,
+        details: Value,
+    ) -> (String, ApprovalOutcome, u64) {
+        let (ch, timeout) = self.resolve_channel(channel_name);
+        let kind = match action {
+            Action::DisableStrictMode => ApprovalKind::DisableStrictMode,
+            Action::Custom { .. } => ApprovalKind::Custom,
+            _ => ApprovalKind::Action,
+        };
+        let req = ApprovalRequest {
+            kind,
+            action: Some(action.clone()),
+            reason,
+            run_id: run_id.to_string(),
+            details,
+        };
+        let started = Instant::now();
+        let outcome = ch.ask(req, timeout).await;
+        (
+            ch.id().to_string(),
+            outcome,
+            started.elapsed().as_millis() as u64,
+        )
     }
 
     /// Evaluate and, if `Ask`, consult the approval channel. Consumes `Once` grants on allow.
@@ -359,27 +361,13 @@ impl PolicyEngine {
                 reason: reason.clone(),
             }),
             Verdict::Ask { channel, .. } => {
-                let (ch, timeout) = self.resolve_channel(channel);
-                let kind = match &action {
-                    Action::DisableStrictMode => ApprovalKind::DisableStrictMode,
-                    Action::Custom { .. } => ApprovalKind::Custom,
-                    _ => ApprovalKind::Action,
-                };
-                let req = ApprovalRequest {
-                    kind,
-                    action: Some(action.clone()),
-                    reason: reason.to_string(),
-                    run_id: run_id.to_string(),
-                    details: Value::Null,
-                };
-                let started = Instant::now();
-                let outcome = ch.ask(req, timeout).await;
-                let wait_ms = started.elapsed().as_millis() as u64;
-
+                let (ch_id, outcome, wait_ms) = self
+                    .ask_channel(channel, &action, reason.to_string(), run_id, Value::Null)
+                    .await;
                 if outcome == ApprovalOutcome::Approved {
                     Ok(AuthRecord {
                         verdict,
-                        channel_used: Some(ch.id().to_string()),
+                        channel_used: Some(ch_id),
                         approval_outcome: Some(outcome),
                         wait_ms,
                         approved_by_channel: true,
@@ -387,7 +375,7 @@ impl PolicyEngine {
                 } else {
                     Err(PermissionError::ApprovalRejected {
                         action: format!("{} ({})", action.kind(), action.target_summary()),
-                        channel: ch.id().to_string(),
+                        channel: ch_id,
                         outcome,
                     })
                 }
@@ -425,35 +413,17 @@ impl PolicyEngine {
                 },
             ),
             Verdict::Ask { channel, .. } => {
-                let (ch, timeout) = self.resolve_channel(channel);
-                let kind = match &req.action {
-                    Action::Custom { .. } => ApprovalKind::Custom,
-                    Action::DisableStrictMode => ApprovalKind::DisableStrictMode,
-                    _ => ApprovalKind::Action,
-                };
-                let approval_req = ApprovalRequest {
-                    kind,
-                    action: Some(req.action.clone()),
-                    reason: req.reason,
-                    run_id: run_id.to_string(),
-                    details: req.details,
-                };
-                let started = Instant::now();
-                let outcome = ch.ask(approval_req, timeout).await;
-                let wait_ms = started.elapsed().as_millis() as u64;
-
+                let (ch_id, outcome, wait_ms) = self
+                    .ask_channel(channel, &req.action, req.reason, run_id, req.details)
+                    .await;
                 if outcome == ApprovalOutcome::Approved {
-                    self.approved_once
-                        .lock()
-                        .unwrap()
-                        .push(ApprovedOnce { action: req.action });
+                    self.approved_once.lock().unwrap().push(req.action);
                 }
-
                 (
-                    RequestOutcome::from(outcome),
+                    outcome,
                     AuthRecord {
                         verdict,
-                        channel_used: Some(ch.id().to_string()),
+                        channel_used: Some(ch_id),
                         approval_outcome: Some(outcome),
                         wait_ms,
                         approved_by_channel: outcome == ApprovalOutcome::Approved,

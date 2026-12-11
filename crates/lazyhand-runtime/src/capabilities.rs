@@ -9,11 +9,11 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use lazyhand_format::{EffectiveConfig, HarnessPackage};
-use lazyhand_policy::PolicyEngine;
+use lazyhand_policy::{Action, PolicyEngine};
 use lazyhand_providers::ProviderRegistry;
 use lazyhand_secrets::{SecretProvider, SecretRef};
 use lazyhand_telemetry::TraceRecorder;
-use mlua::{Lua, MetaMethod, UserData, UserDataMethods};
+use mlua::{Lua, MetaMethod, Table, UserData, UserDataMethods, Value as LuaValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
 use tokio_util::sync::CancellationToken;
@@ -59,37 +59,23 @@ impl TestMockState {
     }
 
     pub fn match_shell(&self, program: &str, args: &[String]) -> Option<ShellStub> {
-        let list = self.shell_mocks.lock().unwrap();
-        for stub in list.iter().rev() {
-            if stub.program == program || stub.program == "*" {
-                let args_ok = match &stub.args {
-                    None => true,
-                    Some(expected) => expected == args,
-                };
-                if args_ok {
-                    return Some(stub.clone());
-                }
-            }
-        }
-        None
+        self.shell_mocks
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|stub| stub.matches(program, args))
+            .cloned()
     }
 
     pub fn match_http(&self, method: &str, url: &str) -> Option<HttpStub> {
-        let list = self.http_mocks.lock().unwrap();
-        for stub in list.iter().rev() {
-            let m_ok = stub
-                .method
-                .as_deref()
-                .is_none_or(|m| m.eq_ignore_ascii_case(method));
-            let u_ok = stub
-                .url_contains
-                .as_deref()
-                .is_none_or(|pat| url.contains(pat));
-            if m_ok && u_ok {
-                return Some(stub.clone());
-            }
-        }
-        None
+        self.http_mocks
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|stub| stub.matches(method, url))
+            .cloned()
     }
 }
 
@@ -116,6 +102,39 @@ impl UserData for SensitiveValue {
             Ok("[sensitive]".to_string())
         });
     }
+}
+
+pub(super) struct KvWithSecrets {
+    pub(super) plain: Vec<(String, String)>,
+    pub(super) secrets: Vec<(String, SecretRef)>,
+}
+
+pub(super) fn extract_kv_with_secrets(opts: &Table, field: &str) -> mlua::Result<KvWithSecrets> {
+    let mut plain = Vec::new();
+    let mut secrets = Vec::new();
+    if let Some(tbl) = opts.get::<Option<Table>>(field)? {
+        for pair in tbl.pairs::<String, LuaValue>() {
+            let (k, v) = pair?;
+            match v {
+                LuaValue::String(s) => plain.push((k, s.to_str()?.to_string())),
+                LuaValue::UserData(ud) => {
+                    if let Ok(sh) = ud.borrow::<SecretHandle>() {
+                        secrets.push((k, sh.0.clone()));
+                    } else {
+                        return Err(mlua::Error::RuntimeError(format!(
+                            "unsupported {field} value for `{k}`"
+                        )));
+                    }
+                }
+                _ => {
+                    return Err(mlua::Error::RuntimeError(format!(
+                        "{field} `{k}` must be string or secret handle"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(KvWithSecrets { plain, secrets })
 }
 
 pub(crate) struct CapabilityCx {
@@ -171,6 +190,35 @@ impl CapabilityCx {
             ]),
         );
         s.finish();
+    }
+
+    pub(super) async fn resolve_secret_kv(
+        &self,
+        secrets: Vec<(String, SecretRef)>,
+        purpose: &str,
+    ) -> mlua::Result<Vec<(String, String)>> {
+        let mut resolved = Vec::with_capacity(secrets.len());
+        for (k, sref) in secrets {
+            let sec_action = Action::SecretUse {
+                name: sref.name.as_str().to_string(),
+            };
+            self.policy
+                .authorize(
+                    sec_action,
+                    &self.run_id,
+                    &format!("use secret `{}` in {purpose} `{k}`", sref.name),
+                )
+                .await
+                .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
+            let sec = self
+                .secrets
+                .resolve(&sref.name)
+                .await
+                .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
+            self.trace.redactor().register_secret(&sec);
+            resolved.push((k, sref.format_secret(&sec).to_string()));
+        }
+        Ok(resolved)
     }
 }
 
