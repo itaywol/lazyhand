@@ -1,6 +1,7 @@
 mod capabilities;
 mod engine;
 mod error;
+mod observe;
 mod repl;
 mod step;
 mod strict;
@@ -29,6 +30,7 @@ pub fn check_package(pkg: &lazyhand_format::HarnessPackage) -> Vec<lazyhand_form
 
 #[cfg(test)]
 mod tests {
+    use std::io::IsTerminal;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -631,5 +633,286 @@ end
             .unwrap();
         assert_eq!(res.outputs["status"], json!("ok"));
         assert_eq!(res.outputs["n"], json!(2));
+    }
+
+    #[tokio::test]
+    async fn workflow_events_cover_capabilities_judge_approval_checks_and_logs() {
+        let prompt = r#"---
+name: p
+inputs:
+  text: { type: string, max_chars: 80, sensitive: true }
+questions:
+  ok:
+    type: noul
+    instructions: ok?
+---
+{{ text }}
+"#;
+        let tmp = tempfile::tempdir().unwrap();
+        let manifest = r#"
+schema: lazyhand/1
+name: events-test
+version: 0.1.0
+inputs:
+  token: { type: string, required: true, sensitive: true }
+limits:
+  timeout: 30s
+  folders:
+    read: ["./"]
+    write: ["./work"]
+grants:
+  - action: fs.write
+    when: { path_within: ["./work"] }
+  - action: judge.call
+    when: { provider: ["mock"] }
+approvals:
+  default_channel: terminal
+  channels:
+    terminal: { type: terminal, timeout: 5s }
+  rules:
+    - action: shell.run
+      channel: terminal
+providers:
+  default: mock
+  allow: [mock]
+"#;
+        let lua = r#"
+function harness.main(inputs)
+  log.info("fetched", { body = sensitive("PRIVATE_LOG_DATA") })
+  check.record("has_token", inputs.token ~= nil)
+  return step("work", function()
+    fs.write("./work/out.txt", "ok")
+    local sh = shell.run { program = "echo", args = { "hi" } }
+    local v = judge { prompt = "p", inputs = { text = inputs.token } }
+    return { exit_code = sh.exit_code, ok = v.ok.value }
+  end)
+end
+"#;
+        let pkg = write_harness(tmp.path(), manifest, lua, &[("p.md", prompt)], &[]);
+        let mock = Arc::new(MockProvider::new("mock"));
+        let mut ans = IndexMap::new();
+        ans.insert(
+            "ok".into(),
+            Answer::Noul {
+                value: true,
+                probability: None,
+            },
+        );
+        mock.set_sticky_response("p", MockProvider::simple_response("jev-test", ans));
+        let mut reg = ProviderRegistry::new();
+        reg.register("mock", mock);
+
+        let sink = lazyhand_telemetry::MemoryEventSink::new();
+        let rt = Runtime::new(reg, Arc::new(MapSecretProvider::new()));
+        let res = rt
+            .run(
+                &pkg,
+                RunOptions {
+                    inputs: IndexMap::from([("token".into(), json!("SUPER_SECRET_TOKEN"))]),
+                    approval_channel: Some(Arc::new(ScriptedChannel::from_queue([
+                        ApprovalOutcome::Approved,
+                    ]))),
+                    event_sinks: vec![Arc::new(sink.clone())],
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.outputs["exit_code"], json!(0));
+        assert_eq!(res.outputs["ok"], json!(true));
+
+        let events = sink.snapshot();
+        let blob = serde_json::to_string(&events).unwrap();
+        assert!(!blob.contains("SUPER_SECRET_TOKEN"), "{blob}");
+        assert!(!blob.contains("PRIVATE_LOG_DATA"), "{blob}");
+        assert!(blob.contains("[sensitive]"));
+
+        let step = events
+            .iter()
+            .find(|e| e.event == "step.started")
+            .expect("step.started");
+        let shell = events
+            .iter()
+            .find(|e| {
+                e.event == "capability.started" && e.data["action"].as_str() == Some("shell.run")
+            })
+            .expect("shell capability.started");
+        assert_eq!(shell.parent_span_id.as_deref(), Some(step.span_id.as_str()));
+        assert!(events.iter().any(|e| {
+            e.event == "capability.started" && e.data["capability"].as_str() == Some("fs")
+        }));
+        let requested = events
+            .iter()
+            .find(|e| {
+                e.event == "approval.requested" && e.data["action"].as_str() == Some("shell.run")
+            })
+            .expect("approval.requested");
+        let resolved = events
+            .iter()
+            .find(|e| e.event == "approval.resolved" && e.span_id == requested.span_id)
+            .expect("approval.resolved");
+        let finished = events
+            .iter()
+            .find(|e| e.event == "capability.finished" && e.span_id == shell.span_id)
+            .expect("shell capability.finished");
+        assert!(shell.seq < requested.seq && requested.seq < resolved.seq);
+        assert!(resolved.seq < finished.seq);
+        assert_eq!(resolved.data["outcome"].as_str(), Some("approved"));
+        assert_eq!(resolved.data["scope"].as_str(), Some("once"));
+        assert_eq!(finished.data["exit_code"], json!(0));
+        assert_eq!(finished.data["status"].as_str(), Some("ok"));
+
+        let judge_done = events
+            .iter()
+            .find(|e| e.event == "judge.finished")
+            .expect("judge.finished");
+        assert_eq!(judge_done.data["prompt"].as_str(), Some("p"));
+        assert_eq!(judge_done.data["provider"].as_str(), Some("mock"));
+        assert_eq!(judge_done.data["model"].as_str(), Some("jev-test"));
+        assert!(judge_done.data.get("duration_ms").is_some());
+        assert!(events.iter().any(|e| e.event == "judge.started"));
+        assert!(events.iter().any(|e| {
+            e.event == "check.recorded"
+                && e.data["name"].as_str() == Some("has_token")
+                && e.data["passed"].as_bool() == Some(true)
+        }));
+        assert!(
+            events
+                .iter()
+                .any(|e| e.event == "log.emitted" && e.data["level"].as_str() == Some("info"))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| e.event == "run.finished" && e.data["status"].as_str() == Some("ok"))
+        );
+    }
+
+    #[tokio::test]
+    async fn flow_events_trace_harness_lines_and_skip_mlua_frames() {
+        let tmp = tempfile::tempdir().unwrap();
+        let manifest = r#"
+schema: lazyhand/1
+name: flow-test
+version: 0.1.0
+inputs:
+  token: { type: string, required: true, sensitive: true }
+limits:
+  folders:
+    read: ["./"]
+grants:
+  - action: fs.read
+    when: { path_within: ["./"] }
+"#;
+        let lua = r#"
+function harness.main(inputs)
+  local token = inputs.token
+  local function bump(x)
+    return x + 1
+  end
+  local n = 0
+  if token ~= nil then
+    n = bump(1)
+  end
+  for i = 1, 2 do
+    n = n + i
+  end
+  fs.exists("./harness.lua")
+  return { n = n }
+end
+"#;
+        let pkg = write_harness(tmp.path(), manifest, lua, &[], &[]);
+        let sink = lazyhand_telemetry::MemoryEventSink::new();
+        let step = !std::io::stdin().is_terminal();
+        let rt = Runtime::new(ProviderRegistry::new(), Arc::new(MapSecretProvider::new()));
+        let res = tokio::time::timeout(
+            Duration::from_secs(10),
+            rt.run(
+                &pkg,
+                RunOptions {
+                    inputs: IndexMap::from([("token".into(), json!("SUPER_SECRET_TOKEN"))]),
+                    events_flow: true,
+                    events_locals: true,
+                    step_mode: step,
+                    step_lines: step,
+                    event_sinks: vec![Arc::new(sink.clone())],
+                    ..Default::default()
+                },
+            ),
+        )
+        .await
+        .expect("flow run timed out")
+        .unwrap();
+        assert_eq!(res.outputs["n"], json!(5));
+
+        let events = sink.snapshot();
+        let blob = serde_json::to_string(&events).unwrap();
+        assert!(!blob.contains("__mlua_async_poll"), "{blob}");
+        assert!(!blob.contains("SUPER_SECRET_TOKEN"), "{blob}");
+        assert!(events.iter().any(|e| {
+            e.event == "flow.line"
+                && e.data["source"].as_str().unwrap_or("").contains("if token")
+                && e.data["locals"]["token"].as_str() == Some("[sensitive]")
+        }));
+        assert!(events.iter().any(|e| {
+            e.event == "flow.line" && e.data["source"].as_str().unwrap_or("").contains("for i")
+        }));
+        assert!(
+            events
+                .iter()
+                .any(|e| { e.event == "flow.call" && e.data["func"].as_str() == Some("bump") })
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| { e.event == "flow.return" && e.data["func"].as_str() == Some("bump") })
+        );
+        assert!(events.iter().any(|e| e.event == "capability.started"));
+    }
+
+    #[tokio::test]
+    async fn flow_line_cap_stops_line_events_but_keeps_calls() {
+        let tmp = tempfile::tempdir().unwrap();
+        let manifest = r#"
+schema: lazyhand/1
+name: flow-cap
+version: 0.1.0
+"#;
+        let lua = r#"
+function harness.main()
+  local function tick()
+    return 1
+  end
+  local n = 0
+  for i = 1, 30 do
+    n = n + tick()
+  end
+  return { n = n }
+end
+"#;
+        let pkg = write_harness(tmp.path(), manifest, lua, &[], &[]);
+        let sink = lazyhand_telemetry::MemoryEventSink::new();
+        let rt = Runtime::new(ProviderRegistry::new(), Arc::new(MapSecretProvider::new()));
+        let res = rt
+            .run(
+                &pkg,
+                RunOptions {
+                    events_flow: true,
+                    flow_line_cap: 3,
+                    event_sinks: vec![Arc::new(sink.clone())],
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.outputs["n"], json!(30));
+        let events = sink.snapshot();
+        let lines = events.iter().filter(|e| e.event == "flow.line").count();
+        let calls = events
+            .iter()
+            .filter(|e| e.event == "flow.call" && e.data["func"].as_str() == Some("tick"))
+            .count();
+        assert!(lines <= 3, "flow.line count {lines}");
+        assert!(calls >= 10, "flow.call count {calls} lines {lines}");
     }
 }

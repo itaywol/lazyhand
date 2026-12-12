@@ -9,7 +9,7 @@ use lazyhand_telemetry::SpanStatus;
 use mlua::{Lua, LuaSerdeExt, Table, Value as LuaValue};
 use serde_json::{Value as JsonValue, json};
 
-use crate::capabilities::{Capability, CapabilityCx, SensitiveValue, tty_progress};
+use crate::capabilities::{CapSpec, Capability, CapabilityCx, SensitiveValue};
 use crate::engine::RunMode;
 
 pub(super) struct JudgeCapability;
@@ -51,47 +51,26 @@ impl Capability for JudgeCapability {
                     provider: provider_alias.clone(),
                     prompt: prompt_name.clone(),
                 };
-                let verdict = cx.policy.evaluate(&action);
-                cx.check_step(
-                    "judge",
-                    &format!(
-                        "prompt={prompt_name} provider={provider_alias} verdict={}",
-                        verdict.label()
-                    ),
-                )?;
-
-                let mut span = cx.trace.start_span(
-                    "lazyhand.judge",
-                    BTreeMap::from([
-                        ("prompt.name".into(), json!(prompt_name)),
-                        ("prompt.file".into(), json!(tpl.path.as_str())),
-                        ("prompt.hash".into(), json!(tpl.hash)),
-                        ("provider.alias".into(), json!(provider_alias)),
-                        ("verdict".into(), json!(verdict.label())),
-                    ]),
-                );
-
-                let auth = cx
-                    .policy
-                    .authorize(
+                let opened = cx
+                    .open_capability(
                         action,
-                        &cx.run_id,
-                        &format!("judge `{prompt_name}` via `{provider_alias}`"),
+                        CapSpec {
+                            span_name: "lazyhand.judge",
+                            step_label: "judge",
+                            step_detail: format!("prompt={prompt_name} provider={provider_alias}"),
+                            reason: format!("judge `{prompt_name}` via `{provider_alias}`"),
+                            attributes: BTreeMap::from([
+                                ("prompt.name".into(), json!(prompt_name)),
+                                ("prompt.file".into(), json!(tpl.path.as_str())),
+                                ("prompt.hash".into(), json!(tpl.hash)),
+                                ("provider.alias".into(), json!(provider_alias)),
+                            ]),
+                        },
                     )
-                    .await
-                    .map_err(|e| {
-                        span.set_status(SpanStatus::Error);
-                        mlua::Error::RuntimeError(e.to_string())
-                    })?;
-                if let (Some(ch), Some(out)) = (&auth.channel_used, auth.approval_outcome) {
-                    cx.record_approval_span("judge.call", ch, out.as_str(), auth.wait_ms);
-                }
-
-                let progress = format!("judge {prompt_name} via {provider_alias}");
-                tty_progress(cx.mode, &progress);
+                    .await?;
+                let mut span = opened.span;
 
                 let provider = cx.providers.get(&provider_alias).map_err(|e| {
-                    tty_progress(cx.mode, &format!("{progress} failed"));
                     span.set_status(SpanStatus::Error);
                     mlua::Error::RuntimeError(e.to_string())
                 })?;
@@ -100,7 +79,6 @@ impl Capability for JudgeCapability {
                     && let Some(base_url) = provider.base_url() {
                         let host = extract_host_from_url(base_url).ok_or_else(|| {
                             span.set_status(SpanStatus::Error);
-                            tty_progress(cx.mode, &format!("{progress} failed"));
                             mlua::Error::RuntimeError(format!(
                                 "cannot parse host from provider `{provider_alias}` base_url `{base_url}`"
                             ))
@@ -108,7 +86,6 @@ impl Capability for JudgeCapability {
                         if let Err(limit_err) = cx.policy.enforcer().check_host(&host) {
                             span.set_attr("runtime_host_refused", json!(host));
                             span.set_status(SpanStatus::Error);
-                            tty_progress(cx.mode, &format!("{progress} failed"));
                             span.finish();
                             return Err(mlua::Error::RuntimeError(format!(
                                 "provider `{provider_alias}` host `{host}` refused by limits.limitRuntimeHosts: {limit_err}"
@@ -117,11 +94,10 @@ impl Capability for JudgeCapability {
                     }
 
                 let prompt_inputs = extract_prompt_inputs(&lua, &opts, &cx).inspect_err(|_| {
-                    tty_progress(cx.mode, &format!("{progress} failed"));
+                    span.set_status(SpanStatus::Error);
                 })?;
                 let rendered = tpl.render(&prompt_inputs).map_err(|e| {
                     span.set_status(SpanStatus::Error);
-                    tty_progress(cx.mode, &format!("{progress} failed"));
                     mlua::Error::RuntimeError(e.to_string())
                 })?;
 
@@ -164,10 +140,8 @@ impl Capability for JudgeCapability {
 
                 let resp = provider.decide(dec_req, &call_cx).await.map_err(|e| {
                     span.set_status(SpanStatus::Error);
-                    tty_progress(cx.mode, &format!("{progress} failed"));
                     mlua::Error::RuntimeError(cx.trace.redactor().redact(&e.to_string()))
                 })?;
-                tty_progress(cx.mode, &format!("{progress} done"));
 
                 span.set_attr("model", json!(resp.model));
                 span.set_attr("answers", json!(resp.answers));

@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, HashSet};
-use std::io::IsTerminal;
 
 use serde_json::Value;
 
@@ -17,14 +16,6 @@ pub fn format_shell_args_display(args: &[impl AsRef<str>]) -> String {
             .join(" "),
         DISPLAY_CHARS,
     )
-}
-
-/// Print a one-line progress note on stderr when it is a terminal.
-/// Stdout is left untouched so structured run output stays clean.
-pub fn emit_tty_progress(line: &str) {
-    if std::io::stderr().is_terminal() {
-        eprintln!("{line}");
-    }
 }
 
 fn truncate_display(text: &str, max_chars: usize) -> String {

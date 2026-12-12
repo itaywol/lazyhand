@@ -1,10 +1,15 @@
+mod events;
 mod format;
 mod otel;
 mod recorder;
 
 use thiserror::Error;
 
-pub use format::{emit_tty_progress, format_shell_args_display, format_trace_tree};
+pub use events::{
+    EVENT_PROTOCOL_VERSION, EventSink, EventsTarget, JsonlEventSink, MemoryEventSink,
+    TtyProgressSink, WorkflowEvent,
+};
+pub use format::{format_shell_args_display, format_trace_tree};
 pub use otel::{OtelGuard, TraceTarget, init_otlp_tracer, init_stdout_otel_tracer};
 pub use recorder::{
     ActiveSpan, SpanEvent, SpanRecord, SpanStatus, TraceRecorder, redact_json_value,
@@ -21,11 +26,15 @@ pub enum TelemetryError {
 
     #[error("OpenTelemetry setup error: {0}")]
     Otel(String),
+
+    #[error("{0}")]
+    Events(String),
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::sync::Arc;
 
     use lazyhand_secrets::{Redactor, Secret};
     use serde_json::Value;
@@ -123,6 +132,121 @@ mod tests {
         let truncated = format_shell_args_display(&[long.as_str()]);
         assert_eq!(truncated.chars().count(), 72, "{truncated}");
         assert!(truncated.ends_with("..."));
-        emit_tty_progress("shell.run cargo build");
+    }
+
+    #[test]
+    fn workflow_events_are_versioned_nested_and_redacted() {
+        let redactor = Redactor::new();
+        redactor.register_secret(&Secret::new("my-api-secret"));
+        let rec = TraceRecorder::new(redactor);
+        rec.set_run_id("run-1");
+        let memory = MemoryEventSink::new();
+        rec.add_sink(Arc::new(memory.clone()));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("events.jsonl");
+        rec.add_sink(Arc::new(JsonlEventSink::file(&path).unwrap()));
+
+        let run = rec.start_span(
+            "lazyhand.run",
+            BTreeMap::from([
+                ("harness.name".into(), Value::String("demo".into())),
+                ("harness.version".into(), Value::String("0.1.0".into())),
+                ("run.mode".into(), Value::String("normal".into())),
+                ("strict_mode".into(), Value::Bool(true)),
+                (
+                    "inputs".into(),
+                    serde_json::json!({ "token": "my-api-secret" }),
+                ),
+            ]),
+        );
+        let mut cap = rec.start_span(
+            "lazyhand.capability",
+            BTreeMap::from([
+                ("capability".into(), Value::String("http".into())),
+                ("action.kind".into(), Value::String("http.request".into())),
+                (
+                    "target".into(),
+                    Value::String("Bearer my-api-secret".into()),
+                ),
+                ("verdict".into(), Value::String("allow".into())),
+            ]),
+        );
+        cap.set_attr("status", serde_json::json!(204));
+        cap.finish();
+        rec.record_event(
+            "info",
+            "leaked my-api-secret",
+            BTreeMap::from([("note".into(), Value::String("my-api-secret".into()))]),
+        );
+        run.finish();
+
+        let events = memory.snapshot();
+        let names: Vec<&str> = events.iter().map(|e| e.event.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "run.started",
+                "capability.started",
+                "capability.finished",
+                "log.emitted",
+                "run.finished",
+            ]
+        );
+        for (i, event) in events.iter().enumerate() {
+            assert_eq!(event.v, 1);
+            assert_eq!(event.seq, (i as u64) + 1);
+            assert_eq!(event.run_id, "run-1");
+            assert!(!event.span_id.is_empty());
+            assert!(event.ts_ms > 0);
+        }
+        assert!(events[0].parent_span_id.is_none());
+        assert_eq!(
+            events[1].parent_span_id.as_deref(),
+            Some(events[0].span_id.as_str())
+        );
+        assert_eq!(events[2].span_id, events[1].span_id);
+        assert_eq!(events[2].data["http_status"], serde_json::json!(204));
+        assert_eq!(
+            events[3].parent_span_id.as_deref(),
+            Some(events[0].span_id.as_str())
+        );
+
+        let blob = serde_json::to_string(&events).unwrap();
+        assert!(!blob.contains("my-api-secret"), "{blob}");
+        assert!(blob.contains("[redacted]"));
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut prev = 0;
+        for (i, line) in text.lines().enumerate() {
+            let value: Value = serde_json::from_str(line).expect("each line is JSON");
+            assert_eq!(value["v"], 1);
+            let seq = value["seq"].as_u64().unwrap();
+            assert!(seq > prev);
+            prev = seq;
+            assert_eq!(seq, (i as u64) + 1);
+            assert!(!line.contains("my-api-secret"));
+        }
+
+        let started = WorkflowEvent {
+            v: 1,
+            seq: 1,
+            ts_ms: 1,
+            trace_id: "t".into(),
+            run_id: "r".into(),
+            span_id: "s".into(),
+            parent_span_id: None,
+            event: "capability.started".into(),
+            data: serde_json::json!({
+                "action": "shell.run",
+                "target": "/usr/bin/cargo",
+                "args": ["build", "--locked"]
+            }),
+        };
+        assert_eq!(
+            crate::events::progress_line(&started).as_deref(),
+            Some("shell.run cargo build --locked")
+        );
+        TtyProgressSink.emit(&started).unwrap();
     }
 }

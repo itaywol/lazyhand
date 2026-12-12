@@ -48,6 +48,7 @@ pub struct AuthRecord {
     pub approval_outcome: Option<ApprovalOutcome>,
     pub wait_ms: u64,
     pub approved_by_channel: bool,
+    pub scope: Option<ApprovalScope>,
 }
 
 #[derive(Debug, Error)]
@@ -384,6 +385,7 @@ impl PolicyEngine {
                     approval_outcome: None,
                     wait_ms: 0,
                     approved_by_channel,
+                    scope: None,
                 })
             }
             Verdict::Deny { reason } => Err(PermissionError::Denied {
@@ -404,6 +406,7 @@ impl PolicyEngine {
                         approval_outcome: Some(decision.outcome),
                         wait_ms,
                         approved_by_channel: true,
+                        scope: Some(decision.scope),
                     })
                 } else {
                     Err(PermissionError::ApprovalRejected {
@@ -434,6 +437,7 @@ impl PolicyEngine {
                     approval_outcome: Some(ApprovalOutcome::Approved),
                     wait_ms: 0,
                     approved_by_channel: false,
+                    scope: None,
                 },
             ),
             Verdict::Deny { .. } => (
@@ -444,20 +448,20 @@ impl PolicyEngine {
                     approval_outcome: Some(ApprovalOutcome::Denied),
                     wait_ms: 0,
                     approved_by_channel: false,
+                    scope: None,
                 },
             ),
             Verdict::Ask { channel, .. } => {
                 let (ch_id, decision, wait_ms) = self
                     .ask_channel(channel, &req.action, req.reason, run_id, req.details)
                     .await;
-                if decision.outcome == ApprovalOutcome::Approved {
-                    let scope = if req.scope == ApprovalScope::Run
-                        || decision.scope == ApprovalScope::Run
-                    {
+                let scope =
+                    if req.scope == ApprovalScope::Run || decision.scope == ApprovalScope::Run {
                         ApprovalScope::Run
                     } else {
                         ApprovalScope::Once
                     };
+                if decision.outcome == ApprovalOutcome::Approved {
                     self.remember_approval(req.action, scope);
                 }
                 (
@@ -468,6 +472,7 @@ impl PolicyEngine {
                         approval_outcome: Some(decision.outcome),
                         wait_ms,
                         approved_by_channel: decision.outcome == ApprovalOutcome::Approved,
+                        scope: (decision.outcome == ApprovalOutcome::Approved).then_some(scope),
                     },
                 )
             }

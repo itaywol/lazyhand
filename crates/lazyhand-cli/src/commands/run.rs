@@ -13,7 +13,8 @@ use lazyhand_runtime::{
 };
 use lazyhand_secrets::EnvSecretProvider;
 use lazyhand_telemetry::{
-    OtelGuard, TraceTarget, format_trace_tree, init_otlp_tracer, init_stdout_otel_tracer,
+    EventSink, EventsTarget, JsonlEventSink, OtelGuard, TraceTarget, TtyProgressSink,
+    format_trace_tree, init_otlp_tracer, init_stdout_otel_tracer,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -81,9 +82,29 @@ pub(crate) struct RunArgs {
     /// Do not clear the terminal between --hot reloads.
     #[arg(long)]
     pub(crate) no_clear: bool,
+
+    /// Workflow event stream: `none`, `jsonl` (stdout NDJSON), or `file:<path>`.
+    #[arg(long, default_value = "none")]
+    pub(crate) events: String,
+
+    /// Emit `flow.line`, `flow.call`, and `flow.return` events. Requires `--events`.
+    #[arg(long)]
+    pub(crate) events_flow: bool,
+
+    /// Include redacted Lua locals on `flow.line`. Implies `--events-flow` and requires `--events`.
+    #[arg(long)]
+    pub(crate) events_locals: bool,
+}
+
+struct EventRunConfig {
+    sinks: Vec<Arc<dyn EventSink>>,
+    flow: bool,
+    locals: bool,
+    jsonl_stdout: bool,
 }
 
 pub(crate) async fn execute(args: RunArgs) -> Result<ExitCode> {
+    let events = event_run_config(&args)?;
     let trace_target = TraceTarget::parse(&args.trace)?;
     let _otel_guard: Option<OtelGuard> = match &trace_target {
         TraceTarget::Otlp(url) => Some(init_otlp_tracer(url)?),
@@ -100,6 +121,7 @@ pub(crate) async fn execute(args: RunArgs) -> Result<ExitCode> {
         let shutdown = spawn_ctrl_c_token();
         let args_arc = Arc::new(args.clone());
         let tt_arc = Arc::new(trace_target);
+        let events = Arc::new(events);
         watch::run_hot_loop(
             args.dir.clone(),
             args.no_clear,
@@ -108,7 +130,8 @@ pub(crate) async fn execute(args: RunArgs) -> Result<ExitCode> {
             move |pkg, cancel| {
                 let a = Arc::clone(&args_arc);
                 let tt = Arc::clone(&tt_arc);
-                async move { execute_single_run(&a, pkg, cancel, &tt).await }
+                let ev = Arc::clone(&events);
+                async move { execute_single_run(&a, pkg, cancel, &tt, &ev).await }
             },
             |_| {},
         )
@@ -120,7 +143,7 @@ pub(crate) async fn execute(args: RunArgs) -> Result<ExitCode> {
     let pkg = HarnessPackage::load(utf8)?;
     let cancel = spawn_ctrl_c_token();
 
-    let res = execute_single_run(&args, pkg, cancel, &trace_target).await?;
+    let res = execute_single_run(&args, pkg, cancel, &trace_target, &events).await?;
     if res.status == RunStatus::Ok {
         Ok(ExitCode::SUCCESS)
     } else {
@@ -128,11 +151,36 @@ pub(crate) async fn execute(args: RunArgs) -> Result<ExitCode> {
     }
 }
 
+fn event_run_config(args: &RunArgs) -> Result<EventRunConfig> {
+    let target = EventsTarget::parse(&args.events)?;
+    if matches!(target, EventsTarget::None) {
+        if args.events_locals {
+            anyhow::bail!("--events-locals requires --events jsonl or --events file:<path>");
+        }
+        if args.events_flow {
+            anyhow::bail!("--events-flow requires --events jsonl or --events file:<path>");
+        }
+    }
+    let mut sinks: Vec<Arc<dyn EventSink>> = vec![Arc::new(TtyProgressSink)];
+    match &target {
+        EventsTarget::None => {}
+        EventsTarget::Jsonl => sinks.push(Arc::new(JsonlEventSink::stdout())),
+        EventsTarget::File(path) => sinks.push(Arc::new(JsonlEventSink::file(path)?)),
+    }
+    Ok(EventRunConfig {
+        sinks,
+        flow: args.events_flow || args.events_locals,
+        locals: args.events_locals,
+        jsonl_stdout: matches!(target, EventsTarget::Jsonl),
+    })
+}
+
 async fn execute_single_run(
     args: &RunArgs,
     pkg: HarnessPackage,
     cancel: CancellationToken,
     trace_target: &TraceTarget,
+    events: &EventRunConfig,
 ) -> Result<RunResult> {
     let inputs = parse_cli_inputs(&args.inputs, &pkg)?;
     let approval_channel =
@@ -172,6 +220,10 @@ async fn execute_single_run(
                 approval_channel,
                 test_mocks: None,
                 work_base_override: None,
+                event_sinks: events.sinks.clone(),
+                events_flow: events.flow,
+                events_locals: events.locals,
+                flow_line_cap: 0,
             },
         )
         .await?;
@@ -179,24 +231,39 @@ async fn execute_single_run(
     let last_path = default_last_trace_path();
     let _ = write_spans_jsonl(&last_path, &result.spans);
 
+    let jsonl_stdout = events.jsonl_stdout;
     match trace_target {
-        TraceTarget::Console => println!("{}", format_trace_tree(&result.spans)),
+        TraceTarget::Console if jsonl_stdout => {
+            eprint!("{}", format_trace_tree(&result.spans));
+        }
+        TraceTarget::Console => print!("{}", format_trace_tree(&result.spans)),
         TraceTarget::File(path) => write_spans_jsonl(path, &result.spans)?,
         TraceTarget::None | TraceTarget::Otlp(_) | TraceTarget::StdoutOtel => {}
     }
 
-    println!(
-        "Run {} (status={:?}, trace_id={})",
+    write_run_summary(&result, jsonl_stdout)?;
+
+    Ok(result)
+}
+
+fn write_run_summary(result: &RunResult, to_stderr: bool) -> Result<()> {
+    let mut lines = format!(
+        "Run {} (status={:?}, trace_id={})\n",
         result.run_id, result.status, result.trace_id
     );
     for c in &result.checks {
-        println!(
-            "  check {}: {}",
+        lines.push_str(&format!(
+            "  check {}: {}\n",
             c.name,
             if c.passed { "PASS" } else { "FAIL" }
-        );
+        ));
     }
-    println!("{}", serde_json::to_string_pretty(&result.outputs)?);
-
-    Ok(result)
+    lines.push_str(&serde_json::to_string_pretty(&result.outputs)?);
+    lines.push('\n');
+    if to_stderr {
+        eprint!("{lines}");
+    } else {
+        print!("{lines}");
+    }
+    Ok(())
 }

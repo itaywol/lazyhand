@@ -7,7 +7,7 @@ use lazyhand_telemetry::{ActiveSpan, SpanStatus};
 use mlua::{Lua, LuaSerdeExt};
 use serde_json::json;
 
-use crate::capabilities::{Capability, CapabilityCx};
+use crate::capabilities::{CapSpec, Capability, CapabilityCx};
 use crate::engine::RunMode;
 
 pub(super) struct FsCapability;
@@ -17,7 +17,7 @@ async fn authorize_fs_path(
     raw_path: &str,
     mode: AccessMode,
     reason: &str,
-) -> mlua::Result<(PathBuf, Option<ActiveSpan>)> {
+) -> mlua::Result<(PathBuf, ActiveSpan)> {
     let resolved = cx
         .policy
         .resolver()
@@ -37,42 +37,32 @@ async fn authorize_fs_path(
             "fs.write",
         ),
     };
-    let verdict = cx.policy.evaluate(&action);
-    cx.check_step(
-        kind_str,
-        &format!("path={} verdict={}", resolved.display(), verdict.label()),
-    )?;
+    let mut opened = cx
+        .open_capability(
+            action,
+            CapSpec {
+                span_name: "lazyhand.capability",
+                step_label: kind_str,
+                step_detail: format!("path={}", resolved.display()),
+                reason: reason.to_string(),
+                attributes: BTreeMap::from([
+                    ("capability".into(), json!("fs")),
+                    ("action.kind".into(), json!(kind_str)),
+                    ("target".into(), json!(resolved.display().to_string())),
+                ]),
+            },
+        )
+        .await?;
 
-    let mut span = cx.trace.start_span(
-        "lazyhand.capability",
-        BTreeMap::from([
-            ("capability".into(), json!("fs")),
-            ("action.kind".into(), json!(kind_str)),
-            ("target".into(), json!(resolved.display().to_string())),
-            ("verdict".into(), json!(verdict.label())),
-        ]),
-    );
-
-    let auth = cx
+    if let Err(err) = cx
         .policy
-        .authorize(action, &cx.run_id, reason)
-        .await
-        .map_err(|e| {
-            span.set_status(SpanStatus::Error);
-            mlua::Error::RuntimeError(e.to_string())
-        })?;
-    if let (Some(ch), Some(out)) = (&auth.channel_used, auth.approval_outcome) {
-        cx.record_approval_span(kind_str, ch, out.as_str(), auth.wait_ms);
+        .check_path_limit(&resolved, mode, opened.auth.approved_by_channel)
+    {
+        opened.span.set_status(SpanStatus::Error);
+        return Err(mlua::Error::RuntimeError(err.to_string()));
     }
 
-    cx.policy
-        .check_path_limit(&resolved, mode, auth.approved_by_channel)
-        .map_err(|e| {
-            span.set_status(SpanStatus::Error);
-            mlua::Error::RuntimeError(e.to_string())
-        })?;
-
-    Ok((resolved, Some(span)))
+    Ok((resolved, opened.span))
 }
 
 impl Capability for FsCapability {
@@ -85,14 +75,13 @@ impl Capability for FsCapability {
             lua.create_async_function(move |_, path: String| {
                 let cx = Arc::clone(&cx_r);
                 async move {
-                    let (resolved, span) = authorize_fs_path(
+                    let (resolved, mut span) = authorize_fs_path(
                         &cx,
                         &path,
                         AccessMode::Read,
                         &format!("read file `{path}`"),
                     )
                     .await?;
-                    let mut span = span.unwrap();
 
                     if let Some(m) = &cx.test_mocks {
                         m.calls.lock().unwrap().fs_read += 1;
@@ -124,14 +113,13 @@ impl Capability for FsCapability {
             lua.create_async_function(move |_, (path, content): (String, String)| {
                 let cx = Arc::clone(&cx_w);
                 async move {
-                    let (resolved, span) = authorize_fs_path(
+                    let (resolved, mut span) = authorize_fs_path(
                         &cx,
                         &path,
                         AccessMode::Write,
                         &format!("write file `{path}`"),
                     )
                     .await?;
-                    let mut span = span.unwrap();
                     span.set_attr("bytes", json!(content.len()));
 
                     if let Some(m) = &cx.test_mocks {
@@ -182,7 +170,7 @@ impl Capability for FsCapability {
             lua.create_async_function(move |lua, path: String| {
                 let cx = Arc::clone(&cx_l);
                 async move {
-                    let (resolved, _span) = authorize_fs_path(
+                    let (resolved, mut span) = authorize_fs_path(
                         &cx,
                         &path,
                         AccessMode::Read,
@@ -190,17 +178,18 @@ impl Capability for FsCapability {
                     )
                     .await?;
                     let mut names = Vec::new();
-                    let mut rd = tokio::fs::read_dir(&resolved)
-                        .await
-                        .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
-                    while let Some(entry) = rd
-                        .next_entry()
-                        .await
-                        .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?
-                    {
+                    let mut rd = tokio::fs::read_dir(&resolved).await.map_err(|e| {
+                        span.set_status(SpanStatus::Error);
+                        mlua::Error::RuntimeError(e.to_string())
+                    })?;
+                    while let Some(entry) = rd.next_entry().await.map_err(|e| {
+                        span.set_status(SpanStatus::Error);
+                        mlua::Error::RuntimeError(e.to_string())
+                    })? {
                         names.push(entry.file_name().to_string_lossy().to_string());
                     }
                     names.sort();
+                    span.finish();
                     lua.to_value(&names)
                 }
             })?,
@@ -212,14 +201,16 @@ impl Capability for FsCapability {
             lua.create_async_function(move |_, path: String| {
                 let cx = Arc::clone(&cx_e);
                 async move {
-                    let (resolved, _span) = authorize_fs_path(
+                    let (resolved, span) = authorize_fs_path(
                         &cx,
                         &path,
                         AccessMode::Read,
                         &format!("check exists `{path}`"),
                     )
                     .await?;
-                    Ok(resolved.exists())
+                    let exists = resolved.exists();
+                    span.finish();
+                    Ok(exists)
                 }
             })?,
         )?;

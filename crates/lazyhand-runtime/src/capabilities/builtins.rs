@@ -149,6 +149,13 @@ impl Capability for CheckCapability {
                         passed,
                         details: details.clone(),
                     });
+                    cx_c.trace.emit(
+                        "check.recorded",
+                        json!({
+                            "name": name,
+                            "passed": passed,
+                        }),
+                    );
                     cx_c.trace.record_event(
                         if passed { "info" } else { "warn" },
                         format!("check `{name}`: {}", if passed { "PASS" } else { "FAIL" }),

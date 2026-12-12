@@ -7,7 +7,9 @@ use lazyhand_telemetry::SpanStatus;
 use mlua::{Lua, LuaSerdeExt, Table};
 use serde_json::json;
 
-use crate::capabilities::{Capability, CapabilityCx, KvWithSecrets, extract_kv_with_secrets};
+use crate::capabilities::{
+    CapSpec, Capability, CapabilityCx, KvWithSecrets, extract_kv_with_secrets,
+};
 use crate::engine::RunMode;
 
 pub(super) struct HttpCapability;
@@ -42,34 +44,24 @@ impl Capability for HttpCapability {
                         url: url_str.clone(),
                         host: host.clone(),
                     };
-                    let verdict = cx.policy.evaluate(&action);
-                    cx.check_step(
-                        "http.request",
-                        &format!("{method_str} {url_str} verdict={}", verdict.label()),
-                    )?;
-
-                    let mut span = cx.trace.start_span(
-                        "lazyhand.capability",
-                        BTreeMap::from([
-                            ("capability".into(), json!("http")),
-                            ("action.kind".into(), json!("http.request")),
-                            ("target".into(), json!(format!("{method_str} {url_str}"))),
-                            ("host".into(), json!(host)),
-                            ("verdict".into(), json!(verdict.label())),
-                        ]),
-                    );
-
-                    let auth = cx
-                        .policy
-                        .authorize(action, &cx.run_id, &format!("{method_str} {url_str}"))
-                        .await
-                        .map_err(|e| {
-                            span.set_status(SpanStatus::Error);
-                            mlua::Error::RuntimeError(e.to_string())
-                        })?;
-                    if let (Some(ch), Some(out)) = (&auth.channel_used, auth.approval_outcome) {
-                        cx.record_approval_span("http.request", ch, out.as_str(), auth.wait_ms);
-                    }
+                    let opened = cx
+                        .open_capability(
+                            action,
+                            CapSpec {
+                                span_name: "lazyhand.capability",
+                                step_label: "http.request",
+                                step_detail: format!("{method_str} {url_str}"),
+                                reason: format!("{method_str} {url_str}"),
+                                attributes: BTreeMap::from([
+                                    ("capability".into(), json!("http")),
+                                    ("action.kind".into(), json!("http.request")),
+                                    ("target".into(), json!(format!("{method_str} {url_str}"))),
+                                    ("host".into(), json!(host)),
+                                ]),
+                            },
+                        )
+                        .await?;
+                    let mut span = opened.span;
 
                     let KvWithSecrets {
                         plain: plain_headers,
