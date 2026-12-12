@@ -56,6 +56,8 @@ pub enum NodeKind {
     Exit,
     /// A `harness.run` call. `meta.target` is the child path.
     Subharness,
+    /// An `agent.run` call. `meta.prompt_id` is the prompt, and `meta.allow` when it is a static list.
+    Agent,
 }
 
 /// Directed edge between two nodes.
@@ -148,6 +150,7 @@ fn mermaid_node(node: &GraphNode) -> String {
         NodeKind::Loop => format!("  {id}([\"{label}\"])"),
         NodeKind::Exit => format!("  {id}((\"{label}\"))"),
         NodeKind::Subharness => format!("  {id}[[\"{label}\"]]"),
+        NodeKind::Agent => format!("  {id}{{{{\"{label}\"}}}}"),
         _ => format!("  {id}[\"{label}\"]"),
     }
 }
@@ -820,6 +823,16 @@ fn describe_call(call: Node<'_>, src: &str) -> Option<CallInfo> {
             }
             (NodeKind::Subharness, with_detail("harness.run", target))
         }
+        ("agent", Some("run")) => {
+            let prompt_id = first_string_arg(call, src);
+            if let Some(prompt_id) = &prompt_id {
+                insert_str(&mut meta, "prompt_id", prompt_id);
+            }
+            if let Some(allow) = static_allow(call, src) {
+                meta.insert("allow".into(), json!(allow));
+            }
+            (NodeKind::Agent, with_detail("agent.run", prompt_id))
+        }
         ("permissions", Some("propose")) => {
             let action = arg_table(call).and_then(|table| table_string_field(table, "action", src));
             if let Some(action) = &action {
@@ -953,6 +966,41 @@ fn arg_table(call: Node<'_>) -> Option<Node<'_>> {
     named_children(args)
         .into_iter()
         .find(|child| child.kind() == "table_constructor")
+}
+
+fn static_allow(call: Node<'_>, src: &str) -> Option<Vec<String>> {
+    let args = call.child_by_field_name("arguments")?;
+    let table = named_children(args)
+        .into_iter()
+        .find(|child| child.kind() == "table_constructor")?;
+    let allow = named_field_value(table, "allow", src)?;
+    if allow.kind() != "table_constructor" {
+        return None;
+    }
+    let mut items = Vec::new();
+    for field in named_children(allow) {
+        if field.kind() != "field" || field.child_by_field_name("name").is_some() {
+            return None;
+        }
+        let value = field.child_by_field_name("value")?;
+        items.push(lua_string(value, src)?);
+    }
+    Some(items)
+}
+
+fn named_field_value<'a>(table: Node<'a>, key: &str, src: &str) -> Option<Node<'a>> {
+    for field in named_children(table) {
+        if field.kind() != "field" {
+            continue;
+        }
+        let Some(name) = field.child_by_field_name("name") else {
+            continue;
+        };
+        if text(name, src) == key {
+            return field.child_by_field_name("value");
+        }
+    }
+    None
 }
 
 fn first_string_arg(call: Node<'_>, src: &str) -> Option<String> {
@@ -1200,6 +1248,7 @@ end
                 NodeKind::Judge => "judge",
                 NodeKind::Permission => "permissions",
                 NodeKind::Subharness => "harness.run",
+                NodeKind::Agent => "agent.run",
                 NodeKind::Step => "step(",
                 NodeKind::Check => "check.record",
                 NodeKind::Return => "return",
@@ -1252,6 +1301,55 @@ end
             mermaid.contains("[[\"harness.run ./sub/child\"]]"),
             "{mermaid}"
         );
+    }
+
+    #[test]
+    fn agent_run_carries_prompt_and_static_allow() {
+        let graph = graph_of(
+            r#"function harness.main(inputs)
+  local report = agent.run("investigate", {
+    inputs = { task = inputs.task },
+    allow = { "fs.read", "shell.run" },
+    max_steps = 4,
+  })
+  return report.artifact
+end
+"#,
+        );
+        let node = graph
+            .nodes
+            .iter()
+            .find(|node| node.kind == NodeKind::Agent)
+            .expect("agent node");
+        assert_eq!(node.label, "agent.run investigate");
+        assert_eq!(
+            node.meta.get("prompt_id").and_then(|v| v.as_str()),
+            Some("investigate")
+        );
+        assert_eq!(
+            node.meta.get("allow").cloned(),
+            Some(json!(["fs.read", "shell.run"]))
+        );
+        let mermaid = graph.to_mermaid();
+        assert!(
+            mermaid.contains("{{\"agent.run investigate\"}}"),
+            "{mermaid}"
+        );
+
+        let dynamic = graph_of(
+            r#"function harness.main(inputs)
+  return agent.run(inputs.prompt, { allow = inputs.allow })
+end
+"#,
+        );
+        let dynamic_node = dynamic
+            .nodes
+            .iter()
+            .find(|node| node.kind == NodeKind::Agent)
+            .expect("agent node");
+        assert!(dynamic_node.meta.get("prompt_id").is_none());
+        assert!(dynamic_node.meta.get("allow").is_none());
+        assert_eq!(dynamic_node.label, "agent.run");
     }
 
     #[test]

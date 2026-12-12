@@ -262,7 +262,7 @@ pub fn parse_chat_structured_answers(
     Ok((answers, parsed))
 }
 
-fn strip_code_fences(s: &str) -> &str {
+pub(crate) fn strip_code_fences(s: &str) -> &str {
     let t = s.trim();
     if let Some(rest) = t.strip_prefix("```") {
         let after_lang = rest.find('\n').map_or(rest, |idx| &rest[idx + 1..]);

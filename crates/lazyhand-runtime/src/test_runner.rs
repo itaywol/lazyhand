@@ -5,7 +5,10 @@ use std::sync::{Arc, Mutex};
 use indexmap::IndexMap;
 use lazyhand_format::{HarnessPackage, Question};
 use lazyhand_policy::{ApprovalOutcome, ApprovalScript, ScriptRule, ScriptedChannel};
-use lazyhand_providers::{Answer, MockProvider, ProviderRegistry};
+use lazyhand_providers::{
+    AgentMessage, AgentRole, AgentToolCall, AgentTurn, Answer, MockProvider, ProviderRegistry,
+    TurnFinish, Usage,
+};
 use lazyhand_secrets::SecretProvider;
 use mlua::chunk::ChunkMode;
 use mlua::{Function, Lua, LuaSerdeExt, Table, Value as LuaValue};
@@ -69,6 +72,7 @@ impl TestHarnessState {
         self.mocks.shell_mocks.lock().unwrap().clear();
         self.mocks.http_mocks.lock().unwrap().clear();
         self.mocks.harness_mocks.lock().unwrap().clear();
+        self.judge_mock.clear_agent_scripts();
         self.mocks.reset_calls();
         *self.approval_script.lock().unwrap() = ApprovalScript::default();
     }
@@ -258,6 +262,16 @@ fn register_mock_bridges(
         })?,
     )?;
 
+    let jm = Arc::clone(&state.judge_mock);
+    lua.globals().set(
+        "__lh_test_mock_agent",
+        lua.create_function(move |lua, (prompt_name, script): (String, Table)| {
+            let turns = parse_agent_turns(lua, &script)?;
+            jm.set_agent_script(prompt_name, turns);
+            Ok(())
+        })?,
+    )?;
+
     let m = Arc::clone(&state.mocks);
     lua.globals().set(
         "__lh_test_mock_harness",
@@ -435,6 +449,75 @@ fn register_run_bridge(
             }
         })?,
     )
+}
+
+fn parse_agent_turns(lua: &Lua, script: &Table) -> mlua::Result<Vec<AgentTurn>> {
+    let Some(turns_tbl) = script.get::<Option<Table>>("turns")? else {
+        return Ok(Vec::new());
+    };
+    let mut turns = Vec::new();
+    for entry in turns_tbl.sequence_values::<Table>() {
+        let entry = entry?;
+        let content = match entry.get::<LuaValue>("content")? {
+            LuaValue::Nil => String::new(),
+            LuaValue::String(text) => text.to_str()?.to_string(),
+            other => {
+                let value: JsonValue = lua.from_value(other)?;
+                serde_json::to_string(&value).unwrap_or_else(|_| value.to_string())
+            }
+        };
+        let mut tool_calls = Vec::new();
+        if let Some(calls) = entry.get::<Option<Table>>("tool_calls")? {
+            for (index, call) in calls.sequence_values::<Table>().enumerate() {
+                let call = call?;
+                let name: String = call.get("name")?;
+                let arguments = match call.get::<LuaValue>("arguments")? {
+                    LuaValue::Nil => JsonValue::Object(serde_json::Map::new()),
+                    other => lua.from_value(other)?,
+                };
+                let id = call
+                    .get::<Option<String>>("id")?
+                    .unwrap_or_else(|| format!("call_{}", index + 1));
+                tool_calls.push(AgentToolCall {
+                    id,
+                    name,
+                    arguments,
+                });
+            }
+        }
+        let usage_tbl = entry.get::<Option<Table>>("usage")?;
+        let input_tokens = usage_tbl
+            .as_ref()
+            .and_then(|tbl| tbl.get::<Option<u64>>("input_tokens").ok())
+            .flatten()
+            .unwrap_or(1);
+        let output_tokens = usage_tbl
+            .as_ref()
+            .and_then(|tbl| tbl.get::<Option<u64>>("output_tokens").ok())
+            .flatten()
+            .unwrap_or(1);
+        let finish = if tool_calls.is_empty() {
+            TurnFinish::Stop
+        } else {
+            TurnFinish::ToolCalls
+        };
+        turns.push(AgentTurn {
+            message: AgentMessage {
+                role: AgentRole::Assistant,
+                content,
+                name: None,
+                tool_call_id: None,
+                tool_calls,
+            },
+            finish,
+            usage: Usage {
+                input_tokens: Some(input_tokens),
+                output_tokens: Some(output_tokens),
+            },
+            model: "mock-agent".into(),
+        });
+    }
+    Ok(turns)
 }
 
 fn parse_outcome(s: &str) -> mlua::Result<ApprovalOutcome> {

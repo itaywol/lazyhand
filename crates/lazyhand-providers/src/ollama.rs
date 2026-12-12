@@ -1,6 +1,9 @@
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
+use crate::agent::{
+    AgentBackend, AgentCompletion, messages_to_api, tools_to_api, turn_from_api_message,
+};
 use crate::chat_schema::{decide_chat_json, post_json};
 use crate::types::{
     CallContext, DecisionProvider, DecisionRequest, DecisionResponse, ProviderCaps, ProviderError,
@@ -118,6 +121,10 @@ impl DecisionProvider for OllamaProvider {
         Some(&self.base_url)
     }
 
+    fn as_agent(&self) -> Option<&dyn AgentBackend> {
+        Some(self)
+    }
+
     async fn decide(
         &self,
         req: DecisionRequest,
@@ -127,5 +134,44 @@ impl DecisionProvider for OllamaProvider {
             self.call_chat(&messages, &schema, cx).await
         })
         .await
+    }
+}
+
+#[async_trait]
+impl AgentBackend for OllamaProvider {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    async fn complete(
+        &self,
+        req: AgentCompletion,
+        cx: &CallContext,
+    ) -> Result<crate::agent::AgentTurn, ProviderError> {
+        let url = format!("{}/api/chat", self.base_url);
+        let mut body = json!({
+            "model": self.model,
+            "stream": false,
+            "messages": messages_to_api(&req.messages),
+            "tools": tools_to_api(&req.tools),
+            "options": { "temperature": 0.0 }
+        });
+        if let Some(max_tokens) = req.max_tokens {
+            body["options"]["num_predict"] = json!(max_tokens);
+        }
+        let raw = post_json(&self.client, &self.id, &url, &body, None, cx).await?;
+        let usage = Usage {
+            input_tokens: raw["prompt_eval_count"].as_u64(),
+            output_tokens: raw["eval_count"].as_u64(),
+        };
+        let model = raw["model"].as_str().unwrap_or(&self.model).to_string();
+        let message = &raw["message"];
+        if message.is_null() {
+            return Err(ProviderError::InvalidOutput {
+                provider: self.id.clone(),
+                message: "Ollama response missing `message`".into(),
+            });
+        }
+        turn_from_api_message(message, raw["done_reason"].as_str(), usage, model)
     }
 }

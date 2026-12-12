@@ -1,0 +1,966 @@
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use indexmap::IndexMap;
+use lazyhand_format::{ActionKind, PromptInputValue, PromptTemplate};
+use lazyhand_policy::Action;
+use lazyhand_providers::{
+    AgentCompletion, AgentMessage, AgentRole, CallContext, ToolDefinition, TurnFinish, Usage,
+    build_questions_json_schema, ensure_json_schema, parse_chat_structured_answers,
+    parse_validated_json,
+};
+use lazyhand_telemetry::SpanStatus;
+use mlua::{Function, Lua, LuaSerdeExt, Table, Value as LuaValue};
+use serde_json::{Value as JsonValue, json};
+
+use crate::capabilities::{CapabilityCx, SensitiveValue, elevate_with_events};
+use crate::engine::RunMode;
+
+struct ApprovalTagGuard {
+    policy: Arc<lazyhand_policy::PolicyEngine>,
+    previous: Option<String>,
+}
+
+impl Drop for ApprovalTagGuard {
+    fn drop(&mut self) {
+        self.policy.replace_approval_tag(self.previous.take());
+    }
+}
+
+pub(crate) fn install_agent(lua: &Lua, cx: Arc<CapabilityCx>) -> mlua::Result<()> {
+    let agent = lua.create_table()?;
+    let cx_run = Arc::clone(&cx);
+    agent.set(
+        "run",
+        lua.create_async_function(move |lua, (prompt_id, opts): (String, Option<Table>)| {
+            let cx = Arc::clone(&cx_run);
+            async move { run_agent(&lua, &cx, &prompt_id, opts).await }
+        })?,
+    )?;
+    lua.globals().set("agent", agent)
+}
+
+struct Limits {
+    max_steps: u32,
+    max_tokens: u64,
+    max_context_tokens: u64,
+    timeout_ms: u64,
+}
+
+async fn run_agent(
+    lua: &Lua,
+    cx: &CapabilityCx,
+    prompt_id: &str,
+    opts: Option<Table>,
+) -> mlua::Result<Table> {
+    let tpl = cx
+        .pkg
+        .prompts
+        .get(prompt_id)
+        .ok_or_else(|| mlua::Error::RuntimeError(format!("unknown prompt `{prompt_id}`")))?;
+    let schema = output_schema(tpl).map_err(runtime)?;
+    let limits = resolve_limits(cx, opts.as_ref())?;
+    let allow = resolve_allow(cx, opts.as_ref())?;
+    let provider_alias = provider_alias(cx, opts.as_ref())?;
+    let inputs = extract_inputs(lua, opts.as_ref(), cx)?;
+    let context = extract_context(lua, opts.as_ref(), cx)?;
+
+    let rendered = tpl
+        .render(&inputs)
+        .map_err(|err| runtime(err.to_string()))?;
+    for value in &rendered.sensitive_values {
+        cx.trace.redactor().register_sensitive(value);
+    }
+
+    let previous = cx.policy.replace_approval_tag(Some(prompt_id.to_string()));
+    let _tag = ApprovalTagGuard {
+        policy: Arc::clone(&cx.policy),
+        previous,
+    };
+
+    let mut span = cx.trace.start_span(
+        "lazyhand.agent",
+        std::collections::BTreeMap::from([
+            ("prompt.name".into(), json!(prompt_id)),
+            ("prompt.hash".into(), json!(tpl.hash)),
+            ("provider.alias".into(), json!(provider_alias)),
+            ("allow".into(), json!(allow)),
+            ("max_steps".into(), json!(limits.max_steps)),
+            ("max_tokens".into(), json!(limits.max_tokens)),
+            (
+                "max_context_tokens".into(),
+                json!(limits.max_context_tokens),
+            ),
+            (
+                "inputs".into(),
+                serde_json::to_value(&rendered.sanitized_inputs).unwrap_or(JsonValue::Null),
+            ),
+            ("context".into(), context.clone().unwrap_or(JsonValue::Null)),
+        ]),
+    );
+
+    let provider = match cx.providers.get(&provider_alias) {
+        Ok(provider) => provider,
+        Err(err) => {
+            span.set_status(SpanStatus::Error);
+            span.finish();
+            return Err(runtime(err.to_string()));
+        }
+    };
+    let Some(backend) = provider.as_agent() else {
+        span.set_status(SpanStatus::Error);
+        span.finish();
+        return Err(runtime(format!(
+            "provider `{provider_alias}` does not support agent tool calling"
+        )));
+    };
+
+    let mut messages = initial_messages(&rendered.text, &schema, context.as_ref());
+    let mut steps = Vec::new();
+    let mut usage = Usage::default();
+    let mut artifact = JsonValue::Null;
+    let mut stop_reason = "max_steps".to_string();
+    let mut compacted = false;
+    let mut repairs = 0u32;
+    let deadline = Instant::now() + Duration::from_millis(limits.timeout_ms);
+    let tools = tool_definitions(&allow);
+
+    for step in 0..limits.max_steps {
+        if cx.cancel.is_cancelled() {
+            stop_reason = "cancelled".into();
+            span.set_status(SpanStatus::Cancelled);
+            break;
+        }
+        if Instant::now() >= deadline {
+            stop_reason = "timeout".into();
+            break;
+        }
+        if token_total(&usage) >= limits.max_tokens {
+            stop_reason = "max_tokens".into();
+            break;
+        }
+        if compact_messages(&mut messages, limits.max_context_tokens) {
+            compacted = true;
+        }
+        let remaining = limits.max_tokens.saturating_sub(token_total(&usage)).max(1);
+        let call_cx = CallContext {
+            cancel: cx.cancel.clone(),
+            redactor: cx.trace.redactor().clone(),
+        };
+        let turn = match backend
+            .complete(
+                AgentCompletion {
+                    prompt_name: prompt_id.to_string(),
+                    messages: messages.clone(),
+                    tools: tools.clone(),
+                    max_tokens: Some(remaining),
+                },
+                &call_cx,
+            )
+            .await
+        {
+            Ok(turn) => turn,
+            Err(err) => {
+                span.set_status(SpanStatus::Error);
+                span.finish();
+                return Err(runtime(cx.trace.redactor().redact(&err.to_string())));
+            }
+        };
+        add_usage(&mut usage, &turn.usage);
+        match turn.finish {
+            TurnFinish::ToolCalls if !turn.message.tool_calls.is_empty() => {
+                messages.push(turn.message.clone());
+                for call in &turn.message.tool_calls {
+                    if cx.cancel.is_cancelled() || Instant::now() >= deadline {
+                        break;
+                    }
+                    let outcome = dispatch_tool(lua, cx, &provider_alias, &allow, call).await;
+                    let (ok, result) = match outcome {
+                        Ok(value) => (true, value),
+                        Err(err) => (false, json!({ "error": err })),
+                    };
+                    steps.push(json!({
+                        "tool": call.name,
+                        "arguments": call.arguments,
+                        "ok": ok,
+                        "result": result,
+                    }));
+                    messages.push(AgentMessage::tool(
+                        &call.id,
+                        &call.name,
+                        serde_json::to_string(&result).unwrap_or_else(|_| "{}".into()),
+                    ));
+                }
+            }
+            TurnFinish::Length => {
+                stop_reason = "max_tokens".into();
+                break;
+            }
+            TurnFinish::Stop | TurnFinish::ToolCalls => {
+                match validate_artifact(tpl, &turn.message.content) {
+                    Ok(value) => {
+                        artifact = value;
+                        stop_reason = "finished".into();
+                        break;
+                    }
+                    Err(err) if repairs < 1 && step + 1 < limits.max_steps => {
+                        repairs += 1;
+                        messages.push(turn.message);
+                        messages.push(AgentMessage::user(format!(
+                        "The output failed schema validation: {err}. Reply with only a JSON object that matches the schema."
+                    )));
+                    }
+                    Err(_) => {
+                        stop_reason = "invalid_output".into();
+                        span.set_status(SpanStatus::Error);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    if stop_reason == "cancelled" {
+        span.set_status(SpanStatus::Cancelled);
+    }
+    span.set_attr("stop_reason", json!(stop_reason));
+    span.set_attr("artifact", artifact.clone());
+    span.set_attr("steps", json!(steps));
+    span.set_attr(
+        "usage",
+        json!({
+            "input_tokens": usage.input_tokens.unwrap_or(0),
+            "output_tokens": usage.output_tokens.unwrap_or(0),
+        }),
+    );
+    span.set_attr("context.compacted", json!(compacted));
+    span.finish();
+
+    let out = lua.create_table()?;
+    out.set("artifact", lua.to_value(&artifact)?)?;
+    out.set("steps", lua.to_value(&steps)?)?;
+    let usage_tbl = lua.create_table()?;
+    usage_tbl.set("input_tokens", usage.input_tokens.unwrap_or(0))?;
+    usage_tbl.set("output_tokens", usage.output_tokens.unwrap_or(0))?;
+    out.set("usage", usage_tbl)?;
+    out.set("stop_reason", stop_reason)?;
+    Ok(out)
+}
+
+fn initial_messages(
+    prompt: &str,
+    schema: &JsonValue,
+    context: Option<&JsonValue>,
+) -> Vec<AgentMessage> {
+    let mut system = String::from(
+        "You are a lazyhand agent. Use only this prompt, the caller context, and tool results. Do not assume other workspace state.\n\n",
+    );
+    system.push_str(prompt);
+    system.push_str(
+        "\n\nWhen you are finished, reply with one JSON object matching this schema and no other text:\n",
+    );
+    system.push_str(&serde_json::to_string(schema).unwrap_or_else(|_| "{}".into()));
+    let user = match context {
+        Some(value) => format!("Caller context:\n{value}"),
+        None => "Begin.".into(),
+    };
+    vec![AgentMessage::system(system), AgentMessage::user(user)]
+}
+
+fn output_schema(tpl: &PromptTemplate) -> Result<JsonValue, String> {
+    if let Some(schema) = &tpl.meta.output {
+        ensure_json_schema(schema).map_err(|err| err.to_string())?;
+        return Ok(schema.clone());
+    }
+    if tpl.meta.questions.is_empty() {
+        return Err(format!(
+            "prompt `{}` declares neither questions nor an output schema",
+            tpl.meta.name
+        ));
+    }
+    Ok(build_questions_json_schema(&tpl.meta.questions))
+}
+
+fn validate_artifact(tpl: &PromptTemplate, raw: &str) -> Result<JsonValue, String> {
+    if let Some(schema) = &tpl.meta.output {
+        return parse_validated_json(raw, schema).map_err(|err| err.to_string());
+    }
+    let schema = build_questions_json_schema(&tpl.meta.questions);
+    parse_chat_structured_answers("agent", raw, &tpl.meta.questions, &schema)
+        .map(|(_, value)| value)
+        .map_err(|err| err.to_string())
+}
+
+fn resolve_limits(cx: &CapabilityCx, opts: Option<&Table>) -> mlua::Result<Limits> {
+    let ceiling = &cx.effective.limits;
+    let timeout_ceiling = u64::try_from(ceiling.timeout.0.as_millis()).unwrap_or(u64::MAX);
+    Ok(Limits {
+        max_steps: narrow_u64(
+            "max_steps",
+            u64::from(ceiling.max_agent_steps),
+            optional_u64(opts, "max_steps")?,
+        )
+        .map_err(runtime)? as u32,
+        max_tokens: narrow_u64(
+            "max_tokens",
+            ceiling.max_agent_tokens,
+            optional_u64(opts, "max_tokens")?,
+        )
+        .map_err(runtime)?,
+        max_context_tokens: narrow_u64(
+            "max_context_tokens",
+            ceiling.max_context_tokens,
+            optional_u64(opts, "max_context_tokens")?,
+        )
+        .map_err(runtime)?,
+        timeout_ms: narrow_u64(
+            "timeout_ms",
+            timeout_ceiling,
+            optional_u64(opts, "timeout_ms")?,
+        )
+        .map_err(runtime)?,
+    })
+}
+
+fn narrow_u64(name: &str, ceiling: u64, requested: Option<u64>) -> Result<u64, String> {
+    match requested {
+        None => Ok(ceiling),
+        Some(value) if value <= ceiling => Ok(value),
+        Some(value) => Err(format!(
+            "agent.run {name} {value} widens the configured limit {ceiling}"
+        )),
+    }
+}
+
+fn optional_u64(opts: Option<&Table>, key: &str) -> mlua::Result<Option<u64>> {
+    let Some(opts) = opts else {
+        return Ok(None);
+    };
+    opts.get(key)
+}
+
+fn resolve_allow(cx: &CapabilityCx, opts: Option<&Table>) -> mlua::Result<Vec<String>> {
+    let Some(opts) = opts else {
+        return Ok(Vec::new());
+    };
+    let listed = match opts.get::<LuaValue>("allow")? {
+        LuaValue::Nil => return Ok(Vec::new()),
+        LuaValue::Table(table) => {
+            let mut names = Vec::new();
+            for item in table.sequence_values::<String>() {
+                names.push(item?);
+            }
+            names
+        }
+        _ => {
+            return Err(runtime(
+                "agent.run allow must be a list of capability names",
+            ));
+        }
+    };
+    let allow = expand_allow(&listed).map_err(runtime)?;
+    for name in &allow {
+        let kind = tool_kind(name).expect("expand_allow only returns known tools");
+        if !cx.policy.permits_action_kind(kind) {
+            return Err(runtime(format!(
+                "agent allow `{name}` widens the parent policy"
+            )));
+        }
+    }
+    Ok(allow)
+}
+
+fn expand_allow(listed: &[String]) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for item in listed {
+        match item.as_str() {
+            "fs.*" => {
+                for name in ["fs.read", "fs.write", "fs.list", "fs.exists"] {
+                    push_unique(&mut out, name.to_string());
+                }
+            }
+            "judge" | "judge.call" => push_unique(&mut out, "judge".into()),
+            "fs.read" | "fs.write" | "fs.list" | "fs.exists" | "shell.run" | "http.request"
+            | "harness.run" => push_unique(&mut out, item.clone()),
+            other => {
+                return Err(format!(
+                    "unknown agent allow `{other}`; expected fs.*, fs.read, fs.write, fs.list, fs.exists, shell.run, http.request, judge, or harness.run"
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn push_unique(out: &mut Vec<String>, value: String) {
+    if !out.iter().any(|existing| existing == &value) {
+        out.push(value);
+    }
+}
+
+fn tool_kind(name: &str) -> Option<ActionKind> {
+    match name {
+        "fs.read" | "fs.list" | "fs.exists" => Some(ActionKind::FsRead),
+        "fs.write" => Some(ActionKind::FsWrite),
+        "shell.run" => Some(ActionKind::ShellRun),
+        "http.request" => Some(ActionKind::HttpRequest),
+        "judge" => Some(ActionKind::JudgeCall),
+        "harness.run" => Some(ActionKind::HarnessRun),
+        _ => None,
+    }
+}
+
+fn tool_definitions(allow: &[String]) -> Vec<ToolDefinition> {
+    allow
+        .iter()
+        .filter_map(|name| tool_definition(name))
+        .collect()
+}
+
+fn tool_definition(name: &str) -> Option<ToolDefinition> {
+    let (description, parameters) = match name {
+        "fs.read" => (
+            "Read a UTF-8 file. path is relative to the harness.",
+            json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}),
+        ),
+        "fs.write" => (
+            "Write a UTF-8 file.",
+            json!({"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"],"additionalProperties":false}),
+        ),
+        "fs.list" => (
+            "List names in a directory.",
+            json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}),
+        ),
+        "fs.exists" => (
+            "Return whether a path exists.",
+            json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}),
+        ),
+        "shell.run" => (
+            "Run a program.",
+            json!({"type":"object","properties":{"program":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string"}},"required":["program"],"additionalProperties":false}),
+        ),
+        "http.request" => (
+            "Send an HTTP request.",
+            json!({"type":"object","properties":{"method":{"type":"string"},"url":{"type":"string"},"body":{"type":"string"}},"required":["url"],"additionalProperties":false}),
+        ),
+        "judge" => (
+            "Call judge() with a prompt id and inputs.",
+            json!({"type":"object","properties":{"prompt":{"type":"string"},"inputs":{"type":"object"},"provider":{"type":"string"}},"required":["prompt"],"additionalProperties":false}),
+        ),
+        "harness.run" => (
+            "Run a child harness.",
+            json!({"type":"object","properties":{"target":{"type":"string"},"inputs":{"type":"object"}},"required":["target"],"additionalProperties":false}),
+        ),
+        _ => return None,
+    };
+    Some(ToolDefinition {
+        name: name.to_string(),
+        description: description.into(),
+        parameters,
+    })
+}
+
+fn provider_alias(cx: &CapabilityCx, opts: Option<&Table>) -> mlua::Result<String> {
+    let from_opts = match opts {
+        Some(opts) => opts.get::<Option<String>>("provider")?,
+        None => None,
+    };
+    let alias = from_opts
+        .or_else(|| cx.provider_override.clone())
+        .or_else(|| cx.effective.providers.default.clone())
+        .unwrap_or_else(|| "ollama".into());
+    if !cx.effective.providers.allow.is_empty()
+        && !cx.effective.providers.allow.contains(&alias)
+        && alias != "fixtures"
+        && cx.mode != RunMode::Test
+    {
+        return Err(runtime(format!(
+            "provider `{alias}` is not in allowed providers {:?}",
+            cx.effective.providers.allow
+        )));
+    }
+    Ok(alias)
+}
+
+fn extract_inputs(
+    lua: &Lua,
+    opts: Option<&Table>,
+    cx: &CapabilityCx,
+) -> mlua::Result<IndexMap<String, PromptInputValue>> {
+    let mut inputs = IndexMap::new();
+    let Some(opts) = opts else {
+        return Ok(inputs);
+    };
+    let Some(table) = opts.get::<Option<Table>>("inputs")? else {
+        return Ok(inputs);
+    };
+    for pair in table.pairs::<String, LuaValue>() {
+        let (key, value) = pair?;
+        match value {
+            LuaValue::UserData(ud) => {
+                if let Ok(sensitive) = ud.borrow::<SensitiveValue>() {
+                    inputs.insert(key, PromptInputValue::sensitive(json!(sensitive.0)));
+                } else {
+                    return Err(runtime(format!(
+                        "unsupported userdata in agent input `{key}`"
+                    )));
+                }
+            }
+            other => {
+                let value: JsonValue = lua.from_value(other)?;
+                let tainted = value
+                    .as_str()
+                    .is_some_and(|text| cx.sensitive_input_values.contains(text));
+                inputs.insert(
+                    key,
+                    PromptInputValue {
+                        value,
+                        sensitive: tainted,
+                    },
+                );
+            }
+        }
+    }
+    Ok(inputs)
+}
+
+fn extract_context(
+    lua: &Lua,
+    opts: Option<&Table>,
+    cx: &CapabilityCx,
+) -> mlua::Result<Option<JsonValue>> {
+    let Some(opts) = opts else {
+        return Ok(None);
+    };
+    match opts.get::<LuaValue>("context")? {
+        LuaValue::Nil => Ok(None),
+        LuaValue::UserData(ud) => {
+            if let Ok(sensitive) = ud.borrow::<SensitiveValue>() {
+                cx.trace.redactor().register_sensitive(&sensitive.0);
+                Ok(Some(json!(sensitive.0)))
+            } else {
+                Err(runtime("agent.run context userdata must be sensitive(...)"))
+            }
+        }
+        other => Ok(Some(lua.from_value(other)?)),
+    }
+}
+
+async fn dispatch_tool(
+    lua: &Lua,
+    cx: &CapabilityCx,
+    provider_alias: &str,
+    allow: &[String],
+    call: &lazyhand_providers::AgentToolCall,
+) -> Result<JsonValue, String> {
+    if !allow.iter().any(|name| name == &call.name) {
+        return Err(format!(
+            "`{}` is outside this agent allow {:?}",
+            call.name, allow
+        ));
+    }
+    let action = action_for(cx, provider_alias, &call.name, &call.arguments)?;
+    if let lazyhand_policy::Verdict::Deny { .. } = cx.policy.evaluate(&action) {
+        if let Some(reason) = cx.policy.explicit_denial(&action) {
+            return Err(reason);
+        }
+        elevate_with_events(
+            cx,
+            action,
+            &format!("agent `{}` requests elevation", call.name),
+        )
+        .await
+        .map_err(|err| err.to_string())?;
+    }
+    invoke_lua(lua, cx, provider_alias, &call.name, &call.arguments).await
+}
+
+fn action_for(
+    cx: &CapabilityCx,
+    provider_alias: &str,
+    name: &str,
+    args: &JsonValue,
+) -> Result<Action, String> {
+    match name {
+        "fs.read" | "fs.list" | "fs.exists" => {
+            let path = required_string(args, "path")?;
+            let resolved = cx
+                .policy
+                .resolver()
+                .resolve_path(&path)
+                .map_err(|err| err.to_string())?;
+            Ok(Action::FsRead { path: resolved })
+        }
+        "fs.write" => {
+            let path = required_string(args, "path")?;
+            let resolved = cx
+                .policy
+                .resolver()
+                .resolve_path(&path)
+                .map_err(|err| err.to_string())?;
+            Ok(Action::FsWrite { path: resolved })
+        }
+        "shell.run" => {
+            let program = required_string(args, "program")?;
+            let shell_args = string_list(args, "args");
+            let cwd_raw = args.get("cwd").and_then(|v| v.as_str()).unwrap_or("./");
+            let resolved_prog = cx
+                .policy
+                .resolver()
+                .resolve_program(&program)
+                .map_err(|err| err.to_string())?;
+            let cwd = cx
+                .policy
+                .resolver()
+                .resolve_path(cwd_raw)
+                .map_err(|err| err.to_string())?;
+            Ok(Action::ShellRun {
+                program: resolved_prog,
+                program_name: program,
+                args: shell_args,
+                cwd,
+            })
+        }
+        "http.request" => {
+            let url = required_string(args, "url")?;
+            let method = args
+                .get("method")
+                .and_then(|v| v.as_str())
+                .unwrap_or("GET")
+                .to_ascii_uppercase();
+            let host = lazyhand_providers::extract_host_from_url(&url).unwrap_or_default();
+            Ok(Action::HttpRequest { method, url, host })
+        }
+        "judge" => {
+            let prompt = required_string(args, "prompt")?;
+            let provider = args
+                .get("provider")
+                .and_then(|v| v.as_str())
+                .unwrap_or(provider_alias)
+                .to_string();
+            Ok(Action::JudgeCall { provider, prompt })
+        }
+        "harness.run" => Ok(Action::HarnessRun {
+            target: required_string(args, "target")?,
+        }),
+        other => Err(format!("unknown agent tool `{other}`")),
+    }
+}
+
+async fn invoke_lua(
+    lua: &Lua,
+    cx: &CapabilityCx,
+    provider_alias: &str,
+    name: &str,
+    args: &JsonValue,
+) -> Result<JsonValue, String> {
+    let value = match name {
+        "fs.read" | "fs.list" | "fs.exists" => {
+            let method = name.trim_start_matches("fs.");
+            let path = required_string(args, "path")?;
+            let func = lua_method(lua, "fs", method)?;
+            func.call_async::<LuaValue>(path)
+                .await
+                .map_err(|err| err.to_string())?
+        }
+        "fs.write" => {
+            let path = required_string(args, "path")?;
+            let content = required_string(args, "content")?;
+            let func = lua_method(lua, "fs", "write")?;
+            func.call_async::<LuaValue>((path, content))
+                .await
+                .map_err(|err| err.to_string())?
+        }
+        "shell.run" => {
+            let opts = lua.create_table().map_err(|err| err.to_string())?;
+            opts.set("program", required_string(args, "program")?)
+                .map_err(|err| err.to_string())?;
+            opts.set("args", string_list(args, "args"))
+                .map_err(|err| err.to_string())?;
+            if let Some(cwd) = args.get("cwd").and_then(|v| v.as_str()) {
+                opts.set("cwd", cwd).map_err(|err| err.to_string())?;
+            }
+            let func = lua_method(lua, "shell", "run")?;
+            func.call_async::<LuaValue>(opts)
+                .await
+                .map_err(|err| err.to_string())?
+        }
+        "http.request" => {
+            let opts = lua.create_table().map_err(|err| err.to_string())?;
+            opts.set(
+                "method",
+                args.get("method").and_then(|v| v.as_str()).unwrap_or("GET"),
+            )
+            .map_err(|err| err.to_string())?;
+            opts.set("url", required_string(args, "url")?)
+                .map_err(|err| err.to_string())?;
+            if let Some(body) = args.get("body").and_then(|v| v.as_str()) {
+                opts.set("body", body).map_err(|err| err.to_string())?;
+            }
+            let func = lua_method(lua, "http", "request")?;
+            func.call_async::<LuaValue>(opts)
+                .await
+                .map_err(|err| err.to_string())?
+        }
+        "judge" => {
+            let opts = lua.create_table().map_err(|err| err.to_string())?;
+            opts.set("prompt", required_string(args, "prompt")?)
+                .map_err(|err| err.to_string())?;
+            let provider = args
+                .get("provider")
+                .and_then(|v| v.as_str())
+                .unwrap_or(provider_alias);
+            opts.set("provider", provider)
+                .map_err(|err| err.to_string())?;
+            if let Some(inputs) = args.get("inputs") {
+                opts.set(
+                    "inputs",
+                    lua.to_value(inputs).map_err(|err| err.to_string())?,
+                )
+                .map_err(|err| err.to_string())?;
+            }
+            let func: Function = lua.globals().get("judge").map_err(|err| err.to_string())?;
+            func.call_async::<LuaValue>(opts)
+                .await
+                .map_err(|err| cx.trace.redactor().redact(&err.to_string()))?
+        }
+        "harness.run" => {
+            let target = required_string(args, "target")?;
+            let inputs = args.get("inputs").cloned().unwrap_or(json!({}));
+            let inputs = lua.to_value(&inputs).map_err(|err| err.to_string())?;
+            let harness: Table = lua
+                .globals()
+                .get("harness")
+                .map_err(|err| err.to_string())?;
+            let func: Function = harness.get("run").map_err(|err| err.to_string())?;
+            func.call_async::<LuaValue>((target, inputs, LuaValue::Nil))
+                .await
+                .map_err(|err| cx.trace.redactor().redact(&err.to_string()))?
+        }
+        other => return Err(format!("unknown agent tool `{other}`")),
+    };
+    lua.from_value(value).map_err(|err| err.to_string())
+}
+
+fn lua_method(lua: &Lua, table: &str, method: &str) -> Result<Function, String> {
+    let tbl: Table = lua.globals().get(table).map_err(|err| err.to_string())?;
+    tbl.get(method).map_err(|err| err.to_string())
+}
+
+fn required_string(args: &JsonValue, key: &str) -> Result<String, String> {
+    args.get(key)
+        .and_then(|value| value.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| format!("`{key}` must be a string"))
+}
+
+fn string_list(args: &JsonValue, key: &str) -> Vec<String> {
+    args.get(key)
+        .and_then(|value| value.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn token_total(usage: &Usage) -> u64 {
+    usage.input_tokens.unwrap_or(0) + usage.output_tokens.unwrap_or(0)
+}
+
+fn add_usage(total: &mut Usage, turn: &Usage) {
+    total.input_tokens = Some(total.input_tokens.unwrap_or(0) + turn.input_tokens.unwrap_or(0));
+    total.output_tokens = Some(total.output_tokens.unwrap_or(0) + turn.output_tokens.unwrap_or(0));
+}
+
+fn runtime(message: impl Into<String>) -> mlua::Error {
+    mlua::Error::RuntimeError(message.into())
+}
+
+pub(crate) fn estimate_messages(messages: &[AgentMessage]) -> u64 {
+    messages.iter().map(message_tokens).sum()
+}
+
+fn message_tokens(message: &AgentMessage) -> u64 {
+    let mut chars = message.content.chars().count();
+    if let Some(name) = &message.name {
+        chars += name.chars().count();
+    }
+    for call in &message.tool_calls {
+        chars += call.name.chars().count();
+        chars += call.arguments.to_string().chars().count();
+    }
+    let chars = chars as u64;
+    if chars == 0 { 1 } else { chars.div_ceil(4) }
+}
+
+/// Drop the oldest middle turns once `messages` exceeds `limit` tokens.
+/// The system prompt, the first user message, and the newest turns are kept.
+/// Returns whether any message was dropped or truncated.
+pub(crate) fn compact_messages(messages: &mut Vec<AgentMessage>, limit: u64) -> bool {
+    if estimate_messages(messages) <= limit {
+        return false;
+    }
+    let head = preserved_head(messages);
+    let mut dropped = 0u32;
+    while estimate_messages(messages) > limit && messages.len() > head + 1 {
+        messages.remove(head);
+        dropped += 1;
+    }
+    if dropped > 0 {
+        messages.insert(
+            head,
+            AgentMessage::user(format!("[compacted {dropped} messages]")),
+        );
+    }
+    let truncated = truncate_to_limit(messages, limit);
+    dropped > 0 || truncated
+}
+
+fn preserved_head(messages: &[AgentMessage]) -> usize {
+    let mut head = 0;
+    while head < messages.len() && messages[head].role == AgentRole::System {
+        head += 1;
+    }
+    if head < messages.len() && messages[head].role == AgentRole::User {
+        head += 1;
+    }
+    head
+}
+
+fn truncate_to_limit(messages: &mut [AgentMessage], limit: u64) -> bool {
+    let mut changed = false;
+    let mut guard = 0;
+    while estimate_messages(messages) > limit && guard < 64 {
+        guard += 1;
+        let Some(index) = shrink_index(messages) else {
+            break;
+        };
+        shrink_message(&mut messages[index]);
+        changed = true;
+    }
+    changed
+}
+
+fn shrink_index(messages: &[AgentMessage]) -> Option<usize> {
+    let system_only = messages.len() == 1;
+    messages
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(index, message)| {
+            if index == 0 && message.role == AgentRole::System && !system_only {
+                return None;
+            }
+            if message.content == "[truncated]" && message.tool_calls.is_empty() {
+                return None;
+            }
+            Some(index)
+        })
+        .or_else(|| {
+            messages
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(index, message)| {
+                    (message.content != "[truncated]" || !message.tool_calls.is_empty())
+                        .then_some(index)
+                })
+        })
+}
+
+fn shrink_message(message: &mut AgentMessage) {
+    message.tool_calls.clear();
+    let count = message.content.chars().count();
+    if count <= 16 {
+        message.content = "[truncated]".into();
+        return;
+    }
+    let keep = count / 2;
+    let chars: Vec<char> = message.content.chars().collect();
+    let head = keep / 2;
+    let tail = keep - head;
+    let mut next: String = chars.iter().take(head).collect();
+    next.push_str("\n[truncated]\n");
+    if tail > 0 && chars.len() > tail {
+        next.extend(chars.iter().skip(chars.len() - tail));
+    }
+    message.content = next;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn msg(role: AgentRole, content: &str) -> AgentMessage {
+        match role {
+            AgentRole::System => AgentMessage::system(content),
+            AgentRole::User => AgentMessage::user(content),
+            AgentRole::Tool => AgentMessage::tool("1", "fs.read", content),
+            AgentRole::Assistant => AgentMessage {
+                role: AgentRole::Assistant,
+                content: content.into(),
+                name: None,
+                tool_call_id: None,
+                tool_calls: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn compaction_keeps_system_task_and_newest_tool_result() {
+        let old = "OLD_RESULT_".repeat(80);
+        let new = "NEW_RESULT_ok";
+        let mut messages = vec![
+            msg(AgentRole::System, "SYSTEM_PROMPT stay"),
+            msg(AgentRole::User, "TASK_INPUT stay"),
+            msg(AgentRole::Tool, &old),
+            msg(AgentRole::Tool, new),
+        ];
+        let head = estimate_messages(&messages[..2]);
+        let tail = estimate_messages(&messages[3..]);
+        let marker = message_tokens(&AgentMessage::user("[compacted 1 messages]"));
+        let limit = head + tail + marker + 4;
+        let changed = compact_messages(&mut messages, limit);
+        assert!(changed);
+        let blob = messages
+            .iter()
+            .map(|message| message.content.clone())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(blob.contains("SYSTEM_PROMPT stay"), "{blob}");
+        assert!(blob.contains("TASK_INPUT stay"), "{blob}");
+        assert!(blob.contains("NEW_RESULT_ok"), "{blob}");
+        assert!(blob.contains("[compacted 1 messages]"), "{blob}");
+        assert!(!blob.contains("OLD_RESULT_"), "{blob}");
+
+        let mut again = vec![
+            msg(AgentRole::System, "SYSTEM_PROMPT stay"),
+            msg(AgentRole::User, "TASK_INPUT stay"),
+            msg(AgentRole::Tool, &old),
+            msg(AgentRole::Tool, new),
+        ];
+        compact_messages(&mut again, limit);
+        assert_eq!(messages, again);
+        assert!(estimate_messages(&messages) <= limit);
+    }
+
+    #[test]
+    fn allow_expands_fs_star_and_rejects_unknown() {
+        let allow = expand_allow(&["fs.*".into(), "judge.call".into()]).unwrap();
+        assert_eq!(
+            allow,
+            vec![
+                "fs.read".to_string(),
+                "fs.write".to_string(),
+                "fs.list".to_string(),
+                "fs.exists".to_string(),
+                "judge".to_string(),
+            ]
+        );
+        let err = expand_allow(&["secret.use".into()]).unwrap_err();
+        assert!(err.contains("unknown agent allow"), "{err}");
+    }
+}

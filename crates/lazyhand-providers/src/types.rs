@@ -113,6 +113,11 @@ pub trait DecisionProvider: Send + Sync {
         None
     }
 
+    /// Tool-calling backend when this provider can run an agent loop.
+    fn as_agent(&self) -> Option<&dyn crate::agent::AgentBackend> {
+        None
+    }
+
     async fn decide(
         &self,
         req: DecisionRequest,

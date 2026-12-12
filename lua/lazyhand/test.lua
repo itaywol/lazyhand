@@ -36,6 +36,10 @@ function M.mock.harness(matcher, result)
   __lh_test_mock_harness(matcher, result or {})
 end
 
+function M.mock.agent(prompt_name, script)
+  __lh_test_mock_agent(prompt_name, script or {})
+end
+
 function M.fixture(rel_path)
   return __lh_test_fixture(rel_path)
 end
