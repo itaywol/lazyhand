@@ -117,10 +117,14 @@ function judge(opts) end
 ---@field program? string
 ---@field host? string
 ---@field provider? string
+---@field prompt? string
 ---@field secret? string
 ---@field name? string
 ---@field reason? string
 ---@field details? table<string, any>
+--- "once" (default) is consumed by the next matching call. "run" lasts for this run.
+--- An omitted judge.call prompt matches any prompt for that provider.
+---@field scope? "once"|"run"
 
 ---@class PermissionRequestResult
 ---@field status "approved"|"denied"|"timeout"|"unavailable"

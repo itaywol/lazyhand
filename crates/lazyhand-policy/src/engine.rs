@@ -14,7 +14,8 @@ use thiserror::Error;
 
 use crate::action::Action;
 use crate::approval::{
-    ApprovalChannel, ApprovalKind, ApprovalOutcome, ApprovalRequest, AutoChannel, TerminalChannel,
+    ApprovalChannel, ApprovalDecision, ApprovalKind, ApprovalOutcome, ApprovalRequest,
+    ApprovalScope, AutoChannel, TerminalChannel,
 };
 use crate::limits::{AccessMode, HostEnforcer, LimitEnforcer, LimitError};
 use crate::resolver::PathResolver;
@@ -70,6 +71,8 @@ pub struct PermissionRequest {
     pub action: Action,
     pub reason: String,
     pub details: Value,
+    /// `Run` keeps the approval for the rest of the run. Defaults to one shot.
+    pub scope: ApprovalScope,
 }
 
 struct ChannelEntry {
@@ -88,6 +91,7 @@ pub struct PolicyEngine {
     enforcer: Arc<dyn LimitEnforcer>,
     grant_uses: Mutex<HashMap<String, u32>>,
     approved_once: Mutex<Vec<Action>>,
+    approved_for_run: Mutex<Vec<Action>>,
 }
 
 impl PolicyEngine {
@@ -182,6 +186,7 @@ impl PolicyEngine {
             enforcer,
             grant_uses: Mutex::new(HashMap::new()),
             approved_once: Mutex::new(Vec::new()),
+            approved_for_run: Mutex::new(Vec::new()),
         }
     }
 
@@ -203,8 +208,8 @@ impl PolicyEngine {
             .insert(name.into(), ChannelEntry { channel, timeout });
     }
 
-    /// Evaluate policy in precedence order: explicit deny -> one-time approval -> active grants
-    /// -> ask rules -> strict-mode loosening ask -> default deny.
+    /// Evaluate policy in precedence order: explicit deny -> run-scoped approval ->
+    /// one-time approval -> active grants -> ask rules -> strict-mode loosening -> default deny.
     pub fn evaluate(&self, action: &Action) -> Verdict {
         let kind = action.kind();
 
@@ -220,11 +225,23 @@ impl PolicyEngine {
         }
 
         if self
+            .approved_for_run
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|stored| approval_covers(stored, action))
+        {
+            return Verdict::Allow {
+                grant: "approval-run".into(),
+            };
+        }
+
+        if self
             .approved_once
             .lock()
             .unwrap()
             .iter()
-            .any(|a| a == action)
+            .any(|stored| approval_covers(stored, action))
         {
             return Verdict::Allow {
                 grant: "approval-once".into(),
@@ -275,9 +292,15 @@ impl PolicyEngine {
     }
 
     fn consume_grant_if_applicable(&self, grant_id: &str, action: &Action) -> bool {
+        if grant_id == "approval-run" {
+            return true;
+        }
         if grant_id == "approval-once" {
             let mut approved = self.approved_once.lock().unwrap();
-            if let Some(pos) = approved.iter().position(|a| a == action) {
+            if let Some(pos) = approved
+                .iter()
+                .position(|stored| approval_covers(stored, action))
+            {
                 approved.remove(pos);
                 return true;
             }
@@ -314,7 +337,7 @@ impl PolicyEngine {
         reason: String,
         run_id: &str,
         details: Value,
-    ) -> (String, ApprovalOutcome, u64) {
+    ) -> (String, ApprovalDecision, u64) {
         let (ch, timeout) = self.resolve_channel(channel_name);
         let kind = match action {
             Action::DisableStrictMode => ApprovalKind::DisableStrictMode,
@@ -329,12 +352,19 @@ impl PolicyEngine {
             details,
         };
         let started = Instant::now();
-        let outcome = ch.ask(req, timeout).await;
+        let decision = ch.ask(req, timeout).await;
         (
             ch.id().to_string(),
-            outcome,
+            decision,
             started.elapsed().as_millis() as u64,
         )
+    }
+
+    fn remember_approval(&self, action: Action, scope: ApprovalScope) {
+        match scope {
+            ApprovalScope::Run => self.approved_for_run.lock().unwrap().push(action),
+            ApprovalScope::Once => self.approved_once.lock().unwrap().push(action),
+        }
     }
 
     /// Evaluate and, if `Ask`, consult the approval channel. Consumes `Once` grants on allow.
@@ -361,14 +391,17 @@ impl PolicyEngine {
                 reason: reason.clone(),
             }),
             Verdict::Ask { channel, .. } => {
-                let (ch_id, outcome, wait_ms) = self
+                let (ch_id, decision, wait_ms) = self
                     .ask_channel(channel, &action, reason.to_string(), run_id, Value::Null)
                     .await;
-                if outcome == ApprovalOutcome::Approved {
+                if decision.outcome == ApprovalOutcome::Approved {
+                    if decision.scope == ApprovalScope::Run {
+                        self.remember_approval(action.clone(), ApprovalScope::Run);
+                    }
                     Ok(AuthRecord {
                         verdict,
                         channel_used: Some(ch_id),
-                        approval_outcome: Some(outcome),
+                        approval_outcome: Some(decision.outcome),
                         wait_ms,
                         approved_by_channel: true,
                     })
@@ -376,15 +409,16 @@ impl PolicyEngine {
                     Err(PermissionError::ApprovalRejected {
                         action: format!("{} ({})", action.kind(), action.target_summary()),
                         channel: ch_id,
-                        outcome,
+                        outcome: decision.outcome,
                     })
                 }
             }
         }
     }
 
-    /// Explicit approval request for `permissions.request{...}`. Installs a one-time approval for
-    /// the exact action when approved so the immediate follow-up capability call does not re-prompt.
+    /// Install an approval from `permissions.request`. `scope = "run"`, or an "always" answer,
+    /// lasts for the run; `"once"` is consumed by the next matching call.
+    /// A `judge.call` with an empty prompt matches any prompt for that provider.
     pub async fn request(
         &self,
         req: PermissionRequest,
@@ -413,20 +447,27 @@ impl PolicyEngine {
                 },
             ),
             Verdict::Ask { channel, .. } => {
-                let (ch_id, outcome, wait_ms) = self
+                let (ch_id, decision, wait_ms) = self
                     .ask_channel(channel, &req.action, req.reason, run_id, req.details)
                     .await;
-                if outcome == ApprovalOutcome::Approved {
-                    self.approved_once.lock().unwrap().push(req.action);
+                if decision.outcome == ApprovalOutcome::Approved {
+                    let scope = if req.scope == ApprovalScope::Run
+                        || decision.scope == ApprovalScope::Run
+                    {
+                        ApprovalScope::Run
+                    } else {
+                        ApprovalScope::Once
+                    };
+                    self.remember_approval(req.action, scope);
                 }
                 (
-                    outcome,
+                    decision.outcome,
                     AuthRecord {
                         verdict,
                         channel_used: Some(ch_id),
-                        approval_outcome: Some(outcome),
+                        approval_outcome: Some(decision.outcome),
                         wait_ms,
-                        approved_by_channel: outcome == ApprovalOutcome::Approved,
+                        approved_by_channel: decision.outcome == ApprovalOutcome::Approved,
                     },
                 )
             }
@@ -444,5 +485,19 @@ impl PolicyEngine {
             return Ok(());
         }
         self.enforcer.check_path(resolved, mode)
+    }
+}
+
+/// An empty `judge.call` prompt is a wildcard for that provider. Every other approval is exact.
+fn approval_covers(stored: &Action, action: &Action) -> bool {
+    match (stored, action) {
+        (
+            Action::JudgeCall {
+                provider: stored_provider,
+                prompt,
+            },
+            Action::JudgeCall { provider, .. },
+        ) if prompt.is_empty() && stored_provider == provider => true,
+        _ => stored == action,
     }
 }

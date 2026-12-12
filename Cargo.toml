@@ -54,7 +54,6 @@ opentelemetry_sdk = { version = "0.33.1", features = ["rt-tokio", "trace"] }
 opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["http-proto", "reqwest-client", "reqwest-rustls", "trace"] }
 opentelemetry-stdout = { version = "0.33.2", default-features = false, features = ["trace"] }
 tracing-opentelemetry = "0.34.0"
-inquire = "0.9.5"
 rustyline = "19.0.0"
 dirs = "7.0.0"
 notify = "9.0.0"

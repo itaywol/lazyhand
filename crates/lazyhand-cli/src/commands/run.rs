@@ -1,3 +1,4 @@
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -17,7 +18,9 @@ use lazyhand_telemetry::{
 use tokio_util::sync::CancellationToken;
 
 use crate::inputs::parse_cli_inputs;
-use crate::runtime_setup::{build_provider_registry, parse_approval_channel, spawn_ctrl_c_token};
+use crate::runtime_setup::{
+    build_provider_registry, resolve_run_approval_channel, spawn_ctrl_c_token,
+};
 use crate::trace_io::{default_last_trace_path, write_spans_jsonl};
 use crate::watch;
 
@@ -38,9 +41,10 @@ pub(crate) struct RunArgs {
     #[arg(long)]
     pub(crate) stubs: Option<PathBuf>,
 
-    /// Approval mode: deny, allow, terminal, or path to a script.yaml/json file.
-    #[arg(long, default_value = "deny")]
-    pub(crate) approve: String,
+    /// Override manifest approvals: deny, allow, terminal, or a script.yaml/json path.
+    /// When omitted, a terminal uses the manifest channels; a non-terminal fails closed to deny.
+    #[arg(long)]
+    pub(crate) approve: Option<String>,
 
     /// Override default model provider alias for this run.
     #[arg(long)]
@@ -131,7 +135,8 @@ async fn execute_single_run(
     trace_target: &TraceTarget,
 ) -> Result<RunResult> {
     let inputs = parse_cli_inputs(&args.inputs, &pkg)?;
-    let approval_channel = parse_approval_channel(&args.approve)?;
+    let approval_channel =
+        resolve_run_approval_channel(args.approve.as_deref(), std::io::stdin().is_terminal())?;
     let stubs = match &args.stubs {
         Some(p) => DryRunStubs::load(p).map_err(|e| anyhow::anyhow!(e))?,
         None => DryRunStubs::default(),
@@ -164,7 +169,7 @@ async fn execute_single_run(
                 step_mode: args.step,
                 step_lines: args.step_lines,
                 cancel,
-                approval_channel: Some(approval_channel),
+                approval_channel,
                 test_mocks: None,
                 work_base_override: None,
             },
