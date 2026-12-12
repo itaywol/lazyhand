@@ -6,8 +6,8 @@ mod resolver;
 
 pub use action::Action;
 pub use approval::{
-    ApprovalChannel, ApprovalKind, ApprovalOutcome, ApprovalRequest, ApprovalScript, AutoChannel,
-    ScriptRule, ScriptedChannel, TerminalChannel,
+    ApprovalChannel, ApprovalDecision, ApprovalKind, ApprovalOutcome, ApprovalRequest,
+    ApprovalScope, ApprovalScript, AutoChannel, ScriptRule, ScriptedChannel, TerminalChannel,
 };
 pub use engine::{
     AuthRecord, PermissionError, PermissionRequest, PolicyEngine, RequestOutcome, Verdict,
@@ -18,6 +18,7 @@ pub use resolver::{PathResolver, ResolverError};
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::io::IsTerminal;
     use std::sync::Arc;
 
     use lazyhand_format::{
@@ -125,6 +126,7 @@ mod tests {
                     },
                     reason: "write outside".into(),
                     details: Value::Null,
+                    scope: ApprovalScope::Once,
                 },
                 "run-1",
             )
@@ -169,15 +171,230 @@ mod tests {
                     ask_req("/tmp/allowed.txt"),
                     std::time::Duration::from_secs(1)
                 )
-                .await,
+                .await
+                .outcome,
             ApprovalOutcome::Approved
         );
         assert_eq!(
             file_ch
                 .ask(ask_req("/tmp/other.txt"), std::time::Duration::from_secs(1))
-                .await,
+                .await
+                .outcome,
             ApprovalOutcome::Denied
         );
+    }
+
+    fn judge_action(provider: &str, prompt: &str) -> Action {
+        Action::JudgeCall {
+            provider: provider.into(),
+            prompt: prompt.into(),
+        }
+    }
+
+    fn judge_ask_engine(channel: Arc<dyn ApprovalChannel>) -> PolicyEngine {
+        let resolver = PathResolver::new(std::env::temp_dir(), HashMap::new());
+        let enforcer = Arc::new(HostEnforcer::new(&LimitsSpec::default(), &resolver));
+        let approvals = ApprovalConfigSpec {
+            default_channel: Some("terminal".into()),
+            channels: Default::default(),
+            rules: vec![ApprovalRuleSpec {
+                id: Some("ask-judge".into()),
+                action: lazyhand_format::ActionKind::JudgeCall,
+                when: WhenSpec::default(),
+                channel: Some("terminal".into()),
+                effect: RuleEffect::Ask,
+                reason: None,
+            }],
+        };
+        PolicyEngine::new(&[], &approvals, resolver, enforcer, Some(channel))
+    }
+
+    #[tokio::test]
+    async fn empty_judge_prompt_matches_one_prompt_then_is_consumed() {
+        let engine = judge_ask_engine(Arc::new(ScriptedChannel::from_queue([
+            ApprovalOutcome::Approved,
+            ApprovalOutcome::Denied,
+        ])));
+        let (outcome, _) = engine
+            .request(
+                PermissionRequest {
+                    action: judge_action("ollama", ""),
+                    reason: "any prompt once".into(),
+                    details: Value::Null,
+                    scope: ApprovalScope::Once,
+                },
+                "run",
+            )
+            .await;
+        assert_eq!(outcome, RequestOutcome::Approved);
+
+        engine
+            .authorize(judge_action("ollama", "triage-finding"), "run", "judge")
+            .await
+            .unwrap();
+        let err = engine
+            .authorize(judge_action("ollama", "other"), "run", "judge")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, PermissionError::ApprovalRejected { .. }));
+    }
+
+    #[tokio::test]
+    async fn run_scoped_empty_judge_prompt_covers_later_prompts() {
+        let engine = judge_ask_engine(Arc::new(ScriptedChannel::from_queue([
+            ApprovalOutcome::Approved,
+        ])));
+        let (outcome, _) = engine
+            .request(
+                PermissionRequest {
+                    action: judge_action("ollama", ""),
+                    reason: "any prompt this run".into(),
+                    details: Value::Null,
+                    scope: ApprovalScope::Run,
+                },
+                "run",
+            )
+            .await;
+        assert_eq!(outcome, RequestOutcome::Approved);
+
+        engine
+            .authorize(judge_action("ollama", "one"), "run", "judge")
+            .await
+            .unwrap();
+        engine
+            .authorize(judge_action("ollama", "two"), "run", "judge")
+            .await
+            .unwrap();
+        let err = engine
+            .authorize(judge_action("jev", "one"), "run", "judge")
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            PermissionError::ApprovalRejected { .. } | PermissionError::Denied { .. }
+        ));
+    }
+
+    struct CountingChannel {
+        decision: ApprovalDecision,
+        asks: std::sync::atomic::AtomicU32,
+    }
+
+    #[async_trait::async_trait]
+    impl ApprovalChannel for CountingChannel {
+        fn id(&self) -> &str {
+            "counting"
+        }
+
+        async fn ask(
+            &self,
+            _req: ApprovalRequest,
+            _deadline: std::time::Duration,
+        ) -> ApprovalDecision {
+            self.asks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.decision
+        }
+    }
+
+    #[tokio::test]
+    async fn always_answer_sticks_for_the_run_and_yes_does_not() {
+        let always = Arc::new(CountingChannel {
+            decision: ApprovalDecision::approved(ApprovalScope::Run),
+            asks: std::sync::atomic::AtomicU32::new(0),
+        });
+        let engine = judge_ask_engine(always.clone());
+        engine
+            .authorize(judge_action("ollama", "triage-finding"), "run", "judge")
+            .await
+            .unwrap();
+        engine
+            .authorize(judge_action("ollama", "triage-finding"), "run", "judge")
+            .await
+            .unwrap();
+        assert_eq!(always.asks.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let once = Arc::new(CountingChannel {
+            decision: ApprovalDecision::approved(ApprovalScope::Once),
+            asks: std::sync::atomic::AtomicU32::new(0),
+        });
+        let engine = judge_ask_engine(once.clone());
+        engine
+            .authorize(judge_action("ollama", "triage-finding"), "run", "judge")
+            .await
+            .unwrap();
+        engine
+            .authorize(judge_action("ollama", "triage-finding"), "run", "judge")
+            .await
+            .unwrap();
+        assert_eq!(once.asks.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        let upgraded = Arc::new(CountingChannel {
+            decision: ApprovalDecision::approved(ApprovalScope::Run),
+            asks: std::sync::atomic::AtomicU32::new(0),
+        });
+        let engine = judge_ask_engine(upgraded.clone());
+        let (outcome, _) = engine
+            .request(
+                PermissionRequest {
+                    action: judge_action("ollama", ""),
+                    reason: "always, even though the harness asked once".into(),
+                    details: Value::Null,
+                    scope: ApprovalScope::Once,
+                },
+                "run",
+            )
+            .await;
+        assert_eq!(outcome, RequestOutcome::Approved);
+        engine
+            .authorize(judge_action("ollama", "one"), "run", "judge")
+            .await
+            .unwrap();
+        engine
+            .authorize(judge_action("ollama", "two"), "run", "judge")
+            .await
+            .unwrap();
+        assert_eq!(upgraded.asks.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn terminal_channel_denies_immediately_when_stdin_is_not_a_tty() {
+        for (line, scope) in [
+            ("y", ApprovalScope::Once),
+            ("yes", ApprovalScope::Once),
+            ("YES ", ApprovalScope::Once),
+            ("a", ApprovalScope::Run),
+            ("always", ApprovalScope::Run),
+        ] {
+            let decision = crate::approval::parse_approval_choice(line);
+            assert_eq!(decision.outcome, ApprovalOutcome::Approved, "line={line:?}");
+            assert_eq!(decision.scope, scope, "line={line:?}");
+        }
+        for line in ["n", "no", "", "maybe"] {
+            assert_eq!(
+                crate::approval::parse_approval_choice(line).outcome,
+                ApprovalOutcome::Denied,
+                "line={line:?}"
+            );
+        }
+
+        if std::io::stdin().is_terminal() {
+            return;
+        }
+        let started = std::time::Instant::now();
+        let decision = TerminalChannel::default()
+            .ask(
+                ApprovalRequest {
+                    kind: ApprovalKind::Action,
+                    action: Some(judge_action("ollama", "triage-finding")),
+                    reason: "judge".into(),
+                    run_id: "run".into(),
+                    details: Value::Null,
+                },
+                std::time::Duration::from_secs(2),
+            )
+            .await;
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert_eq!(decision.outcome, ApprovalOutcome::Denied);
     }
 
     #[test]

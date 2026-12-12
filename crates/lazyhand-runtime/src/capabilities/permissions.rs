@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use lazyhand_policy::{Action, PermissionRequest};
+use lazyhand_policy::{Action, ApprovalScope, PermissionRequest};
 use lazyhand_providers::extract_host_from_url;
 use mlua::{Lua, LuaSerdeExt, Table, Value as LuaValue};
 use serde_json::Value as JsonValue;
@@ -19,6 +19,7 @@ impl Capability for PermissionsCapability {
                 let cx = Arc::clone(&cx_p);
                 async move {
                     let action_str: String = opts.get("action")?;
+                    let scope = parse_scope(opts.get::<Option<String>>("scope")?)?;
                     let reason: String = opts
                         .get::<Option<String>>("reason")?
                         .unwrap_or_else(|| format!("harness requested {action_str}"));
@@ -48,6 +49,7 @@ impl Capability for PermissionsCapability {
                                 action: action.clone(),
                                 reason,
                                 details,
+                                scope,
                             },
                             &cx.run_id,
                         )
@@ -71,6 +73,16 @@ impl Capability for PermissionsCapability {
 
         lua.globals().set("permissions", tbl)?;
         Ok(())
+    }
+}
+
+fn parse_scope(raw: Option<String>) -> mlua::Result<ApprovalScope> {
+    match raw.as_deref() {
+        None | Some("once") => Ok(ApprovalScope::Once),
+        Some("run") => Ok(ApprovalScope::Run),
+        Some(other) => Err(mlua::Error::RuntimeError(format!(
+            "permissions.request scope must be \"once\" or \"run\", got `{other}`"
+        ))),
     }
 }
 

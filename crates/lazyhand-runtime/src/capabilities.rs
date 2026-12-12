@@ -12,7 +12,7 @@ use lazyhand_format::{EffectiveConfig, HarnessPackage};
 use lazyhand_policy::{Action, PolicyEngine};
 use lazyhand_providers::ProviderRegistry;
 use lazyhand_secrets::{SecretProvider, SecretRef};
-use lazyhand_telemetry::TraceRecorder;
+use lazyhand_telemetry::{TraceRecorder, emit_tty_progress};
 use mlua::{Lua, MetaMethod, Table, UserData, UserDataMethods, Value as LuaValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
@@ -224,6 +224,13 @@ impl CapabilityCx {
 
 pub(crate) trait Capability: Send + Sync {
     fn register(&self, lua: &Lua, cx: Arc<CapabilityCx>) -> mlua::Result<()>;
+}
+
+pub(super) fn tty_progress(mode: RunMode, line: &str) {
+    if mode == RunMode::Test {
+        return;
+    }
+    emit_tty_progress(line);
 }
 
 pub(crate) fn register_all_capabilities(lua: &Lua, cx: Arc<CapabilityCx>) -> mlua::Result<()> {

@@ -36,7 +36,7 @@ fn cli_check_and_test_vuln_triage_example() {
         .arg(&example)
         .assert()
         .success()
-        .stdout(predicate::str::contains("4 passed, 0 failed"));
+        .stdout(predicate::str::contains("6 passed, 0 failed"));
 }
 
 #[test]

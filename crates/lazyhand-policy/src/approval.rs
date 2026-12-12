@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -46,6 +46,48 @@ impl std::fmt::Display for ApprovalOutcome {
     }
 }
 
+/// How long an explicit approval remains in effect.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ApprovalScope {
+    /// Consumed by the next matching call.
+    #[default]
+    Once,
+    /// Kept for every matching call in this run.
+    Run,
+}
+
+/// A channel's answer. `scope` applies when `outcome` is approved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ApprovalDecision {
+    pub outcome: ApprovalOutcome,
+    pub scope: ApprovalScope,
+}
+
+impl ApprovalDecision {
+    pub fn once(outcome: ApprovalOutcome) -> Self {
+        Self {
+            outcome,
+            scope: ApprovalScope::Once,
+        }
+    }
+
+    pub fn approved(scope: ApprovalScope) -> Self {
+        Self {
+            outcome: ApprovalOutcome::Approved,
+            scope,
+        }
+    }
+}
+
+/// Map a terminal answer to a decision. Empty input and anything unrecognized deny.
+pub(crate) fn parse_approval_choice(line: &str) -> ApprovalDecision {
+    match line.trim().to_ascii_lowercase().as_str() {
+        "y" | "yes" => ApprovalDecision::approved(ApprovalScope::Once),
+        "a" | "always" => ApprovalDecision::approved(ApprovalScope::Run),
+        _ => ApprovalDecision::once(ApprovalOutcome::Denied),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApprovalRequest {
     pub kind: ApprovalKind,
@@ -58,11 +100,11 @@ pub struct ApprovalRequest {
 #[async_trait]
 pub trait ApprovalChannel: Send + Sync {
     fn id(&self) -> &str;
-    async fn ask(&self, req: ApprovalRequest, deadline: Duration) -> ApprovalOutcome;
+    async fn ask(&self, req: ApprovalRequest, deadline: Duration) -> ApprovalDecision;
 }
 
-/// Built-in terminal approval prompt using `inquire`.
-/// Returns `Unavailable` immediately if stdin is not a TTY.
+/// Terminal prompt: `[y]es once`, `[a]lways` for this run, `[n]o`.
+/// Non-interactive stdin is denied immediately.
 #[derive(Debug, Clone)]
 pub struct TerminalChannel {
     id: String,
@@ -86,9 +128,9 @@ impl ApprovalChannel for TerminalChannel {
         &self.id
     }
 
-    async fn ask(&self, req: ApprovalRequest, deadline: Duration) -> ApprovalOutcome {
+    async fn ask(&self, req: ApprovalRequest, deadline: Duration) -> ApprovalDecision {
         if !std::io::stdin().is_terminal() {
-            return ApprovalOutcome::Unavailable;
+            return ApprovalDecision::once(ApprovalOutcome::Denied);
         }
 
         let summary = match &req.action {
@@ -96,21 +138,29 @@ impl ApprovalChannel for TerminalChannel {
             None => format!("{:?}", req.kind),
         };
         let prompt = format!(
-            "[lazyhand approval] Allow {summary}?\n  Reason: {}",
+            "[lazyhand approval] Allow {summary}?\n  Reason: {}\n  [y]es once / [a]lways (this run) / [n]o: ",
             req.reason
         );
 
-        let handle = tokio::task::spawn_blocking(move || {
-            inquire::Confirm::new(&prompt).with_default(false).prompt()
-        });
+        let handle = tokio::task::spawn_blocking(move || read_terminal_decision(&prompt));
 
         match tokio::time::timeout(deadline, handle).await {
-            Err(_) => ApprovalOutcome::Timeout,
-            Ok(Err(_)) => ApprovalOutcome::Unavailable,
-            Ok(Ok(Ok(true))) => ApprovalOutcome::Approved,
-            Ok(Ok(Ok(false) | Err(_))) => ApprovalOutcome::Denied,
+            Err(_) => ApprovalDecision::once(ApprovalOutcome::Timeout),
+            Ok(Err(_)) => ApprovalDecision::once(ApprovalOutcome::Unavailable),
+            Ok(Ok(decision)) => decision,
         }
     }
+}
+
+fn read_terminal_decision(prompt: &str) -> ApprovalDecision {
+    let mut err = std::io::stderr();
+    let _ = write!(err, "{prompt}");
+    let _ = err.flush();
+    let mut line = String::new();
+    if std::io::stdin().read_line(&mut line).is_err() {
+        return ApprovalDecision::once(ApprovalOutcome::Denied);
+    }
+    parse_approval_choice(&line)
 }
 
 /// Automatic channel: always returns a fixed decision (`--approve deny` or `--approve allow`).
@@ -149,8 +199,8 @@ impl ApprovalChannel for AutoChannel {
         &self.id
     }
 
-    async fn ask(&self, _req: ApprovalRequest, _deadline: Duration) -> ApprovalOutcome {
-        self.outcome
+    async fn ask(&self, _req: ApprovalRequest, _deadline: Duration) -> ApprovalDecision {
+        ApprovalDecision::once(self.outcome)
     }
 }
 
@@ -222,9 +272,9 @@ impl ApprovalChannel for ScriptedChannel {
         &self.id
     }
 
-    async fn ask(&self, req: ApprovalRequest, _deadline: Duration) -> ApprovalOutcome {
+    async fn ask(&self, req: ApprovalRequest, _deadline: Duration) -> ApprovalDecision {
         if let Some(next) = self.queue.lock().unwrap().pop_front() {
-            return next;
+            return ApprovalDecision::once(next);
         }
         if let Some(action) = &req.action {
             let kind_str = action.kind().to_string();
@@ -239,11 +289,11 @@ impl ApprovalChannel for ScriptedChannel {
                             .unwrap_or(false),
                     };
                     if target_ok {
-                        return rule.outcome;
+                        return ApprovalDecision::once(rule.outcome);
                     }
                 }
             }
         }
-        self.default
+        ApprovalDecision::once(self.default)
     }
 }

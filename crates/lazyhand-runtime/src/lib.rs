@@ -479,4 +479,157 @@ end
         assert_eq!(repl.eval_line("1 + 2").await.unwrap(), Some("3".into()));
         assert_eq!(repl.eval_line("local x = 1").await.unwrap(), None);
     }
+
+    #[tokio::test]
+    async fn shell_run_reports_a_missing_or_non_directory_cwd() {
+        let tmp = tempfile::tempdir().unwrap();
+        let manifest = r#"
+schema: lazyhand/1
+name: cwd-test
+version: 0.1.0
+outputs:
+  missing: { type: string }
+  notdir: { type: string }
+  spawn: { type: string }
+grants:
+  - action: shell.run
+    when: { program: ["*"], dir: ["./"] }
+"#;
+        let lua = r#"
+local function message(program, cwd)
+  local ok, err = pcall(function()
+    shell.run { program = program, args = {}, cwd = cwd }
+  end)
+  if ok then return "unexpected success" end
+  return tostring(err)
+end
+function harness.main()
+  return {
+    missing = message("echo", "./no-such-workdir"),
+    notdir = message("echo", "./not-a-dir"),
+    spawn = message("./not-a-dir", "./"),
+  }
+end
+"#;
+        let pkg = write_harness(
+            tmp.path(),
+            manifest,
+            lua,
+            &[],
+            &[("not-a-dir", "not a directory")],
+        );
+        let rt = Runtime::new(ProviderRegistry::new(), Arc::new(MapSecretProvider::new()));
+        let res = rt.run(&pkg, RunOptions::default()).await.unwrap();
+        let missing = res.outputs["missing"].as_str().unwrap();
+        let notdir = res.outputs["notdir"].as_str().unwrap();
+        let spawn = res.outputs["spawn"].as_str().unwrap();
+        assert!(
+            missing.contains("does not exist") && missing.contains("no-such-workdir"),
+            "{missing}"
+        );
+        assert!(
+            notdir.contains("is not a directory") && notdir.contains("not-a-dir"),
+            "{notdir}"
+        );
+        assert!(
+            spawn.contains("failed to spawn") && spawn.contains(" in `"),
+            "{spawn}"
+        );
+    }
+
+    #[tokio::test]
+    async fn run_scoped_judge_request_covers_every_later_prompt() {
+        let prompt = |name: &str| {
+            format!(
+                r#"---
+name: {name}
+inputs:
+  text: {{ type: string, max_chars: 20 }}
+questions:
+  ok:
+    type: noul
+    instructions: ok?
+---
+{{{{ text }}}}
+"#
+            )
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let manifest = r#"
+schema: lazyhand/1
+name: run-scope
+version: 0.1.0
+outputs:
+  status: { type: string }
+  n: { type: integer }
+approvals:
+  default_channel: terminal
+  channels:
+    terminal: { type: terminal, timeout: 5s }
+  rules:
+    - action: judge.call
+      channel: terminal
+providers:
+  default: ollama
+  allow: [ollama]
+"#;
+        let lua = r#"
+function harness.main()
+  local r = permissions.request {
+    action = "judge.call",
+    provider = "ollama",
+    scope = "run",
+    reason = "triage every finding",
+  }
+  if r.status ~= "approved" then
+    return { status = r.status, n = 0 }
+  end
+  local a = judge { prompt = "p1", inputs = { text = "a" } }
+  local b = judge { prompt = "p2", inputs = { text = "b" } }
+  local n = 0
+  if a.ok.value then n = n + 1 end
+  if b.ok.value then n = n + 1 end
+  return { status = "ok", n = n }
+end
+"#;
+        let p1 = prompt("p1");
+        let p2 = prompt("p2");
+        let pkg = write_harness(
+            tmp.path(),
+            manifest,
+            lua,
+            &[("p1.md", &p1), ("p2.md", &p2)],
+            &[],
+        );
+
+        let mock = Arc::new(MockProvider::new("ollama"));
+        for name in ["p1", "p2"] {
+            let mut ans = IndexMap::new();
+            ans.insert(
+                "ok".into(),
+                Answer::Noul {
+                    value: true,
+                    probability: None,
+                },
+            );
+            mock.set_sticky_response(name, MockProvider::simple_response("mock", ans));
+        }
+        let mut reg = ProviderRegistry::new();
+        reg.register("ollama", mock);
+        let rt = Runtime::new(reg, Arc::new(MapSecretProvider::new()));
+        let res = rt
+            .run(
+                &pkg,
+                RunOptions {
+                    approval_channel: Some(Arc::new(ScriptedChannel::from_queue([
+                        ApprovalOutcome::Approved,
+                    ]))),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.outputs["status"], json!("ok"));
+        assert_eq!(res.outputs["n"], json!(2));
+    }
 }
