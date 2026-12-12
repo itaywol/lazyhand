@@ -1,4 +1,5 @@
 pub(crate) mod check;
+pub(crate) mod grants;
 pub(crate) mod graph;
 pub(crate) mod init_lsp;
 pub(crate) mod providers;
@@ -29,5 +30,6 @@ pub(crate) async fn dispatch(command: Commands) -> Result<ExitCode> {
             println!("{}", serde_json::to_string_pretty(&schema)?);
             Ok(ExitCode::SUCCESS)
         }
+        Commands::Grants(args) => grants::execute(args),
     }
 }

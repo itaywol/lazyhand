@@ -8,8 +8,8 @@ use camino::Utf8Path;
 use clap::Args;
 use lazyhand_format::HarnessPackage;
 use lazyhand_runtime::{
-    DEFAULT_DEBOUNCE_MS, DryRunStubs, RunMode, RunOptions, RunResult, RunStatus, Runtime,
-    start_debounced_watcher,
+    DEFAULT_DEBOUNCE_MS, DryRunStubs, GrantPersistCallback, RunMode, RunOptions, RunResult,
+    RunStatus, Runtime, start_debounced_watcher,
 };
 use lazyhand_secrets::EnvSecretProvider;
 use lazyhand_telemetry::{
@@ -18,6 +18,7 @@ use lazyhand_telemetry::{
 };
 use tokio_util::sync::CancellationToken;
 
+use crate::commands::grants;
 use crate::inputs::parse_cli_inputs;
 use crate::runtime_setup::{
     build_provider_registry, resolve_run_approval_channel, spawn_ctrl_c_token,
@@ -204,6 +205,12 @@ async fn execute_single_run(
     } else {
         RunMode::Normal
     };
+    let prompt_grants = interactive_grant_prompt(args, events);
+    let on_pending_grants: Option<GrantPersistCallback> = if prompt_grants {
+        Some(Arc::new(grants::choose_persisted))
+    } else {
+        None
+    };
 
     let result = rt
         .run(
@@ -224,6 +231,8 @@ async fn execute_single_run(
                 events_flow: events.flow,
                 events_locals: events.locals,
                 flow_line_cap: 0,
+                on_pending_grants,
+                ..Default::default()
             },
         )
         .await?;
@@ -242,8 +251,21 @@ async fn execute_single_run(
     }
 
     write_run_summary(&result, jsonl_stdout)?;
+    if !prompt_grants && !jsonl_stdout && !result.recorded_grants.is_empty() {
+        eprintln!(
+            "{} grant(s) pending; promote with `lazyhand grants apply <dir> --from-events <jsonl> [--mode overrides|manifest]`",
+            result.recorded_grants.len()
+        );
+    }
 
     Ok(result)
+}
+
+fn interactive_grant_prompt(args: &RunArgs, events: &EventRunConfig) -> bool {
+    if events.jsonl_stdout || !std::io::stdin().is_terminal() {
+        return false;
+    }
+    matches!(args.approve.as_deref(), None | Some("terminal"))
 }
 
 fn write_run_summary(result: &RunResult, to_stderr: bool) -> Result<()> {

@@ -37,6 +37,30 @@ fn matches_wildcard(list: &Option<Vec<String>>, value: &str) -> bool {
         .is_none_or(|items| items.iter().any(|item| item == "*" || item == value))
 }
 
+fn norm_target(value: &str) -> String {
+    let value = value.trim().trim_end_matches('/');
+    let value = value.strip_prefix("./").unwrap_or(value);
+    if value.is_empty() {
+        ".".into()
+    } else {
+        value.to_string()
+    }
+}
+
+fn target_matches(pattern: &str, target: &str) -> bool {
+    if pattern == "*" {
+        return true;
+    }
+    let pattern = norm_target(pattern);
+    let target = norm_target(target);
+    if pattern == target {
+        return true;
+    }
+    globset::Glob::new(&pattern)
+        .ok()
+        .is_some_and(|glob| glob.compile_matcher().is_match(&target))
+}
+
 pub(super) struct CompiledWhen {
     programs: Option<Vec<ProgramMatcher>>,
     dirs: Option<Vec<FolderRule>>,
@@ -45,6 +69,8 @@ pub(super) struct CompiledWhen {
     providers: Option<Vec<String>>,
     secrets: Option<Vec<String>>,
     custom_names: Option<Vec<String>>,
+    targets: Option<Vec<String>>,
+    prompts: Option<Vec<String>>,
     valid: bool,
 }
 
@@ -86,6 +112,8 @@ impl CompiledWhen {
             providers: spec.provider.clone(),
             secrets: spec.secret.clone(),
             custom_names: spec.custom_name.clone(),
+            targets: spec.target.clone(),
+            prompts: spec.prompt.clone(),
             valid,
         }
     }
@@ -124,9 +152,17 @@ impl CompiledWhen {
                 .hosts
                 .as_ref()
                 .is_none_or(|hosts| hosts.iter().any(|h| HostEnforcer::host_matches(h, host))),
-            Action::JudgeCall { provider, .. } => matches_wildcard(&self.providers, provider),
+            Action::JudgeCall { provider, prompt } => {
+                matches_wildcard(&self.providers, provider)
+                    && matches_wildcard(&self.prompts, prompt)
+            }
             Action::SecretUse { name } => matches_wildcard(&self.secrets, name),
             Action::DisableStrictMode => true,
+            Action::HarnessRun { target } => self.targets.as_ref().is_none_or(|patterns| {
+                patterns
+                    .iter()
+                    .any(|pattern| target_matches(pattern, target))
+            }),
             Action::Custom { name, .. } => matches_wildcard(&self.custom_names, name),
         }
     }

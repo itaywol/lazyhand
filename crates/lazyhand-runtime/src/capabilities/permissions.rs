@@ -1,11 +1,12 @@
 use std::sync::Arc;
 
+use lazyhand_format::GrantSpec;
 use lazyhand_policy::{Action, ApprovalScope, PermissionRequest};
 use lazyhand_providers::extract_host_from_url;
 use mlua::{Lua, LuaSerdeExt, Table, Value as LuaValue};
 use serde_json::Value as JsonValue;
 
-use crate::capabilities::{Capability, CapabilityCx};
+use crate::capabilities::{Capability, CapabilityCx, emit_grant_proposed};
 
 pub(super) struct PermissionsCapability;
 
@@ -23,6 +24,7 @@ impl Capability for PermissionsCapability {
                     let reason: String = opts
                         .get::<Option<String>>("reason")?
                         .unwrap_or_else(|| format!("harness requested {action_str}"));
+                    let offer_persist = opts.get::<Option<bool>>("offer_persist")?.unwrap_or(false);
                     let details: JsonValue = match opts.get::<LuaValue>("details")? {
                         LuaValue::Nil => JsonValue::Null,
                         v => lua.from_value(v)?,
@@ -43,22 +45,58 @@ impl Capability for PermissionsCapability {
                         m.calls.lock().unwrap().approvals += 1;
                     }
 
-                    let (outcome, _auth) = cx
+                    let (outcome, auth) = cx
                         .request_with_events(
                             PermissionRequest {
-                                action,
-                                reason,
+                                action: action.clone(),
+                                reason: reason.clone(),
                                 details,
                                 scope,
                             },
                             &verdict,
                         )
                         .await;
+                    if offer_persist
+                        && outcome == lazyhand_policy::RequestOutcome::Approved
+                        && auth.recorded.is_none()
+                    {
+                        let grant = lazyhand_policy::action_to_grant(
+                            &action,
+                            scope,
+                            cx.policy.resolver().base_dir(),
+                        );
+                        let recorded = cx.policy.record_proposal(grant, reason, &cx.run_id);
+                        emit_grant_proposed(&cx.trace, &recorded);
+                    }
 
                     let res = lua.create_table()?;
                     res.set("status", outcome.as_str())?;
                     Ok(res)
                 }
+            })?,
+        )?;
+
+        let cx_prop = Arc::clone(&cx);
+        tbl.set(
+            "propose",
+            lua.create_function(move |lua, (grant_val, opts): (LuaValue, Option<Table>)| {
+                let grant: GrantSpec = lua.from_value(grant_val).map_err(|err| {
+                    mlua::Error::RuntimeError(format!(
+                        "invalid grant passed to permissions.propose: {err}"
+                    ))
+                })?;
+                let reason = opts
+                    .as_ref()
+                    .and_then(|tbl| tbl.get::<Option<String>>("reason").ok())
+                    .flatten()
+                    .unwrap_or_else(|| format!("proposed {}", grant.action));
+                let recorded = cx_prop
+                    .policy
+                    .record_proposal(grant, reason, &cx_prop.run_id);
+                emit_grant_proposed(&cx_prop.trace, &recorded);
+                let res = lua.create_table()?;
+                res.set("status", "proposed")?;
+                Ok(res)
             })?,
         )?;
 
@@ -141,6 +179,10 @@ fn parse_requested_action(
         "secret.use" => {
             let name: String = opts.get("name")?;
             Action::SecretUse { name }
+        }
+        "harness.run" => {
+            let target: String = opts.get("target")?;
+            Action::HarnessRun { target }
         }
         other => {
             let name: String = opts

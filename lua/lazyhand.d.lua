@@ -1,9 +1,21 @@
 ---@meta
 --- Lazyhand LuaLS type definitions for harness authoring.
 
+---@class LazyhandHarnessRunOpts
+---@field allow? (string|LazyhandGrant)[]
+---@field timeout_sec? integer
+
+---@class LazyhandHarnessRunResult
+---@field status "ok"|"denied"|"failed"
+---@field output any
+---@field run_id string
+---@field checks { name: string, passed: boolean, details: any }[]
+---@field error? string
+
 ---@class LazyhandHarness
 ---@field config fun(overrides: LazyhandConfigOverride)
 ---@field main fun(inputs: table<string, any>): table<string, any>
+---@field run fun(target: string, inputs: table<string, any>?, opts: LazyhandHarnessRunOpts?): LazyhandHarnessRunResult
 harness = {}
 
 ---@class LazyhandFolderLimitsOverride
@@ -125,6 +137,25 @@ function judge(opts) end
 --- "once" (default) is consumed by the next matching call. "run" lasts for this run.
 --- An omitted judge.call prompt matches any prompt for that provider.
 ---@field scope? "once"|"run"
+--- Nominate this grant for end-of-run persistence when the request is approved.
+---@field offer_persist? boolean
+
+---@class LazyhandGrantWhen
+---@field program? string[]
+---@field dir? string[]
+---@field path_within? string[]
+---@field host? string[]
+---@field provider? string[]
+---@field secret? string[]
+---@field custom_name? string[]
+---@field target? string[]
+---@field prompt? string[]
+
+---@class LazyhandGrant
+---@field action string
+---@field when? LazyhandGrantWhen
+---@field duration? "once"|"ongoing"
+---@field max_uses? integer
 
 ---@class PermissionRequestResult
 ---@field status "approved"|"denied"|"timeout"|"unavailable"
@@ -135,6 +166,15 @@ permissions = {}
 ---@param opts PermissionRequestArgs
 ---@return PermissionRequestResult
 function permissions.request(opts) end
+
+---@class PermissionProposeOpts
+---@field reason? string
+
+--- Nominate a grant for end-of-run review. Does not grant the action.
+---@param grant LazyhandGrant
+---@param opts PermissionProposeOpts?
+---@return { status: "proposed" }
+function permissions.propose(grant, opts) end
 
 ---@class SecretRef
 local SecretRef = {}

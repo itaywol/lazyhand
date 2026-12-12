@@ -1,0 +1,366 @@
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use camino::Utf8Path;
+use indexmap::IndexMap;
+use lazyhand_format::{ActionKind, DurationSpec, GrantDuration, GrantSpec, HarnessPackage};
+use lazyhand_policy::{AccessMode, Action};
+use lazyhand_telemetry::SpanStatus;
+use mlua::{Lua, LuaSerdeExt, Table, Value as LuaValue};
+use serde_json::{Value as JsonValue, json};
+
+use crate::capabilities::{CapSpec, CapabilityCx};
+use crate::engine::{RunOptions, RunStatus, Runtime, effective_max_depth};
+
+pub(crate) fn install_harness_run(
+    lua: &Lua,
+    harness: &Table,
+    cx: Arc<CapabilityCx>,
+) -> mlua::Result<()> {
+    let cx_run = Arc::clone(&cx);
+    harness.set(
+        "run",
+        lua.create_async_function(
+            move |lua, (target, inputs, opts): (String, Option<LuaValue>, Option<Table>)| {
+                let cx = Arc::clone(&cx_run);
+                async move { run_child(&lua, &cx, &target, inputs, opts).await }
+            },
+        )?,
+    )
+}
+
+async fn run_child(
+    lua: &Lua,
+    cx: &CapabilityCx,
+    target: &str,
+    inputs: Option<LuaValue>,
+    opts: Option<Table>,
+) -> mlua::Result<Table> {
+    let max_depth = effective_max_depth(cx.max_depth);
+    if cx.depth + 1 > max_depth {
+        return result_table(
+            lua,
+            "denied",
+            JsonValue::Null,
+            "",
+            &[],
+            Some(format!("harness.run exceeded max_depth {max_depth}")),
+        );
+    }
+
+    let action = Action::HarnessRun {
+        target: target.to_string(),
+    };
+    let opened = match cx
+        .open_capability(
+            action,
+            CapSpec {
+                span_name: "lazyhand.capability",
+                step_label: "harness.run",
+                step_detail: format!("target={target}"),
+                reason: format!("run sub-harness `{target}`"),
+                attributes: capability_attrs(target),
+            },
+        )
+        .await
+    {
+        Ok(opened) => opened,
+        Err(err) => {
+            return result_table(
+                lua,
+                "denied",
+                JsonValue::Null,
+                "",
+                &[],
+                Some(err.to_string()),
+            );
+        }
+    };
+    let mut span = opened.span;
+
+    if cx.mode == crate::engine::RunMode::Test
+        && let Some(stub) = cx.test_mocks.as_ref().and_then(|m| m.match_harness(target))
+    {
+        span.set_attr("mocked", json!(true));
+        span.finish();
+        return stub_table(lua, stub);
+    }
+
+    let child_dir = match resolve_child_dir(cx.pkg.root.as_std_path(), target) {
+        Ok(dir) => dir,
+        Err(err) => {
+            span.set_status(SpanStatus::Error);
+            return result_table(lua, "denied", JsonValue::Null, "", &[], Some(err));
+        }
+    };
+    if let Err(err) = cx
+        .policy
+        .enforcer()
+        .check_path(&child_dir, AccessMode::Read)
+    {
+        span.set_status(SpanStatus::Error);
+        return result_table(
+            lua,
+            "denied",
+            JsonValue::Null,
+            "",
+            &[],
+            Some(format!(
+                "harness.run target is outside allowed folders: {err}"
+            )),
+        );
+    }
+
+    let child_utf8 = match Utf8Path::from_path(&child_dir) {
+        Some(path) => path.to_path_buf(),
+        None => {
+            span.set_status(SpanStatus::Error);
+            return result_table(
+                lua,
+                "failed",
+                JsonValue::Null,
+                "",
+                &[],
+                Some(format!("harness path `{target}` is not UTF-8")),
+            );
+        }
+    };
+    let child_pkg = match HarnessPackage::load(&child_utf8) {
+        Ok(pkg) => pkg,
+        Err(err) => {
+            span.set_status(SpanStatus::Error);
+            return result_table(
+                lua,
+                "failed",
+                JsonValue::Null,
+                "",
+                &[],
+                Some(err.to_string()),
+            );
+        }
+    };
+
+    let inputs_json = match inputs {
+        None | Some(LuaValue::Nil) => JsonValue::Object(serde_json::Map::new()),
+        Some(value) => lua.from_value(value)?,
+    };
+    let mut child_inputs = IndexMap::new();
+    if let Some(obj) = inputs_json.as_object() {
+        for (key, value) in obj {
+            child_inputs.insert(key.clone(), value.clone());
+        }
+    }
+    let allow = parse_allow(lua, opts.as_ref())?;
+    let timeout_cap = parse_timeout(opts.as_ref())?;
+    let rel = child_harness_dir(&cx.harness_dir, target);
+    let work_base = cx
+        .work_base
+        .as_ref()
+        .map(|base| base.join(target.trim().trim_start_matches("./")));
+
+    let runtime = Runtime::new(cx.providers.clone(), Arc::clone(&cx.secrets));
+    let run = runtime
+        .run(
+            &child_pkg,
+            RunOptions {
+                inputs: child_inputs,
+                mode: cx.mode,
+                provider_override: cx.provider_override.clone(),
+                stubs: cx.stubs.clone(),
+                step_controller: cx.step_controller.clone(),
+                cancel: cx.cancel.clone(),
+                approval_channel: cx.approval_channel.clone(),
+                test_mocks: cx.test_mocks.clone(),
+                work_base_override: work_base,
+                shared_trace: Some(cx.trace.clone()),
+                depth: cx.depth + 1,
+                max_depth,
+                parent_limits: Some(cx.effective.limits.clone()),
+                parent_enforcer: Some(Arc::clone(cx.policy.enforcer())),
+                approval_tag: Some(child_pkg.manifest.name.clone()),
+                harness_dir: rel,
+                allow_grants: allow,
+                timeout_cap,
+                protected_roots: cx.protected_roots.clone(),
+                ..Default::default()
+            },
+        )
+        .await;
+
+    match run {
+        Ok(res) => {
+            cx.nested_grants
+                .lock()
+                .unwrap()
+                .extend(res.recorded_grants.clone());
+            if res.status != RunStatus::Ok {
+                span.set_status(SpanStatus::Error);
+            }
+            span.set_attr("child.run_id", json!(res.run_id));
+            span.finish();
+            let (status, error) = match res.status {
+                RunStatus::Ok => ("ok", None),
+                RunStatus::Cancelled => {
+                    ("failed", res.error.clone().or(Some("run cancelled".into())))
+                }
+                RunStatus::Error => (
+                    "failed",
+                    res.error.clone().or(Some("sub-harness failed".into())),
+                ),
+            };
+            result_table(lua, status, res.outputs, &res.run_id, &res.checks, error)
+        }
+        Err(err) => {
+            span.set_status(SpanStatus::Error);
+            span.finish();
+            result_table(
+                lua,
+                "failed",
+                JsonValue::Null,
+                "",
+                &[],
+                Some(cx.trace.redactor().redact(&err.to_string())),
+            )
+        }
+    }
+}
+
+fn capability_attrs(target: &str) -> std::collections::BTreeMap<String, JsonValue> {
+    std::collections::BTreeMap::from([
+        ("capability".into(), json!("harness")),
+        ("action.kind".into(), json!("harness.run")),
+        ("target".into(), json!(target)),
+    ])
+}
+
+fn result_table(
+    lua: &Lua,
+    status: &str,
+    output: JsonValue,
+    run_id: &str,
+    checks: &[crate::capabilities::CheckRecord],
+    error: Option<String>,
+) -> mlua::Result<Table> {
+    let tbl = lua.create_table()?;
+    tbl.set("status", status)?;
+    tbl.set("output", lua.to_value(&output)?)?;
+    tbl.set("run_id", run_id)?;
+    tbl.set("checks", lua.to_value(checks)?)?;
+    match error {
+        Some(error) => tbl.set("error", error)?,
+        None => tbl.set("error", LuaValue::Nil)?,
+    }
+    Ok(tbl)
+}
+
+fn stub_table(lua: &Lua, stub: JsonValue) -> mlua::Result<Table> {
+    let status = stub.get("status").and_then(|v| v.as_str()).unwrap_or("ok");
+    let output = stub.get("output").cloned().unwrap_or(JsonValue::Null);
+    let run_id = stub
+        .get("run_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("stub");
+    let checks = stub.get("checks").cloned().unwrap_or_else(|| json!([]));
+    let checks: Vec<crate::capabilities::CheckRecord> =
+        serde_json::from_value(checks).unwrap_or_default();
+    let error = stub
+        .get("error")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    result_table(lua, status, output, run_id, &checks, error)
+}
+
+fn parse_allow(lua: &Lua, opts: Option<&Table>) -> mlua::Result<Option<Vec<GrantSpec>>> {
+    let Some(opts) = opts else {
+        return Ok(None);
+    };
+    match opts.get::<LuaValue>("allow")? {
+        LuaValue::Nil => Ok(None),
+        LuaValue::Table(table) => {
+            let mut grants = Vec::new();
+            for item in table.sequence_values::<LuaValue>() {
+                match item? {
+                    LuaValue::String(text) => {
+                        grants.push(grant_for_action(text.to_str()?.as_ref())?);
+                    }
+                    other => {
+                        let grant = lua.from_value::<GrantSpec>(other).map_err(|err| {
+                            mlua::Error::RuntimeError(format!(
+                                "invalid harness.run allow entry: {err}"
+                            ))
+                        })?;
+                        grants.push(grant);
+                    }
+                }
+            }
+            Ok(Some(grants))
+        }
+        _ => Err(mlua::Error::RuntimeError(
+            "harness.run allow must be a list of actions or grants".into(),
+        )),
+    }
+}
+
+fn grant_for_action(action: &str) -> mlua::Result<GrantSpec> {
+    let kind: ActionKind = serde_json::from_value(json!(action)).map_err(|_| {
+        mlua::Error::RuntimeError(format!("unknown action `{action}` in harness.run allow"))
+    })?;
+    Ok(GrantSpec {
+        id: None,
+        action: kind,
+        when: Default::default(),
+        duration: GrantDuration::Ongoing,
+        max_uses: None,
+    })
+}
+
+fn parse_timeout(opts: Option<&Table>) -> mlua::Result<Option<DurationSpec>> {
+    let Some(opts) = opts else {
+        return Ok(None);
+    };
+    let secs = opts.get::<Option<u64>>("timeout_sec")?;
+    Ok(secs.map(|secs| DurationSpec(Duration::from_secs(secs))))
+}
+
+pub(crate) fn resolve_child_dir(parent_root: &Path, target: &str) -> Result<PathBuf, String> {
+    let target = target.trim();
+    if target.is_empty() {
+        return Err("harness.run target is empty".into());
+    }
+    let raw = Path::new(target);
+    if raw.is_absolute() {
+        return Err("harness.run target must be relative to the harness directory".into());
+    }
+    let joined = parent_root.join(raw);
+    let root = dunce::canonicalize(parent_root).unwrap_or_else(|_| parent_root.to_path_buf());
+    let canon = dunce::canonicalize(&joined)
+        .map_err(|_| format!("harness.run target `{target}` does not exist"))?;
+    if !canon.starts_with(&root) {
+        return Err(format!(
+            "harness.run target `{target}` escapes the harness directory"
+        ));
+    }
+    Ok(canon)
+}
+
+fn child_harness_dir(parent: &str, target: &str) -> String {
+    let parent = parent.trim_matches('/');
+    let parent = if parent.is_empty() || parent == "." {
+        ""
+    } else {
+        parent
+    };
+    let target = target.trim().trim_start_matches("./").trim_end_matches('/');
+    if target.is_empty() || target == "." {
+        if parent.is_empty() {
+            ".".into()
+        } else {
+            parent.to_string()
+        }
+    } else if parent.is_empty() {
+        target.to_string()
+    } else {
+        format!("{parent}/{target}")
+    }
+}

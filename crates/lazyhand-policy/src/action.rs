@@ -31,6 +31,9 @@ pub enum Action {
         name: String,
     },
     DisableStrictMode,
+    HarnessRun {
+        target: String,
+    },
     Custom {
         name: String,
         details: Value,
@@ -47,6 +50,7 @@ impl Action {
             Action::JudgeCall { .. } => ActionKind::JudgeCall,
             Action::SecretUse { .. } => ActionKind::SecretUse,
             Action::DisableStrictMode => ActionKind::DisableStrictMode,
+            Action::HarnessRun { .. } => ActionKind::HarnessRun,
             Action::Custom { .. } => ActionKind::Custom,
         }
     }
@@ -61,6 +65,7 @@ impl Action {
             Action::JudgeCall { provider, prompt } => format!("{provider}:{prompt}"),
             Action::SecretUse { name } => name.clone(),
             Action::DisableStrictMode => "strict=false".into(),
+            Action::HarnessRun { target } => target.clone(),
             Action::Custom { name, .. } => name.clone(),
         }
     }

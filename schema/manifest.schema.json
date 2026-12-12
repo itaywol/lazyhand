@@ -253,7 +253,9 @@
             "host": null,
             "provider": null,
             "secret": null,
-            "custom_name": null
+            "custom_name": null,
+            "target": null,
+            "prompt": null
           }
         },
         "duration": {
@@ -285,6 +287,7 @@
         "judge.call",
         "secret.use",
         "strict.disable",
+        "harness.run",
         "custom"
       ]
     },
@@ -352,6 +355,28 @@
           "default": null
         },
         "custom_name": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "default": null
+        },
+        "target": {
+          "description": "Sub-harness path patterns for `harness.run` (for example `./sub/*`).",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "default": null
+        },
+        "prompt": {
+          "description": "Prompt names for `judge.call`. Absent matches any prompt.",
           "type": [
             "array",
             "null"
@@ -445,7 +470,9 @@
             "host": null,
             "provider": null,
             "secret": null,
-            "custom_name": null
+            "custom_name": null,
+            "target": null,
+            "prompt": null
           }
         },
         "channel": {

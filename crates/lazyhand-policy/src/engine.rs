@@ -1,7 +1,7 @@
 mod matcher;
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -17,6 +17,7 @@ use crate::approval::{
     ApprovalChannel, ApprovalDecision, ApprovalKind, ApprovalOutcome, ApprovalRequest,
     ApprovalScope, AutoChannel, TerminalChannel,
 };
+use crate::grants::{GrantRecordSource, RecordedGrant, action_to_grant};
 use crate::limits::{AccessMode, HostEnforcer, LimitEnforcer, LimitError};
 use crate::resolver::PathResolver;
 
@@ -49,6 +50,7 @@ pub struct AuthRecord {
     pub wait_ms: u64,
     pub approved_by_channel: bool,
     pub scope: Option<ApprovalScope>,
+    pub recorded: Option<RecordedGrant>,
 }
 
 #[derive(Debug, Error)]
@@ -90,9 +92,16 @@ pub struct PolicyEngine {
     channels: HashMap<String, ChannelEntry>,
     override_channel: Option<Arc<dyn ApprovalChannel>>,
     enforcer: Arc<dyn LimitEnforcer>,
+    /// Parent sandbox checked even when an approval would bypass the child enforcer.
+    sandbox: Option<Arc<dyn LimitEnforcer>>,
+    approval_tag: Option<String>,
+    harness_name: String,
+    harness_dir: String,
+    harness_root: PathBuf,
     grant_uses: Mutex<HashMap<String, u32>>,
     approved_once: Mutex<Vec<Action>>,
     approved_for_run: Mutex<Vec<Action>>,
+    recorded: Mutex<Vec<RecordedGrant>>,
 }
 
 impl PolicyEngine {
@@ -185,10 +194,70 @@ impl PolicyEngine {
             channels,
             override_channel,
             enforcer,
+            sandbox: None,
+            approval_tag: None,
+            harness_name: String::new(),
+            harness_dir: ".".into(),
+            harness_root: PathBuf::new(),
             grant_uses: Mutex::new(HashMap::new()),
             approved_once: Mutex::new(Vec::new()),
             approved_for_run: Mutex::new(Vec::new()),
+            recorded: Mutex::new(Vec::new()),
         }
+    }
+
+    pub fn set_identity(&mut self, name: impl Into<String>, dir: impl Into<String>, root: &Path) {
+        self.harness_name = name.into();
+        let dir = dir.into();
+        self.harness_dir = if dir.is_empty() { ".".into() } else { dir };
+        self.harness_root = root.to_path_buf();
+    }
+
+    pub fn set_approval_tag(&mut self, tag: impl Into<String>) {
+        self.approval_tag = Some(tag.into());
+    }
+
+    /// `sandbox` is enforced for path checks even after a channel approval.
+    pub fn set_sandbox(&mut self, sandbox: Arc<dyn LimitEnforcer>) {
+        self.sandbox = Some(sandbox);
+    }
+
+    /// Prefix approval text with `[tag]` when this engine is a nested harness.
+    pub fn tagged_reason(&self, reason: &str) -> String {
+        let Some(tag) = &self.approval_tag else {
+            return reason.to_string();
+        };
+        let prefix = format!("[{tag}] ");
+        if reason.starts_with(&prefix) {
+            reason.to_string()
+        } else {
+            format!("{prefix}{reason}")
+        }
+    }
+
+    pub fn recorded_grants(&self) -> Vec<RecordedGrant> {
+        self.recorded.lock().unwrap().clone()
+    }
+
+    /// Nominate a grant for end-of-run review without granting it.
+    pub fn record_proposal(
+        &self,
+        grant: lazyhand_format::GrantSpec,
+        reason: impl Into<String>,
+        run_id: &str,
+    ) -> RecordedGrant {
+        let recorded = RecordedGrant {
+            grant,
+            reason: reason.into(),
+            source: GrantRecordSource::Proposal,
+            scope: None,
+            harness: self.harness_name.clone(),
+            harness_dir: self.harness_dir.clone(),
+            run_id: run_id.to_string(),
+            harness_root: self.harness_root.clone(),
+        };
+        self.recorded.lock().unwrap().push(recorded.clone());
+        recorded
     }
 
     pub fn resolver(&self) -> &PathResolver {
@@ -368,6 +437,27 @@ impl PolicyEngine {
         }
     }
 
+    fn record_approval(
+        &self,
+        action: &Action,
+        scope: ApprovalScope,
+        reason: &str,
+        run_id: &str,
+    ) -> RecordedGrant {
+        let recorded = RecordedGrant {
+            grant: action_to_grant(action, scope, self.resolver.base_dir()),
+            reason: reason.to_string(),
+            source: GrantRecordSource::Approval,
+            scope: Some(scope),
+            harness: self.harness_name.clone(),
+            harness_dir: self.harness_dir.clone(),
+            run_id: run_id.to_string(),
+            harness_root: self.harness_root.clone(),
+        };
+        self.recorded.lock().unwrap().push(recorded.clone());
+        recorded
+    }
+
     /// Evaluate and, if `Ask`, consult the approval channel. Consumes `Once` grants on allow.
     pub async fn authorize(
         &self,
@@ -386,6 +476,7 @@ impl PolicyEngine {
                     wait_ms: 0,
                     approved_by_channel,
                     scope: None,
+                    recorded: None,
                 })
             }
             Verdict::Deny { reason } => Err(PermissionError::Denied {
@@ -400,6 +491,7 @@ impl PolicyEngine {
                     if decision.scope == ApprovalScope::Run {
                         self.remember_approval(action.clone(), ApprovalScope::Run);
                     }
+                    let recorded = self.record_approval(&action, decision.scope, reason, run_id);
                     Ok(AuthRecord {
                         verdict,
                         channel_used: Some(ch_id),
@@ -407,10 +499,15 @@ impl PolicyEngine {
                         wait_ms,
                         approved_by_channel: true,
                         scope: Some(decision.scope),
+                        recorded: Some(recorded),
                     })
                 } else {
                     Err(PermissionError::ApprovalRejected {
-                        action: format!("{} ({})", action.kind(), action.target_summary()),
+                        action: format!(
+                            "{reason} — {} ({})",
+                            action.kind(),
+                            action.target_summary()
+                        ),
                         channel: ch_id,
                         outcome: decision.outcome,
                     })
@@ -438,6 +535,7 @@ impl PolicyEngine {
                     wait_ms: 0,
                     approved_by_channel: false,
                     scope: None,
+                    recorded: None,
                 },
             ),
             Verdict::Deny { .. } => (
@@ -449,11 +547,13 @@ impl PolicyEngine {
                     wait_ms: 0,
                     approved_by_channel: false,
                     scope: None,
+                    recorded: None,
                 },
             ),
             Verdict::Ask { channel, .. } => {
+                let reason = req.reason.clone();
                 let (ch_id, decision, wait_ms) = self
-                    .ask_channel(channel, &req.action, req.reason, run_id, req.details)
+                    .ask_channel(channel, &req.action, reason.clone(), run_id, req.details)
                     .await;
                 let scope =
                     if req.scope == ApprovalScope::Run || decision.scope == ApprovalScope::Run {
@@ -461,9 +561,10 @@ impl PolicyEngine {
                     } else {
                         ApprovalScope::Once
                     };
-                if decision.outcome == ApprovalOutcome::Approved {
-                    self.remember_approval(req.action, scope);
-                }
+                let recorded = (decision.outcome == ApprovalOutcome::Approved).then(|| {
+                    self.remember_approval(req.action.clone(), scope);
+                    self.record_approval(&req.action, scope, &reason, run_id)
+                });
                 (
                     decision.outcome,
                     AuthRecord {
@@ -471,21 +572,26 @@ impl PolicyEngine {
                         channel_used: Some(ch_id),
                         approval_outcome: Some(decision.outcome),
                         wait_ms,
-                        approved_by_channel: decision.outcome == ApprovalOutcome::Approved,
-                        scope: (decision.outcome == ApprovalOutcome::Approved).then_some(scope),
+                        approved_by_channel: recorded.is_some(),
+                        scope: recorded.as_ref().map(|_| scope),
+                        recorded,
                     },
                 )
             }
         }
     }
 
-    /// Enforce `limits.folders` unless this exact path access was explicitly approved via a channel.
+    /// Enforce folder limits. A channel approval bypasses this engine's own enforcer,
+    /// but a parent sandbox set with [`Self::set_sandbox`] still applies.
     pub fn check_path_limit(
         &self,
         resolved: &Path,
         mode: AccessMode,
         approved_by_channel: bool,
     ) -> Result<(), LimitError> {
+        if let Some(sandbox) = &self.sandbox {
+            sandbox.check_path(resolved, mode)?;
+        }
         if approved_by_channel {
             return Ok(());
         }

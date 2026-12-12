@@ -95,6 +95,11 @@ fn opt_allowlist_relation(base: &Option<Vec<String>>, other: &Option<Vec<String>
     }
 }
 
+/// `candidate` is no broader than `base` (same action, tighter or equal constraints).
+pub fn grant_is_covered(candidate: &GrantSpec, base: &GrantSpec) -> bool {
+    grant_covered_by(candidate, base)
+}
+
 fn grant_covered_by(candidate: &GrantSpec, base: &GrantSpec) -> bool {
     if candidate.action != base.action
         || matches!(
@@ -116,6 +121,8 @@ fn grant_covered_by(candidate: &GrantSpec, base: &GrantSpec) -> bool {
         opt_allowlist_relation(&b.provider, &c.provider),
         opt_allowlist_relation(&b.secret, &c.secret),
         opt_allowlist_relation(&b.custom_name, &c.custom_name),
+        opt_allowlist_relation(&b.target, &c.target),
+        opt_allowlist_relation(&b.prompt, &c.prompt),
     ]
     .iter()
     .all(|r| matches!(r, Relation::Equal | Relation::Tighter))

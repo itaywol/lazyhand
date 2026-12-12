@@ -229,6 +229,8 @@ pub enum ActionKind {
     SecretUse,
     #[serde(rename = "strict.disable")]
     DisableStrictMode,
+    #[serde(rename = "harness.run")]
+    HarnessRun,
     #[serde(rename = "custom")]
     Custom,
 }
@@ -243,6 +245,7 @@ impl std::fmt::Display for ActionKind {
             ActionKind::JudgeCall => "judge.call",
             ActionKind::SecretUse => "secret.use",
             ActionKind::DisableStrictMode => "strict.disable",
+            ActionKind::HarnessRun => "harness.run",
             ActionKind::Custom => "custom",
         };
         f.write_str(s)
@@ -274,6 +277,12 @@ pub struct WhenSpec {
     pub secret: Option<Vec<String>>,
     #[serde(default)]
     pub custom_name: Option<Vec<String>>,
+    /// Sub-harness path patterns for `harness.run` (for example `./sub/*`).
+    #[serde(default)]
+    pub target: Option<Vec<String>>,
+    /// Prompt names for `judge.call`. Absent matches any prompt.
+    #[serde(default)]
+    pub prompt: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

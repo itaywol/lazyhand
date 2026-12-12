@@ -32,6 +32,10 @@ function M.mock.approvals(rules)
   __lh_test_mock_approvals(rules)
 end
 
+function M.mock.harness(matcher, result)
+  __lh_test_mock_harness(matcher, result or {})
+end
+
 function M.fixture(rel_path)
   return __lh_test_fixture(rel_path)
 end

@@ -369,6 +369,67 @@ fn cli_graph_vuln_triage_json_and_mermaid() {
     assert!(written.starts_with("flowchart TD\n"));
 }
 
+#[test]
+fn cli_grants_apply_writes_overrides_and_manifest() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("manifest.yaml"),
+        "schema: lazyhand/1\nname: grants\nversion: 0.1.0\ngrants:\n  - action: fs.read\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.path().join("harness.lua"),
+        "function harness.main() return {} end\n",
+    )
+    .unwrap();
+    let events = tmp.path().join("events.jsonl");
+    std::fs::write(
+        &events,
+        r#"{"v":1,"seq":1,"ts_ms":1,"trace_id":"t","run_id":"run-9","span_id":"s","event":"grant.proposed","data":{"reason":"save reports","harness_dir":".","source":"proposal","grant":{"action":"fs.write","when":{"path_within":["./reports"]},"duration":"ongoing"}}}
+"#,
+    )
+    .unwrap();
+
+    AssertCommand::new(lazyhand_bin())
+        .arg("grants")
+        .arg("apply")
+        .arg(tmp.path())
+        .arg("--from-events")
+        .arg(&events)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("001-save-reports.yaml"));
+
+    let overlay = std::fs::read_dir(tmp.path().join("overrides"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let text = std::fs::read_to_string(overlay.path()).unwrap();
+    assert!(text.contains("fs.write"), "{text}");
+    assert!(text.contains("save reports"), "{text}");
+
+    AssertCommand::new(lazyhand_bin())
+        .arg("grants")
+        .arg("apply")
+        .arg(tmp.path())
+        .arg("--from-events")
+        .arg(&events)
+        .arg("--mode")
+        .arg("manifest")
+        .assert()
+        .success();
+    let manifest = std::fs::read_to_string(tmp.path().join("manifest.yaml")).unwrap();
+    assert!(manifest.contains("fs.write"), "{manifest}");
+    assert!(manifest.contains("fs.read"), "{manifest}");
+
+    AssertCommand::new(lazyhand_bin())
+        .arg("check")
+        .arg(tmp.path())
+        .assert()
+        .success();
+}
+
 struct Captured {
     status: std::process::ExitStatus,
     stdout: String,

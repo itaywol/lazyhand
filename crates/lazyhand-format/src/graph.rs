@@ -54,6 +54,8 @@ pub enum NodeKind {
     Check,
     Return,
     Exit,
+    /// A `harness.run` call. `meta.target` is the child path.
+    Subharness,
 }
 
 /// Directed edge between two nodes.
@@ -145,6 +147,7 @@ fn mermaid_node(node: &GraphNode) -> String {
         NodeKind::Branch => format!("  {id}{{\"{label}\"}}"),
         NodeKind::Loop => format!("  {id}([\"{label}\"])"),
         NodeKind::Exit => format!("  {id}((\"{label}\"))"),
+        NodeKind::Subharness => format!("  {id}[[\"{label}\"]]"),
         _ => format!("  {id}[\"{label}\"]"),
     }
 }
@@ -810,6 +813,23 @@ fn describe_call(call: Node<'_>, src: &str) -> Option<CallInfo> {
             }
             (NodeKind::Judge, with_detail("judge", prompt))
         }
+        ("harness", Some("run")) => {
+            let target = first_string_arg(call, src);
+            if let Some(target) = &target {
+                insert_str(&mut meta, "target", target);
+            }
+            (NodeKind::Subharness, with_detail("harness.run", target))
+        }
+        ("permissions", Some("propose")) => {
+            let action = arg_table(call).and_then(|table| table_string_field(table, "action", src));
+            if let Some(action) = &action {
+                insert_str(&mut meta, "action", action);
+            }
+            (
+                NodeKind::Permission,
+                with_detail("permissions.propose", action),
+            )
+        }
         ("permissions", Some("request")) => {
             let action = arg_table(call).and_then(|table| table_string_field(table, "action", src));
             if let Some(action) = &action {
@@ -1178,7 +1198,8 @@ end
                 NodeKind::Capability if node.label.starts_with("fs.read") => "fs.read",
                 NodeKind::Capability => "http.request",
                 NodeKind::Judge => "judge",
-                NodeKind::Permission => "permissions.request",
+                NodeKind::Permission => "permissions",
+                NodeKind::Subharness => "harness.run",
                 NodeKind::Step => "step(",
                 NodeKind::Check => "check.record",
                 NodeKind::Return => "return",
@@ -1205,6 +1226,32 @@ end
         assert!(mermaid.contains("n8 -->|loop_back| n7"));
         assert!(mermaid.contains("n7 -->|loop_exit| n9"));
         assert!(mermaid.contains("n16((\"exit\"))"));
+    }
+
+    #[test]
+    fn harness_run_is_a_subharness_node() {
+        let graph = graph_of(
+            r#"function harness.main(inputs)
+  local child = harness.run("./sub/child", { repo = inputs.repo })
+  return child.output
+end
+"#,
+        );
+        let node = graph
+            .nodes
+            .iter()
+            .find(|node| node.kind == NodeKind::Subharness)
+            .expect("subharness node");
+        assert_eq!(node.label, "harness.run ./sub/child");
+        assert_eq!(
+            node.meta.get("target").and_then(|v| v.as_str()),
+            Some("./sub/child")
+        );
+        let mermaid = graph.to_mermaid();
+        assert!(
+            mermaid.contains("[[\"harness.run ./sub/child\"]]"),
+            "{mermaid}"
+        );
     }
 
     #[test]

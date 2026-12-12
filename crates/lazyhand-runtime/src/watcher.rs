@@ -50,7 +50,11 @@ pub fn is_watched_path(harness_root: &Path, extra_configs: &[PathBuf], changed: 
         .and_then(|c| c.as_os_str().to_str())
         .unwrap_or("");
 
-    if first == "manifest.yaml" || first == "harness.lua" || first == "prompts" || first == "tests"
+    if first == "manifest.yaml"
+        || first == "harness.lua"
+        || first == "prompts"
+        || first == "tests"
+        || first == "overrides"
     {
         return true;
     }

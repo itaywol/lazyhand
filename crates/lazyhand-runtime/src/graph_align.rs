@@ -23,7 +23,8 @@ fn specificity(kind: NodeKind) -> u8 {
         | NodeKind::Permission
         | NodeKind::Step
         | NodeKind::Check
-        | NodeKind::Return => 2,
+        | NodeKind::Return
+        | NodeKind::Subharness => 2,
         NodeKind::Branch | NodeKind::Loop => 1,
         NodeKind::Entry | NodeKind::Exit => 0,
     }

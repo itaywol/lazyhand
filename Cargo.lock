@@ -1427,6 +1427,7 @@ version = "0.1.0"
 dependencies = [
  "bytesize",
  "camino",
+ "chrono",
  "humantime",
  "indexmap",
  "proptest",
