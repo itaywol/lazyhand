@@ -5,13 +5,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use lazyhand_policy::Action;
-use lazyhand_telemetry::{SpanStatus, format_shell_args_display};
+use lazyhand_telemetry::SpanStatus;
 use mlua::{Lua, Table, Value as LuaValue};
 use serde_json::json;
 use tokio::io::AsyncReadExt;
 
 use crate::capabilities::{
-    Capability, CapabilityCx, KvWithSecrets, extract_kv_with_secrets, tty_progress,
+    CapSpec, Capability, CapabilityCx, KvWithSecrets, extract_kv_with_secrets,
 };
 use crate::engine::RunMode;
 
@@ -49,52 +49,36 @@ impl Capability for ShellCapability {
                         .resolve_path(&cwd_raw)
                         .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
 
-                    let progress_label = shell_progress_label(&program_raw, &args);
                     let action = Action::ShellRun {
                         program: resolved_prog.clone(),
                         program_name: program_raw.clone(),
                         args: args.clone(),
                         cwd: resolved_cwd.clone(),
                     };
-                    let verdict = cx.policy.evaluate(&action);
-                    cx.check_step(
-                        "shell.run",
-                        &format!(
-                            "program={} args={:?} cwd={} verdict={}",
-                            resolved_prog.display(),
-                            args,
-                            resolved_cwd.display(),
-                            verdict.label()
-                        ),
-                    )?;
-
-                    let mut span = cx.trace.start_span(
-                        "lazyhand.capability",
-                        BTreeMap::from([
-                            ("capability".into(), json!("shell")),
-                            ("action.kind".into(), json!("shell.run")),
-                            ("target".into(), json!(resolved_prog.display().to_string())),
-                            ("args".into(), json!(args)),
-                            ("cwd".into(), json!(resolved_cwd.display().to_string())),
-                            ("verdict".into(), json!(verdict.label())),
-                        ]),
-                    );
-
-                    let auth = cx
-                        .policy
-                        .authorize(
+                    let opened = cx
+                        .open_capability(
                             action,
-                            &cx.run_id,
-                            &format!("run `{program_raw}` {:?} in `{cwd_raw}`", args),
+                            CapSpec {
+                                span_name: "lazyhand.capability",
+                                step_label: "shell.run",
+                                step_detail: format!(
+                                    "program={} args={:?} cwd={}",
+                                    resolved_prog.display(),
+                                    args,
+                                    resolved_cwd.display()
+                                ),
+                                reason: format!("run `{program_raw}` {:?} in `{cwd_raw}`", args),
+                                attributes: BTreeMap::from([
+                                    ("capability".into(), json!("shell")),
+                                    ("action.kind".into(), json!("shell.run")),
+                                    ("target".into(), json!(resolved_prog.display().to_string())),
+                                    ("args".into(), json!(args)),
+                                    ("cwd".into(), json!(resolved_cwd.display().to_string())),
+                                ]),
+                            },
                         )
-                        .await
-                        .map_err(|e| {
-                            span.set_status(SpanStatus::Error);
-                            mlua::Error::RuntimeError(e.to_string())
-                        })?;
-                    if let (Some(ch), Some(out)) = (&auth.channel_used, auth.approval_outcome) {
-                        cx.record_approval_span("shell.run", ch, out.as_str(), auth.wait_ms);
-                    }
+                        .await?;
+                    let mut span = opened.span;
 
                     if cx.mode == RunMode::Test
                         && let Some(m) = &cx.test_mocks
@@ -117,11 +101,6 @@ impl Capability for ShellCapability {
                         let stub = cx.stubs.match_shell(&program_raw, &args);
                         span.set_attr("dry_run", json!(true));
                         span.set_attr("exit_code", json!(stub.exit_code));
-                        tty_progress(cx.mode, &format!("shell.run {progress_label}"));
-                        tty_progress(
-                            cx.mode,
-                            &format!("shell.run {progress_label} exit={}", stub.exit_code),
-                        );
                         cx.trace.record_event(
                             "info",
                             format!("[dry-run] stubbed shell.run `{program_raw}` {:?}", args),
@@ -155,10 +134,8 @@ impl Capability for ShellCapability {
                     cmd.envs(plain_env);
                     cmd.envs(resolved_secret_env);
 
-                    tty_progress(cx.mode, &format!("shell.run {progress_label}"));
                     let mut child = cmd.spawn().map_err(|e| {
                         span.set_status(SpanStatus::Error);
-                        tty_progress(cx.mode, &format!("shell.run {progress_label} failed"));
                         mlua::Error::RuntimeError(format!(
                             "failed to spawn `{}` in `{}`: {e}",
                             resolved_prog.display(),
@@ -175,7 +152,6 @@ impl Capability for ShellCapability {
                             let _ = child.kill().await;
                             let _ = child.wait().await;
                             span.set_status(SpanStatus::Cancelled);
-                            tty_progress(cx.mode, &format!("shell.run {progress_label} cancelled"));
                             return Err(mlua::Error::RuntimeError("shell.run cancelled".into()));
                         }
                         _ = async {
@@ -187,7 +163,6 @@ impl Capability for ShellCapability {
                             let _ = child.kill().await;
                             let _ = child.wait().await;
                             span.set_status(SpanStatus::Error);
-                            tty_progress(cx.mode, &format!("shell.run {progress_label} timed out"));
                             return Err(mlua::Error::RuntimeError(format!(
                                 "shell.run timed out after {:?}",
                                 timeout_opt.unwrap()
@@ -217,10 +192,6 @@ impl Capability for ShellCapability {
                     let exit_code = status.code().unwrap_or(-1);
 
                     span.set_attr("exit_code", json!(exit_code));
-                    tty_progress(
-                        cx.mode,
-                        &format!("shell.run {progress_label} exit={exit_code}"),
-                    );
                     span.finish();
 
                     shell_result_table(&lua, exit_code, stdout, stderr)
@@ -244,15 +215,6 @@ fn spawn_bounded_reader<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
         }
         buf
     })
-}
-
-fn shell_progress_label(program: &str, args: &[String]) -> String {
-    let args_disp = format_shell_args_display(args);
-    if args_disp.is_empty() {
-        program.to_string()
-    } else {
-        format!("{program} {args_disp}")
-    }
 }
 
 fn validate_cwd(cwd: &Path) -> Result<(), String> {

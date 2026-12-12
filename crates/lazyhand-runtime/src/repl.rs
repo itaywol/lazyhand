@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use lazyhand_format::HarnessPackage;
 use lazyhand_policy::{ApprovalChannel, PathResolver, PolicyEngine};
 use lazyhand_secrets::Redactor;
-use lazyhand_telemetry::TraceRecorder;
+use lazyhand_telemetry::{TraceRecorder, TtyProgressSink};
 use mlua::chunk::ChunkMode;
 use mlua::{Lua, LuaSerdeExt, Value as LuaValue};
 use serde_json::Value as JsonValue;
@@ -63,6 +63,7 @@ impl Runtime {
     ) -> Result<ReplSession, RuntimeError> {
         let effective = Arc::new(self.resolve_config(pkg, false)?);
         let trace = TraceRecorder::new(Redactor::new());
+        trace.add_sink(Arc::new(TtyProgressSink));
         let resolver = PathResolver::new(pkg.root.as_std_path(), HashMap::new())
             .with_unresolved_programs(true);
         let policy = Arc::new(PolicyEngine::from_effective(

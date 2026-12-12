@@ -56,6 +56,15 @@ pub enum ApprovalScope {
     Run,
 }
 
+impl ApprovalScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ApprovalScope::Once => "once",
+            ApprovalScope::Run => "run",
+        }
+    }
+}
+
 /// A channel's answer. `scope` applies when `outcome` is approved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ApprovalDecision {

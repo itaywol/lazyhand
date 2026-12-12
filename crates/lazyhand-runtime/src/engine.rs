@@ -8,17 +8,20 @@ use lazyhand_format::{ConfigOverride, EffectiveConfig, HarnessPackage, ParamType
 use lazyhand_policy::{Action, ApprovalChannel, PathResolver, PolicyEngine};
 use lazyhand_providers::ProviderRegistry;
 use lazyhand_secrets::{Redactor, SecretProvider};
-use lazyhand_telemetry::{SpanRecord, SpanStatus, TraceRecorder};
+use lazyhand_telemetry::{EventSink, SpanRecord, SpanStatus, TraceRecorder};
 use mlua::chunk::ChunkMode;
-use mlua::{Function, HookTriggers, Lua, LuaSerdeExt, Table, Value as LuaValue};
+use mlua::{Function, Lua, LuaSerdeExt, Table, Value as LuaValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::capabilities::{CapabilityCx, CheckRecord, TestMockState, register_all_capabilities};
+use crate::capabilities::{
+    CapabilityCx, CheckRecord, TestMockState, authorize_with_events, register_all_capabilities,
+};
 use crate::error::RuntimeError;
-use crate::step::{StepAction, StepController};
+use crate::observe::{FlowTracing, SourceCache, install_debug_locals, install_runtime_hook};
+use crate::step::StepController;
 use crate::strict::{apply_strict_mode, setup_non_strict_package_path};
 use crate::stubs::DryRunStubs;
 
@@ -74,6 +77,14 @@ pub struct RunOptions {
     pub approval_channel: Option<Arc<dyn ApprovalChannel>>,
     pub test_mocks: Option<Arc<TestMockState>>,
     pub work_base_override: Option<PathBuf>,
+    /// Subscribers for the versioned workflow event stream.
+    pub event_sinks: Vec<Arc<dyn EventSink>>,
+    /// Emit `flow.line`, `flow.call`, and `flow.return` while `main` runs.
+    pub events_flow: bool,
+    /// Attach a redacted locals map to each `flow.line` event. Implies [`Self::events_flow`].
+    pub events_locals: bool,
+    /// Maximum `flow.line` events per run. `0` uses the default of 10_000.
+    pub flow_line_cap: u32,
 }
 
 pub struct Runtime {
@@ -148,6 +159,10 @@ impl Runtime {
         let effective = Arc::new(self.resolve_config(pkg, opts.no_strict)?);
 
         let trace = TraceRecorder::new(redactor);
+        trace.set_run_id(&run_id);
+        for sink in opts.event_sinks {
+            trace.add_sink(sink);
+        }
         let trace_id = trace.trace_id().to_string();
 
         let base_dir = opts
@@ -174,6 +189,10 @@ impl Runtime {
                 ("run.mode".into(), json!(opts.mode.as_str())),
                 ("config.hash".into(), json!(effective.config_hash)),
                 ("strict_mode".into(), json!(effective.strict)),
+                (
+                    "inputs".into(),
+                    serde_json::to_value(&validated.resolved).unwrap_or(JsonValue::Null),
+                ),
             ]),
         );
 
@@ -192,6 +211,13 @@ impl Runtime {
         if let Some(mem_bytes) = policy.enforcer().memory_limit_bytes() {
             let _ = lua.set_memory_limit(mem_bytes);
         }
+
+        let events_flow = opts.events_flow || opts.events_locals;
+        let debug_locals = if events_flow && opts.events_locals {
+            Some(install_debug_locals(&lua).map_err(|e| RuntimeError::Lua(e.to_string()))?)
+        } else {
+            None
+        };
 
         if effective.strict {
             apply_strict_mode(&lua, pkg.root.as_std_path(), Some(trace.clone()))?;
@@ -247,7 +273,18 @@ impl Runtime {
             .exec()?;
 
         config_frozen.store(true, Ordering::SeqCst);
-        install_execution_hook(&lua, run_cancel.clone(), step_ctrl)?;
+        let flow = events_flow.then(|| {
+            let cache = SourceCache::new();
+            cache.insert_text(pkg.lua_source.path.as_str(), &pkg.lua_source.text);
+            FlowTracing::new(
+                opts.events_locals,
+                opts.flow_line_cap,
+                cache,
+                debug_locals,
+                trace.clone(),
+            )
+        });
+        install_runtime_hook(&lua, run_cancel.clone(), step_ctrl, flow)?;
 
         let harness_tbl: Table = lua.globals().get("harness")?;
         let main_fn: Function = harness_tbl.get("main").map_err(|_| {
@@ -275,11 +312,13 @@ impl Runtime {
         match exec_res {
             Ok(mut outputs) => {
                 if let Err(e) = validate_outputs(pkg, &mut outputs, &trace) {
+                    run_span.set_attr("outputs", outputs);
                     run_span.set_status(SpanStatus::Error);
                     run_span.finish();
                     return Err(e);
                 }
 
+                run_span.set_attr("outputs", outputs.clone());
                 run_span.set_status(SpanStatus::Ok);
                 run_span.finish();
 
@@ -295,6 +334,7 @@ impl Runtime {
                 })
             }
             Err(RuntimeError::Cancelled) => {
+                run_span.set_attr("outputs", JsonValue::Null);
                 run_span.set_status(SpanStatus::Cancelled);
                 run_span.finish();
                 Ok(RunResult {
@@ -439,62 +479,16 @@ async fn authorize_disable_strict(
     trace: &TraceRecorder,
     run_id: &str,
 ) -> Result<(), RuntimeError> {
-    let rec = policy
-        .authorize(
-            Action::DisableStrictMode,
-            run_id,
-            "Disable strict mode (restores Lua io, os, debug, and native loaders)",
-        )
-        .await?;
-    if let (Some(ch), Some(out)) = (&rec.channel_used, rec.approval_outcome) {
-        let s = trace.start_span(
-            "lazyhand.approval",
-            BTreeMap::from([
-                ("approval.kind".into(), json!("strict.disable")),
-                ("approval.channel".into(), json!(ch)),
-                ("approval.outcome".into(), json!(out.as_str())),
-                ("wait_ms".into(), json!(rec.wait_ms)),
-            ]),
-        );
-        s.finish();
-    }
+    let action = Action::DisableStrictMode;
+    let verdict = policy.evaluate(&action);
+    authorize_with_events(
+        trace,
+        policy,
+        action,
+        run_id,
+        "Disable strict mode (restores Lua io, os, debug, and native loaders)",
+        &verdict,
+    )
+    .await?;
     Ok(())
-}
-
-fn install_execution_hook(
-    lua: &Lua,
-    cancel: CancellationToken,
-    step_ctrl: Option<Arc<StepController>>,
-) -> mlua::Result<()> {
-    if step_ctrl.as_ref().is_some_and(|s| s.step_lines()) {
-        lua.set_hook(HookTriggers::new().every_line(), move |_lua, debug| {
-            if cancel.is_cancelled() {
-                return Err(mlua::Error::RuntimeError("run cancelled".into()));
-            }
-            if let Some(sc) = &step_ctrl {
-                let line = debug.current_line().unwrap_or(0);
-                let src = debug
-                    .source()
-                    .short_src
-                    .map(|s| s.into_owned())
-                    .unwrap_or_default();
-                if sc.pause("lua.line", &format!("{src}:{line}")) == StepAction::Quit {
-                    cancel.cancel();
-                    return Err(mlua::Error::RuntimeError("aborted in --step mode".into()));
-                }
-            }
-            Ok(mlua::VmState::Continue)
-        })
-    } else {
-        // Periodic instruction hook so timeouts/cancellations abort pure-Lua loops.
-        lua.set_hook(
-            HookTriggers::new().every_nth_instruction(10_000),
-            move |_lua, _debug| {
-                if cancel.is_cancelled() {
-                    return Err(mlua::Error::RuntimeError("run cancelled".into()));
-                }
-                Ok(mlua::VmState::Continue)
-            },
-        )
-    }
 }

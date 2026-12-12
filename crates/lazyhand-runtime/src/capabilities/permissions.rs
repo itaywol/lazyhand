@@ -29,6 +29,7 @@ impl Capability for PermissionsCapability {
                     };
 
                     let action = parse_requested_action(&action_str, &opts, &details, &cx)?;
+                    let verdict = cx.policy.evaluate(&action);
                     cx.check_step(
                         "permissions.request",
                         &format!(
@@ -42,27 +43,17 @@ impl Capability for PermissionsCapability {
                         m.calls.lock().unwrap().approvals += 1;
                     }
 
-                    let (outcome, auth) = cx
-                        .policy
-                        .request(
+                    let (outcome, _auth) = cx
+                        .request_with_events(
                             PermissionRequest {
-                                action: action.clone(),
+                                action,
                                 reason,
                                 details,
                                 scope,
                             },
-                            &cx.run_id,
+                            &verdict,
                         )
                         .await;
-
-                    if let Some(ch) = &auth.channel_used {
-                        cx.record_approval_span(
-                            &action.kind().to_string(),
-                            ch,
-                            outcome.as_str(),
-                            auth.wait_ms,
-                        );
-                    }
 
                     let res = lua.create_table()?;
                     res.set("status", outcome.as_str())?;

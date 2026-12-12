@@ -7,12 +7,15 @@ mod shell;
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use lazyhand_format::{EffectiveConfig, HarnessPackage};
-use lazyhand_policy::{Action, PolicyEngine};
+use lazyhand_policy::{
+    Action, AuthRecord, PermissionError, PermissionRequest, PolicyEngine, RequestOutcome, Verdict,
+};
 use lazyhand_providers::ProviderRegistry;
 use lazyhand_secrets::{SecretProvider, SecretRef};
-use lazyhand_telemetry::{TraceRecorder, emit_tty_progress};
+use lazyhand_telemetry::{ActiveSpan, SpanStatus, TraceRecorder};
 use mlua::{Lua, MetaMethod, Table, UserData, UserDataMethods, Value as LuaValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
@@ -173,23 +176,68 @@ impl CapabilityCx {
         Ok(())
     }
 
-    pub(crate) fn record_approval_span(
+    /// Shared policy → step → span → authorize ceremony for every capability.
+    ///
+    /// `capability.started` is emitted when the span opens. If the verdict is `ask`,
+    /// `approval.requested` is emitted before `authorize` blocks and `approval.resolved`
+    /// when it returns. The caller finishes the returned span, which emits `*.finished`.
+    pub(crate) async fn open_capability(
         &self,
-        kind: &str,
-        channel: &str,
-        outcome: &str,
-        wait_ms: u64,
-    ) {
-        let s = self.trace.start_span(
-            "lazyhand.approval",
-            BTreeMap::from([
-                ("approval.kind".into(), JsonValue::String(kind.into())),
-                ("approval.channel".into(), JsonValue::String(channel.into())),
-                ("approval.outcome".into(), JsonValue::String(outcome.into())),
-                ("wait_ms".into(), json!(wait_ms)),
-            ]),
+        action: Action,
+        spec: CapSpec,
+    ) -> mlua::Result<OpenedCapability> {
+        let verdict = self.policy.evaluate(&action);
+        let detail = format!("{} verdict={}", spec.step_detail, verdict.label());
+        self.check_step(spec.step_label, &detail)?;
+
+        let mut attributes = spec.attributes;
+        attributes.insert("verdict".into(), JsonValue::String(verdict.label().into()));
+        let mut span = self.trace.start_span(spec.span_name, attributes);
+
+        let auth = match authorize_with_events(
+            &self.trace,
+            &self.policy,
+            action,
+            &self.run_id,
+            &spec.reason,
+            &verdict,
+        )
+        .await
+        {
+            Ok(auth) => auth,
+            Err(err) => {
+                span.set_status(SpanStatus::Error);
+                span.finish();
+                return Err(mlua::Error::RuntimeError(err.to_string()));
+            }
+        };
+        Ok(OpenedCapability { span, auth })
+    }
+
+    pub(crate) async fn request_with_events(
+        &self,
+        req: PermissionRequest,
+        verdict: &Verdict,
+    ) -> (RequestOutcome, AuthRecord) {
+        let action = req.action.clone();
+        let reason = req.reason.clone();
+        let pending = arm_approval(&self.trace, &action, &reason, verdict);
+        let started = Instant::now();
+        let (outcome, auth) = self.policy.request(req, &self.run_id).await;
+        disarm_approval(
+            &self.trace,
+            pending,
+            outcome.as_str(),
+            auth.scope.map(|s| s.as_str()),
+            auth.channel_used.as_deref(),
+            if auth.wait_ms > 0 {
+                auth.wait_ms
+            } else {
+                started.elapsed().as_millis() as u64
+            },
+            false,
         );
-        s.finish();
+        (outcome, auth)
     }
 
     pub(super) async fn resolve_secret_kv(
@@ -202,14 +250,18 @@ impl CapabilityCx {
             let sec_action = Action::SecretUse {
                 name: sref.name.as_str().to_string(),
             };
-            self.policy
-                .authorize(
-                    sec_action,
-                    &self.run_id,
-                    &format!("use secret `{}` in {purpose} `{k}`", sref.name),
-                )
-                .await
-                .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
+            let verdict = self.policy.evaluate(&sec_action);
+            let reason = format!("use secret `{}` in {purpose} `{k}`", sref.name);
+            authorize_with_events(
+                &self.trace,
+                &self.policy,
+                sec_action,
+                &self.run_id,
+                &reason,
+                &verdict,
+            )
+            .await
+            .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
             let sec = self
                 .secrets
                 .resolve(&sref.name)
@@ -226,11 +278,152 @@ pub(crate) trait Capability: Send + Sync {
     fn register(&self, lua: &Lua, cx: Arc<CapabilityCx>) -> mlua::Result<()>;
 }
 
-pub(super) fn tty_progress(mode: RunMode, line: &str) {
-    if mode == RunMode::Test {
-        return;
+pub(crate) struct CapSpec {
+    pub span_name: &'static str,
+    pub step_label: &'static str,
+    pub step_detail: String,
+    pub reason: String,
+    pub attributes: BTreeMap<String, JsonValue>,
+}
+
+pub(crate) struct OpenedCapability {
+    pub span: ActiveSpan,
+    pub auth: AuthRecord,
+}
+
+struct PendingApproval {
+    span: ActiveSpan,
+    action: String,
+    target: String,
+    reason: String,
+    channel: String,
+}
+
+pub(crate) async fn authorize_with_events(
+    trace: &TraceRecorder,
+    policy: &PolicyEngine,
+    action: Action,
+    run_id: &str,
+    reason: &str,
+    verdict: &Verdict,
+) -> Result<AuthRecord, PermissionError> {
+    let pending = arm_approval(trace, &action, reason, verdict);
+    let started = Instant::now();
+    let result = policy.authorize(action, run_id, reason).await;
+    let elapsed = started.elapsed().as_millis() as u64;
+    match &result {
+        Ok(auth) => disarm_approval(
+            trace,
+            pending,
+            auth.approval_outcome
+                .map(|o| o.as_str())
+                .unwrap_or("approved"),
+            auth.scope.map(|s| s.as_str()),
+            auth.channel_used.as_deref(),
+            if auth.wait_ms > 0 {
+                auth.wait_ms
+            } else {
+                elapsed
+            },
+            false,
+        ),
+        Err(PermissionError::ApprovalRejected {
+            channel, outcome, ..
+        }) => disarm_approval(
+            trace,
+            pending,
+            outcome.as_str(),
+            None,
+            Some(channel),
+            elapsed,
+            true,
+        ),
+        Err(PermissionError::Denied { .. }) => {
+            disarm_approval(trace, pending, "denied", None, None, elapsed, true);
+        }
+        Err(_) => disarm_approval(trace, pending, "error", None, None, elapsed, true),
     }
-    emit_tty_progress(line);
+    result
+}
+
+fn arm_approval(
+    trace: &TraceRecorder,
+    action: &Action,
+    reason: &str,
+    verdict: &Verdict,
+) -> Option<PendingApproval> {
+    let Verdict::Ask { channel, .. } = verdict else {
+        return None;
+    };
+    let span = trace.start_span(
+        "lazyhand.approval",
+        BTreeMap::from([
+            ("approval.kind".into(), json!(action.kind().to_string())),
+            ("approval.channel".into(), json!(channel)),
+            ("target".into(), json!(action.target_summary())),
+            ("reason".into(), json!(reason)),
+        ]),
+    );
+    trace.emit_at(
+        "approval.requested",
+        span.span_id(),
+        span.parent_span_id(),
+        json!({
+            "action": action.kind().to_string(),
+            "target": action.target_summary(),
+            "reason": reason,
+            "channel": channel,
+        }),
+    );
+    Some(PendingApproval {
+        span,
+        action: action.kind().to_string(),
+        target: action.target_summary(),
+        reason: reason.to_string(),
+        channel: channel.clone(),
+    })
+}
+
+fn disarm_approval(
+    trace: &TraceRecorder,
+    pending: Option<PendingApproval>,
+    outcome: &str,
+    scope: Option<&str>,
+    channel: Option<&str>,
+    wait_ms: u64,
+    failed: bool,
+) {
+    let Some(mut pending) = pending else {
+        return;
+    };
+    let channel = channel.unwrap_or(pending.channel.as_str());
+    pending.span.set_attr("approval.channel", json!(channel));
+    pending.span.set_attr("approval.outcome", json!(outcome));
+    pending.span.set_attr("wait_ms", json!(wait_ms));
+    if let Some(scope) = scope {
+        pending.span.set_attr("approval.scope", json!(scope));
+    }
+    if failed {
+        pending.span.set_status(SpanStatus::Error);
+    }
+    let mut data = json!({
+        "action": pending.action,
+        "target": pending.target,
+        "reason": pending.reason,
+        "channel": channel,
+        "outcome": outcome,
+        "wait_ms": wait_ms,
+    });
+    if let Some(scope) = scope {
+        data["scope"] = json!(scope);
+    }
+    trace.emit_at(
+        "approval.resolved",
+        pending.span.span_id(),
+        pending.span.parent_span_id(),
+        data,
+    );
+    pending.span.finish();
 }
 
 pub(crate) fn register_all_capabilities(lua: &Lua, cx: Arc<CapabilityCx>) -> mlua::Result<()> {

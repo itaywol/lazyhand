@@ -1,4 +1,4 @@
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -161,4 +161,187 @@ fn cli_check_watch_reacts_to_edits_without_executing() {
         !stdout.contains("must never execute") && !stderr.contains("must never execute"),
         "check --watch must never execute the harness"
     );
+}
+
+#[test]
+fn cli_run_events_jsonl_stdout_is_pure_ndjson() {
+    let h = lazyhand_testkit::TempHarness::builder()
+        .lua(
+            r#"
+function harness.main()
+  local n = 0
+  if true then
+    n = n + 1
+  end
+  for i = 1, 2 do
+    n = n + i
+  end
+  log.info("hello")
+  check.record("n", n == 4)
+  return { n = n }
+end
+"#,
+        )
+        .build();
+
+    let output = AssertCommand::new(lazyhand_bin())
+        .arg("run")
+        .arg(h.root())
+        .arg("--approve")
+        .arg("deny")
+        .arg("--events")
+        .arg("jsonl")
+        .arg("--events-flow")
+        .arg("--events-locals")
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("Run ") && stderr.contains("PASS"),
+        "human summary should be on stderr:\n{stderr}"
+    );
+    assert!(
+        !stdout.contains("Run "),
+        "stdout was not pure events:\n{stdout}"
+    );
+    assert!(
+        !stdout.trim().is_empty(),
+        "expected NDJSON events on stdout"
+    );
+
+    let mut prev = 0u64;
+    let mut saw_flow = false;
+    let mut saw_run = false;
+    let mut saw_check = false;
+    for line in stdout.lines() {
+        let value: serde_json::Value = serde_json::from_str(line)
+            .unwrap_or_else(|e| panic!("stdout line is not JSON ({e}): {line}"));
+        assert_eq!(value["v"], 1);
+        let seq = value["seq"].as_u64().expect("seq");
+        assert!(seq > prev, "seq must increase");
+        prev = seq;
+        match value["event"].as_str() {
+            Some("flow.line") => {
+                saw_flow = true;
+                let source = value["data"]["source"].as_str().unwrap_or("");
+                if source.contains("for i") {
+                    assert!(
+                        value["data"]["file"]
+                            .as_str()
+                            .unwrap_or("")
+                            .ends_with("harness.lua")
+                    );
+                }
+            }
+            Some("run.started") => saw_run = true,
+            Some("check.recorded") => saw_check = true,
+            _ => {}
+        }
+    }
+    assert!(saw_run && saw_flow && saw_check, "{stdout}");
+
+    AssertCommand::new(lazyhand_bin())
+        .arg("run")
+        .arg(h.root())
+        .arg("--approve")
+        .arg("deny")
+        .arg("--events-locals")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "--events-locals requires --events",
+        ));
+}
+
+#[test]
+fn cli_events_flow_coexists_with_step_lines() {
+    let h = lazyhand_testkit::TempHarness::builder()
+        .lua(
+            r#"
+function harness.main()
+  local n = 1
+  if n > 0 then
+    n = n + 1
+  end
+  return { n = n }
+end
+"#,
+        )
+        .build();
+
+    let mut child = Command::new(lazyhand_bin())
+        .arg("run")
+        .arg(h.root())
+        .arg("--approve")
+        .arg("deny")
+        .arg("--events")
+        .arg("jsonl")
+        .arg("--events-flow")
+        .arg("--step")
+        .arg("--step-lines")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn lazyhand run --step --events");
+
+    {
+        let mut stdin = child.stdin.take().expect("stdin");
+        stdin.write_all(b"c\n").unwrap();
+    }
+
+    let finished = wait_child(&mut child, Duration::from_secs(15));
+    assert!(finished.status.success(), "stderr:\n{}", finished.stderr);
+    assert!(
+        finished.stderr.contains("[step]"),
+        "step prompt missing:\n{}",
+        finished.stderr
+    );
+    let mut saw_flow = false;
+    for line in finished.stdout.lines() {
+        let value: serde_json::Value =
+            serde_json::from_str(line).unwrap_or_else(|e| panic!("not JSON ({e}): {line}"));
+        assert_eq!(value["v"], 1);
+        if value["event"] == "flow.line" {
+            saw_flow = true;
+        }
+    }
+    assert!(saw_flow, "flow events missing:\n{}", finished.stdout);
+}
+
+struct Captured {
+    status: std::process::ExitStatus,
+    stdout: String,
+    stderr: String,
+}
+
+fn wait_child(child: &mut std::process::Child, limit: Duration) -> Captured {
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            let mut stdout = String::new();
+            let mut stderr = String::new();
+            if let Some(mut out) = child.stdout.take() {
+                let _ = out.read_to_string(&mut stdout);
+            }
+            if let Some(mut err) = child.stderr.take() {
+                let _ = err.read_to_string(&mut stderr);
+            }
+            return Captured {
+                status,
+                stdout,
+                stderr,
+            };
+        }
+        if start.elapsed() > limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("lazyhand run --step did not finish within {limit:?}");
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
 }

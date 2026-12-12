@@ -2,16 +2,18 @@ use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use lazyhand_secrets::Redactor;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::TelemetryError;
+use crate::events::{EVENT_PROTOCOL_VERSION, EventSink, WorkflowEvent, now_ms, span_to_workflow};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -80,9 +82,12 @@ pub fn redact_json_value(redactor: &Redactor, val: Value) -> Value {
 #[derive(Clone)]
 pub struct TraceRecorder {
     trace_id: String,
+    run_id: Arc<Mutex<String>>,
     redactor: Redactor,
     spans: Arc<Mutex<Vec<SpanRecord>>>,
     stack: Arc<Mutex<Vec<String>>>,
+    seq: Arc<AtomicU64>,
+    sinks: Arc<Mutex<Vec<Arc<dyn EventSink>>>>,
 }
 
 impl std::fmt::Debug for TraceRecorder {
@@ -97,14 +102,64 @@ impl TraceRecorder {
     pub fn new(redactor: Redactor) -> Self {
         Self {
             trace_id: Uuid::new_v4().simple().to_string(),
+            run_id: Arc::new(Mutex::new(String::new())),
             redactor,
             spans: Arc::new(Mutex::new(Vec::new())),
             stack: Arc::new(Mutex::new(Vec::new())),
+            seq: Arc::new(AtomicU64::new(0)),
+            sinks: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
     pub fn trace_id(&self) -> &str {
         &self.trace_id
+    }
+
+    pub fn set_run_id(&self, run_id: impl Into<String>) {
+        *self.run_id.lock().unwrap() = run_id.into();
+    }
+
+    pub fn add_sink(&self, sink: Arc<dyn EventSink>) {
+        self.sinks.lock().unwrap().push(sink);
+    }
+
+    /// Emit a point event nested under the active span.
+    pub fn emit(&self, event: impl Into<String>, data: Value) {
+        let span_id = new_span_id();
+        let parent = self.stack.lock().unwrap().last().cloned();
+        self.emit_at(event, &span_id, parent.as_deref(), data);
+    }
+
+    /// Emit a point event with an explicit span identity.
+    pub fn emit_at(
+        &self,
+        event: impl Into<String>,
+        span_id: &str,
+        parent_span_id: Option<&str>,
+        data: Value,
+    ) {
+        if self.sinks.lock().unwrap().is_empty() {
+            return;
+        }
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let run_id = self.run_id.lock().unwrap().clone();
+        let built = WorkflowEvent {
+            v: EVENT_PROTOCOL_VERSION,
+            seq,
+            ts_ms: now_ms(),
+            trace_id: self.trace_id.clone(),
+            run_id,
+            span_id: span_id.to_string(),
+            parent_span_id: parent_span_id.map(str::to_string),
+            event: event.into(),
+            data: redact_json_value(&self.redactor, data),
+        };
+        let sinks = self.sinks.lock().unwrap().clone();
+        for sink in sinks {
+            if let Err(err) = sink.emit(&built) {
+                tracing::warn!(target: "lazyhand.events", "event sink failed: {err}");
+            }
+        }
     }
 
     pub fn redactor(&self) -> &Redactor {
@@ -117,14 +172,24 @@ impl TraceRecorder {
         attributes: BTreeMap<String, Value>,
     ) -> ActiveSpan {
         let name = name.into();
-        let span_id = Uuid::new_v4().simple().to_string()[..16].to_string();
-        let parent_span_id = self.stack.lock().unwrap().last().cloned();
-        self.stack.lock().unwrap().push(span_id.clone());
+        let span_id = new_span_id();
+        let parent_span_id = {
+            let mut stack = self.stack.lock().unwrap();
+            let parent = stack.last().cloned();
+            stack.push(span_id.clone());
+            parent
+        };
 
         let redacted_attrs: BTreeMap<String, Value> = attributes
             .into_iter()
             .map(|(k, v)| (k, redact_json_value(&self.redactor, v)))
             .collect();
+
+        if let Some((event, data)) =
+            span_to_workflow(&name, false, SpanStatus::Ok, 0, &redacted_attrs)
+        {
+            self.emit_at(event, &span_id, parent_span_id.as_deref(), data);
+        }
 
         let tracing_span = tracing::info_span!(
             "lazyhand.span",
@@ -175,10 +240,11 @@ impl TraceRecorder {
         };
 
         let parent = self.stack.lock().unwrap().last().cloned();
+        let log_span_id = new_span_id();
         let span = SpanRecord {
             trace_id: self.trace_id.clone(),
-            span_id: Uuid::new_v4().simple().to_string()[..16].to_string(),
-            parent_span_id: parent,
+            span_id: log_span_id.clone(),
+            parent_span_id: parent.clone(),
             name: "lazyhand.log".into(),
             start_time: event.timestamp,
             duration_ms: 0,
@@ -195,9 +261,22 @@ impl TraceRecorder {
                 }
                 m
             },
-            events: vec![event],
+            events: vec![event.clone()],
         };
         self.spans.lock().unwrap().push(span);
+        let mut data = Map::new();
+        data.insert("level".into(), Value::String(event.level));
+        data.insert("message".into(), Value::String(event.message));
+        data.insert(
+            "fields".into(),
+            Value::Object(event.fields.into_iter().collect()),
+        );
+        self.emit_at(
+            "log.emitted",
+            &log_span_id,
+            parent.as_deref(),
+            Value::Object(data),
+        );
     }
 
     pub fn spans(&self) -> Vec<SpanRecord> {
@@ -239,6 +318,14 @@ pub struct ActiveSpan {
 }
 
 impl ActiveSpan {
+    pub fn span_id(&self) -> &str {
+        &self.span_id
+    }
+
+    pub fn parent_span_id(&self) -> Option<&str> {
+        self.parent_span_id.as_deref()
+    }
+
     pub fn set_attr(&mut self, key: impl Into<String>, value: Value) {
         let v = redact_json_value(&self.recorder.redactor, value);
         self.attributes.insert(key.into(), v);
@@ -275,8 +362,23 @@ impl ActiveSpan {
             attributes: self.attributes.clone(),
             events: self.events.clone(),
         };
+        let workflow = span_to_workflow(
+            &record.name,
+            true,
+            record.status,
+            record.duration_ms,
+            &record.attributes,
+        );
         self.recorder.spans.lock().unwrap().push(record);
+        if let Some((event, data)) = workflow {
+            self.recorder
+                .emit_at(event, &self.span_id, self.parent_span_id.as_deref(), data);
+        }
     }
+}
+
+fn new_span_id() -> String {
+    Uuid::new_v4().simple().to_string()[..16].to_string()
 }
 
 impl Drop for ActiveSpan {
