@@ -1,6 +1,7 @@
 use clap::{Parser, Subcommand};
 
 use crate::commands::check::CheckArgs;
+use crate::commands::graph::GraphArgs;
 use crate::commands::init_lsp::InitLspArgs;
 use crate::commands::providers::ProvidersArgs;
 use crate::commands::repl::ReplArgs;
@@ -23,6 +24,9 @@ pub struct Cli {
 pub(crate) enum Commands {
     /// Validate manifest.yaml, prompts, require() modules, and Lua syntax without executing the harness.
     Check(CheckArgs),
+
+    /// Write a static control-flow graph of harness.main.
+    Graph(GraphArgs),
 
     /// Run a harness package.
     Run(RunArgs),

@@ -105,7 +105,7 @@ impl Runtime {
         lua.globals().set("harness", harness_tbl)?;
 
         lua.load(&pkg.lua_source.text)
-            .set_name(pkg.lua_source.path.as_str())
+            .set_name(pkg.lua_chunk_name())
             .set_mode(ChunkMode::Text)
             .exec()?;
 

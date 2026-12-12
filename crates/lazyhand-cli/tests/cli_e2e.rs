@@ -313,6 +313,62 @@ end
     assert!(saw_flow, "flow events missing:\n{}", finished.stdout);
 }
 
+#[test]
+fn cli_graph_vuln_triage_json_and_mermaid() {
+    let example = repo_root().join("examples/vuln-triage");
+
+    let json = AssertCommand::new(lazyhand_bin())
+        .arg("graph")
+        .arg(&example)
+        .arg("--format")
+        .arg("json")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let json = String::from_utf8(json).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["v"], 1);
+    assert_eq!(value["harness"], "vuln-triage");
+    assert_eq!(value["version"], "0.1.0");
+    assert!(json.contains("\"file\": \"harness.lua\""));
+    assert!(json.contains("shell.run cargo"));
+    assert!(json.contains("judge triage-finding"));
+    assert!(json.contains("\"kind\": \"entry\""));
+
+    let mermaid = AssertCommand::new(lazyhand_bin())
+        .arg("graph")
+        .arg(&example)
+        .arg("--format")
+        .arg("mermaid")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let mermaid = String::from_utf8(mermaid).unwrap();
+    assert!(mermaid.starts_with("flowchart TD\n"), "{mermaid}");
+    assert!(mermaid.contains("harness.main"));
+    assert!(mermaid.contains("|loop_body|"));
+    assert!(mermaid.contains("|true|") || mermaid.contains("|false|"));
+
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("graph.mmd");
+    AssertCommand::new(lazyhand_bin())
+        .arg("graph")
+        .arg(&example)
+        .arg("--format")
+        .arg("mermaid")
+        .arg("--output")
+        .arg(&out)
+        .assert()
+        .success()
+        .stdout(predicate::str::is_empty());
+    let written = std::fs::read_to_string(&out).unwrap();
+    assert!(written.starts_with("flowchart TD\n"));
+}
+
 struct Captured {
     status: std::process::ExitStatus,
     stdout: String,

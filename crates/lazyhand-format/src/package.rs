@@ -107,6 +107,16 @@ impl HarnessPackage {
         diags
     }
 
+    /// Chunk name for `harness.lua`, relative to the package root when the file lives inside it.
+    ///
+    /// The runtime loads the harness under this name, and `flow.line` events report it as `file`.
+    pub fn lua_chunk_name(&self) -> String {
+        match self.lua_source.path.strip_prefix(&self.root) {
+            Ok(rel) => rel.to_string(),
+            Err(_) => self.lua_source.path.to_string(),
+        }
+    }
+
     /// Return `harness.lua` and every local `.lua` module statically reachable via `require`.
     pub fn required_lua_files(&self) -> Vec<Utf8PathBuf> {
         let mut visited = HashSet::new();

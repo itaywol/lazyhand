@@ -1,6 +1,9 @@
 mod capabilities;
 mod engine;
+
 mod error;
+#[cfg(test)]
+mod graph_align;
 mod observe;
 mod repl;
 mod step;
