@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use lazyhand_policy::{AccessMode, Action};
@@ -11,6 +11,50 @@ use crate::capabilities::{CapSpec, Capability, CapabilityCx};
 use crate::engine::RunMode;
 
 pub(super) struct FsCapability;
+
+/// Lua must not write the grant store. Only the runtime persists `overrides/` and `manifest.yaml`.
+pub(crate) fn is_protected_grant_path(
+    root: &Path,
+    base: &Path,
+    requested: &str,
+    resolved: &Path,
+) -> bool {
+    if relative_grant_artifact(Path::new(requested)) {
+        return true;
+    }
+    for anchor in [root, base] {
+        if path_under_grant_artifact(anchor, resolved) {
+            return true;
+        }
+        if let Ok(canon) = dunce::canonicalize(resolved) {
+            let canon_anchor = dunce::canonicalize(anchor).unwrap_or_else(|_| anchor.to_path_buf());
+            if path_under_grant_artifact(&canon_anchor, &canon)
+                || path_under_grant_artifact(anchor, &canon)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn relative_grant_artifact(path: &Path) -> bool {
+    let mut comps = path
+        .components()
+        .filter(|c| !matches!(c, Component::CurDir));
+    match comps.next() {
+        Some(Component::Normal(name)) if name == "manifest.yaml" && comps.next().is_none() => true,
+        Some(Component::Normal(name)) if name == "overrides" => true,
+        _ => false,
+    }
+}
+
+fn path_under_grant_artifact(root: &Path, path: &Path) -> bool {
+    let Ok(rel) = path.strip_prefix(root) else {
+        return false;
+    };
+    relative_grant_artifact(rel)
+}
 
 async fn authorize_fs_path(
     cx: &CapabilityCx,
@@ -113,6 +157,30 @@ impl Capability for FsCapability {
             lua.create_async_function(move |_, (path, content): (String, String)| {
                 let cx = Arc::clone(&cx_w);
                 async move {
+                    let resolved_for_guard = cx
+                        .policy
+                        .resolver()
+                        .resolve_path(&path)
+                        .unwrap_or_else(|_| cx.pkg.root.as_std_path().join(&path));
+                    let protected = cx.protected_roots.iter().any(|root| {
+                        is_protected_grant_path(
+                            root,
+                            cx.policy.resolver().base_dir(),
+                            &path,
+                            &resolved_for_guard,
+                        )
+                    }) || is_protected_grant_path(
+                        cx.pkg.root.as_std_path(),
+                        cx.policy.resolver().base_dir(),
+                        &path,
+                        &resolved_for_guard,
+                    );
+                    if protected {
+                        return Err(mlua::Error::RuntimeError(
+                            "fs.write cannot modify manifest.yaml or overrides/; only the runtime can persist grants"
+                                .into(),
+                        ));
+                    }
                     let (resolved, mut span) = authorize_fs_path(
                         &cx,
                         &path,

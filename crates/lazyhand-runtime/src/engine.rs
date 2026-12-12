@@ -4,8 +4,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use indexmap::IndexMap;
-use lazyhand_format::{ConfigOverride, EffectiveConfig, HarnessPackage, ParamType, merge_strict};
-use lazyhand_policy::{Action, ApprovalChannel, PathResolver, PolicyEngine};
+use lazyhand_format::{
+    ConfigOverride, DurationSpec, EffectiveConfig, GrantPersistMode, GrantPersistRequest,
+    GrantSpec, HarnessPackage, LimitsSpec, ParamType, merge_strict, persist_grants,
+};
+use lazyhand_policy::{
+    Action, ApprovalChannel, BoundedEnforcer, HostEnforcer, LimitEnforcer, PathResolver,
+    PolicyEngine, RecordedGrant, constrain_grants, narrow_limits,
+};
 use lazyhand_providers::ProviderRegistry;
 use lazyhand_secrets::{Redactor, SecretProvider};
 use lazyhand_telemetry::{EventSink, SpanRecord, SpanStatus, TraceRecorder};
@@ -16,8 +22,10 @@ use serde_json::{Value as JsonValue, json};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::capabilities::subharness::install_harness_run;
 use crate::capabilities::{
-    CapabilityCx, CheckRecord, TestMockState, authorize_with_events, register_all_capabilities,
+    CapabilityCx, CheckRecord, TestMockState, authorize_with_events, emit_grant_persisted,
+    register_all_capabilities,
 };
 use crate::error::RuntimeError;
 use crate::observe::{FlowTracing, SourceCache, install_debug_locals, install_runtime_hook};
@@ -62,6 +70,19 @@ pub struct RunResult {
     pub effective: EffectiveConfig,
     pub spans: Vec<SpanRecord>,
     pub error: Option<String>,
+    /// Grants approved or proposed during this run, including nested harnesses.
+    pub recorded_grants: Vec<RecordedGrant>,
+}
+
+/// Default recursion ceiling for [`crate::capabilities`] `harness.run`.
+pub const DEFAULT_HARNESS_DEPTH: u32 = 8;
+
+pub(crate) fn effective_max_depth(value: u32) -> u32 {
+    if value == 0 {
+        DEFAULT_HARNESS_DEPTH
+    } else {
+        value
+    }
 }
 
 #[derive(Default)]
@@ -85,7 +106,27 @@ pub struct RunOptions {
     pub events_locals: bool,
     /// Maximum `flow.line` events per run. `0` uses the default of 10_000.
     pub flow_line_cap: u32,
+    /// Parent trace. When set, this run shares `trace_id`, sinks, and the span stack.
+    pub shared_trace: Option<TraceRecorder>,
+    pub depth: u32,
+    /// `0` means [`DEFAULT_HARNESS_DEPTH`].
+    pub max_depth: u32,
+    pub parent_limits: Option<LimitsSpec>,
+    pub parent_enforcer: Option<Arc<dyn LimitEnforcer>>,
+    pub approval_tag: Option<String>,
+    /// Harness directory relative to the top-level run. Empty means `.`.
+    pub harness_dir: String,
+    pub allow_grants: Option<Vec<GrantSpec>>,
+    pub timeout_cap: Option<DurationSpec>,
+    pub step_controller: Option<Arc<StepController>>,
+    /// Interactive confirmation. Absent means grants stay ephemeral.
+    pub on_pending_grants: Option<GrantPersistCallback>,
+    /// Harness roots whose `manifest.yaml` and `overrides/` Lua must not write.
+    pub protected_roots: Vec<std::path::PathBuf>,
 }
+
+pub type GrantPersistCallback =
+    Arc<dyn Fn(&[RecordedGrant]) -> Vec<GrantPersistRequest> + Send + Sync>;
 
 pub struct Runtime {
     pub providers: ProviderRegistry,
@@ -154,15 +195,36 @@ impl Runtime {
         opts: RunOptions,
     ) -> Result<RunResult, RuntimeError> {
         let run_id = Uuid::new_v4().simple().to_string()[..12].to_string();
-        let redactor = Redactor::new();
-        let validated = validate_inputs(pkg, &opts.inputs, &redactor)?;
-        let effective = Arc::new(self.resolve_config(pkg, opts.no_strict)?);
-
-        let trace = TraceRecorder::new(redactor);
+        let trace = match opts.shared_trace.clone() {
+            Some(trace) => trace,
+            None => {
+                let trace = TraceRecorder::new(Redactor::new());
+                for sink in &opts.event_sinks {
+                    trace.add_sink(Arc::clone(sink));
+                }
+                trace
+            }
+        };
+        let _restore_run_id = opts.shared_trace.is_some().then(|| RunIdGuard {
+            trace: trace.clone(),
+            previous: trace.run_id(),
+        });
         trace.set_run_id(&run_id);
-        for sink in opts.event_sinks {
-            trace.add_sink(sink);
+        let validated = validate_inputs(pkg, &opts.inputs, trace.redactor())?;
+        let mut resolved = self.resolve_config(pkg, opts.no_strict)?;
+        if let Some(parent) = &opts.parent_limits {
+            resolved.limits = narrow_limits(parent, &resolved.limits);
         }
+        if let Some(allow) = &opts.allow_grants {
+            resolved.grants = constrain_grants(&resolved.grants, allow);
+        }
+        if let Some(cap) = opts.timeout_cap
+            && cap < resolved.limits.timeout
+        {
+            resolved.limits.timeout = cap;
+        }
+        resolved.recompute_hash();
+        let effective = Arc::new(resolved);
         let trace_id = trace.trace_id().to_string();
 
         let base_dir = opts
@@ -174,11 +236,31 @@ impl Runtime {
             resolver = resolver.with_unresolved_programs(true);
         }
 
-        let policy = Arc::new(PolicyEngine::from_effective(
-            &effective,
+        let host = HostEnforcer::new(&effective.limits, &resolver);
+        let enforcer: Arc<dyn LimitEnforcer> = if let Some(parent) = opts.parent_enforcer.clone() {
+            Arc::new(BoundedEnforcer::new(host, parent))
+        } else {
+            Arc::new(host)
+        };
+        let mut engine = PolicyEngine::new(
+            &effective.grants,
+            &effective.approvals,
             resolver,
-            opts.approval_channel,
-        ));
+            Arc::clone(&enforcer),
+            opts.approval_channel.clone(),
+        );
+        engine.set_identity(
+            &pkg.manifest.name,
+            &opts.harness_dir,
+            pkg.root.as_std_path(),
+        );
+        if let Some(tag) = &opts.approval_tag {
+            engine.set_approval_tag(tag.clone());
+        }
+        if let Some(sandbox) = opts.parent_enforcer.clone() {
+            engine.set_sandbox(sandbox);
+        }
+        let policy = Arc::new(engine);
 
         let mut run_span = trace.start_span(
             "lazyhand.run",
@@ -225,9 +307,10 @@ impl Runtime {
             setup_non_strict_package_path(&lua, pkg.root.as_std_path())?;
         }
 
-        let step_ctrl = opts
-            .step_mode
-            .then(|| Arc::new(StepController::new(opts.step_lines)));
+        let step_ctrl = opts.step_controller.clone().or_else(|| {
+            opts.step_mode
+                .then(|| Arc::new(StepController::new(opts.step_lines)))
+        });
 
         let cx = Arc::new(CapabilityCx {
             run_id: run_id.clone(),
@@ -235,17 +318,35 @@ impl Runtime {
             effective: Arc::clone(&effective),
             policy: Arc::clone(&policy),
             providers: self.providers.clone(),
-            provider_override: opts.provider_override,
+            provider_override: opts.provider_override.clone(),
             secrets: Arc::clone(&self.secrets),
             trace: trace.clone(),
             cancel: run_cancel.clone(),
             mode: opts.mode,
-            stubs: opts.stubs,
+            stubs: opts.stubs.clone(),
             checks: Mutex::new(Vec::new()),
             step_controller: step_ctrl.clone(),
-            test_mocks: opts.test_mocks,
+            test_mocks: opts.test_mocks.clone(),
             http_client: reqwest::Client::new(),
             sensitive_input_values: validated.sensitive_values,
+            depth: opts.depth,
+            max_depth: effective_max_depth(opts.max_depth),
+            harness_dir: if opts.harness_dir.is_empty() {
+                ".".into()
+            } else {
+                opts.harness_dir.clone()
+            },
+            approval_channel: opts.approval_channel.clone(),
+            nested_grants: Mutex::new(Vec::new()),
+            work_base: opts.work_base_override.clone(),
+            protected_roots: {
+                let mut roots = opts.protected_roots.clone();
+                let own = pkg.root.as_std_path().to_path_buf();
+                if !roots.iter().any(|root| root == &own) {
+                    roots.push(own);
+                }
+                roots
+            },
         });
 
         register_all_capabilities(&lua, Arc::clone(&cx))?;
@@ -265,6 +366,7 @@ impl Runtime {
                 Ok(())
             })?,
         )?;
+        install_harness_run(&lua, &harness_tbl, Arc::clone(&cx))?;
         lua.globals().set("harness", harness_tbl)?;
 
         let chunk_name = pkg.lua_chunk_name();
@@ -309,6 +411,8 @@ impl Runtime {
         };
 
         let checks = cx.checks.lock().unwrap().clone();
+        let nested = cx.nested_grants.lock().unwrap().clone();
+        let recorded_grants = promote_grants(&trace, &policy, &nested, &opts);
 
         match exec_res {
             Ok(mut outputs) => {
@@ -332,6 +436,7 @@ impl Runtime {
                     effective: (*effective).clone(),
                     spans: trace.spans(),
                     error: None,
+                    recorded_grants,
                 })
             }
             Err(RuntimeError::Cancelled) => {
@@ -347,6 +452,7 @@ impl Runtime {
                     effective: (*effective).clone(),
                     spans: trace.spans(),
                     error: Some("run cancelled".into()),
+                    recorded_grants,
                 })
             }
             Err(err) => {
@@ -358,6 +464,60 @@ impl Runtime {
             }
         }
     }
+}
+
+struct RunIdGuard {
+    trace: TraceRecorder,
+    previous: String,
+}
+
+impl Drop for RunIdGuard {
+    fn drop(&mut self) {
+        self.trace.set_run_id(&self.previous);
+    }
+}
+
+fn promote_grants(
+    trace: &TraceRecorder,
+    policy: &PolicyEngine,
+    nested: &[RecordedGrant],
+    opts: &RunOptions,
+) -> Vec<RecordedGrant> {
+    let mut recorded = policy.recorded_grants();
+    recorded.extend(nested.iter().cloned());
+    if recorded.is_empty() {
+        return recorded;
+    }
+    let Some(callback) = &opts.on_pending_grants else {
+        return recorded;
+    };
+    for batch in callback(&recorded) {
+        if batch.grants.is_empty() {
+            continue;
+        }
+        match persist_grants(&batch) {
+            Ok(path) => emit_grant_persisted(
+                trace,
+                json!({
+                    "mode": match batch.mode {
+                        GrantPersistMode::Overrides => "overrides",
+                        GrantPersistMode::Manifest => "manifest",
+                    },
+                    "path": path.as_str(),
+                    "count": batch.grants.len(),
+                    "reason": batch.reason,
+                }),
+            ),
+            Err(err) => {
+                trace.record_event(
+                    "error",
+                    format!("failed to persist grants: {err}"),
+                    BTreeMap::new(),
+                );
+            }
+        }
+    }
+    recorded
 }
 
 fn install_config_phase_guards(lua: &Lua) -> mlua::Result<()> {

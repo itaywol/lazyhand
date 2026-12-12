@@ -4,6 +4,7 @@ mod http;
 mod judge;
 mod permissions;
 mod shell;
+pub(crate) mod subharness;
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -11,7 +12,8 @@ use std::time::Instant;
 
 use lazyhand_format::{EffectiveConfig, HarnessPackage};
 use lazyhand_policy::{
-    Action, AuthRecord, PermissionError, PermissionRequest, PolicyEngine, RequestOutcome, Verdict,
+    Action, AuthRecord, PermissionError, PermissionRequest, PolicyEngine, RecordedGrant,
+    RequestOutcome, Verdict,
 };
 use lazyhand_providers::ProviderRegistry;
 use lazyhand_secrets::{SecretProvider, SecretRef};
@@ -49,10 +51,17 @@ pub struct CallCounts {
     pub fs_write: u32,
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct HarnessStub {
+    pub target: Option<String>,
+    pub result: JsonValue,
+}
+
 #[derive(Debug, Default)]
 pub struct TestMockState {
     pub shell_mocks: Mutex<Vec<ShellStub>>,
     pub http_mocks: Mutex<Vec<HttpStub>>,
+    pub harness_mocks: Mutex<Vec<HarnessStub>>,
     pub calls: Mutex<CallCounts>,
 }
 
@@ -69,6 +78,28 @@ impl TestMockState {
             .rev()
             .find(|stub| stub.matches(program, args))
             .cloned()
+    }
+
+    pub fn match_harness(&self, target: &str) -> Option<JsonValue> {
+        let norm = |value: &str| {
+            value
+                .trim()
+                .trim_start_matches("./")
+                .trim_end_matches('/')
+                .to_string()
+        };
+        let wanted = norm(target);
+        self.harness_mocks
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|stub| {
+                stub.target
+                    .as_deref()
+                    .is_none_or(|pattern| pattern == "*" || norm(pattern) == wanted)
+            })
+            .map(|stub| stub.result.clone())
     }
 
     pub fn match_http(&self, method: &str, url: &str) -> Option<HttpStub> {
@@ -157,6 +188,13 @@ pub(crate) struct CapabilityCx {
     pub(crate) test_mocks: Option<Arc<TestMockState>>,
     pub(crate) http_client: reqwest::Client,
     pub(crate) sensitive_input_values: HashSet<String>,
+    pub(crate) depth: u32,
+    pub(crate) max_depth: u32,
+    pub(crate) harness_dir: String,
+    pub(crate) approval_channel: Option<Arc<dyn lazyhand_policy::ApprovalChannel>>,
+    pub(crate) nested_grants: Mutex<Vec<RecordedGrant>>,
+    pub(crate) work_base: Option<std::path::PathBuf>,
+    pub(crate) protected_roots: Vec<std::path::PathBuf>,
 }
 
 impl CapabilityCx {
@@ -220,7 +258,9 @@ impl CapabilityCx {
         verdict: &Verdict,
     ) -> (RequestOutcome, AuthRecord) {
         let action = req.action.clone();
-        let reason = req.reason.clone();
+        let reason = self.policy.tagged_reason(&req.reason);
+        let mut req = req;
+        req.reason = reason.clone();
         let pending = arm_approval(&self.trace, &action, &reason, verdict);
         let started = Instant::now();
         let (outcome, auth) = self.policy.request(req, &self.run_id).await;
@@ -237,6 +277,9 @@ impl CapabilityCx {
             },
             false,
         );
+        if let Some(recorded) = &auth.recorded {
+            emit_grant_proposed(&self.trace, recorded);
+        }
         (outcome, auth)
     }
 
@@ -299,6 +342,15 @@ struct PendingApproval {
     channel: String,
 }
 
+pub(crate) fn emit_grant_proposed(trace: &TraceRecorder, grant: &RecordedGrant) {
+    let data = serde_json::to_value(grant).unwrap_or(JsonValue::Null);
+    trace.emit("grant.proposed", data);
+}
+
+pub(crate) fn emit_grant_persisted(trace: &TraceRecorder, data: JsonValue) {
+    trace.emit("grant.persisted", data);
+}
+
 pub(crate) async fn authorize_with_events(
     trace: &TraceRecorder,
     policy: &PolicyEngine,
@@ -307,9 +359,10 @@ pub(crate) async fn authorize_with_events(
     reason: &str,
     verdict: &Verdict,
 ) -> Result<AuthRecord, PermissionError> {
-    let pending = arm_approval(trace, &action, reason, verdict);
+    let reason = policy.tagged_reason(reason);
+    let pending = arm_approval(trace, &action, &reason, verdict);
     let started = Instant::now();
-    let result = policy.authorize(action, run_id, reason).await;
+    let result = policy.authorize(action, run_id, &reason).await;
     let elapsed = started.elapsed().as_millis() as u64;
     match &result {
         Ok(auth) => disarm_approval(
@@ -342,6 +395,11 @@ pub(crate) async fn authorize_with_events(
             disarm_approval(trace, pending, "denied", None, None, elapsed, true);
         }
         Err(_) => disarm_approval(trace, pending, "error", None, None, elapsed, true),
+    }
+    if let Ok(auth) = &result
+        && let Some(recorded) = &auth.recorded
+    {
+        emit_grant_proposed(trace, recorded);
     }
     result
 }

@@ -12,7 +12,7 @@ use mlua::{Function, Lua, LuaSerdeExt, Table, Value as LuaValue};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
-use crate::capabilities::TestMockState;
+use crate::capabilities::{HarnessStub, TestMockState};
 use crate::engine::{RunMode, RunOptions, Runtime};
 use crate::error::RuntimeError;
 use crate::strict::apply_strict_mode;
@@ -68,6 +68,7 @@ impl TestHarnessState {
     fn reset_case(&self) {
         self.mocks.shell_mocks.lock().unwrap().clear();
         self.mocks.http_mocks.lock().unwrap().clear();
+        self.mocks.harness_mocks.lock().unwrap().clear();
         self.mocks.reset_calls();
         *self.approval_script.lock().unwrap() = ApprovalScript::default();
     }
@@ -253,6 +254,20 @@ fn register_mock_bridges(
                 prompt_name,
                 MockProvider::simple_response("mock-test", answers),
             );
+            Ok(())
+        })?,
+    )?;
+
+    let m = Arc::clone(&state.mocks);
+    lua.globals().set(
+        "__lh_test_mock_harness",
+        lua.create_function(move |lua, (matcher, result): (Table, Table)| {
+            let target: Option<String> = matcher.get("target")?;
+            let result: JsonValue = lua.from_value(LuaValue::Table(result))?;
+            m.harness_mocks
+                .lock()
+                .unwrap()
+                .push(HarnessStub { target, result });
             Ok(())
         })?,
     )?;

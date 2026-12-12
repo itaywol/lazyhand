@@ -1,6 +1,7 @@
 mod action;
 mod approval;
 mod engine;
+mod grants;
 mod limits;
 mod resolver;
 
@@ -12,7 +13,11 @@ pub use approval::{
 pub use engine::{
     AuthRecord, PermissionError, PermissionRequest, PolicyEngine, RequestOutcome, Verdict,
 };
-pub use limits::{AccessMode, EnforcerHandle, FolderRule, HostEnforcer, LimitEnforcer, LimitError};
+pub use grants::{GrantRecordSource, RecordedGrant, action_to_grant, constrain_grants};
+pub use limits::{
+    AccessMode, BoundedEnforcer, EnforcerHandle, FolderRule, HostEnforcer, LimitEnforcer,
+    LimitError, narrow_limits,
+};
 pub use resolver::{PathResolver, ResolverError};
 
 #[cfg(test)]

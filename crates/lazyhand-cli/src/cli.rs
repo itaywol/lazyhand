@@ -1,6 +1,7 @@
 use clap::{Parser, Subcommand};
 
 use crate::commands::check::CheckArgs;
+use crate::commands::grants::GrantsArgs;
 use crate::commands::graph::GraphArgs;
 use crate::commands::init_lsp::InitLspArgs;
 use crate::commands::providers::ProvidersArgs;
@@ -48,4 +49,7 @@ pub(crate) enum Commands {
 
     /// Print the JSON Schema for manifest.yaml.
     Schema,
+
+    /// Promote grants recorded during a run.
+    Grants(GrantsArgs),
 }

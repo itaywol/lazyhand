@@ -13,7 +13,7 @@ mod test_runner;
 mod watcher;
 
 pub use capabilities::{CallCounts, CheckRecord, SecretHandle, SensitiveValue, TestMockState};
-pub use engine::{RunMode, RunOptions, RunResult, RunStatus, Runtime};
+pub use engine::{GrantPersistCallback, RunMode, RunOptions, RunResult, RunStatus, Runtime};
 pub use error::RuntimeError;
 pub use repl::ReplSession;
 pub use step::{StepAction, StepController};
@@ -917,5 +917,269 @@ end
             .count();
         assert!(lines <= 3, "flow.line count {lines}");
         assert!(calls >= 10, "flow.call count {calls} lines {lines}");
+    }
+
+    #[tokio::test]
+    async fn harness_run_is_nested_narrow_and_depth_limited() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sub = tmp.path().join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(
+            tmp.path().join("manifest.yaml"),
+            r#"
+schema: lazyhand/1
+name: parent
+version: 0.1.0
+limits:
+  timeout: 30s
+  folders:
+    read: ["./"]
+    write: ["./"]
+  hosts: ["api.example.com"]
+  max_judge_calls: 2
+grants:
+  - action: fs.write
+    when: { path_within: ["./"] }
+  - action: harness.run
+    when: { target: ["./sub", "./sub/*"] }
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("harness.lua"),
+            r#"
+function harness.main()
+  permissions.propose({
+    action = "fs.write",
+    when = { path_within = { "./sub/reports" } },
+  }, { reason = "save reports" })
+  local ok, err = pcall(function()
+    fs.write("./manifest.yaml", "hack")
+  end)
+  local child = harness.run("./sub", { name = "ada" }, { timeout_sec = 5 })
+  child.manifest_blocked = (not ok)
+  child.manifest_err = tostring(err)
+  return child
+end
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            sub.join("manifest.yaml"),
+            r#"
+schema: lazyhand/1
+name: sub
+version: 0.1.0
+inputs:
+  name: { type: string, required: true }
+limits:
+  timeout: 120s
+  folders:
+    read: ["./"]
+    write: ["./", "/tmp"]
+  hosts: ["api.example.com", "evil.com"]
+  max_judge_calls: 9
+grants:
+  - action: fs.write
+    when: { path_within: ["/etc/lazyhand-escape"] }
+  - action: http.request
+    when: { host: ["evil.com"] }
+  - action: harness.run
+    when: { target: ["."] }
+approvals:
+  rules:
+    - action: fs.write
+      effect: ask
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            sub.join("harness.lua"),
+            r#"
+function harness.main(inputs)
+  local _, evil_err = pcall(function()
+    http.request { url = "http://evil.com/x" }
+  end)
+  local _, tmp_err = pcall(function()
+    fs.write("/etc/lazyhand-escape/nope.txt", "nope")
+  end)
+  local _, ask_err = pcall(function()
+    fs.write("./needs-approval.txt", "x")
+  end)
+  local again = harness.run(".", { name = inputs.name })
+  return {
+    name = inputs.name,
+    evil = tostring(evil_err),
+    tmp = tostring(tmp_err),
+    ask = tostring(ask_err),
+    again_status = again.status,
+    again_error = again.error or "",
+  }
+end
+"#,
+        )
+        .unwrap();
+
+        let pkg = HarnessPackage::load(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
+        let sink = lazyhand_telemetry::MemoryEventSink::new();
+        let root = tmp.path().to_path_buf();
+        let rt = Runtime::new(ProviderRegistry::new(), Arc::new(MapSecretProvider::new()));
+        let res = rt
+            .run(
+                &pkg,
+                RunOptions {
+                    approval_channel: Some(Arc::new(AutoChannel::deny())),
+                    event_sinks: vec![Arc::new(sink.clone())],
+                    max_depth: 1,
+                    on_pending_grants: Some(Arc::new(move |grants| {
+                        vec![lazyhand_format::GrantPersistRequest {
+                            root: root.clone(),
+                            mode: lazyhand_format::GrantPersistMode::Overrides,
+                            grants: grants.iter().map(|g| g.grant.clone()).collect(),
+                            source_run_id: grants.first().map(|g| g.run_id.clone()),
+                            reason: Some("save reports".into()),
+                        }]
+                    })),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(res.outputs["status"], json!("ok"));
+        assert_eq!(res.outputs["manifest_blocked"], json!(true));
+        assert!(
+            res.outputs["manifest_err"]
+                .as_str()
+                .unwrap()
+                .contains("only the runtime can persist grants"),
+            "{}",
+            res.outputs["manifest_err"]
+        );
+        let output = &res.outputs["output"];
+        assert_eq!(output["name"], json!("ada"));
+        assert!(
+            output["evil"].as_str().unwrap().contains("not allowed"),
+            "{}",
+            output["evil"]
+        );
+        assert!(
+            output["tmp"].as_str().unwrap().contains("outside allowed"),
+            "{}",
+            output["tmp"]
+        );
+        assert!(
+            output["ask"].as_str().unwrap().contains("[sub]"),
+            "{}",
+            output["ask"]
+        );
+        assert_eq!(output["again_status"], json!("denied"));
+        assert!(
+            output["again_error"]
+                .as_str()
+                .unwrap()
+                .contains("max_depth"),
+            "{}",
+            output["again_error"]
+        );
+
+        let events = sink.snapshot();
+        let parent_trace = events[0].trace_id.clone();
+        assert!(events.iter().all(|event| event.trace_id == parent_trace));
+        let run_span = events
+            .iter()
+            .find(|event| {
+                event.event == "capability.started" && event.data["action"] == "harness.run"
+            })
+            .expect("harness.run span");
+        let child_run = events
+            .iter()
+            .find(|event| event.event == "run.started" && event.data["harness"] == "sub")
+            .expect("child run");
+        assert_eq!(
+            child_run.parent_span_id.as_deref(),
+            Some(run_span.span_id.as_str())
+        );
+        assert_ne!(child_run.run_id, res.run_id);
+        assert!(events.iter().any(|event| event.event == "grant.proposed"));
+        assert!(events.iter().any(|event| event.event == "grant.persisted"));
+        let approval = events
+            .iter()
+            .find(|event| event.event == "approval.requested")
+            .expect("child approval");
+        assert!(
+            approval.data["reason"].as_str().unwrap().contains("[sub]"),
+            "{}",
+            approval.data["reason"]
+        );
+
+        let reloaded = HarnessPackage::load(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
+        assert!(reloaded.manifest.grants.iter().any(|grant| {
+            grant.action == lazyhand_format::ActionKind::FsWrite
+                && grant
+                    .when
+                    .path_within
+                    .as_ref()
+                    .is_some_and(|paths| paths.iter().any(|p| p.contains("reports")))
+        }));
+        assert!(
+            !tmp.path().join("manifest.yaml").exists() || {
+                let text = std::fs::read_to_string(tmp.path().join("manifest.yaml")).unwrap();
+                !text.contains("hack")
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn lua_tests_can_stub_harness_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("tests")).unwrap();
+        std::fs::write(
+            tmp.path().join("manifest.yaml"),
+            r#"
+schema: lazyhand/1
+name: stub-parent
+version: 0.1.0
+limits:
+  folders:
+    read: ["./"]
+grants:
+  - action: harness.run
+    when: { target: ["./missing"] }
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("harness.lua"),
+            r#"
+function harness.main()
+  local child = harness.run("./missing", {})
+  return child.output or { status = child.status }
+end
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("tests/sub.test.lua"),
+            r#"
+local t = require("lazyhand.test")
+t.test("stubbed child", function()
+  t.mock.harness({ target = "./missing" }, {
+    status = "ok",
+    output = { n = 7 },
+    run_id = "stub-run",
+    checks = {},
+  })
+  local out = t.run({})
+  t.expect(out.n):equals(7)
+end)
+"#,
+        )
+        .unwrap();
+        let pkg = HarnessPackage::load(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
+        let suite = run_lua_tests(&pkg, Arc::new(MapSecretProvider::new()))
+            .await
+            .unwrap();
+        assert!(suite.all_passed(), "{suite:?}");
     }
 }

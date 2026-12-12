@@ -47,7 +47,7 @@ impl std::fmt::Display for ApprovalOutcome {
 }
 
 /// How long an explicit approval remains in effect.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ApprovalScope {
     /// Consumed by the next matching call.
     #[default]

@@ -10,6 +10,7 @@ use mlua::{Lua, LuaSerdeExt, Value as LuaValue};
 use serde_json::Value as JsonValue;
 use tokio_util::sync::CancellationToken;
 
+use crate::capabilities::subharness::install_harness_run;
 use crate::capabilities::{CapabilityCx, register_all_capabilities};
 use crate::engine::{RunMode, Runtime};
 use crate::error::RuntimeError;
@@ -66,11 +67,10 @@ impl Runtime {
         trace.add_sink(Arc::new(TtyProgressSink));
         let resolver = PathResolver::new(pkg.root.as_std_path(), HashMap::new())
             .with_unresolved_programs(true);
-        let policy = Arc::new(PolicyEngine::from_effective(
-            &effective,
-            resolver,
-            approval_channel,
-        ));
+        let mut engine =
+            PolicyEngine::from_effective(&effective, resolver, approval_channel.clone());
+        engine.set_identity(&pkg.manifest.name, ".", pkg.root.as_std_path());
+        let policy = Arc::new(engine);
 
         let lua = Lua::new();
         if effective.strict {
@@ -96,12 +96,20 @@ impl Runtime {
             test_mocks: None,
             http_client: reqwest::Client::new(),
             sensitive_input_values: HashSet::new(),
+            depth: 0,
+            max_depth: 0,
+            harness_dir: ".".into(),
+            approval_channel,
+            nested_grants: Mutex::new(Vec::new()),
+            work_base: None,
+            protected_roots: vec![pkg.root.as_std_path().to_path_buf()],
         });
 
-        register_all_capabilities(&lua, cx)?;
+        register_all_capabilities(&lua, Arc::clone(&cx))?;
 
         let harness_tbl = lua.create_table()?;
         harness_tbl.set("config", lua.create_function(|_, _: LuaValue| Ok(()))?)?;
+        install_harness_run(&lua, &harness_tbl, cx)?;
         lua.globals().set("harness", harness_tbl)?;
 
         lua.load(&pkg.lua_source.text)

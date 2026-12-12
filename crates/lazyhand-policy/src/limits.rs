@@ -1,9 +1,10 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use globset::{Glob, GlobMatcher};
-use lazyhand_format::LimitsSpec;
+use lazyhand_format::{ByteSizeSpec, LimitsSpec};
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
@@ -229,5 +230,209 @@ impl LimitEnforcer for HostEnforcer {
 
     fn max_output_bytes(&self) -> u64 {
         self.max_output_bytes
+    }
+}
+
+/// Child ceilings capped by `parent`. Folder lists stay in the child root; the parent
+/// sandbox enforcer intersects those paths because the two lists use different bases.
+pub fn narrow_limits(parent: &LimitsSpec, child: &LimitsSpec) -> LimitsSpec {
+    LimitsSpec {
+        timeout: parent.timeout.min(child.timeout),
+        memory: match (parent.memory, child.memory) {
+            (Some(left), Some(right)) => Some(ByteSizeSpec(left.as_u64().min(right.as_u64()))),
+            (Some(only), None) | (None, Some(only)) => Some(only),
+            (None, None) => None,
+        },
+        folders: child.folders.clone(),
+        hosts: narrow_host_list(&parent.hosts, &child.hosts),
+        limit_runtime_hosts: parent.limit_runtime_hosts || child.limit_runtime_hosts,
+        max_output_bytes: parent.max_output_bytes.min(child.max_output_bytes),
+        max_judge_calls: parent.max_judge_calls.min(child.max_judge_calls),
+    }
+}
+
+pub(crate) fn narrow_path_list(ceiling: &[String], grant: &[String]) -> Vec<String> {
+    if ceiling.is_empty() || grant.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for path in grant {
+        if ceiling.iter().any(|cap| path_covers(cap, path)) {
+            push_unique(&mut out, path.clone());
+        } else {
+            for cap in ceiling {
+                if path_covers(path, cap) {
+                    push_unique(&mut out, cap.clone());
+                }
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn narrow_host_list(ceiling: &[String], grant: &[String]) -> Vec<String> {
+    if ceiling.is_empty() || grant.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for host in grant {
+        if ceiling.iter().any(|cap| host_covers(cap, host)) {
+            push_unique(&mut out, host.clone());
+        } else {
+            for cap in ceiling {
+                if host_covers(host, cap) {
+                    push_unique(&mut out, cap.clone());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn push_unique(out: &mut Vec<String>, value: String) {
+    if !out.iter().any(|existing| existing == &value) {
+        out.push(value);
+    }
+}
+
+fn strip_dot(path: &str) -> &str {
+    path.trim().trim_start_matches("./")
+}
+
+fn path_covers(outer: &str, inner: &str) -> bool {
+    if outer == inner {
+        return true;
+    }
+    if is_pattern(outer) || is_pattern(inner) {
+        return false;
+    }
+    let outer = strip_dot(outer);
+    let inner = strip_dot(inner);
+    let outer_abs = Path::new(outer).is_absolute();
+    let inner_abs = Path::new(inner).is_absolute();
+    if outer_abs != inner_abs {
+        return false;
+    }
+    if outer.is_empty() || outer == "." {
+        return !inner_abs;
+    }
+    outer == inner || inner.starts_with(&format!("{outer}/"))
+}
+
+fn is_pattern(value: &str) -> bool {
+    value.contains('*') || value.contains('?') || value.contains('[') || value.starts_with("@input")
+}
+
+fn host_covers(outer: &str, inner: &str) -> bool {
+    if outer == "*" || outer.eq_ignore_ascii_case(inner) {
+        return true;
+    }
+    if let Some(suffix) = outer.strip_prefix("*.") {
+        if let Some(inner_suffix) = inner.strip_prefix("*.") {
+            let suffix = suffix.to_ascii_lowercase();
+            let inner_suffix = inner_suffix.to_ascii_lowercase();
+            return inner_suffix == suffix || inner_suffix.ends_with(&format!(".{suffix}"));
+        }
+        return HostEnforcer::host_matches(outer, inner);
+    }
+    false
+}
+
+/// Enforces `inner` and never lets a check pass `parent`.
+pub struct BoundedEnforcer {
+    inner: HostEnforcer,
+    parent: Arc<dyn LimitEnforcer>,
+}
+
+impl BoundedEnforcer {
+    pub fn new(inner: HostEnforcer, parent: Arc<dyn LimitEnforcer>) -> Self {
+        Self { inner, parent }
+    }
+}
+
+impl LimitEnforcer for BoundedEnforcer {
+    fn start(&self, parent_cancel: CancellationToken) -> EnforcerHandle {
+        self.inner.start(parent_cancel)
+    }
+
+    fn check_path(&self, resolved: &Path, mode: AccessMode) -> Result<(), LimitError> {
+        self.parent.check_path(resolved, mode)?;
+        self.inner.check_path(resolved, mode)
+    }
+
+    fn check_host(&self, host: &str) -> Result<(), LimitError> {
+        self.parent.check_host(host)?;
+        self.inner.check_host(host)
+    }
+
+    fn check_judge_call(&self) -> Result<u32, LimitError> {
+        self.parent.check_judge_call()?;
+        self.inner.check_judge_call()
+    }
+
+    fn check_output_bytes(&self, len: u64) -> Result<(), LimitError> {
+        self.parent.check_output_bytes(len)?;
+        self.inner.check_output_bytes(len)
+    }
+
+    fn limit_runtime_hosts(&self) -> bool {
+        self.parent.limit_runtime_hosts() || self.inner.limit_runtime_hosts()
+    }
+
+    fn memory_limit_bytes(&self) -> Option<usize> {
+        self.inner.memory_limit_bytes()
+    }
+
+    fn max_output_bytes(&self) -> u64 {
+        self.inner.max_output_bytes()
+    }
+}
+
+#[cfg(test)]
+mod narrow_tests {
+    use std::time::Duration;
+
+    use lazyhand_format::{ByteSizeSpec, DurationSpec, FolderLimitsSpec, LimitsSpec};
+
+    use super::narrow_limits;
+
+    #[test]
+    fn narrow_limits_caps_hosts_budgets_and_keeps_child_folders() {
+        let parent = LimitsSpec {
+            timeout: DurationSpec(Duration::from_secs(30)),
+            memory: Some(ByteSizeSpec(1024)),
+            folders: FolderLimitsSpec {
+                read: vec!["./".into()],
+                write: vec!["./work".into()],
+            },
+            hosts: vec!["api.example.com".into()],
+            limit_runtime_hosts: true,
+            max_output_bytes: 100,
+            max_judge_calls: 2,
+        };
+        let child = LimitsSpec {
+            timeout: DurationSpec(Duration::from_secs(120)),
+            memory: None,
+            folders: FolderLimitsSpec {
+                read: vec!["./secret".into()],
+                write: vec!["./".into(), "/tmp".into()],
+            },
+            hosts: vec![
+                "api.example.com".into(),
+                "evil.com".into(),
+                "*.example.com".into(),
+            ],
+            limit_runtime_hosts: false,
+            max_output_bytes: 500,
+            max_judge_calls: 9,
+        };
+        let narrowed = narrow_limits(&parent, &child);
+        assert_eq!(narrowed.timeout.0, Duration::from_secs(30));
+        assert_eq!(narrowed.memory.unwrap().as_u64(), 1024);
+        assert_eq!(narrowed.max_output_bytes, 100);
+        assert_eq!(narrowed.max_judge_calls, 2);
+        assert!(narrowed.limit_runtime_hosts);
+        assert_eq!(narrowed.hosts, vec!["api.example.com".to_string()]);
+        assert_eq!(narrowed.folders.write, child.folders.write);
     }
 }

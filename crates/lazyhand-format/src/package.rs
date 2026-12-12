@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Diagnostic, FormatError, SourceLocation};
 use crate::manifest::{ActionKind, Manifest, WhenSpec};
 use crate::merge::sha256_hex_prefix;
+use crate::overlay::apply_overrides;
 use crate::prompt::PromptTemplate;
 use crate::yaml::parse_yaml;
 
@@ -40,6 +41,8 @@ impl LuaSource {
 pub struct HarnessPackage {
     pub root: Utf8PathBuf,
     pub manifest: Manifest,
+    /// Overlay files applied to [`Self::manifest`], in lexical order.
+    pub overlay_paths: Vec<Utf8PathBuf>,
     pub lua_source: LuaSource,
     pub prompts: IndexMap<String, PromptTemplate>,
     pub test_files: Vec<Utf8PathBuf>,
@@ -53,7 +56,8 @@ impl HarnessPackage {
                 location: SourceLocation::file(manifest_path.clone()),
                 source,
             })?;
-        let manifest: Manifest = parse_yaml(&manifest_path, &manifest_text, 0)?;
+        let mut manifest: Manifest = parse_yaml(&manifest_path, &manifest_text, 0)?;
+        let overlay_paths = apply_overrides(&mut manifest, root)?;
 
         let lua_source = LuaSource::load(&root.join("harness.lua"))?;
         let prompts = load_prompts(&root.join("prompts"))?;
@@ -62,6 +66,7 @@ impl HarnessPackage {
         Ok(Self {
             root: root.to_path_buf(),
             manifest,
+            overlay_paths,
             lua_source,
             prompts,
             test_files,

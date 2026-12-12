@@ -2,6 +2,7 @@ mod error;
 mod graph;
 mod manifest;
 mod merge;
+mod overlay;
 mod package;
 mod prompt;
 pub mod yaml;
@@ -19,7 +20,11 @@ pub use manifest::{
 };
 pub use merge::{
     ConfigOverride, EffectiveConfig, FolderLimitsOverride, LimitsOverride, Loosening, MergeReport,
-    ProvidersOverride, Relation, Tighten, Tightening, merge, merge_strict,
+    ProvidersOverride, Relation, Tighten, Tightening, grant_is_covered, merge, merge_strict,
+};
+pub use overlay::{
+    GrantPersistMode, GrantPersistRequest, ManifestOverlay, ProposedGrant, apply_overlay,
+    persist_grants, proposed_grants_from_jsonl,
 };
 pub use package::{
     HarnessPackage, LuaSource, ScannedJudgeCall, is_builtin_module, scan_judge_calls,

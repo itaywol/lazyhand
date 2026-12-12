@@ -115,6 +115,10 @@ impl TraceRecorder {
         &self.trace_id
     }
 
+    pub fn run_id(&self) -> String {
+        self.run_id.lock().unwrap().clone()
+    }
+
     pub fn set_run_id(&self, run_id: impl Into<String>) {
         *self.run_id.lock().unwrap() = run_id.into();
     }
