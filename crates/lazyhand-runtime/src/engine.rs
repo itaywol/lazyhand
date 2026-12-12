@@ -125,7 +125,7 @@ impl Runtime {
         install_config_phase_guards(&lua)?;
 
         lua.load(&pkg.lua_source.text)
-            .set_name(pkg.lua_source.path.as_str())
+            .set_name(pkg.lua_chunk_name())
             .set_mode(ChunkMode::Text)
             .exec()?;
 
@@ -267,15 +267,16 @@ impl Runtime {
         )?;
         lua.globals().set("harness", harness_tbl)?;
 
+        let chunk_name = pkg.lua_chunk_name();
         lua.load(&pkg.lua_source.text)
-            .set_name(pkg.lua_source.path.as_str())
+            .set_name(&chunk_name)
             .set_mode(ChunkMode::Text)
             .exec()?;
 
         config_frozen.store(true, Ordering::SeqCst);
         let flow = events_flow.then(|| {
             let cache = SourceCache::new();
-            cache.insert_text(pkg.lua_source.path.as_str(), &pkg.lua_source.text);
+            cache.insert_text(&chunk_name, &pkg.lua_source.text);
             FlowTracing::new(
                 opts.events_locals,
                 opts.flow_line_cap,

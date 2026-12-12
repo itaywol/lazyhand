@@ -1,4 +1,5 @@
 mod error;
+mod graph;
 mod manifest;
 mod merge;
 mod package;
@@ -6,6 +7,10 @@ mod prompt;
 pub mod yaml;
 
 pub use error::{Diagnostic, DiagnosticLevel, FormatError, SourceLocation};
+pub use graph::{
+    EdgeKind, GraphEdge, GraphNode, NodeKind, WORKFLOW_GRAPH_VERSION, WorkflowGraph,
+    build_workflow_graph,
+};
 pub use manifest::{
     ActionKind, ApprovalChannelSpec, ApprovalChannelType, ApprovalConfigSpec, ApprovalRuleSpec,
     ByteSizeSpec, DurationSpec, FolderLimitsSpec, GrantDuration, GrantSpec, LimitsSpec, Manifest,

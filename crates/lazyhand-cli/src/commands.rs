@@ -1,4 +1,5 @@
 pub(crate) mod check;
+pub(crate) mod graph;
 pub(crate) mod init_lsp;
 pub(crate) mod providers;
 pub(crate) mod repl;
@@ -16,6 +17,7 @@ use crate::cli::Commands;
 pub(crate) async fn dispatch(command: Commands) -> Result<ExitCode> {
     match command {
         Commands::Check(args) => check::execute(args).await,
+        Commands::Graph(args) => graph::execute(args),
         Commands::Run(args) => run::execute(args).await,
         Commands::Test(args) => test::execute(args).await,
         Commands::Trace(args) => trace::execute(args),
