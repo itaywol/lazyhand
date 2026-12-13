@@ -28,6 +28,9 @@ cargo install --path crates/lazyhand-cli
 ## Usage
 
 ```bash
+# Initialize a workspace with a starter root harness
+lazyhand init [dir]
+
 # Validate manifest, prompts, local require() modules, and Lua syntax
 lazyhand check <harness-dir>
 

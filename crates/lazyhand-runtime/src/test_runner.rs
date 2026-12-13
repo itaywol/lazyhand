@@ -617,27 +617,35 @@ fn parse_outcome(s: &str) -> mlua::Result<ApprovalOutcome> {
     }
 }
 
-/// Isolate `./work` in a temp directory while linking read-only harness entries (such as
-/// `fixtures` and `prompts`) so relative paths continue to resolve.
+/// Isolate `./work` in a temp directory with a clean copy of harness entries so
+/// relative `./` paths resolve inside the sandbox and never mutate source files.
 fn prepare_test_sandbox(harness_root: &Path) -> std::io::Result<tempfile::TempDir> {
     let tmp = tempfile::tempdir()?;
     std::fs::create_dir_all(tmp.path().join("work"))?;
+    copy_sandbox_dir(harness_root, tmp.path(), true)?;
+    Ok(tmp)
+}
 
-    for entry in std::fs::read_dir(harness_root)? {
+fn copy_sandbox_dir(src_dir: &Path, dst_dir: &Path, is_root: bool) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(src_dir)? {
         let entry = entry?;
         let fname = entry.file_name();
-        if fname == "work" || fname == ".lazyhand" {
+        if (is_root && (fname == "work" || fname == ".lazyhand"))
+            || fname == ".git"
+            || fname == "target"
+            || fname == "node_modules"
+        {
             continue;
         }
-        let dst = tmp.path().join(&fname);
-        let src = dunce::canonicalize(entry.path()).unwrap_or_else(|_| entry.path());
-        #[cfg(unix)]
-        let _ = std::os::unix::fs::symlink(&src, &dst);
-        #[cfg(not(unix))]
-        if src.is_file() {
-            let _ = std::fs::copy(&src, &dst);
+        let src = entry.path();
+        let dst = dst_dir.join(&fname);
+        let meta = std::fs::metadata(&src)?;
+        if meta.is_dir() {
+            std::fs::create_dir_all(&dst)?;
+            copy_sandbox_dir(&src, &dst, false)?;
+        } else if meta.is_file() {
+            std::fs::copy(&src, &dst)?;
         }
     }
-
-    Ok(tmp)
+    Ok(())
 }

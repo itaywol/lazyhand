@@ -522,3 +522,112 @@ fn cli_spec_and_harness_promote() {
     );
     assert!(!draft.exists());
 }
+
+#[test]
+fn cli_init_scaffolds_root_harness_and_passes_check_test_and_overwrite_guard() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path().join("workspace");
+
+    AssertCommand::new(lazyhand_bin())
+        .args(["init", ws.to_str().unwrap()])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "lazyhand check harnesses/root && lazyhand test harnesses/root",
+        ))
+        .stdout(predicate::str::contains(
+            "lazyhand run harnesses/root --approve",
+        ))
+        .stdout(predicate::str::contains("lazyhand harness promote"));
+
+    assert!(ws.join("lazyhand.toml").is_file());
+    assert!(ws.join(".gitignore").is_file());
+    assert!(ws.join("README.md").is_file());
+    assert!(ws.join("_drafts").is_dir());
+    assert!(ws.join("runs").is_dir());
+
+    let harness_dirs: Vec<String> = std::fs::read_dir(ws.join("harnesses"))
+        .unwrap()
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            entry
+                .file_type()
+                .ok()?
+                .is_dir()
+                .then(|| entry.file_name().to_string_lossy().to_string())
+        })
+        .collect();
+    assert_eq!(harness_dirs, vec!["root".to_string()]);
+
+    let root = ws.join("harnesses/root");
+    assert!(root.join("lazyhand.d.lua").is_file());
+    assert!(root.join(".luarc.json").is_file());
+    assert!(root.join("manifest.schema.json").is_file());
+
+    AssertCommand::new(lazyhand_bin())
+        .current_dir(&ws)
+        .args(["check", "harnesses/root"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("OK (0 errors, 0 warnings)"));
+
+    AssertCommand::new(lazyhand_bin())
+        .current_dir(&ws)
+        .args(["test", "harnesses/root"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("4 passed, 0 failed"));
+
+    AssertCommand::new(lazyhand_bin())
+        .args(["init", ws.to_str().unwrap()])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("refusing to overwrite"))
+        .stderr(predicate::str::contains("lazyhand.toml"))
+        .stderr(predicate::str::contains("harnesses/root/manifest.yaml"));
+
+    AssertCommand::new(lazyhand_bin())
+        .args([
+            "init",
+            ws.to_str().unwrap(),
+            "--force",
+            "--provider",
+            "openai-compat",
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("provider: openai-compat"));
+
+    let toml_text = std::fs::read_to_string(ws.join("lazyhand.toml")).unwrap();
+    assert!(
+        toml_text.contains("[providers.openai-compat]"),
+        "{toml_text}"
+    );
+    assert!(toml_text.contains("OPENAI_API_KEY"), "{toml_text}");
+
+    AssertCommand::new(lazyhand_bin())
+        .current_dir(&ws)
+        .args(["check", "harnesses/root"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("OK (0 errors, 0 warnings)"));
+
+    AssertCommand::new(lazyhand_bin())
+        .current_dir(&ws)
+        .args(["test", "harnesses/root"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("4 passed, 0 failed"));
+
+    let no_lsp = tmp.path().join("no-lsp");
+    std::fs::create_dir_all(&no_lsp).unwrap();
+    AssertCommand::new(lazyhand_bin())
+        .current_dir(&no_lsp)
+        .args(["init", "--no-lsp"])
+        .assert()
+        .success();
+    assert!(no_lsp.join("lazyhand.toml").is_file());
+    assert!(!no_lsp.join("harnesses/root/lazyhand.d.lua").exists());
+    assert!(!no_lsp.join("harnesses/root/.luarc.json").exists());
+    assert!(!no_lsp.join("harnesses/root/manifest.schema.json").exists());
+}

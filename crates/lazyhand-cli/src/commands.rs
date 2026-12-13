@@ -2,6 +2,7 @@ pub(crate) mod check;
 pub(crate) mod grants;
 pub(crate) mod graph;
 pub(crate) mod harness;
+pub(crate) mod init;
 pub(crate) mod init_lsp;
 pub(crate) mod mcp;
 pub(crate) mod providers;
@@ -20,6 +21,7 @@ use crate::cli::Commands;
 
 pub(crate) async fn dispatch(command: Commands) -> Result<ExitCode> {
     match command {
+        Commands::Init(args) => init::execute(args),
         Commands::Check(args) => check::execute(args).await,
         Commands::Graph(args) => graph::execute(args),
         Commands::Run(args) => run::execute(args).await,

@@ -316,6 +316,10 @@ api_key = {{ secret = "OPENAI_KEY" }}
 
         let (cfg, loaded) = UserConfig::load_with_defaults(Some(tmp.path())).unwrap();
         assert!(!loaded.is_empty());
+        let nested = tmp.path().join("harnesses").join("root");
+        std::fs::create_dir_all(&nested).unwrap();
+        let (nested_cfg, _) = UserConfig::load_with_defaults(Some(&nested)).unwrap();
+        assert!(nested_cfg.providers.contains_key("compat"));
         let secrets = Arc::new(MapSecretProvider::new().with("OPENAI_KEY", "sk-test"));
         let reg = ProviderRegistry::from_user_config(&cfg, Arc::clone(&secrets) as _);
         assert!(reg.get("ollama").is_ok());
