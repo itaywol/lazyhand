@@ -72,6 +72,7 @@ impl TestHarnessState {
         self.mocks.shell_mocks.lock().unwrap().clear();
         self.mocks.http_mocks.lock().unwrap().clear();
         self.mocks.harness_mocks.lock().unwrap().clear();
+        *self.mocks.introspect.lock().unwrap() = crate::capabilities::IntrospectMock::default();
         self.judge_mock.clear_agent_scripts();
         self.mocks.reset_calls();
         *self.approval_script.lock().unwrap() = ApprovalScript::default();
@@ -258,6 +259,22 @@ fn register_mock_bridges(
                 prompt_name,
                 MockProvider::simple_response("mock-test", answers),
             );
+            Ok(())
+        })?,
+    )?;
+
+    let m = Arc::clone(&state.mocks);
+    lua.globals().set(
+        "__lh_test_mock_introspect",
+        lua.create_function(move |lua, script: Table| {
+            let run = optional_json(lua, &script, "run")?;
+            let spec = optional_json(lua, &script, "spec")?;
+            let workspace = optional_json(lua, &script, "workspace")?;
+            *m.introspect.lock().unwrap() = crate::capabilities::IntrospectMock {
+                run,
+                spec,
+                workspace,
+            };
             Ok(())
         })?,
     )?;
@@ -449,6 +466,13 @@ fn register_run_bridge(
             }
         })?,
     )
+}
+
+fn optional_json(lua: &Lua, script: &Table, key: &str) -> mlua::Result<Option<JsonValue>> {
+    match script.get::<LuaValue>(key)? {
+        LuaValue::Nil => Ok(None),
+        other => Ok(Some(lua.from_value(other)?)),
+    }
 }
 
 fn parse_agent_turns(lua: &Lua, script: &Table) -> mlua::Result<Vec<AgentTurn>> {

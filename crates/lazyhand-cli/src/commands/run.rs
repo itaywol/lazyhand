@@ -6,7 +6,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use camino::Utf8Path;
 use clap::Args;
-use lazyhand_format::HarnessPackage;
+use lazyhand_format::{HarnessPackage, Workspace};
 use lazyhand_runtime::{
     DEFAULT_DEBOUNCE_MS, DryRunStubs, GrantPersistCallback, RunMode, RunOptions, RunResult,
     RunStatus, Runtime, start_debounced_watcher,
@@ -239,6 +239,10 @@ async fn execute_single_run(
 
     let last_path = default_last_trace_path();
     let _ = write_spans_jsonl(&last_path, &result.spans);
+    if let Some(workspace) = Workspace::discover(pkg.root.as_std_path()) {
+        let path = workspace.run_trace_path(&result.run_id);
+        let _ = write_spans_jsonl(&path, &result.spans);
+    }
 
     let jsonl_stdout = events.jsonl_stdout;
     match trace_target {

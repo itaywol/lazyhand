@@ -1,7 +1,9 @@
 pub(crate) mod agent;
 mod builtins;
+mod drafts;
 mod fs;
 mod http;
+pub(crate) mod introspect;
 mod judge;
 mod permissions;
 mod shell;
@@ -29,8 +31,10 @@ use crate::step::{StepAction, StepController};
 use crate::stubs::{DryRunStubs, HttpStub, ShellStub};
 
 use builtins::{CheckCapability, JsonCapability, LogCapability, SecretsCapability, StepCapability};
+use drafts::DraftsCapability;
 use fs::FsCapability;
 use http::HttpCapability;
+use introspect::IntrospectCapability;
 use judge::JudgeCapability;
 use permissions::PermissionsCapability;
 use shell::ShellCapability;
@@ -58,17 +62,32 @@ pub struct HarnessStub {
     pub result: JsonValue,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IntrospectMock {
+    #[serde(default)]
+    pub run: Option<JsonValue>,
+    #[serde(default)]
+    pub spec: Option<JsonValue>,
+    #[serde(default)]
+    pub workspace: Option<JsonValue>,
+}
+
 #[derive(Debug, Default)]
 pub struct TestMockState {
     pub shell_mocks: Mutex<Vec<ShellStub>>,
     pub http_mocks: Mutex<Vec<HttpStub>>,
     pub harness_mocks: Mutex<Vec<HarnessStub>>,
+    pub introspect: Mutex<IntrospectMock>,
     pub calls: Mutex<CallCounts>,
 }
 
 impl TestMockState {
     pub fn reset_calls(&self) {
         *self.calls.lock().unwrap() = CallCounts::default();
+    }
+
+    pub fn introspect_mock(&self) -> IntrospectMock {
+        self.introspect.lock().unwrap().clone()
     }
 
     pub fn match_shell(&self, program: &str, args: &[String]) -> Option<ShellStub> {
@@ -196,6 +215,8 @@ pub(crate) struct CapabilityCx {
     pub(crate) nested_grants: Mutex<Vec<RecordedGrant>>,
     pub(crate) work_base: Option<std::path::PathBuf>,
     pub(crate) protected_roots: Vec<std::path::PathBuf>,
+    pub(crate) workspace: Option<lazyhand_format::Workspace>,
+    pub(crate) events: lazyhand_telemetry::MemoryEventSink,
 }
 
 impl CapabilityCx {
@@ -549,6 +570,8 @@ fn disarm_approval(
 pub(crate) fn register_all_capabilities(lua: &Lua, cx: Arc<CapabilityCx>) -> mlua::Result<()> {
     let caps: Vec<Box<dyn Capability>> = vec![
         Box::new(FsCapability),
+        Box::new(DraftsCapability),
+        Box::new(IntrospectCapability),
         Box::new(ShellCapability),
         Box::new(HttpCapability),
         Box::new(JsonCapability),

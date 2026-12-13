@@ -83,11 +83,24 @@ pub struct SanitizedInput {
     pub display: String,
 }
 
+/// Explicit `## System` / `## User` split. Absent when the prompt body has neither heading.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptSections {
+    pub system: String,
+    pub user: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RenderedPrompt {
     pub prompt_name: String,
     pub prompt_hash: String,
     pub text: String,
+    /// Rendered `## System` section. `None` when the prompt has no section headings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
+    /// Rendered `## User` section. `None` when the prompt has no section headings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
     /// Non-sensitive fingerprint hash for fixture keying (sensitive fields replaced with placeholder).
     pub fixture_key_hash: String,
     /// Values marked sensitive (either by prompt front matter or caller taint) for Redactor registration.
@@ -425,24 +438,18 @@ impl PromptTemplate {
             );
         }
 
-        // Single-pass substitution prevents re-expanding placeholders inside input values.
-        let mut rendered = String::with_capacity(self.body.len() + DATA_FRAMING_PREFIX.len() + 256);
+        let rendered_body = substitute(&self.body, &string_values);
+        let mut rendered = String::with_capacity(rendered_body.len() + DATA_FRAMING_PREFIX.len());
         rendered.push_str(DATA_FRAMING_PREFIX);
-        let bytes = self.body.as_bytes();
-        let mut i = 0;
-        while i < bytes.len() {
-            if let Some(after) = self.body[i..].strip_prefix("{{")
-                && let Some(rel_end) = after.find("}}")
-                && let Some(replacement) = string_values.get(after[..rel_end].trim())
-            {
-                rendered.push_str(replacement);
-                i += 2 + rel_end + 2;
-                continue;
-            }
-            let ch = self.body[i..].chars().next().unwrap();
-            rendered.push(ch);
-            i += ch.len_utf8();
-        }
+        rendered.push_str(&rendered_body);
+
+        let (system, user) = match split_prompt_sections(&self.body) {
+            Some(sections) => (
+                Some(substitute(&sections.system, &string_values)),
+                Some(substitute(&sections.user, &string_values)),
+            ),
+            None => (None, None),
+        };
 
         let fixture_key_hash = hex_encode(&fixture_hasher.finalize()[..12]);
 
@@ -450,9 +457,62 @@ impl PromptTemplate {
             prompt_name: self.meta.name.clone(),
             prompt_hash: self.hash.clone(),
             text: rendered,
+            system,
+            user,
             fixture_key_hash,
             sensitive_values,
             sanitized_inputs,
         })
     }
+}
+
+pub fn split_prompt_sections(body: &str) -> Option<PromptSections> {
+    let has_heading = body.lines().any(|line| {
+        let trimmed = line.trim();
+        trimmed == "## System" || trimmed == "## User"
+    });
+    if !has_heading {
+        return None;
+    }
+    let mut system = String::new();
+    let mut user = String::new();
+    let mut target = &mut system;
+    for line in body.lines() {
+        match line.trim() {
+            "## System" => {
+                target = &mut system;
+                continue;
+            }
+            "## User" => {
+                target = &mut user;
+                continue;
+            }
+            _ => {}
+        }
+        if !target.is_empty() {
+            target.push('\n');
+        }
+        target.push_str(line);
+    }
+    Some(PromptSections { system, user })
+}
+
+fn substitute(body: &str, values: &IndexMap<String, String>) -> String {
+    let mut rendered = String::with_capacity(body.len());
+    let bytes = body.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if let Some(after) = body[i..].strip_prefix("{{")
+            && let Some(rel_end) = after.find("}}")
+            && let Some(replacement) = values.get(after[..rel_end].trim())
+        {
+            rendered.push_str(replacement);
+            i += 2 + rel_end + 2;
+            continue;
+        }
+        let ch = body[i..].chars().next().unwrap();
+        rendered.push(ch);
+        i += ch.len_utf8();
+    }
+    rendered
 }

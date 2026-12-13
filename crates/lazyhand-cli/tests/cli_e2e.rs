@@ -462,3 +462,63 @@ fn wait_child(child: &mut std::process::Child, limit: Duration) -> Captured {
         std::thread::sleep(Duration::from_millis(30));
     }
 }
+
+#[test]
+fn cli_spec_and_harness_promote() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("lazyhand.toml"), "").unwrap();
+    let draft = tmp.path().join("_drafts").join("demo");
+    std::fs::create_dir_all(draft.join("tests")).unwrap();
+    std::fs::write(
+        draft.join("manifest.yaml"),
+        "schema: lazyhand/1\nname: demo\nversion: 0.1.0\ngrants:\n  - action: fs.read\n",
+    )
+    .unwrap();
+    std::fs::write(
+        draft.join("harness.lua"),
+        "function harness.main()\n  return { ok = true }\nend\n",
+    )
+    .unwrap();
+    std::fs::write(
+        draft.join("tests").join("demo.test.lua"),
+        "local t = require(\"lazyhand.test\")\nt.test(\"returns ok\", function()\n  local out = t.run({})\n  t.expect(out.ok):equals(true)\nend)\n",
+    )
+    .unwrap();
+
+    AssertCommand::new(lazyhand_bin())
+        .current_dir(tmp.path())
+        .args(["spec", "--format", "json"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("introspect.run"))
+        .stdout(predicate::str::contains("\"schemas\""));
+
+    AssertCommand::new(lazyhand_bin())
+        .current_dir(tmp.path())
+        .args(["harness", "check", "_drafts/demo"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("OK"));
+
+    AssertCommand::new(lazyhand_bin())
+        .current_dir(tmp.path())
+        .args(["harness", "promote", "demo", "--yes"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "permissions for new harness `demo`",
+        ))
+        .stdout(predicate::str::contains("+ fs.read"))
+        .stdout(predicate::str::contains(
+            "promoted `_drafts/demo` -> `harnesses/demo`",
+        ));
+
+    assert!(
+        tmp.path()
+            .join("harnesses")
+            .join("demo")
+            .join("manifest.yaml")
+            .is_file()
+    );
+    assert!(!draft.exists());
+}

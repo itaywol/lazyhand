@@ -261,6 +261,7 @@ fn shape_span_data(
             copy_attr(&mut data, attrs, "allow", "allow");
             copy_attr(&mut data, attrs, "max_steps", "max_steps");
             copy_attr(&mut data, attrs, "max_tokens", "max_tokens");
+            copy_attr(&mut data, attrs, "max_output_tokens", "max_output_tokens");
             copy_attr(&mut data, attrs, "max_context_tokens", "max_context_tokens");
             copy_attr(&mut data, attrs, "inputs", "inputs");
             if finished {

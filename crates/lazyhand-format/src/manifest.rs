@@ -188,6 +188,10 @@ fn default_max_context_tokens() -> u64 {
     8_192
 }
 
+fn default_max_output_tokens() -> u64 {
+    default_max_agent_tokens()
+}
+
 fn default_true() -> bool {
     true
 }
@@ -218,6 +222,9 @@ pub struct LimitsSpec {
     /// Ceiling for the agent transcript. Callers can only narrow it.
     #[serde(default = "default_max_context_tokens")]
     pub max_context_tokens: u64,
+    /// Per-turn completion cap for `agent.run`. Callers and providers can only narrow it.
+    #[serde(default = "default_max_output_tokens")]
+    pub max_output_tokens: u64,
 }
 
 impl Default for LimitsSpec {
@@ -233,6 +240,7 @@ impl Default for LimitsSpec {
             max_agent_steps: default_max_agent_steps(),
             max_agent_tokens: default_max_agent_tokens(),
             max_context_tokens: default_max_context_tokens(),
+            max_output_tokens: default_max_output_tokens(),
         }
     }
 }
@@ -255,6 +263,17 @@ pub enum ActionKind {
     DisableStrictMode,
     #[serde(rename = "harness.run")]
     HarnessRun,
+    /// Any `introspect.*` method.
+    #[serde(rename = "introspect")]
+    Introspect,
+    #[serde(rename = "introspect.run")]
+    IntrospectRun,
+    #[serde(rename = "introspect.spec")]
+    IntrospectSpec,
+    #[serde(rename = "introspect.workspace")]
+    IntrospectWorkspace,
+    #[serde(rename = "drafts.write")]
+    DraftsWrite,
     #[serde(rename = "custom")]
     Custom,
 }
@@ -270,6 +289,11 @@ impl std::fmt::Display for ActionKind {
             ActionKind::SecretUse => "secret.use",
             ActionKind::DisableStrictMode => "strict.disable",
             ActionKind::HarnessRun => "harness.run",
+            ActionKind::Introspect => "introspect",
+            ActionKind::IntrospectRun => "introspect.run",
+            ActionKind::IntrospectSpec => "introspect.spec",
+            ActionKind::IntrospectWorkspace => "introspect.workspace",
+            ActionKind::DraftsWrite => "drafts.write",
             ActionKind::Custom => "custom",
         };
         f.write_str(s)

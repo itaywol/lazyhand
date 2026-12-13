@@ -2,6 +2,7 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fmt::{Debug, Display};
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -128,7 +129,7 @@ fn grant_covered_by(candidate: &GrantSpec, base: &GrantSpec) -> bool {
     .all(|r| matches!(r, Relation::Equal | Relation::Tighter))
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FolderLimitsOverride {
     #[serde(default)]
@@ -137,7 +138,7 @@ pub struct FolderLimitsOverride {
     pub write: Option<Vec<String>>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LimitsOverride {
     #[serde(default)]
@@ -160,9 +161,11 @@ pub struct LimitsOverride {
     pub max_agent_tokens: Option<u64>,
     #[serde(default)]
     pub max_context_tokens: Option<u64>,
+    #[serde(default)]
+    pub max_output_tokens: Option<u64>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProvidersOverride {
     #[serde(default)]
@@ -171,7 +174,7 @@ pub struct ProvidersOverride {
     pub allow: Option<Vec<String>>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ConfigOverride {
     #[serde(default)]
@@ -406,6 +409,13 @@ pub fn merge(manifest: &Manifest, over: ConfigOverride) -> (EffectiveConfig, Mer
                 "limits.max_context_tokens",
                 &mut effective.limits.max_context_tokens,
                 ov_ctx,
+            );
+        }
+        if let Some(ov_out) = lim.max_output_tokens {
+            report.apply_tighten(
+                "limits.max_output_tokens",
+                &mut effective.limits.max_output_tokens,
+                ov_out,
             );
         }
     }

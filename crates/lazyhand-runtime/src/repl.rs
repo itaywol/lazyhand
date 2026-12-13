@@ -1,10 +1,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-use lazyhand_format::HarnessPackage;
+use lazyhand_format::{HarnessPackage, Workspace};
 use lazyhand_policy::{ApprovalChannel, PathResolver, PolicyEngine};
 use lazyhand_secrets::Redactor;
-use lazyhand_telemetry::{TraceRecorder, TtyProgressSink};
+use lazyhand_telemetry::{MemoryEventSink, TraceRecorder, TtyProgressSink};
 use mlua::chunk::ChunkMode;
 use mlua::{Lua, LuaSerdeExt, Value as LuaValue};
 use serde_json::Value as JsonValue;
@@ -65,6 +65,9 @@ impl Runtime {
         let effective = Arc::new(self.resolve_config(pkg, false)?);
         let trace = TraceRecorder::new(Redactor::new());
         trace.add_sink(Arc::new(TtyProgressSink));
+        let events = MemoryEventSink::new();
+        trace.add_sink(Arc::new(events.clone()));
+        let workspace = Workspace::discover(pkg.root.as_std_path());
         let resolver = PathResolver::new(pkg.root.as_std_path(), HashMap::new())
             .with_unresolved_programs(true);
         let mut engine =
@@ -103,6 +106,8 @@ impl Runtime {
             nested_grants: Mutex::new(Vec::new()),
             work_base: None,
             protected_roots: vec![pkg.root.as_std_path().to_path_buf()],
+            workspace,
+            events,
         });
 
         register_all_capabilities(&lua, Arc::clone(&cx))?;

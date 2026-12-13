@@ -238,6 +238,7 @@ function step(name, fn) end
 ---@field allow? string[]
 ---@field max_steps? integer
 ---@field max_tokens? integer
+---@field max_output_tokens? integer
 ---@field max_context_tokens? integer
 ---@field timeout_ms? integer
 ---@field provider? string
@@ -262,8 +263,33 @@ function step(name, fn) end
 agent = {}
 
 --- Run a tool-calling agent over `prompts/<prompt_id>.md`.
---- `allow` is a narrow subset of the parent policy (`fs.*`, `fs.read`, `fs.write`, `fs.list`, `fs.exists`, `shell.run`, `http.request`, `judge`, `harness.run`).
+--- `allow` is a narrow subset of the parent policy (`fs.*`, `fs.read`, `fs.write`, `fs.list`, `fs.exists`, `shell.run`, `http.request`, `judge`, `harness.run`, `drafts.write`, `introspect.*`, `introspect.run`, `introspect.spec`, `introspect.workspace`).
 ---@param prompt_id string
 ---@param opts? AgentRunOpts
 ---@return AgentRunResult
 function agent.run(prompt_id, opts) end
+
+---@class LazyhandIntrospect
+introspect = {}
+
+--- Redacted structured trace of the current run.
+---@return table
+function introspect.run() end
+
+--- Version-locked manifest, overlay, prompt, and capability spec.
+---@return table
+function introspect.spec() end
+
+--- Promoted harnesses and static graph summaries.
+---@return table
+function introspect.workspace() end
+
+---@class LazyhandDrafts
+drafts = {}
+
+--- Write one file under `_drafts/<name>/`.
+---@param name string
+---@param path string
+---@param content string
+---@return boolean
+function drafts.write(name, path, content) end

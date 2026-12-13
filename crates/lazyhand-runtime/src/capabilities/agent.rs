@@ -2,7 +2,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use indexmap::IndexMap;
-use lazyhand_format::{ActionKind, PromptInputValue, PromptTemplate};
+use lazyhand_format::{
+    ActionKind, PromptInputValue, PromptTemplate, RenderedPrompt, resolve_draft_file,
+};
 use lazyhand_policy::Action;
 use lazyhand_providers::{
     AgentCompletion, AgentMessage, AgentRole, CallContext, ToolDefinition, TurnFinish, Usage,
@@ -43,6 +45,7 @@ pub(crate) fn install_agent(lua: &Lua, cx: Arc<CapabilityCx>) -> mlua::Result<()
 struct Limits {
     max_steps: u32,
     max_tokens: u64,
+    max_output_tokens: u64,
     max_context_tokens: u64,
     timeout_ms: u64,
 }
@@ -59,9 +62,9 @@ async fn run_agent(
         .get(prompt_id)
         .ok_or_else(|| mlua::Error::RuntimeError(format!("unknown prompt `{prompt_id}`")))?;
     let schema = output_schema(tpl).map_err(runtime)?;
-    let limits = resolve_limits(cx, opts.as_ref())?;
-    let allow = resolve_allow(cx, opts.as_ref())?;
     let provider_alias = provider_alias(cx, opts.as_ref())?;
+    let limits = resolve_limits(cx, opts.as_ref(), &provider_alias).await?;
+    let allow = resolve_allow(cx, opts.as_ref())?;
     let inputs = extract_inputs(lua, opts.as_ref(), cx)?;
     let context = extract_context(lua, opts.as_ref(), cx)?;
 
@@ -87,6 +90,7 @@ async fn run_agent(
             ("allow".into(), json!(allow)),
             ("max_steps".into(), json!(limits.max_steps)),
             ("max_tokens".into(), json!(limits.max_tokens)),
+            ("max_output_tokens".into(), json!(limits.max_output_tokens)),
             (
                 "max_context_tokens".into(),
                 json!(limits.max_context_tokens),
@@ -115,7 +119,7 @@ async fn run_agent(
         )));
     };
 
-    let mut messages = initial_messages(&rendered.text, &schema, context.as_ref());
+    let mut messages = initial_messages(&rendered, &schema, context.as_ref());
     let mut steps = Vec::new();
     let mut usage = Usage::default();
     let mut artifact = JsonValue::Null;
@@ -142,7 +146,10 @@ async fn run_agent(
         if compact_messages(&mut messages, limits.max_context_tokens) {
             compacted = true;
         }
-        let remaining = limits.max_tokens.saturating_sub(token_total(&usage)).max(1);
+        let remaining = limits
+            .max_output_tokens
+            .min(limits.max_tokens.saturating_sub(token_total(&usage)))
+            .max(1);
         let call_cx = CallContext {
             cancel: cx.cancel.clone(),
             redactor: cx.trace.redactor().clone(),
@@ -248,22 +255,39 @@ async fn run_agent(
 }
 
 fn initial_messages(
-    prompt: &str,
+    rendered: &RenderedPrompt,
     schema: &JsonValue,
     context: Option<&JsonValue>,
 ) -> Vec<AgentMessage> {
     let mut system = String::from(
         "You are a lazyhand agent. Use only this prompt, the caller context, and tool results. Do not assume other workspace state.\n\n",
     );
-    system.push_str(prompt);
+    if rendered.system.is_some() || rendered.user.is_some() {
+        system.push_str(rendered.system.as_deref().unwrap_or(""));
+    } else {
+        system.push_str(&rendered.text);
+    }
     system.push_str(
         "\n\nWhen you are finished, reply with one JSON object matching this schema and no other text:\n",
     );
     system.push_str(&serde_json::to_string(schema).unwrap_or_else(|_| "{}".into()));
-    let user = match context {
-        Some(value) => format!("Caller context:\n{value}"),
-        None => "Begin.".into(),
+    let mut user = if rendered.system.is_some() || rendered.user.is_some() {
+        rendered
+            .user
+            .clone()
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or_else(|| "Begin.".into())
+    } else {
+        match context {
+            Some(value) => format!("Caller context:\n{value}"),
+            None => "Begin.".into(),
+        }
     };
+    if (rendered.system.is_some() || rendered.user.is_some())
+        && let Some(value) = context
+    {
+        user = format!("{user}\n\nCaller context:\n{value}");
+    }
     vec![AgentMessage::system(system), AgentMessage::user(user)]
 }
 
@@ -291,9 +315,17 @@ fn validate_artifact(tpl: &PromptTemplate, raw: &str) -> Result<JsonValue, Strin
         .map_err(|err| err.to_string())
 }
 
-fn resolve_limits(cx: &CapabilityCx, opts: Option<&Table>) -> mlua::Result<Limits> {
+async fn resolve_limits(
+    cx: &CapabilityCx,
+    opts: Option<&Table>,
+    provider_alias: &str,
+) -> mlua::Result<Limits> {
     let ceiling = &cx.effective.limits;
     let timeout_ceiling = u64::try_from(ceiling.timeout.0.as_millis()).unwrap_or(u64::MAX);
+    let caps = match cx.providers.get(provider_alias) {
+        Ok(provider) => provider.resolved_capabilities().await,
+        Err(err) => return Err(runtime(err.to_string())),
+    };
     Ok(Limits {
         max_steps: narrow_u64(
             "max_steps",
@@ -307,9 +339,17 @@ fn resolve_limits(cx: &CapabilityCx, opts: Option<&Table>) -> mlua::Result<Limit
             optional_u64(opts, "max_tokens")?,
         )
         .map_err(runtime)?,
-        max_context_tokens: narrow_u64(
+        max_output_tokens: narrow_with_provider(
+            "max_output_tokens",
+            ceiling.max_output_tokens,
+            caps.max_output_tokens,
+            optional_u64(opts, "max_output_tokens")?,
+        )
+        .map_err(runtime)?,
+        max_context_tokens: narrow_with_provider(
             "max_context_tokens",
             ceiling.max_context_tokens,
+            caps.context_tokens(),
             optional_u64(opts, "max_context_tokens")?,
         )
         .map_err(runtime)?,
@@ -320,6 +360,19 @@ fn resolve_limits(cx: &CapabilityCx, opts: Option<&Table>) -> mlua::Result<Limit
         )
         .map_err(runtime)?,
     })
+}
+
+fn narrow_with_provider(
+    name: &str,
+    ceiling: u64,
+    provider: Option<u64>,
+    requested: Option<u64>,
+) -> Result<u64, String> {
+    let capped = match provider {
+        Some(cap) => ceiling.min(cap),
+        None => ceiling,
+    };
+    narrow_u64(name, capped, requested)
 }
 
 fn narrow_u64(name: &str, ceiling: u64, requested: Option<u64>) -> Result<u64, String> {
@@ -380,11 +433,25 @@ fn expand_allow(listed: &[String]) -> Result<Vec<String>, String> {
                 }
             }
             "judge" | "judge.call" => push_unique(&mut out, "judge".into()),
-            "fs.read" | "fs.write" | "fs.list" | "fs.exists" | "shell.run" | "http.request"
-            | "harness.run" => push_unique(&mut out, item.clone()),
+            "fs.read"
+            | "fs.write"
+            | "fs.list"
+            | "fs.exists"
+            | "shell.run"
+            | "http.request"
+            | "harness.run"
+            | "drafts.write"
+            | "introspect.run"
+            | "introspect.spec"
+            | "introspect.workspace" => push_unique(&mut out, item.clone()),
+            "introspect.*" => {
+                for name in ["introspect.run", "introspect.spec", "introspect.workspace"] {
+                    push_unique(&mut out, name.to_string());
+                }
+            }
             other => {
                 return Err(format!(
-                    "unknown agent allow `{other}`; expected fs.*, fs.read, fs.write, fs.list, fs.exists, shell.run, http.request, judge, or harness.run"
+                    "unknown agent allow `{other}`; expected fs.*, fs.read, fs.write, fs.list, fs.exists, shell.run, http.request, judge, harness.run, drafts.write, introspect.*, introspect.run, introspect.spec, or introspect.workspace"
                 ));
             }
         }
@@ -406,6 +473,10 @@ fn tool_kind(name: &str) -> Option<ActionKind> {
         "http.request" => Some(ActionKind::HttpRequest),
         "judge" => Some(ActionKind::JudgeCall),
         "harness.run" => Some(ActionKind::HarnessRun),
+        "drafts.write" => Some(ActionKind::DraftsWrite),
+        "introspect.run" => Some(ActionKind::IntrospectRun),
+        "introspect.spec" => Some(ActionKind::IntrospectSpec),
+        "introspect.workspace" => Some(ActionKind::IntrospectWorkspace),
         _ => None,
     }
 }
@@ -450,6 +521,22 @@ fn tool_definition(name: &str) -> Option<ToolDefinition> {
         "harness.run" => (
             "Run a child harness.",
             json!({"type":"object","properties":{"target":{"type":"string"},"inputs":{"type":"object"}},"required":["target"],"additionalProperties":false}),
+        ),
+        "drafts.write" => (
+            "Write a proposed harness file under _drafts/<name>/.",
+            json!({"type":"object","properties":{"name":{"type":"string"},"path":{"type":"string"},"content":{"type":"string"}},"required":["name","path","content"],"additionalProperties":false}),
+        ),
+        "introspect.run" => (
+            "Read the redacted trace of the current run.",
+            json!({"type":"object","properties":{},"additionalProperties":false}),
+        ),
+        "introspect.spec" => (
+            "Read this binary's version-locked API spec.",
+            json!({"type":"object","properties":{},"additionalProperties":false}),
+        ),
+        "introspect.workspace" => (
+            "List promoted harnesses and static graph summaries.",
+            json!({"type":"object","properties":{},"additionalProperties":false}),
         ),
         _ => return None,
     };
@@ -643,6 +730,25 @@ fn action_for(
         "harness.run" => Ok(Action::HarnessRun {
             target: required_string(args, "target")?,
         }),
+        "drafts.write" => {
+            let name = required_string(args, "name")?;
+            let rel = required_string(args, "path")?;
+            let workspace = cx
+                .workspace
+                .as_ref()
+                .ok_or_else(|| "drafts.write requires a workspace (lazyhand.toml)".to_string())?;
+            let path = resolve_draft_file(workspace, &name, &rel)?;
+            Ok(Action::DraftsWrite { name, rel, path })
+        }
+        "introspect.run" => Ok(Action::Introspect {
+            method: "run".into(),
+        }),
+        "introspect.spec" => Ok(Action::Introspect {
+            method: "spec".into(),
+        }),
+        "introspect.workspace" => Ok(Action::Introspect {
+            method: "workspace".into(),
+        }),
         other => Err(format!("unknown agent tool `{other}`")),
     }
 }
@@ -734,6 +840,23 @@ async fn invoke_lua(
                 .map_err(|err| err.to_string())?;
             let func: Function = harness.get("run").map_err(|err| err.to_string())?;
             func.call_async::<LuaValue>((target, inputs, LuaValue::Nil))
+                .await
+                .map_err(|err| cx.trace.redactor().redact(&err.to_string()))?
+        }
+        "drafts.write" => {
+            let func = lua_method(lua, "drafts", "write")?;
+            func.call_async::<LuaValue>((
+                required_string(args, "name")?,
+                required_string(args, "path")?,
+                required_string(args, "content")?,
+            ))
+            .await
+            .map_err(|err| cx.trace.redactor().redact(&err.to_string()))?
+        }
+        "introspect.run" | "introspect.spec" | "introspect.workspace" => {
+            let method = name.trim_start_matches("introspect.");
+            let func = lua_method(lua, "introspect", method)?;
+            func.call_async::<LuaValue>(())
                 .await
                 .map_err(|err| cx.trace.redactor().redact(&err.to_string()))?
         }
@@ -962,5 +1085,35 @@ mod tests {
         );
         let err = expand_allow(&["secret.use".into()]).unwrap_err();
         assert!(err.contains("unknown agent allow"), "{err}");
+        let introspect = expand_allow(&["introspect.*".into()]).unwrap();
+        assert_eq!(
+            introspect,
+            vec![
+                "introspect.run".to_string(),
+                "introspect.spec".to_string(),
+                "introspect.workspace".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn token_limits_are_narrow_only() {
+        let err = narrow_with_provider("max_context_tokens", 8_192, Some(1_024), Some(2_048))
+            .unwrap_err();
+        assert!(err.contains("widens"), "{err}");
+        assert_eq!(
+            narrow_with_provider("max_context_tokens", 8_192, Some(1_024), Some(512)).unwrap(),
+            512
+        );
+        assert_eq!(
+            narrow_with_provider("max_output_tokens", 32_768, Some(256), None).unwrap(),
+            256
+        );
+        assert_eq!(
+            narrow_with_provider("max_context_tokens", 8_192, None, None).unwrap(),
+            8_192
+        );
+        assert_eq!(narrow_u64("max_tokens", 100, Some(40)).unwrap(), 40);
+        assert!(narrow_u64("max_tokens", 100, Some(101)).is_err());
     }
 }

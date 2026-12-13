@@ -1735,4 +1735,189 @@ end)
             lazyhand_policy::ApprovalDecision::approved(lazyhand_policy::ApprovalScope::Run)
         }
     }
+
+    #[tokio::test]
+    async fn workspace_resolves_promoted_harnesses_and_keeps_drafts_unexecutable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("lazyhand.toml"), "").unwrap();
+        let parent = root.join("harnesses").join("parent");
+        let child = root.join("harnesses").join("child");
+        let evil = root.join("_drafts").join("evil");
+        std::fs::create_dir_all(&parent).unwrap();
+        std::fs::create_dir_all(&child).unwrap();
+        std::fs::create_dir_all(&evil).unwrap();
+        std::fs::write(
+            child.join("manifest.yaml"),
+            "schema: lazyhand/1\nname: child\nversion: 0.1.0\n",
+        )
+        .unwrap();
+        std::fs::write(
+            child.join("harness.lua"),
+            "function harness.main()\n  return { from = \"child\" }\nend\n",
+        )
+        .unwrap();
+        std::fs::write(
+            evil.join("manifest.yaml"),
+            "schema: lazyhand/1\nname: evil\nversion: 0.1.0\n",
+        )
+        .unwrap();
+        std::fs::write(
+            evil.join("harness.lua"),
+            "function harness.main()\n  return { from = \"draft\" }\nend\n",
+        )
+        .unwrap();
+
+        let manifest = r#"
+schema: lazyhand/1
+name: parent
+version: 0.1.0
+limits:
+  folders:
+    read: ["../"]
+    write: ["./"]
+grants:
+  - action: fs.read
+  - action: fs.write
+  - action: harness.run
+  - action: drafts.write
+  - action: introspect
+"#;
+        let lua = r#"
+function harness.main()
+  sensitive("super-secret-token")
+  log.info("leak super-secret-token")
+  local child = harness.run("child", {})
+  local draft = harness.run("_drafts/evil", {})
+  local rel = harness.run("./../../_drafts/evil", {})
+  local wrote = drafts.write("proposed", "workflow.lua", "function harness.main()\n  return { ok = true }\nend\n")
+  local bad = ""
+  local ok_bad, err = pcall(function()
+    drafts.write("proposed", "../harnesses/parent/manifest.yaml", "nope")
+  end)
+  if not ok_bad then bad = tostring(err) end
+  local blocked = ""
+  local ok_fs, fs_err = pcall(function()
+    fs.write("manifest.yaml", "nope")
+  end)
+  if not ok_fs then blocked = tostring(fs_err) end
+  local draft_write = ""
+  local ok_dw, dw_err = pcall(function()
+    fs.write("../../_drafts/proposed/workflow.lua", "nope")
+  end)
+  if not ok_dw then draft_write = tostring(dw_err) end
+  return {
+    child = child.status,
+    child_from = child.output.from,
+    draft = draft.status,
+    draft_error = draft.error or "",
+    rel = rel.status,
+    rel_error = rel.error or "",
+    wrote = wrote,
+    bad = bad,
+    blocked = blocked,
+    draft_write = draft_write,
+    trace = json.encode(introspect.run()),
+  }
+end
+"#;
+        let pkg = write_harness(&parent, manifest, lua, &[], &[]);
+        let rt = Runtime::new(ProviderRegistry::new(), Arc::new(MapSecretProvider::new()));
+        let res = rt.run(&pkg, RunOptions::default()).await.unwrap();
+        assert_eq!(res.outputs["child"], json!("ok"), "{:?}", res.outputs);
+        assert_eq!(res.outputs["child_from"], json!("child"));
+        assert_eq!(res.outputs["draft"], json!("denied"));
+        assert!(
+            res.outputs["draft_error"]
+                .as_str()
+                .unwrap()
+                .contains("_drafts"),
+            "{}",
+            res.outputs["draft_error"]
+        );
+        assert_eq!(res.outputs["rel"], json!("denied"));
+        assert!(
+            res.outputs["rel_error"]
+                .as_str()
+                .unwrap()
+                .contains("_drafts"),
+            "{}",
+            res.outputs["rel_error"]
+        );
+        assert_eq!(res.outputs["wrote"], json!(true));
+        assert!(
+            root.join("_drafts/proposed/workflow.lua").is_file(),
+            "draft file missing"
+        );
+        assert!(
+            res.outputs["bad"].as_str().unwrap().contains("escapes"),
+            "{}",
+            res.outputs["bad"]
+        );
+        assert!(
+            res.outputs["blocked"]
+                .as_str()
+                .unwrap()
+                .contains("manifest.yaml"),
+            "{}",
+            res.outputs["blocked"]
+        );
+        assert!(
+            res.outputs["draft_write"]
+                .as_str()
+                .unwrap()
+                .contains("_drafts"),
+            "{}",
+            res.outputs["draft_write"]
+        );
+        let trace = res.outputs["trace"].as_str().unwrap();
+        assert!(
+            !trace.contains("super-secret-token"),
+            "secret leaked into introspect.run: {trace}"
+        );
+        assert!(trace.contains("[sensitive]"), "{trace}");
+    }
+
+    #[tokio::test]
+    async fn mock_introspect_is_redacted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let manifest = r#"
+schema: lazyhand/1
+name: intro
+version: 0.1.0
+grants:
+  - action: introspect
+"#;
+        let lua = r#"
+function harness.main()
+  sensitive("super-secret-token")
+  return introspect.run()
+end
+"#;
+        let test_src = r#"
+local t = require("lazyhand.test")
+t.test("redacts the mock trace", function()
+  t.mock.introspect({ run = { note = "super-secret-token" } })
+  local out = t.run({})
+  t.expect(out.note):equals("[sensitive]")
+end)
+"#;
+        std::fs::create_dir_all(tmp.path().join("tests")).unwrap();
+        std::fs::write(tmp.path().join("manifest.yaml"), manifest).unwrap();
+        std::fs::write(tmp.path().join("harness.lua"), lua).unwrap();
+        std::fs::write(tmp.path().join("tests").join("intro.test.lua"), test_src).unwrap();
+        let pkg = HarnessPackage::load(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
+        let suite = run_lua_tests(&pkg, Arc::new(MapSecretProvider::new()))
+            .await
+            .unwrap();
+        assert!(
+            suite.all_passed(),
+            "{:?}",
+            suite
+                .cases
+                .iter()
+                .map(|case| case.error.clone())
+                .collect::<Vec<_>>()
+        );
+    }
 }

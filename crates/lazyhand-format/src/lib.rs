@@ -5,6 +5,8 @@ mod merge;
 mod overlay;
 mod package;
 mod prompt;
+mod spec;
+mod workspace;
 pub mod yaml;
 
 pub use error::{Diagnostic, DiagnosticLevel, FormatError, SourceLocation};
@@ -31,8 +33,14 @@ pub use package::{
     scan_require_calls, scan_shell_programs,
 };
 pub use prompt::{
-    NoulCriteria, PromptError, PromptInputValue, PromptMeta, PromptTemplate, Question,
-    RenderedPrompt, SanitizedInput, neutralize_data_markers,
+    NoulCriteria, PromptError, PromptInputValue, PromptMeta, PromptSections, PromptTemplate,
+    Question, RenderedPrompt, SanitizedInput, neutralize_data_markers,
+};
+pub use spec::{API_SPEC_VERSION, api_spec_json, api_spec_markdown, api_spec_value, spec_document};
+pub use workspace::{
+    DRAFTS_DIR, GrantDiff, HARNESSES_DIR, RUNS_DIR, Workspace, blocks_promoted_source,
+    format_grant, is_harness_source_rel, is_logical_harness_name, mentions_drafts, path_is_drafts,
+    resolve_draft_file, validate_harness_name,
 };
 
 #[cfg(test)]
@@ -115,6 +123,8 @@ Second: {{ b }}
         );
         assert_eq!(rendered.sensitive_values, vec!["TOP_SECRET"]);
         assert_eq!(rendered.sanitized_inputs["b"].display, "[sensitive]");
+        assert!(rendered.system.is_none());
+        assert!(rendered.user.is_none());
 
         let mut inputs2 = inputs.clone();
         inputs2.insert("b".into(), PromptInputValue::plain(json!("OTHER_SECRET")));
@@ -177,6 +187,52 @@ Hello {{{ a }}} and {{ missing }}
     }
 
     #[test]
+    fn prompt_sections_are_optional_and_rendered_separately() {
+        let raw = r#"---
+name: split
+inputs:
+  note: { type: string }
+output:
+  type: object
+questions: {}
+---
+## System
+Stay careful about {{ note }}
+
+## User
+Look at {{ note }}
+"#;
+        let tpl = PromptTemplate::parse(Utf8Path::new("prompts/split.md"), raw).unwrap();
+        let rendered = tpl
+            .render(&IndexMap::from([(
+                "note".into(),
+                PromptInputValue::plain(json!("leak")),
+            )]))
+            .unwrap();
+        let system = rendered.system.unwrap();
+        let user = rendered.user.unwrap();
+        assert!(system.contains("Stay careful"));
+        assert!(system.contains("<input name=\"note\">leak</input>"));
+        assert!(user.contains("Look at"));
+        assert!(!user.contains("## User"));
+        assert!(rendered.text.contains("## System"));
+
+        let plain = PromptTemplate::parse(
+            Utf8Path::new("prompts/plain.md"),
+            "---\nname: plain\ninputs:\n  a: { type: string }\nquestions:\n  ok: { type: noul, instructions: ok? }\n---\nHello {{ a }}\n",
+        )
+        .unwrap();
+        let rendered = plain
+            .render(&IndexMap::from([(
+                "a".into(),
+                PromptInputValue::plain(json!("x")),
+            )]))
+            .unwrap();
+        assert!(rendered.system.is_none());
+        assert!(rendered.text.contains("Hello"));
+    }
+
+    #[test]
     fn merge_strict_covers_memory_folders_hosts_providers_and_grants() {
         let m = sample_manifest();
         let tighter = ConfigOverride {
@@ -194,6 +250,7 @@ Hello {{{ a }}} and {{ missing }}
                 max_agent_steps: None,
                 max_agent_tokens: None,
                 max_context_tokens: None,
+                max_output_tokens: None,
             }),
             providers: Some(ProvidersOverride {
                 default: Some("jev".into()),
@@ -389,6 +446,7 @@ end
                     max_agent_steps: Some(m.limits.max_agent_steps),
                     max_agent_tokens: Some(m.limits.max_agent_tokens),
                     max_context_tokens: Some(m.limits.max_context_tokens),
+                    max_output_tokens: Some(m.limits.max_output_tokens),
                 }),
                 providers: Some(ProvidersOverride {
                     default: m.providers.default.clone(),

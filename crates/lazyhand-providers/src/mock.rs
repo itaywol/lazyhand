@@ -13,6 +13,17 @@ use crate::types::{
     ProviderError, Usage,
 };
 
+fn default_mock_caps() -> ProviderCaps {
+    ProviderCaps {
+        native_probabilities: true,
+        structured_output: true,
+        max_context: None,
+        max_context_tokens: None,
+        max_output_tokens: None,
+        uses_network: false,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecordedFixture {
     pub prompt_name: String,
@@ -45,6 +56,7 @@ pub struct MockProvider {
     fixture_dir: Option<PathBuf>,
     agent_scripts: Mutex<HashMap<String, VecDeque<AgentTurn>>>,
     agent_seen: Mutex<Vec<AgentCompletion>>,
+    caps: Mutex<ProviderCaps>,
 }
 
 impl MockProvider {
@@ -56,7 +68,12 @@ impl MockProvider {
             fixture_dir: None,
             agent_scripts: Mutex::new(HashMap::new()),
             agent_seen: Mutex::new(Vec::new()),
+            caps: Mutex::new(default_mock_caps()),
         }
+    }
+
+    pub fn set_caps(&self, caps: ProviderCaps) {
+        *self.caps.lock().unwrap() = caps;
     }
 
     pub fn from_fixture_dir(id: impl Into<String>, dir: impl Into<PathBuf>) -> Self {
@@ -213,12 +230,7 @@ impl DecisionProvider for MockProvider {
     }
 
     fn capabilities(&self) -> ProviderCaps {
-        ProviderCaps {
-            native_probabilities: true,
-            structured_output: true,
-            max_context: None,
-            uses_network: false,
-        }
+        *self.caps.lock().unwrap()
     }
 
     fn as_agent(&self) -> Option<&dyn AgentBackend> {
@@ -339,6 +351,10 @@ impl DecisionProvider for RecordingProvider {
 
     fn as_agent(&self) -> Option<&dyn AgentBackend> {
         self.inner.as_agent()
+    }
+
+    async fn resolved_capabilities(&self) -> ProviderCaps {
+        self.inner.resolved_capabilities().await
     }
 
     async fn decide(

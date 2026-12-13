@@ -53,12 +53,49 @@ pub struct DecisionResponse {
     pub raw: Value,
 }
 
+/// Configured per-model token ceilings from `lazyhand.toml`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TokenLimits {
+    pub max_context_tokens: Option<u64>,
+    pub max_output_tokens: Option<u64>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProviderCaps {
     pub native_probabilities: bool,
     pub structured_output: bool,
+    /// Context window when it fits in `u32`. Prefer [`Self::context_tokens`].
     pub max_context: Option<u32>,
+    /// Context window in tokens. Unset means the runtime keeps the manifest ceiling.
+    pub max_context_tokens: Option<u64>,
+    /// Per-turn completion cap sent as `max_tokens` / `num_predict`.
+    pub max_output_tokens: Option<u64>,
     pub uses_network: bool,
+}
+
+impl ProviderCaps {
+    pub fn from_limits(
+        native_probabilities: bool,
+        structured_output: bool,
+        limits: TokenLimits,
+        default_context: Option<u64>,
+        uses_network: bool,
+    ) -> Self {
+        let context = limits.max_context_tokens.or(default_context);
+        Self {
+            native_probabilities,
+            structured_output,
+            max_context: context.and_then(|n| u32::try_from(n).ok()),
+            max_context_tokens: context,
+            max_output_tokens: limits.max_output_tokens,
+            uses_network,
+        }
+    }
+
+    pub fn context_tokens(self) -> Option<u64> {
+        self.max_context_tokens
+            .or_else(|| self.max_context.map(u64::from))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -123,4 +160,9 @@ pub trait DecisionProvider: Send + Sync {
         req: DecisionRequest,
         cx: &CallContext,
     ) -> Result<DecisionResponse, ProviderError>;
+
+    /// Caps after optional discovery. The default is [`Self::capabilities`].
+    async fn resolved_capabilities(&self) -> ProviderCaps {
+        self.capabilities()
+    }
 }

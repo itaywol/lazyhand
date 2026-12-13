@@ -176,6 +176,23 @@ impl CompiledWhen {
                     .iter()
                     .any(|pattern| target_matches(pattern, target))
             }),
+            Action::Introspect { method } => self.targets.as_ref().is_none_or(|patterns| {
+                patterns.iter().any(|pattern| {
+                    pattern == "*"
+                        || pattern == method
+                        || pattern == &format!("introspect.{method}")
+                })
+            }),
+            Action::DraftsWrite { name, path, .. } => {
+                let name_ok = self.targets.as_ref().is_none_or(|patterns| {
+                    patterns.iter().any(|pattern| target_matches(pattern, name))
+                });
+                let path_ok = self
+                    .paths_within
+                    .as_ref()
+                    .is_none_or(|rules| rules.iter().any(|rule| rule.matches(path)));
+                name_ok && path_ok
+            }
             Action::Custom { name, .. } => matches_wildcard(&self.custom_names, name),
         }
     }

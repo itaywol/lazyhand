@@ -34,6 +34,14 @@ pub enum Action {
     HarnessRun {
         target: String,
     },
+    Introspect {
+        method: String,
+    },
+    DraftsWrite {
+        name: String,
+        rel: String,
+        path: PathBuf,
+    },
     Custom {
         name: String,
         details: Value,
@@ -51,6 +59,13 @@ impl Action {
             Action::SecretUse { .. } => ActionKind::SecretUse,
             Action::DisableStrictMode => ActionKind::DisableStrictMode,
             Action::HarnessRun { .. } => ActionKind::HarnessRun,
+            Action::Introspect { method } => match method.as_str() {
+                "spec" => ActionKind::IntrospectSpec,
+                "workspace" => ActionKind::IntrospectWorkspace,
+                "run" => ActionKind::IntrospectRun,
+                _ => ActionKind::Introspect,
+            },
+            Action::DraftsWrite { .. } => ActionKind::DraftsWrite,
             Action::Custom { .. } => ActionKind::Custom,
         }
     }
@@ -66,6 +81,8 @@ impl Action {
             Action::SecretUse { name } => name.clone(),
             Action::DisableStrictMode => "strict=false".into(),
             Action::HarnessRun { target } => target.clone(),
+            Action::Introspect { method } => format!("introspect.{method}"),
+            Action::DraftsWrite { name, rel, .. } => format!("_drafts/{name}/{rel}"),
             Action::Custom { name, .. } => name.clone(),
         }
     }

@@ -28,7 +28,7 @@ pub use registry::{ProviderRegistry, extract_host_from_url};
 pub use systemone::SystemOneProvider;
 pub use types::{
     Answer, CallContext, DecisionProvider, DecisionRequest, DecisionResponse, ProviderCaps,
-    ProviderError, Usage,
+    ProviderError, TokenLimits, Usage,
 };
 
 #[cfg(test)]
@@ -430,5 +430,71 @@ api_key = {{ secret = "OPENAI_KEY" }}
         );
         assert_eq!(turn.usage.output_tokens, Some(2));
         assert!(compat.as_agent().is_some());
+    }
+
+    #[test]
+    fn provider_def_reads_token_caps_and_show_payload() {
+        let parsed: UserConfig = toml::from_str(
+            r#"
+[providers.local]
+kind = "ollama"
+model = "llama"
+max_context_tokens = 4096
+max_output_tokens = 256
+"#,
+        )
+        .unwrap();
+        let def = &parsed.providers["local"];
+        assert_eq!(def.max_context_tokens, Some(4096));
+        assert_eq!(def.max_output_tokens, Some(256));
+        assert_eq!(
+            crate::ollama::context_from_show(&json!({
+                "model_info": { "llama.context_length": 8192 }
+            })),
+            Some(8192)
+        );
+        assert_eq!(
+            crate::ollama::context_from_show(&json!({
+                "parameters": "num_ctx                        2048\nstop                           \"<|end|>\""
+            })),
+            Some(2048)
+        );
+        assert_eq!(
+            crate::ollama::context_from_show(&json!({ "model": "missing" })),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn ollama_discovers_context_and_falls_back_when_offline() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/show"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "model_info": { "qwen2.context_length": 16384 }
+            })))
+            .mount(&server)
+            .await;
+        let discovered = OllamaProvider::new("ollama", server.uri(), "qwen")
+            .resolved_capabilities()
+            .await;
+        assert_eq!(discovered.context_tokens(), Some(16384));
+        assert_eq!(discovered.max_output_tokens, None);
+
+        let configured = OllamaProvider::new("ollama", "http://127.0.0.1:9", "qwen")
+            .with_token_limits(TokenLimits {
+                max_context_tokens: Some(1024),
+                max_output_tokens: Some(128),
+            })
+            .resolved_capabilities()
+            .await;
+        assert_eq!(configured.context_tokens(), Some(1024));
+        assert_eq!(configured.max_output_tokens, Some(128));
+
+        let offline = OllamaProvider::new("ollama", "http://127.0.0.1:9", "qwen")
+            .resolved_capabilities()
+            .await;
+        assert_eq!(offline.context_tokens(), None);
+        assert_eq!(offline.max_output_tokens, None);
     }
 }
