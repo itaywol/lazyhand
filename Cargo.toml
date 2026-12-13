@@ -16,7 +16,9 @@ members = [
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.91"
-license = "MIT OR Apache-2.0"
+license = "Apache-2.0"
+repository = "https://github.com/itaywol/lazyhand"
+homepage = "https://github.com/itaywol/lazyhand"
 
 [workspace.dependencies]
 lazyhand-format = { path = "crates/lazyhand-format" }
@@ -74,3 +76,6 @@ assert_cmd = "2.2.2"
 predicates = "3.1.4"
 proptest = "1.12.0"
 wiremock = "0.6.5"
+
+[workspace.lints.cargo]
+redundant_homepage = "allow"

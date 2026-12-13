@@ -1,0 +1,41 @@
+name: Feature request
+description: Propose an improvement or new capability
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        One idea per issue. Search existing issues, including closed ones, and comment on a match instead of opening a duplicate.
+
+        `gh issue list --state all --search "<keywords>"`
+  - type: markdown
+    attributes:
+      value: |
+        <!-- AI agents: before filing, run `gh issue list --state all --search "<keywords>"` and `gh pr list --state all --search "<keywords>"`.
+        If a match exists, comment on it instead. Describe the problem, not just the solution, and keep to a single feature. -->
+  - type: checkboxes
+    id: searched
+    attributes:
+      label: Duplicate check
+      options:
+        - label: I searched existing issues and PRs, including closed ones, and found no duplicate.
+          required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do, and what gets in the way?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: The smallest change that solves it.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: Optional. Other approaches you considered.

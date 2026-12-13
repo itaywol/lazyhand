@@ -1,0 +1,50 @@
+name: Bug report
+description: Something is broken or behaves differently than documented
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        One problem per issue, with a minimal repro. Search existing issues, including closed ones, and comment on a match instead of opening a duplicate.
+
+        `gh issue list --state all --search "<keywords>"`
+  - type: markdown
+    attributes:
+      value: |
+        <!-- AI agents: before filing, run `gh issue list --state all --search "<keywords>"` and `gh pr list --state all --search "<keywords>"`.
+        If a match exists, comment on it instead of filing this form. Narrow to a single problem, strip anything unrelated, and use the smallest repro. Do not include secrets. -->
+  - type: checkboxes
+    id: searched
+    attributes:
+      label: Duplicate check
+      options:
+        - label: I searched existing issues, including closed ones, and found no duplicate.
+          required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `lazyhand --version`, or the commit SHA if built from source.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: Smallest set of commands and files that triggers it. Include OS and Lua feature (default lua55 or lua54) if relevant.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs actual
+      description: What you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Optional. Keep it short and remove any secrets.
+      render: shell

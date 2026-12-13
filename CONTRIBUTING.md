@@ -1,0 +1,54 @@
+# Contributing
+
+Thanks for helping. Keep changes small, tested, and focused.
+
+## Before you start
+
+**Search existing issues and PRs first, open and closed.** If one exists, comment there instead of opening a duplicate. For anything non-trivial, open an issue and agree on the approach before writing code.
+
+## Setup
+
+Prerequisites: Rust 1.91+ (`rust-toolchain.toml` tracks stable) and a C compiler for the vendored Lua.
+
+```bash
+git clone https://github.com/itaywol/lazyhand && cd lazyhand
+cargo test --workspace
+```
+
+## Checks
+
+All of these must pass before you open a PR:
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo test -p lazyhand-runtime --no-default-features --features lua54
+cargo test -p lazyhand-cli --no-default-features --features lua54
+cargo run -p lazyhand-cli -- check examples/vuln-triage && cargo run -p lazyhand-cli -- test examples/vuln-triage
+cargo run -p lazyhand-cli -- check crates/lazyhand-cli/templates/starter && cargo run -p lazyhand-cli -- test crates/lazyhand-cli/templates/starter
+```
+
+CI runs formatting, clippy, the workspace tests, the lua54 feature tests, and the example and starter checks (`.github/workflows/ci.yml`).
+
+## Standards
+
+- Rust 2018+ module layout: `foo.rs` next to `foo/*.rs`. No `mod.rs`.
+- Keep visibility tight: `pub(crate)` unless the item is part of a crate's public API.
+- Prefer `std` and dependencies already in the workspace over adding new ones.
+- No narrative comments. Comment only non-obvious *why*.
+- Minimal, high-signal tests: cover behavior, not implementation.
+
+## Commits and PRs
+
+- [Conventional Commits](https://www.conventionalcommits.org/): `feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`.
+- One focused change per PR. Link the issue with `Closes #123`.
+- Update docs when behavior changes; add a test when behavior changes.
+
+## For AI agents
+
+Read [AGENTS.md](AGENTS.md). In short: search open and closed issues and PRs before filing, comment on an existing one instead of duplicating, file one problem per issue with a minimal repro and exact version, and run the checks above before pushing.
+
+## License
+
+By contributing you agree your contribution is licensed under [Apache-2.0](LICENSE), as in Section 5 of that license.
