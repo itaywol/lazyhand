@@ -8,13 +8,14 @@ use clap::Args;
 use lazyhand_format::{Diagnostic, DiagnosticLevel, HarnessPackage};
 use lazyhand_runtime::check_package;
 
+use crate::commands::resolve_harness_dir;
 use crate::runtime_setup::spawn_ctrl_c_token;
 use crate::watch;
 
 #[derive(Args)]
 pub(crate) struct CheckArgs {
-    /// Path to the harness folder.
-    pub(crate) dir: PathBuf,
+    /// Path to the harness folder (defaults to the current directory if it is a harness).
+    pub(crate) dir: Option<PathBuf>,
 
     /// Re-run check on every file change for live feedback (never executes the harness).
     #[arg(long)]
@@ -107,14 +108,15 @@ pub(crate) fn print_check_summary(dir: &Path, summary: &CheckSummary, show_time:
 }
 
 pub(crate) async fn execute(args: CheckArgs) -> Result<ExitCode> {
+    let dir = resolve_harness_dir(args.dir)?;
     if args.watch {
         let shutdown = spawn_ctrl_c_token();
-        watch::run_check_watch(args.dir, args.no_clear, shutdown).await?;
+        watch::run_check_watch(dir, args.no_clear, shutdown).await?;
         return Ok(ExitCode::SUCCESS);
     }
 
-    let summary = run_check_once(&args.dir);
-    print_check_summary(&args.dir, &summary, false);
+    let summary = run_check_once(&dir);
+    print_check_summary(&dir, &summary, false);
     if summary.is_ok() {
         Ok(ExitCode::SUCCESS)
     } else {

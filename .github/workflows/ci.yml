@@ -31,8 +31,10 @@ jobs:
         run: |
           cargo test -p lazyhand-runtime --no-default-features --features lua54
           cargo test -p lazyhand-cli --no-default-features --features lua54
-      - name: Verify vuln-triage example check and test
+      - name: Verify vuln-triage example and starter template check and test
         if: matrix.lua == 'lua55'
         run: |
           cargo run -p lazyhand-cli -- check examples/vuln-triage
           cargo run -p lazyhand-cli -- test examples/vuln-triage
+          cargo run -p lazyhand-cli -- check crates/lazyhand-cli/templates/starter
+          cargo run -p lazyhand-cli -- test crates/lazyhand-cli/templates/starter

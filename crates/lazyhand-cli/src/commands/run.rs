@@ -18,7 +18,7 @@ use lazyhand_telemetry::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::commands::grants;
+use crate::commands::{grants, resolve_harness_dir};
 use crate::inputs::parse_cli_inputs;
 use crate::runtime_setup::{
     build_provider_registry, resolve_run_approval_channel, spawn_ctrl_c_token,
@@ -28,8 +28,8 @@ use crate::watch;
 
 #[derive(Args, Clone)]
 pub(crate) struct RunArgs {
-    /// Path to the harness folder.
-    pub(crate) dir: PathBuf,
+    /// Path to the harness folder (defaults to the current directory if it is a harness).
+    pub(crate) dir: Option<PathBuf>,
 
     /// Input key=value pairs (repeatable).
     #[arg(long = "input", short = 'i')]
@@ -105,6 +105,7 @@ struct EventRunConfig {
 }
 
 pub(crate) async fn execute(args: RunArgs) -> Result<ExitCode> {
+    let dir = resolve_harness_dir(args.dir.clone())?;
     let events = event_run_config(&args)?;
     let trace_target = TraceTarget::parse(&args.trace)?;
     let _otel_guard: Option<OtelGuard> = match &trace_target {
@@ -114,25 +115,27 @@ pub(crate) async fn execute(args: RunArgs) -> Result<ExitCode> {
     };
 
     if args.hot {
-        let extra_configs = watch::collect_config_paths(&args.dir);
+        let extra_configs = watch::collect_config_paths(&dir);
         let (_watcher, change_rx) =
-            start_debounced_watcher(args.dir.clone(), extra_configs, DEFAULT_DEBOUNCE_MS)
+            start_debounced_watcher(dir.clone(), extra_configs, DEFAULT_DEBOUNCE_MS)
                 .map_err(|e| anyhow::anyhow!(e))?;
 
         let shutdown = spawn_ctrl_c_token();
         let args_arc = Arc::new(args.clone());
+        let dir_arc = Arc::new(dir.clone());
         let tt_arc = Arc::new(trace_target);
         let events = Arc::new(events);
         watch::run_hot_loop(
-            args.dir.clone(),
+            dir,
             args.no_clear,
             shutdown,
             change_rx,
             move |pkg, cancel| {
                 let a = Arc::clone(&args_arc);
+                let d = Arc::clone(&dir_arc);
                 let tt = Arc::clone(&tt_arc);
                 let ev = Arc::clone(&events);
-                async move { execute_single_run(&a, pkg, cancel, &tt, &ev).await }
+                async move { execute_single_run(&a, &d, pkg, cancel, &tt, &ev).await }
             },
             |_| {},
         )
@@ -140,11 +143,11 @@ pub(crate) async fn execute(args: RunArgs) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    let utf8 = Utf8Path::from_path(&args.dir).context("harness path is not UTF-8")?;
+    let utf8 = Utf8Path::from_path(&dir).context("harness path is not UTF-8")?;
     let pkg = HarnessPackage::load(utf8)?;
     let cancel = spawn_ctrl_c_token();
 
-    let res = execute_single_run(&args, pkg, cancel, &trace_target, &events).await?;
+    let res = execute_single_run(&args, &dir, pkg, cancel, &trace_target, &events).await?;
     if res.status == RunStatus::Ok {
         Ok(ExitCode::SUCCESS)
     } else {
@@ -178,6 +181,7 @@ fn event_run_config(args: &RunArgs) -> Result<EventRunConfig> {
 
 async fn execute_single_run(
     args: &RunArgs,
+    dir: &std::path::Path,
     pkg: HarnessPackage,
     cancel: CancellationToken,
     trace_target: &TraceTarget,
@@ -192,7 +196,7 @@ async fn execute_single_run(
     };
     let secrets = Arc::new(EnvSecretProvider);
     let providers = build_provider_registry(
-        &args.dir,
+        dir,
         &pkg,
         &args.judge_fixtures,
         &args.record_judge,

@@ -11,8 +11,20 @@ pub(crate) fn parse_cli_inputs(
 ) -> Result<IndexMap<String, Value>> {
     let mut map = IndexMap::new();
     for item in raw_inputs {
+        let trimmed = item.trim();
+        if trimmed.starts_with('{') {
+            let parsed: Value = serde_json::from_str(trimmed)
+                .with_context(|| format!("invalid JSON --input `{item}`"))?;
+            let obj = parsed
+                .as_object()
+                .ok_or_else(|| anyhow::anyhow!("JSON --input must be an object, got `{item}`"))?;
+            for (k, v) in obj {
+                map.insert(k.clone(), coerce_json_input(k, v.clone(), pkg));
+            }
+            continue;
+        }
         let Some((k, v)) = item.split_once('=') else {
-            bail!("invalid --input `{item}`: expected KEY=VALUE");
+            bail!("invalid --input `{item}`: expected KEY=VALUE or JSON object");
         };
         let coerced = match pkg.manifest.inputs.get(k).map(|s| s.param_type) {
             Some(ParamType::Boolean) => match v {
@@ -35,20 +47,31 @@ pub(crate) fn parse_cli_inputs(
             }
             Some(ParamType::Array | ParamType::Object) => serde_json::from_str(v)
                 .with_context(|| format!("input `{k}` expects JSON value"))?,
-            Some(ParamType::Path) => {
-                let p = Path::new(v);
-                if !p.is_absolute() && p.exists() {
-                    let abs = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-                    Value::String(abs.display().to_string())
-                } else {
-                    Value::String(v.to_string())
-                }
-            }
+            Some(ParamType::Path) => resolve_cli_path(v),
             _ => Value::String(v.to_string()),
         };
         map.insert(k.to_string(), coerced);
     }
     Ok(map)
+}
+
+fn coerce_json_input(key: &str, value: Value, pkg: &HarnessPackage) -> Value {
+    if pkg.manifest.inputs.get(key).map(|s| s.param_type) == Some(ParamType::Path)
+        && let Some(raw) = value.as_str()
+    {
+        return resolve_cli_path(raw);
+    }
+    value
+}
+
+fn resolve_cli_path(v: &str) -> Value {
+    let p = Path::new(v);
+    if !p.is_absolute() && p.exists() {
+        let abs = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        Value::String(abs.display().to_string())
+    } else {
+        Value::String(v.to_string())
+    }
 }
 
 #[cfg(test)]
@@ -107,8 +130,15 @@ inputs:
         assert_eq!(parsed["file"], json!("/nonexistent/path"));
         assert_eq!(parsed["note"], json!("hi"));
 
+        let from_json =
+            parse_cli_inputs(&[r#"{"note":"hi","flag":true,"count":7}"#.into()], &pkg).unwrap();
+        assert_eq!(from_json["note"], json!("hi"));
+        assert_eq!(from_json["flag"], json!(true));
+        assert_eq!(from_json["count"], json!(7));
+
         for bad in [
             "no_equals",
+            "{not json}",
             "flag=maybe",
             "count=abc",
             "ratio=NaN",

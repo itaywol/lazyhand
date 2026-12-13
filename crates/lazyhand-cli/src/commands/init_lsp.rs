@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::Result;
@@ -6,19 +6,15 @@ use clap::Args;
 use lazyhand_format::generate_manifest_schema;
 use lazyhand_runtime::LAZYHAND_D_LUA;
 
+use crate::commands::resolve_harness_dir;
+
 #[derive(Args)]
 pub(crate) struct InitLspArgs {
-    /// Path to the harness folder.
-    pub(crate) dir: PathBuf,
+    /// Path to the harness folder (defaults to the current directory if it is a harness).
+    pub(crate) dir: Option<PathBuf>,
 }
 
-pub(crate) fn execute(args: InitLspArgs) -> Result<ExitCode> {
-    std::fs::create_dir_all(&args.dir)?;
-
-    let d_lua_path = args.dir.join("lazyhand.d.lua");
-    std::fs::write(&d_lua_path, LAZYHAND_D_LUA)?;
-
-    let luarc_path = args.dir.join(".luarc.json");
+pub(crate) fn lsp_files() -> Result<[(&'static str, String); 3]> {
     let luarc = serde_json::json!({
         "$schema": "https://raw.githubusercontent.com/LuaLS/vscode-lua/master/setting/schema.json",
         "runtime": {
@@ -32,15 +28,34 @@ pub(crate) fn execute(args: InitLspArgs) -> Result<ExitCode> {
             "globals": ["harness", "fs", "shell", "http", "json", "judge", "permissions", "secrets", "log", "check", "step", "sensitive", "agent", "introspect", "drafts", "mcp"]
         }
     });
-    std::fs::write(&luarc_path, serde_json::to_string_pretty(&luarc)? + "\n")?;
-
-    let schema_path = args.dir.join("manifest.schema.json");
     let schema = generate_manifest_schema();
-    std::fs::write(&schema_path, serde_json::to_string_pretty(&schema)? + "\n")?;
+    Ok([
+        ("lazyhand.d.lua", LAZYHAND_D_LUA.to_string()),
+        (".luarc.json", serde_json::to_string_pretty(&luarc)? + "\n"),
+        (
+            "manifest.schema.json",
+            serde_json::to_string_pretty(&schema)? + "\n",
+        ),
+    ])
+}
 
+pub(crate) fn write_lsp_files(dir: &Path) -> Result<Vec<PathBuf>> {
+    std::fs::create_dir_all(dir)?;
+    let mut written = Vec::with_capacity(3);
+    for (rel, content) in lsp_files()? {
+        let path = dir.join(rel);
+        std::fs::write(&path, content)?;
+        written.push(path);
+    }
+    Ok(written)
+}
+
+pub(crate) fn execute(args: InitLspArgs) -> Result<ExitCode> {
+    let dir = resolve_harness_dir(args.dir)?;
+    let written = write_lsp_files(&dir)?;
     println!("Wrote:");
-    println!("  {}", d_lua_path.display());
-    println!("  {}", luarc_path.display());
-    println!("  {}", schema_path.display());
+    for path in written {
+        println!("  {}", path.display());
+    }
     Ok(ExitCode::SUCCESS)
 }

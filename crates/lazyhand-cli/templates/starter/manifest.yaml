@@ -1,0 +1,53 @@
+schema: lazyhand/1
+name: root
+version: 0.1.0
+description: Route to promoted harnesses, explore tasks, and draft reusable harnesses under _drafts/.
+
+inputs:
+  task:   { type: string, required: true, description: Task to run or harness to draft. }
+  mode:   { type: string, default: auto, description: "auto (route -> explore -> evolve) or draft (scaffold into _drafts/)." }
+  evolve: { type: boolean, default: true, description: Draft a specialized harness when an exploratory run looks repeatable. }
+
+outputs:
+  result:        { type: any }
+  delegated_to:  { type: string }
+  draft_created: { type: string }
+  next_step:     { type: string }
+
+limits:
+  timeout: 5m
+  memory: 512MiB
+  folders:
+    read:  ["./"]
+    write: ["./work"]
+  hosts: []
+  max_judge_calls: 20
+  max_agent_steps: 12
+  max_agent_tokens: 24576
+  max_context_tokens: 16384
+  max_output_tokens: 4096
+
+grants:
+  - action: introspect
+  - action: drafts.write
+  - action: harness.run
+  - action: fs.read
+    when: { path_within: ["./"] }
+  - action: judge.call
+    when: { provider: ["ollama"] }
+
+approvals:
+  default_channel: terminal
+  channels:
+    terminal: { type: terminal, timeout: 120s }
+  rules:
+    - action: fs.read
+      channel: terminal
+    - action: fs.write
+      channel: terminal
+    - action: shell.run
+      channel: terminal
+
+providers:
+  default: ollama
+  allow: [ollama]

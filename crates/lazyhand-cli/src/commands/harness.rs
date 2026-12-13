@@ -1,16 +1,18 @@
 use std::io::{IsTerminal, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use camino::Utf8Path;
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, ValueEnum};
 use lazyhand_format::{GrantDiff, HarnessPackage, Workspace, format_grant};
 use lazyhand_runtime::run_lua_tests;
 use lazyhand_secrets::EnvSecretProvider;
+use serde_json::json;
 
 use crate::commands::check::{print_check_summary, run_check_once};
+use crate::commands::resolve_harness_dir;
 
 #[derive(Args)]
 pub(crate) struct HarnessArgs {
@@ -18,14 +20,31 @@ pub(crate) struct HarnessArgs {
     command: HarnessCommand,
 }
 
+#[derive(Clone, Copy, Debug, Default, ValueEnum)]
+enum ListFormat {
+    #[default]
+    Text,
+    Json,
+}
+
 #[derive(Subcommand)]
 enum HarnessCommand {
-    /// Validate a harness directory, `_drafts/<name>`, or a draft name.
+    /// Validate a harness directory, workspace member name, `_drafts/<name>`, or draft name.
     Check {
-        /// Directory, `_drafts/<name>`, or draft name.
-        target: PathBuf,
+        /// Path, member name, `_drafts/<name>`, or draft name (defaults to the enclosing harness).
+        target: Option<PathBuf>,
     },
-    /// Check, test, show the permissions diff, and move a draft into `harnesses/`.
+    /// List registered harnesses in the workspace.
+    #[command(visible_alias = "ls")]
+    List {
+        /// Output format (`text` or `json`).
+        #[arg(long, value_enum, default_value_t = ListFormat::Text)]
+        format: ListFormat,
+        /// Workspace root. Defaults to walking up from the current directory to `lazyhand.toml`.
+        #[arg(long)]
+        workspace: Option<PathBuf>,
+    },
+    /// Check, test, show the permissions diff, and promote a draft into the workspace.
     Promote {
         /// Draft name under `_drafts/`.
         name: String,
@@ -41,7 +60,10 @@ enum HarnessCommand {
 pub(crate) async fn execute(args: HarnessArgs) -> Result<ExitCode> {
     match args.command {
         HarnessCommand::Check { target } => {
-            let dir = resolve_check_target(&target);
+            let dir = resolve_check_target(target)?;
+            if let Some(workspace) = Workspace::discover(&dir) {
+                workspace.members().map_err(anyhow::Error::msg)?;
+            }
             let summary = run_check_once(&dir);
             print_check_summary(&dir, &summary, false);
             if summary.is_ok() {
@@ -50,6 +72,7 @@ pub(crate) async fn execute(args: HarnessArgs) -> Result<ExitCode> {
                 Ok(ExitCode::FAILURE)
             }
         }
+        HarnessCommand::List { format, workspace } => list_members(format, workspace),
         HarnessCommand::Promote {
             name,
             yes,
@@ -58,34 +81,59 @@ pub(crate) async fn execute(args: HarnessArgs) -> Result<ExitCode> {
     }
 }
 
-fn resolve_check_target(target: &Path) -> PathBuf {
-    if target.exists() {
-        return target.to_path_buf();
-    }
-    let start = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let Some(workspace) = Workspace::discover(&start) else {
-        return target.to_path_buf();
-    };
-    if let Some(utf8) = Utf8Path::from_path(target) {
-        let joined = workspace.root.join(utf8);
-        if joined.exists() {
-            return joined.into_std_path_buf();
+fn list_members(format: ListFormat, explicit: Option<PathBuf>) -> Result<ExitCode> {
+    let workspace = open_workspace(explicit)?;
+    let members = workspace.members().map_err(anyhow::Error::msg)?;
+    match format {
+        ListFormat::Text => {
+            let width = members.iter().map(|m| m.name.len()).max().unwrap_or(0);
+            for member in &members {
+                println!(
+                    "{:<width$}  {}",
+                    member.name,
+                    member.rel_path,
+                    width = width
+                );
+            }
+        }
+        ListFormat::Json => {
+            let entries: Vec<_> = members
+                .iter()
+                .map(|m| json!({ "name": m.name, "path": m.rel_path }))
+                .collect();
+            println!("{}", serde_json::to_string_pretty(&entries)?);
         }
     }
-    let raw = target.to_string_lossy();
-    let name = raw
-        .trim()
-        .trim_start_matches("./")
-        .trim_start_matches("_drafts/");
-    let draft = workspace.draft_dir(name);
-    if draft.is_dir() {
-        return draft;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn resolve_check_target(target: Option<PathBuf>) -> Result<PathBuf> {
+    let Some(raw) = target else {
+        return resolve_harness_dir(None);
+    };
+    if raw.exists() {
+        return Ok(raw);
     }
-    let harness = workspace.harness_dir(name);
-    if harness.is_dir() {
-        return harness;
+    let start = std::env::current_dir()?;
+    if let Some(workspace) = Workspace::discover(&start) {
+        workspace.members().map_err(anyhow::Error::msg)?;
+        if let Some(utf8) = Utf8Path::from_path(&raw) {
+            let joined = workspace.root.join(utf8);
+            if joined.exists() {
+                return Ok(joined.into_std_path_buf());
+            }
+        }
+        let raw_str = raw.to_string_lossy();
+        let draft_name = raw_str
+            .trim()
+            .trim_start_matches("./")
+            .trim_start_matches("_drafts/");
+        let draft = workspace.draft_dir(draft_name);
+        if draft.is_dir() {
+            return Ok(draft);
+        }
     }
-    target.to_path_buf()
+    resolve_harness_dir(Some(raw))
 }
 
 async fn promote(name: &str, yes: bool, explicit: Option<PathBuf>) -> Result<ExitCode> {
@@ -120,24 +168,42 @@ async fn promote(name: &str, yes: bool, explicit: Option<PathBuf>) -> Result<Exi
         bail!("`lazyhand test` failed for `_drafts/{name}`");
     }
 
-    let dest = workspace.harness_dir(name);
+    let (dest_rel, dest) = workspace.promote_dest(name).map_err(anyhow::Error::msg)?;
+    if let Some(existing) = workspace
+        .find_member(&pkg.manifest.name)
+        .map_err(anyhow::Error::msg)?
+        && existing.rel_path != dest_rel
+    {
+        bail!(
+            "cannot promote `{name}`: harness name `{}` is already registered at `{}`",
+            pkg.manifest.name,
+            existing.rel_path
+        );
+    }
+
     let previous = if dest.is_dir() {
         Utf8Path::from_path(&dest).and_then(|path| HarnessPackage::load(path).ok())
     } else {
         None
     };
     print_permissions(name, previous.as_ref(), &pkg);
-    confirm(name, yes)?;
+    confirm(name, &dest_rel, yes)?;
     if dest.exists() {
         std::fs::remove_dir_all(&dest)
-            .with_context(|| format!("failed to replace harnesses/{name}"))?;
+            .with_context(|| format!("failed to replace `{dest_rel}`"))?;
     }
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
     }
     std::fs::rename(&draft, &dest)
-        .with_context(|| format!("failed to move `_drafts/{name}` to `harnesses/{name}`"))?;
-    println!("promoted `_drafts/{name}` -> `harnesses/{name}`");
+        .with_context(|| format!("failed to move `_drafts/{name}` to `{dest_rel}`"))?;
+    if workspace
+        .append_member_to_toml(&dest_rel)
+        .map_err(anyhow::Error::msg)?
+    {
+        println!("added `{dest_rel}` to lazyhand.toml");
+    }
+    println!("promoted `_drafts/{name}` -> `{dest_rel}`");
     Ok(ExitCode::SUCCESS)
 }
 
@@ -181,14 +247,14 @@ fn print_permissions(name: &str, previous: Option<&HarnessPackage>, proposed: &H
     }
 }
 
-fn confirm(name: &str, yes: bool) -> Result<()> {
+fn confirm(name: &str, dest_rel: &str, yes: bool) -> Result<()> {
     if yes {
         return Ok(());
     }
     if !std::io::stdin().is_terminal() {
         bail!("refusing to promote `{name}` without --yes when stdin is not a terminal");
     }
-    eprint!("Promote `{name}` from `_drafts/{name}` to `harnesses/{name}`? [y/N] ");
+    eprint!("Promote `{name}` from `_drafts/{name}` to `{dest_rel}`? [y/N] ");
     let _ = std::io::stderr().flush();
     let mut line = String::new();
     std::io::stdin().read_line(&mut line)?;

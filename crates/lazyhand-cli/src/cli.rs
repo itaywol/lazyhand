@@ -4,6 +4,7 @@ use crate::commands::check::CheckArgs;
 use crate::commands::grants::GrantsArgs;
 use crate::commands::graph::GraphArgs;
 use crate::commands::harness::HarnessArgs;
+use crate::commands::init::InitArgs;
 use crate::commands::init_lsp::InitLspArgs;
 use crate::commands::mcp::McpArgs;
 use crate::commands::providers::ProvidersArgs;
@@ -26,6 +27,9 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub(crate) enum Commands {
+    /// Initialize a lazyhand workspace with a starter root harness.
+    Init(InitArgs),
+
     /// Validate manifest.yaml, prompts, require() modules, and Lua syntax without executing the harness.
     Check(CheckArgs),
 
@@ -59,7 +63,7 @@ pub(crate) enum Commands {
     /// Print the version-locked manifest, overlay, prompt, and Lua API spec.
     Spec(SpecArgs),
 
-    /// Check a draft and promote it into `harnesses/`.
+    /// List, check, and promote workspace harnesses.
     Harness(HarnessArgs),
 
     /// Pin or inspect MCP tool contracts.

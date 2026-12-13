@@ -52,11 +52,16 @@ impl UserConfig {
         let mut cfg = Self::default();
         let mut loaded_paths = Vec::new();
 
-        let candidates = [
-            Self::default_config_path(),
-            project_root.map(|r| r.join("lazyhand.toml")),
-        ];
-        for path in candidates.into_iter().flatten() {
+        let mut candidates = Vec::new();
+        if let Some(default_path) = Self::default_config_path() {
+            candidates.push(default_path);
+        }
+        if let Some(project_toml) = project_root.and_then(discover_project_toml)
+            && !candidates.iter().any(|existing| existing == &project_toml)
+        {
+            candidates.push(project_toml);
+        }
+        for path in candidates {
             if !path.exists() {
                 continue;
             }
@@ -92,6 +97,28 @@ impl UserConfig {
         }
 
         Ok((cfg, loaded_paths))
+    }
+}
+
+fn discover_project_toml(start: &Path) -> Option<PathBuf> {
+    let start = if start.is_relative() {
+        std::env::current_dir().ok()?.join(start)
+    } else {
+        start.to_path_buf()
+    };
+    let mut cur = if start.is_file() {
+        start.parent()?.to_path_buf()
+    } else {
+        start
+    };
+    loop {
+        let candidate = cur.join("lazyhand.toml");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        if !cur.pop() {
+            return None;
+        }
     }
 }
 

@@ -90,9 +90,9 @@ async fn run_child(
         return stub_table(lua, stub);
     }
 
-    let child_dir =
+    let (child_dir, member_rel) =
         match resolve_harness_target(cx.pkg.root.as_std_path(), target, cx.workspace.as_ref()) {
-            Ok(dir) => dir,
+            Ok(resolved) => resolved,
             Err(err) => {
                 span.set_status(SpanStatus::Error);
                 return result_table(lua, "denied", JsonValue::Null, "", &[], Some(err));
@@ -168,11 +168,7 @@ async fn run_child(
     }
     let allow = parse_allow(lua, opts.as_ref())?;
     let timeout_cap = parse_timeout(opts.as_ref())?;
-    let rel = if is_logical_harness_name(target) {
-        format!("harnesses/{target}")
-    } else {
-        child_harness_dir(&cx.harness_dir, target)
-    };
+    let rel = member_rel.unwrap_or_else(|| child_harness_dir(&cx.harness_dir, target));
     let work_base = cx
         .work_base
         .as_ref()
@@ -348,7 +344,7 @@ pub(crate) fn resolve_harness_target(
     parent_root: &Path,
     target: &str,
     workspace: Option<&Workspace>,
-) -> Result<PathBuf, String> {
+) -> Result<(PathBuf, Option<String>), String> {
     let target = target.trim();
     if mentions_drafts(target) {
         return Err(format!(
@@ -359,18 +355,26 @@ pub(crate) fn resolve_harness_target(
         let workspace = workspace.ok_or_else(|| {
             format!("no workspace found for logical harness `{target}` (walk up to lazyhand.toml)")
         })?;
-        let dir = workspace.harness_dir(target);
-        if !dir.is_dir() {
-            return Err(format!(
-                "harness `{target}` is not promoted under harnesses/"
-            ));
-        }
-        if path_is_drafts(&dir) {
+        let member = workspace.find_member(target)?.ok_or_else(|| {
+            let known: Vec<String> = workspace
+                .members()
+                .map(|ms| ms.into_iter().map(|m| m.name).collect())
+                .unwrap_or_default();
+            if known.is_empty() {
+                format!("harness `{target}` is not a registered workspace member")
+            } else {
+                format!(
+                    "harness `{target}` is not a registered workspace member (known: {})",
+                    known.join(", ")
+                )
+            }
+        })?;
+        if path_is_drafts(&member.dir) {
             return Err(format!(
                 "harness.run cannot execute a harness inside `_drafts/` (`{target}`)"
             ));
         }
-        return Ok(dir);
+        return Ok((member.dir, Some(member.rel_path)));
     }
     let resolved = resolve_child_dir(parent_root, target)?;
     if path_is_drafts(&resolved) {
@@ -378,7 +382,7 @@ pub(crate) fn resolve_harness_target(
             "harness.run cannot execute a harness inside `_drafts/` (`{target}`)"
         ));
     }
-    Ok(resolved)
+    Ok((resolved, None))
 }
 
 pub(crate) fn resolve_child_dir(parent_root: &Path, target: &str) -> Result<PathBuf, String> {

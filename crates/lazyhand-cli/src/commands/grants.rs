@@ -10,6 +10,8 @@ use lazyhand_format::{
 };
 use lazyhand_policy::RecordedGrant;
 
+use crate::commands::resolve_harness_dir;
+
 #[derive(Args)]
 pub(crate) struct GrantsArgs {
     #[command(subcommand)]
@@ -24,8 +26,8 @@ pub(crate) enum GrantsCommand {
 
 #[derive(Args)]
 pub(crate) struct ApplyArgs {
-    /// Harness directory that receives the grants.
-    pub(crate) dir: PathBuf,
+    /// Harness directory that receives the grants (defaults to the current directory if it is a harness).
+    pub(crate) dir: Option<PathBuf>,
 
     /// NDJSON workflow log containing `grant.proposed` events.
     #[arg(long)]
@@ -59,6 +61,7 @@ pub(crate) fn execute(args: GrantsArgs) -> Result<std::process::ExitCode> {
 }
 
 fn apply(args: ApplyArgs) -> Result<std::process::ExitCode> {
+    let base_dir = resolve_harness_dir(args.dir)?;
     let text = std::fs::read_to_string(&args.from_events)
         .with_context(|| format!("read {}", args.from_events.display()))?;
     let proposed = proposed_grants_from_jsonl(&text)?;
@@ -74,7 +77,7 @@ fn apply(args: ApplyArgs) -> Result<std::process::ExitCode> {
             .push((item.grant, item.reason, item.run_id));
     }
     for (dir, items) in grouped {
-        let root = harness_root(&args.dir, &dir);
+        let root = harness_root(&base_dir, &dir);
         let mut grants = Vec::new();
         let mut reasons = Vec::new();
         let mut run_id = None;
@@ -97,7 +100,7 @@ fn apply(args: ApplyArgs) -> Result<std::process::ExitCode> {
             reason: (!reasons.is_empty()).then(|| reasons.join("; ")),
         })?;
         let shown = path
-            .strip_prefix(Utf8Path::from_path(&args.dir).unwrap_or(Utf8Path::new(".")))
+            .strip_prefix(Utf8Path::from_path(&base_dir).unwrap_or(Utf8Path::new(".")))
             .unwrap_or(&path);
         println!(
             "persisted grants to {} ({})",

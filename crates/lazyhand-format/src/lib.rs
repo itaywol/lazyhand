@@ -39,9 +39,10 @@ pub use prompt::{
 };
 pub use spec::{API_SPEC_VERSION, api_spec_json, api_spec_markdown, api_spec_value, spec_document};
 pub use workspace::{
-    DRAFTS_DIR, GrantDiff, HARNESSES_DIR, RUNS_DIR, Workspace, blocks_promoted_source,
-    format_grant, is_harness_source_rel, is_logical_harness_name, mentions_drafts, path_is_drafts,
-    resolve_draft_file, validate_harness_name,
+    DRAFTS_DIR, GrantDiff, HARNESSES_DIR, RUNS_DIR, Workspace, WorkspaceConfig, WorkspaceMember,
+    blocks_promoted_source, format_grant, is_harness_dir, is_harness_source_rel,
+    is_logical_harness_name, mentions_drafts, path_is_drafts, resolve_draft_file,
+    validate_harness_name,
 };
 
 #[cfg(test)]
