@@ -3,6 +3,7 @@ pub(crate) mod grants;
 pub(crate) mod graph;
 pub(crate) mod harness;
 pub(crate) mod init_lsp;
+pub(crate) mod mcp;
 pub(crate) mod providers;
 pub(crate) mod repl;
 pub(crate) mod run;
@@ -35,5 +36,6 @@ pub(crate) async fn dispatch(command: Commands) -> Result<ExitCode> {
         Commands::Grants(args) => grants::execute(args),
         Commands::Spec(args) => spec::execute(args),
         Commands::Harness(args) => harness::execute(args).await,
+        Commands::Mcp(args) => mcp::execute(args).await,
     }
 }

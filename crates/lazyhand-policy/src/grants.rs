@@ -74,6 +74,11 @@ pub fn action_to_grant(action: &Action, scope: ApprovalScope, base: &Path) -> Gr
             target: Some(vec![name.clone()]),
             ..Default::default()
         },
+        Action::Mcp { server, tool, .. } => WhenSpec {
+            server: (!server.is_empty()).then(|| vec![server.clone()]),
+            tool: (!tool.is_empty()).then(|| vec![tool.clone()]),
+            ..Default::default()
+        },
         Action::Custom { name, .. } => WhenSpec {
             custom_name: Some(vec![name.clone()]),
             ..Default::default()
@@ -141,6 +146,8 @@ fn intersect_when(grant: &WhenSpec, cap: &WhenSpec) -> WhenSpec {
         custom_name: intersect_names(&grant.custom_name, &cap.custom_name),
         target: intersect_names(&grant.target, &cap.target),
         prompt: intersect_names(&grant.prompt, &cap.prompt),
+        server: intersect_names(&grant.server, &cap.server),
+        tool: intersect_names(&grant.tool, &cap.tool),
     }
 }
 

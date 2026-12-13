@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 use camino::{Utf8Path, Utf8PathBuf};
 
 use crate::error::{FormatError, SourceLocation};
-use crate::manifest::{GrantSpec, Manifest, WhenSpec};
-use crate::merge::{ConfigOverride, LimitsOverride, merge_strict};
+use indexmap::IndexMap;
+
+use crate::manifest::{GrantSpec, Manifest, McpAllow, WhenSpec};
+use crate::merge::{ConfigOverride, LimitsOverride, Relation, mcp_relation, merge_strict};
 use crate::yaml::parse_yaml;
 
 /// One `overrides/*.yaml` document. Limits may only narrow the manifest.
@@ -24,6 +26,8 @@ pub struct ManifestOverlay {
     pub grants: Vec<GrantSpec>,
     #[serde(default)]
     pub limits: Option<LimitsOverride>,
+    #[serde(default)]
+    pub mcp: Option<IndexMap<String, McpAllow>>,
 }
 
 /// Where a confirmed batch of grants is written.
@@ -99,6 +103,16 @@ pub fn apply_overlay(
             }
             Err(err) => return Err(err),
         }
+    }
+    if let Some(mcp) = overlay.mcp.clone() {
+        let relation = mcp_relation(&manifest.mcp, &mcp);
+        if matches!(relation, Relation::Looser | Relation::Incomparable) {
+            return Err(FormatError::Validation {
+                location: SourceLocation::file(source.to_path_buf()),
+                message: "overlay cannot widen `mcp`".into(),
+            });
+        }
+        manifest.mcp = mcp;
     }
     manifest.grants.extend(overlay.grants.clone());
     Ok(())

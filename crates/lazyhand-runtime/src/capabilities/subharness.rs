@@ -144,6 +144,17 @@ async fn run_child(
             );
         }
     };
+    if !lazyhand_format::mcp_allow_covered(&cx.effective.mcp, &child_pkg.manifest.mcp) {
+        span.set_status(SpanStatus::Error);
+        return result_table(
+            lua,
+            "denied",
+            JsonValue::Null,
+            "",
+            &[],
+            Some("child mcp allowlist widens the parent".into()),
+        );
+    }
 
     let inputs_json = match inputs {
         None | Some(LuaValue::Nil) => JsonValue::Object(serde_json::Map::new()),

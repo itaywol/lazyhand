@@ -108,6 +108,11 @@ impl Runtime {
             protected_roots: vec![pkg.root.as_std_path().to_path_buf()],
             workspace,
             events,
+            mcp: crate::capabilities::mcp::load_hub(
+                pkg.root.as_std_path(),
+                Arc::clone(&self.secrets),
+            ),
+            mcp_state: Mutex::new(crate::capabilities::mcp::McpState::default()),
         });
 
         register_all_capabilities(&lua, Arc::clone(&cx))?;

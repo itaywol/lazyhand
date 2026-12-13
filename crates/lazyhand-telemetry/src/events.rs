@@ -197,6 +197,27 @@ pub(crate) fn span_to_workflow(
                 "agent.start"
             }
         }
+        "mcp.call" => {
+            if finished {
+                "mcp.finished"
+            } else {
+                "mcp.call"
+            }
+        }
+        "mcp.list" => {
+            if finished {
+                "mcp.finished"
+            } else {
+                "mcp.list"
+            }
+        }
+        "mcp.search" => {
+            if finished {
+                "mcp.finished"
+            } else {
+                "mcp.search"
+            }
+        }
         _ => return None,
     };
     Some((
@@ -270,6 +291,15 @@ fn shape_span_data(
                 copy_attr(&mut data, attrs, "steps", "steps");
                 copy_attr(&mut data, attrs, "usage", "usage");
                 copy_attr(&mut data, attrs, "context.compacted", "compacted");
+            }
+        }
+        "mcp.call" | "mcp.list" | "mcp.search" => {
+            copy_attr(&mut data, attrs, "server", "server");
+            copy_attr(&mut data, attrs, "tool", "tool");
+            copy_attr(&mut data, attrs, "query", "query");
+            copy_attr(&mut data, attrs, "verdict", "verdict");
+            if finished {
+                copy_attr(&mut data, attrs, "drift", "drift");
             }
         }
         _ => {}

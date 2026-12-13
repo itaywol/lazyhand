@@ -52,7 +52,8 @@
         "max_judge_calls": 100,
         "max_agent_steps": 32,
         "max_agent_tokens": 32768,
-        "max_context_tokens": 8192
+        "max_context_tokens": 8192,
+        "max_output_tokens": 32768
       }
     },
     "grants": {
@@ -84,12 +85,12 @@
       },
       "default": {}
     },
-    "mcp_servers": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/McpDecl"
+    "mcp": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/McpAllow"
       },
-      "default": []
+      "default": {}
     }
   },
   "additionalProperties": false,
@@ -206,22 +207,32 @@
           "default": 100
         },
         "max_agent_steps": {
+          "description": "Ceiling for `agent.run` model turns. Callers can only narrow it.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0,
           "default": 32
         },
         "max_agent_tokens": {
+          "description": "Ceiling for tokens charged to one `agent.run`. Callers can only narrow it.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0,
           "default": 32768
         },
         "max_context_tokens": {
+          "description": "Ceiling for the agent transcript. Callers can only narrow it.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0,
           "default": 8192
+        },
+        "max_output_tokens": {
+          "description": "Per-turn completion cap for `agent.run`. Callers and providers can only narrow it.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 32768
         }
       },
       "additionalProperties": false
@@ -276,7 +287,9 @@
             "secret": null,
             "custom_name": null,
             "target": null,
-            "prompt": null
+            "prompt": null,
+            "server": null,
+            "tool": null
           }
         },
         "duration": {
@@ -299,17 +312,38 @@
       ]
     },
     "ActionKind": {
-      "type": "string",
-      "enum": [
-        "fs.read",
-        "fs.write",
-        "shell.run",
-        "http.request",
-        "judge.call",
-        "secret.use",
-        "strict.disable",
-        "harness.run",
-        "custom"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "fs.read",
+            "fs.write",
+            "shell.run",
+            "http.request",
+            "judge.call",
+            "secret.use",
+            "strict.disable",
+            "harness.run",
+            "introspect.run",
+            "introspect.spec",
+            "introspect.workspace",
+            "drafts.write",
+            "mcp.call",
+            "mcp.list",
+            "mcp.search",
+            "custom"
+          ]
+        },
+        {
+          "description": "Any `introspect.*` method.",
+          "type": "string",
+          "const": "introspect"
+        },
+        {
+          "description": "Any `mcp.*` method.",
+          "type": "string",
+          "const": "mcp"
+        }
       ]
     },
     "WhenSpec": {
@@ -406,6 +440,28 @@
             "type": "string"
           },
           "default": null
+        },
+        "server": {
+          "description": "MCP server names for `mcp.*`. Absent matches any server.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "default": null
+        },
+        "tool": {
+          "description": "MCP tool names for `mcp.call`. Absent matches any tool.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "default": null
         }
       },
       "additionalProperties": false
@@ -493,7 +549,9 @@
             "secret": null,
             "custom_name": null,
             "target": null,
-            "prompt": null
+            "prompt": null,
+            "server": null,
+            "tool": null
           }
         },
         "channel": {
@@ -564,37 +622,20 @@
       },
       "additionalProperties": false
     },
-    "McpDecl": {
-      "type": "object",
-      "properties": {
-        "name": {
-          "type": "string"
+    "McpAllow": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "*"
+          ]
         },
-        "command": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
-        },
-        "args": {
+        {
           "type": "array",
           "items": {
             "type": "string"
-          },
-          "default": []
-        },
-        "url": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
+          }
         }
-      },
-      "additionalProperties": false,
-      "required": [
-        "name"
       ]
     }
   }

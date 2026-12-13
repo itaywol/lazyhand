@@ -72,6 +72,8 @@ impl TestHarnessState {
         self.mocks.shell_mocks.lock().unwrap().clear();
         self.mocks.http_mocks.lock().unwrap().clear();
         self.mocks.harness_mocks.lock().unwrap().clear();
+        self.mocks.mcp_tools.lock().unwrap().clear();
+        self.mocks.mcp_calls.lock().unwrap().clear();
         *self.mocks.introspect.lock().unwrap() = crate::capabilities::IntrospectMock::default();
         self.judge_mock.clear_agent_scripts();
         self.mocks.reset_calls();
@@ -285,6 +287,65 @@ fn register_mock_bridges(
         lua.create_function(move |lua, (prompt_name, script): (String, Table)| {
             let turns = parse_agent_turns(lua, &script)?;
             jm.set_agent_script(prompt_name, turns);
+            Ok(())
+        })?,
+    )?;
+
+    let m = Arc::clone(&state.mocks);
+    lua.globals().set(
+        "__lh_test_mock_mcp",
+        lua.create_function(move |lua, script: Table| {
+            let tools = script.get::<Option<Table>>("tools")?;
+            let calls = script.get::<Option<Table>>("calls")?;
+            if let Some(tools) = tools {
+                for tool in tools.sequence_values::<Table>() {
+                    let tool = tool?;
+                    let input_schema = match tool.get::<LuaValue>("input_schema")? {
+                        LuaValue::Nil => JsonValue::Object(serde_json::Map::new()),
+                        other => lua.from_value(other)?,
+                    };
+                    m.mcp_tools
+                        .lock()
+                        .unwrap()
+                        .push(crate::capabilities::mcp::McpToolFixture {
+                            server: tool.get("server")?,
+                            name: tool.get("name")?,
+                            description: tool
+                                .get::<Option<String>>("description")?
+                                .unwrap_or_default(),
+                            input_schema,
+                        });
+                }
+            }
+            if let Some(calls) = calls {
+                for call in calls.sequence_values::<Table>() {
+                    let call = call?;
+                    let result = match call.get::<LuaValue>("result")? {
+                        LuaValue::Nil => None,
+                        other => Some(lua.from_value(other)?),
+                    };
+                    let error = call.get::<Option<Table>>("error")?;
+                    let (error_code, error_message) = if let Some(error) = error {
+                        (
+                            error.get::<Option<i64>>("code")?,
+                            error.get::<Option<String>>("message")?,
+                        )
+                    } else {
+                        (None, None)
+                    };
+                    m.mcp_calls
+                        .lock()
+                        .unwrap()
+                        .push(crate::capabilities::mcp::McpCallFixture {
+                            server: call.get("server")?,
+                            tool: call.get("tool")?,
+                            result,
+                            error_code,
+                            error_message,
+                            used: false,
+                        });
+                }
+            }
             Ok(())
         })?,
     )?;

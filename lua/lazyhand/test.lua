@@ -10,6 +10,7 @@ M.calls = {
   approvals = 0,
   fs_read = 0,
   fs_write = 0,
+  mcp = 0,
 }
 
 M.trace = {}
@@ -42,6 +43,10 @@ end
 
 function M.mock.introspect(script)
   __lh_test_mock_introspect(script or {})
+end
+
+function M.mock.mcp(script)
+  __lh_test_mock_mcp(script or {})
 end
 
 function M.fixture(rel_path)

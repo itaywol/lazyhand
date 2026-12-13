@@ -17,12 +17,13 @@ pub use graph::{
 pub use manifest::{
     ActionKind, ApprovalChannelSpec, ApprovalChannelType, ApprovalConfigSpec, ApprovalRuleSpec,
     ByteSizeSpec, DurationSpec, FolderLimitsSpec, GrantDuration, GrantSpec, LimitsSpec, Manifest,
-    McpDecl, ParamSpec, ParamType, ProviderPolicy, RuleEffect, SchemaVersion, SecretDecl, WhenSpec,
-    generate_manifest_schema,
+    McpAllow, ParamSpec, ParamType, ProviderPolicy, RuleEffect, SchemaVersion, SecretDecl,
+    WhenSpec, generate_manifest_schema, mcp_permits,
 };
 pub use merge::{
     ConfigOverride, EffectiveConfig, FolderLimitsOverride, LimitsOverride, Loosening, MergeReport,
-    ProvidersOverride, Relation, Tighten, Tightening, grant_is_covered, merge, merge_strict,
+    ProvidersOverride, Relation, Tighten, Tightening, grant_is_covered, mcp_allow_covered,
+    mcp_relation, merge, merge_strict,
 };
 pub use overlay::{
     GrantPersistMode, GrantPersistRequest, ManifestOverlay, ProposedGrant, apply_overlay,
@@ -267,11 +268,37 @@ Look at {{ note }}
                 max_uses: Some(1),
             }]),
             strict: None,
+            mcp: None,
         };
         let (eff, rep) = merge_strict(&m, tighter).expect("tightening should succeed");
         assert_eq!(eff.limits.timeout.0, Duration::from_secs(600));
         assert_eq!(eff.providers.default.as_deref(), Some("jev"));
         assert!(!rep.has_loosening());
+        let mut with_mcp = m.clone();
+        with_mcp.mcp.insert(
+            "github".into(),
+            McpAllow::Tools(vec!["get_pull_request".into(), "create_comment".into()]),
+        );
+        let narrowed = ConfigOverride {
+            mcp: Some(IndexMap::from([(
+                "github".into(),
+                McpAllow::Tools(vec!["get_pull_request".into()]),
+            )])),
+            ..Default::default()
+        };
+        assert!(merge_strict(&with_mcp, narrowed).is_ok());
+        let widened = ConfigOverride {
+            mcp: Some(IndexMap::from([(
+                "github".into(),
+                McpAllow::Tools(vec![
+                    "get_pull_request".into(),
+                    "create_comment".into(),
+                    "delete".into(),
+                ]),
+            )])),
+            ..Default::default()
+        };
+        assert!(merge_strict(&with_mcp, widened).is_err());
 
         let looser_cases = [
             ConfigOverride {
@@ -453,6 +480,7 @@ end
                     allow: Some(m.providers.allow.clone()),
                 }),
                 grants: Some(m.grants.clone()),
+                mcp: None,
             };
             let (eff, rep) = merge(&m, self_ov);
             prop_assert!(rep.tightened.is_empty());

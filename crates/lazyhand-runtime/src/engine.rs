@@ -354,6 +354,11 @@ impl Runtime {
             work_base: opts.work_base_override.clone(),
             workspace,
             events,
+            mcp: crate::capabilities::mcp::load_hub(
+                pkg.root.as_std_path(),
+                Arc::clone(&self.secrets),
+            ),
+            mcp_state: Mutex::new(crate::capabilities::mcp::McpState::default()),
             protected_roots: {
                 let mut roots = opts.protected_roots.clone();
                 let own = pkg.root.as_std_path().to_path_buf();

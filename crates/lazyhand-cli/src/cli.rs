@@ -5,6 +5,7 @@ use crate::commands::grants::GrantsArgs;
 use crate::commands::graph::GraphArgs;
 use crate::commands::harness::HarnessArgs;
 use crate::commands::init_lsp::InitLspArgs;
+use crate::commands::mcp::McpArgs;
 use crate::commands::providers::ProvidersArgs;
 use crate::commands::repl::ReplArgs;
 use crate::commands::run::RunArgs;
@@ -60,4 +61,7 @@ pub(crate) enum Commands {
 
     /// Check a draft and promote it into `harnesses/`.
     Harness(HarnessArgs),
+
+    /// Pin or inspect MCP tool contracts.
+    Mcp(McpArgs),
 }
