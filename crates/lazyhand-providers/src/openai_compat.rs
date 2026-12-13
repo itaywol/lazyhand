@@ -5,6 +5,9 @@ use async_trait::async_trait;
 use lazyhand_secrets::{SecretName, SecretProvider};
 use serde_json::{Value, json};
 
+use crate::agent::{
+    AgentBackend, AgentCompletion, messages_to_api, tools_to_api, turn_from_api_message,
+};
 use crate::chat_schema::{decide_chat_json, post_json};
 use crate::types::{
     CallContext, DecisionProvider, DecisionRequest, DecisionResponse, ProviderCaps, ProviderError,
@@ -112,6 +115,10 @@ impl DecisionProvider for OpenAiCompatProvider {
         Some(&self.base_url)
     }
 
+    fn as_agent(&self) -> Option<&dyn AgentBackend> {
+        Some(self)
+    }
+
     async fn decide(
         &self,
         req: DecisionRequest,
@@ -134,5 +141,47 @@ impl DecisionProvider for OpenAiCompatProvider {
             }
         })
         .await
+    }
+}
+
+#[async_trait]
+impl AgentBackend for OpenAiCompatProvider {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    async fn complete(
+        &self,
+        req: AgentCompletion,
+        cx: &CallContext,
+    ) -> Result<crate::agent::AgentTurn, ProviderError> {
+        let mut body = json!({
+            "model": self.model,
+            "temperature": 0.0,
+            "messages": messages_to_api(&req.messages),
+            "tools": tools_to_api(&req.tools),
+        });
+        if let Some(max_tokens) = req.max_tokens {
+            body["max_tokens"] = json!(max_tokens);
+        }
+        let api_key = self
+            .api_key_secret
+            .as_ref()
+            .map(|name| (name, self.secrets.as_ref()));
+        let raw = post_json(&self.client, &self.id, &self.endpoint(), &body, api_key, cx).await?;
+        let choice = &raw["choices"][0];
+        let message = &choice["message"];
+        if message.is_null() {
+            return Err(ProviderError::InvalidOutput {
+                provider: self.id.clone(),
+                message: "response missing `choices[0].message`".into(),
+            });
+        }
+        let usage = Usage {
+            input_tokens: raw["usage"]["prompt_tokens"].as_u64(),
+            output_tokens: raw["usage"]["completion_tokens"].as_u64(),
+        };
+        let model = raw["model"].as_str().unwrap_or(&self.model).to_string();
+        turn_from_api_message(message, choice["finish_reason"].as_str(), usage, model)
     }
 }

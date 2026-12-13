@@ -118,6 +118,19 @@ impl CompiledWhen {
         }
     }
 
+    pub(super) fn is_open(&self) -> bool {
+        self.valid
+            && self.programs.is_none()
+            && self.dirs.is_none()
+            && self.paths_within.is_none()
+            && self.hosts.is_none()
+            && self.providers.is_none()
+            && self.secrets.is_none()
+            && self.custom_names.is_none()
+            && self.targets.is_none()
+            && self.prompts.is_none()
+    }
+
     pub(super) fn matches(&self, action: &Action) -> bool {
         if !self.valid {
             return false;

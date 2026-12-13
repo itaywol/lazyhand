@@ -1487,6 +1487,7 @@ dependencies = [
 name = "lazyhand-runtime"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "camino",
  "dunce",
  "humantime",

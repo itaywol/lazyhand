@@ -1,3 +1,4 @@
+mod agent;
 mod chat_schema;
 mod config;
 mod doctor;
@@ -8,6 +9,10 @@ mod registry;
 mod systemone;
 mod types;
 
+pub use agent::{
+    AgentBackend, AgentCompletion, AgentMessage, AgentRole, AgentToolCall, AgentTurn,
+    ToolDefinition, TurnFinish, ensure_json_schema, parse_validated_json,
+};
 pub use chat_schema::{
     build_chat_system_prompt, build_questions_json_schema, parse_chat_structured_answers,
 };
@@ -327,5 +332,103 @@ api_key = {{ secret = "OPENAI_KEY" }}
                 .api_key_present,
             Some(true)
         );
+    }
+
+    #[tokio::test]
+    async fn ollama_and_openai_agent_backends_parse_tool_calls() {
+        let ollama = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/chat"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "model": "m",
+                "done_reason": "stop",
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{
+                        "function": { "name": "fs.read", "arguments": { "path": "a.txt" } }
+                    }]
+                },
+                "prompt_eval_count": 3,
+                "eval_count": 4
+            })))
+            .mount(&ollama)
+            .await;
+        let prov = OllamaProvider::new("ollama", ollama.uri(), "m");
+        let turn = AgentBackend::complete(
+            &prov,
+            AgentCompletion {
+                prompt_name: "p".into(),
+                messages: vec![AgentMessage::user("hi")],
+                tools: vec![ToolDefinition {
+                    name: "fs.read".into(),
+                    description: "read".into(),
+                    parameters: json!({ "type": "object" }),
+                }],
+                max_tokens: Some(16),
+            },
+            &CallContext::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(turn.finish, TurnFinish::ToolCalls);
+        assert_eq!(turn.message.tool_calls[0].name, "fs.read");
+        assert_eq!(turn.message.tool_calls[0].arguments["path"], json!("a.txt"));
+        assert_eq!(turn.usage.input_tokens, Some(3));
+        assert_eq!(turn.usage.output_tokens, Some(4));
+
+        let openai = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .and(header("authorization", "Bearer sk-agent"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "model": "gpt",
+                "choices": [{
+                    "finish_reason": "tool_calls",
+                    "message": {
+                        "role": "assistant",
+                        "content": null,
+                        "tool_calls": [{
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {
+                                "name": "shell.run",
+                                "arguments": "{\"program\":\"echo\"}"
+                            }
+                        }]
+                    }
+                }],
+                "usage": { "prompt_tokens": 8, "completion_tokens": 2 }
+            })))
+            .mount(&openai)
+            .await;
+        let secrets = Arc::new(MapSecretProvider::new().with("OPENAI_KEY", "sk-agent"));
+        let compat = OpenAiCompatProvider::new(
+            "compat",
+            format!("{}/v1", openai.uri()),
+            "gpt",
+            Some(lazyhand_secrets::SecretName::from("OPENAI_KEY")),
+            secrets,
+        );
+        let turn = AgentBackend::complete(
+            &compat,
+            AgentCompletion {
+                prompt_name: "p".into(),
+                messages: vec![AgentMessage::system("sys")],
+                tools: Vec::new(),
+                max_tokens: None,
+            },
+            &CallContext::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(turn.finish, TurnFinish::ToolCalls);
+        assert_eq!(turn.message.tool_calls[0].id, "call_1");
+        assert_eq!(
+            turn.message.tool_calls[0].arguments["program"],
+            json!("echo")
+        );
+        assert_eq!(turn.usage.output_tokens, Some(2));
+        assert!(compat.as_agent().is_some());
     }
 }

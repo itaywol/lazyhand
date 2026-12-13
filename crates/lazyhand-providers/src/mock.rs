@@ -7,6 +7,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::agent::{AgentBackend, AgentCompletion, AgentTurn};
 use crate::types::{
     Answer, CallContext, DecisionProvider, DecisionRequest, DecisionResponse, ProviderCaps,
     ProviderError, Usage,
@@ -42,6 +43,8 @@ pub struct MockProvider {
     by_prompt: Mutex<HashMap<String, VecDeque<DecisionResponse>>>,
     sticky_by_prompt: Mutex<HashMap<String, DecisionResponse>>,
     fixture_dir: Option<PathBuf>,
+    agent_scripts: Mutex<HashMap<String, VecDeque<AgentTurn>>>,
+    agent_seen: Mutex<Vec<AgentCompletion>>,
 }
 
 impl MockProvider {
@@ -51,6 +54,8 @@ impl MockProvider {
             by_prompt: Mutex::new(HashMap::new()),
             sticky_by_prompt: Mutex::new(HashMap::new()),
             fixture_dir: None,
+            agent_scripts: Mutex::new(HashMap::new()),
+            agent_seen: Mutex::new(Vec::new()),
         }
     }
 
@@ -75,6 +80,24 @@ impl MockProvider {
             .lock()
             .unwrap()
             .insert(prompt_name.into(), resp);
+    }
+
+    /// Replace the scripted agent turns for `prompt_name`. Each `complete` consumes one turn.
+    pub fn set_agent_script(&self, prompt_name: impl Into<String>, turns: Vec<AgentTurn>) {
+        self.agent_scripts
+            .lock()
+            .unwrap()
+            .insert(prompt_name.into(), turns.into());
+    }
+
+    pub fn clear_agent_scripts(&self) {
+        self.agent_scripts.lock().unwrap().clear();
+        self.agent_seen.lock().unwrap().clear();
+    }
+
+    /// Transcripts passed to [`AgentBackend::complete`], oldest first.
+    pub fn agent_requests(&self) -> Vec<AgentCompletion> {
+        self.agent_seen.lock().unwrap().clone()
     }
 
     pub fn simple_response(
@@ -198,6 +221,10 @@ impl DecisionProvider for MockProvider {
         }
     }
 
+    fn as_agent(&self) -> Option<&dyn AgentBackend> {
+        Some(self)
+    }
+
     async fn decide(
         &self,
         req: DecisionRequest,
@@ -223,6 +250,30 @@ impl DecisionProvider for MockProvider {
             prompt: req.prompt_name,
             message: "no mock response registered for prompt".into(),
         })
+    }
+}
+
+#[async_trait]
+impl AgentBackend for MockProvider {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    async fn complete(
+        &self,
+        req: AgentCompletion,
+        _cx: &CallContext,
+    ) -> Result<AgentTurn, ProviderError> {
+        self.agent_seen.lock().unwrap().push(req.clone());
+        self.agent_scripts
+            .lock()
+            .unwrap()
+            .get_mut(&req.prompt_name)
+            .and_then(VecDeque::pop_front)
+            .ok_or_else(|| ProviderError::Fixture {
+                prompt: req.prompt_name,
+                message: "no agent script registered for prompt".into(),
+            })
     }
 }
 
@@ -284,6 +335,10 @@ impl DecisionProvider for RecordingProvider {
 
     fn base_url(&self) -> Option<&str> {
         self.inner.base_url()
+    }
+
+    fn as_agent(&self) -> Option<&dyn AgentBackend> {
+        self.inner.as_agent()
     }
 
     async fn decide(

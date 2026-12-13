@@ -1,3 +1,4 @@
+pub(crate) mod agent;
 mod builtins;
 mod fs;
 mod http;
@@ -400,6 +401,67 @@ pub(crate) async fn authorize_with_events(
         && let Some(recorded) = &auth.recorded
     {
         emit_grant_proposed(trace, recorded);
+    }
+    result
+}
+
+/// Ask the active approval channel for an in-allow agent call the standing grants do not cover.
+pub(crate) async fn elevate_with_events(
+    cx: &CapabilityCx,
+    action: Action,
+    reason: &str,
+) -> Result<AuthRecord, PermissionError> {
+    if let Some(reason) = cx.policy.explicit_denial(&action) {
+        return Err(PermissionError::Denied {
+            action: format!("{} ({})", action.kind(), action.target_summary()),
+            reason,
+        });
+    }
+    let reason = cx.policy.tagged_reason(reason);
+    let verdict = Verdict::Ask {
+        rule: "agent-elevation".into(),
+        channel: cx.policy.default_channel_name().to_string(),
+    };
+    let pending = arm_approval(&cx.trace, &action, &reason, &verdict);
+    let started = Instant::now();
+    let result = cx.policy.elevate(action, &reason, &cx.run_id).await;
+    let elapsed = started.elapsed().as_millis() as u64;
+    match &result {
+        Ok(auth) => disarm_approval(
+            &cx.trace,
+            pending,
+            auth.approval_outcome
+                .map(|o| o.as_str())
+                .unwrap_or("approved"),
+            auth.scope.map(|s| s.as_str()),
+            auth.channel_used.as_deref(),
+            if auth.wait_ms > 0 {
+                auth.wait_ms
+            } else {
+                elapsed
+            },
+            false,
+        ),
+        Err(PermissionError::ApprovalRejected {
+            channel, outcome, ..
+        }) => disarm_approval(
+            &cx.trace,
+            pending,
+            outcome.as_str(),
+            None,
+            Some(channel),
+            elapsed,
+            true,
+        ),
+        Err(PermissionError::Denied { .. }) => {
+            disarm_approval(&cx.trace, pending, "denied", None, None, elapsed, true);
+        }
+        Err(_) => disarm_approval(&cx.trace, pending, "error", None, None, elapsed, true),
+    }
+    if let Ok(auth) = &result
+        && let Some(recorded) = &auth.recorded
+    {
+        emit_grant_proposed(&cx.trace, recorded);
     }
     result
 }

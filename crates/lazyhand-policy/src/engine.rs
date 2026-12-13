@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use lazyhand_format::{
-    ApprovalChannelType, ApprovalConfigSpec, EffectiveConfig, GrantDuration, GrantSpec, RuleEffect,
+    ActionKind, ApprovalChannelType, ApprovalConfigSpec, EffectiveConfig, GrantDuration, GrantSpec,
+    RuleEffect,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -94,7 +95,7 @@ pub struct PolicyEngine {
     enforcer: Arc<dyn LimitEnforcer>,
     /// Parent sandbox checked even when an approval would bypass the child enforcer.
     sandbox: Option<Arc<dyn LimitEnforcer>>,
-    approval_tag: Option<String>,
+    approval_tag: Mutex<Option<String>>,
     harness_name: String,
     harness_dir: String,
     harness_root: PathBuf,
@@ -195,7 +196,7 @@ impl PolicyEngine {
             override_channel,
             enforcer,
             sandbox: None,
-            approval_tag: None,
+            approval_tag: Mutex::new(None),
             harness_name: String::new(),
             harness_dir: ".".into(),
             harness_root: PathBuf::new(),
@@ -213,8 +214,13 @@ impl PolicyEngine {
         self.harness_root = root.to_path_buf();
     }
 
-    pub fn set_approval_tag(&mut self, tag: impl Into<String>) {
-        self.approval_tag = Some(tag.into());
+    pub fn set_approval_tag(&self, tag: impl Into<String>) {
+        *self.approval_tag.lock().unwrap() = Some(tag.into());
+    }
+
+    /// Swap the approval tag. The previous value is restored by the caller.
+    pub fn replace_approval_tag(&self, tag: Option<String>) -> Option<String> {
+        std::mem::replace(&mut *self.approval_tag.lock().unwrap(), tag)
     }
 
     /// `sandbox` is enforced for path checks even after a channel approval.
@@ -224,7 +230,7 @@ impl PolicyEngine {
 
     /// Prefix approval text with `[tag]` when this engine is a nested harness.
     pub fn tagged_reason(&self, reason: &str) -> String {
-        let Some(tag) = &self.approval_tag else {
+        let Some(tag) = self.approval_tag.lock().unwrap().clone() else {
             return reason.to_string();
         };
         let prefix = format!("[{tag}] ");
@@ -276,6 +282,82 @@ impl PolicyEngine {
     ) {
         self.channels
             .insert(name.into(), ChannelEntry { channel, timeout });
+    }
+
+    /// Whether the parent policy can ever authorize `kind` (a grant or ask rule).
+    /// A blanket deny rule for that kind rejects it.
+    pub fn permits_action_kind(&self, kind: ActionKind) -> bool {
+        let blanket_deny = self
+            .deny_rules
+            .iter()
+            .any(|rule| rule.action == kind && rule.when.is_open());
+        if blanket_deny {
+            return false;
+        }
+        self.grants.iter().any(|grant| grant.action == kind)
+            || self.ask_rules.iter().any(|rule| rule.action == kind)
+    }
+
+    /// Explicit deny rule matching `action`, when one exists.
+    pub fn explicit_denial(&self, action: &Action) -> Option<String> {
+        let kind = action.kind();
+        for rule in &self.deny_rules {
+            if rule.action == kind && rule.when.matches(action) {
+                return Some(
+                    rule.reason
+                        .clone()
+                        .unwrap_or_else(|| format!("denied by rule `{}`", rule.id)),
+                );
+            }
+        }
+        None
+    }
+
+    pub fn default_channel_name(&self) -> &str {
+        &self.default_channel
+    }
+
+    /// Ask the approval channel for a call the standing grants do not cover.
+    /// An explicit deny rule is not elevated.
+    pub async fn elevate(
+        &self,
+        action: Action,
+        reason: &str,
+        run_id: &str,
+    ) -> Result<AuthRecord, PermissionError> {
+        if let Some(reason) = self.explicit_denial(&action) {
+            return Err(PermissionError::Denied {
+                action: format!("{} ({})", action.kind(), action.target_summary()),
+                reason,
+            });
+        }
+        let channel = self.default_channel.clone();
+        let (ch_id, decision, wait_ms) = self
+            .ask_channel(&channel, &action, reason.to_string(), run_id, Value::Null)
+            .await;
+        if decision.outcome == ApprovalOutcome::Approved {
+            let scope = decision.scope;
+            self.remember_approval(action.clone(), scope);
+            let recorded = self.record_approval(&action, scope, reason, run_id);
+            Ok(AuthRecord {
+                verdict: Verdict::Ask {
+                    rule: "agent-elevation".into(),
+                    channel,
+                },
+                channel_used: Some(ch_id),
+                approval_outcome: Some(decision.outcome),
+                wait_ms,
+                approved_by_channel: true,
+                scope: Some(scope),
+                recorded: Some(recorded),
+            })
+        } else {
+            Err(PermissionError::ApprovalRejected {
+                action: format!("{reason} — {} ({})", action.kind(), action.target_summary()),
+                channel: ch_id,
+                outcome: decision.outcome,
+            })
+        }
     }
 
     /// Evaluate policy in precedence order: explicit deny -> run-scoped approval ->

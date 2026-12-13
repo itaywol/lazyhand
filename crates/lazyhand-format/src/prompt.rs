@@ -53,8 +53,13 @@ pub struct PromptMeta {
     #[serde(default)]
     #[schemars(with = "std::collections::BTreeMap<String, ParamSpec>")]
     pub inputs: IndexMap<String, ParamSpec>,
+    #[serde(default)]
     #[schemars(with = "std::collections::BTreeMap<String, Question>")]
     pub questions: IndexMap<String, Question>,
+    /// JSON Schema for an `agent.run` artifact. Judge prompts use `questions` instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub output: Option<serde_json::Value>,
     #[serde(default = "default_max_input_chars")]
     pub max_input_chars: usize,
     #[serde(default)]
@@ -267,11 +272,14 @@ impl PromptTemplate {
 
     pub fn validate(&self) -> Vec<Diagnostic> {
         let mut diags = Vec::new();
-        if self.meta.questions.is_empty() {
+        if self.meta.questions.is_empty() && self.meta.output.is_none() {
             diags.push(Diagnostic::error(
                 SourceLocation::file(self.path.clone()),
-                "prompt.no_questions",
-                format!("prompt `{}` declares no questions", self.meta.name),
+                "prompt.no_output",
+                format!(
+                    "prompt `{}` declares neither questions nor an output schema",
+                    self.meta.name
+                ),
             ));
         }
 

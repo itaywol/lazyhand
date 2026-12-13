@@ -231,3 +231,39 @@ function check.record(name, passed, details) end
 ---@param fn fun(): T
 ---@return T
 function step(name, fn) end
+
+---@class AgentRunOpts
+---@field inputs? table<string, any>
+---@field context? any
+---@field allow? string[]
+---@field max_steps? integer
+---@field max_tokens? integer
+---@field max_context_tokens? integer
+---@field timeout_ms? integer
+---@field provider? string
+
+---@class AgentStep
+---@field tool string
+---@field arguments table<string, any>
+---@field ok boolean
+---@field result any
+
+---@class AgentUsage
+---@field input_tokens integer
+---@field output_tokens integer
+
+---@class AgentRunResult
+---@field artifact any
+---@field steps AgentStep[]
+---@field usage AgentUsage
+---@field stop_reason "finished"|"max_steps"|"max_tokens"|"timeout"|"cancelled"|"invalid_output"
+
+---@class LazyhandAgent
+agent = {}
+
+--- Run a tool-calling agent over `prompts/<prompt_id>.md`.
+--- `allow` is a narrow subset of the parent policy (`fs.*`, `fs.read`, `fs.write`, `fs.list`, `fs.exists`, `shell.run`, `http.request`, `judge`, `harness.run`).
+---@param prompt_id string
+---@param opts? AgentRunOpts
+---@return AgentRunResult
+function agent.run(prompt_id, opts) end

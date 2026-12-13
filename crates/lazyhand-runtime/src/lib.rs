@@ -1182,4 +1182,557 @@ end)
             .unwrap();
         assert!(suite.all_passed(), "{suite:?}");
     }
+
+    #[tokio::test]
+    async fn agent_run_loops_tools_compacts_and_nests_spans() {
+        let prompt = r#"---
+name: investigate
+inputs:
+  task: { type: string, max_chars: 200, sensitive: true }
+output:
+  type: object
+  additionalProperties: false
+  required: [summary]
+  properties:
+    summary: { type: string }
+---
+Task: {{ task }}
+"#;
+        let lua = r#"
+function harness.main(inputs)
+  local opts = {
+    inputs = { task = inputs.task },
+    context = { note = "only-this" },
+    allow = inputs.allow or { "fs.read" },
+    max_steps = inputs.max_steps or 4,
+    max_tokens = inputs.max_tokens,
+    max_context_tokens = inputs.max_context_tokens,
+    timeout_ms = inputs.timeout_ms,
+  }
+  return agent.run("investigate", opts)
+end
+"#;
+        let manifest = r#"
+schema: lazyhand/1
+name: agent-loop
+version: 0.1.0
+inputs:
+  task: { type: string, required: true, sensitive: true }
+  allow: { type: array }
+  max_steps: { type: integer }
+  max_tokens: { type: integer }
+  max_context_tokens: { type: integer }
+  timeout_ms: { type: integer }
+limits:
+  timeout: 30s
+  folders:
+    read: ["./"]
+    write: ["./work"]
+grants:
+  - action: fs.read
+    when: { path_within: ["./"] }
+  - action: judge.call
+    when: { provider: ["mock"] }
+providers:
+  default: mock
+  allow: [mock]
+"#;
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("note.txt"), "hello-from-file").unwrap();
+        let pkg = write_harness(
+            tmp.path(),
+            manifest,
+            lua,
+            &[("investigate.md", prompt)],
+            &[],
+        );
+
+        let mock = Arc::new(MockProvider::new("mock"));
+        mock.set_agent_script(
+            "investigate",
+            vec![
+                agent_tool("fs.read", json!({ "path": "./note.txt" })),
+                agent_stop("{\"summary\":\"saw-file\"}"),
+            ],
+        );
+        let mut reg = ProviderRegistry::new();
+        reg.register("mock", Arc::clone(&mock) as _);
+        let sink = lazyhand_telemetry::MemoryEventSink::new();
+        let rt = Runtime::new(reg, Arc::new(MapSecretProvider::new()));
+        let res = rt
+            .run(
+                &pkg,
+                RunOptions {
+                    inputs: IndexMap::from([("task".into(), json!("SECRET_TASK_VALUE"))]),
+                    event_sinks: vec![Arc::new(sink.clone())],
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.outputs["stop_reason"], json!("finished"));
+        assert_eq!(res.outputs["artifact"]["summary"], json!("saw-file"));
+        assert_eq!(res.outputs["steps"][0]["ok"], json!(true));
+        assert_eq!(res.outputs["steps"][0]["result"], json!("hello-from-file"));
+        assert_eq!(res.outputs["usage"]["input_tokens"], json!(4));
+        assert!(res.outputs["steps"][0]["arguments"]["path"] == json!("./note.txt"));
+
+        let events = sink.snapshot();
+        let blob = serde_json::to_string(&events).unwrap();
+        assert!(!blob.contains("SECRET_TASK_VALUE"), "{blob}");
+        let agent_start = events
+            .iter()
+            .find(|event| event.event == "agent.start")
+            .expect("agent.start");
+        assert_eq!(agent_start.data["prompt"], json!("investigate"));
+        assert!(events.iter().any(|event| event.event == "agent.end"
+            && event.span_id == agent_start.span_id
+            && event.data["stop_reason"] == "finished"));
+        let cap = events
+            .iter()
+            .find(|event| event.event == "capability.started" && event.data["action"] == "fs.read")
+            .expect("fs.read");
+        assert_eq!(
+            cap.parent_span_id.as_deref(),
+            Some(agent_start.span_id.as_str())
+        );
+        let seen = mock.agent_requests();
+        assert!(
+            seen[0]
+                .messages
+                .iter()
+                .any(|message| message.content.contains("only-this")),
+            "caller context must be explicit"
+        );
+
+        mock.clear_agent_scripts();
+        mock.set_agent_script(
+            "investigate",
+            vec![
+                agent_tool(
+                    "fs.write",
+                    json!({ "path": "./work/x.txt", "content": "nope" }),
+                ),
+                agent_stop("{\"summary\":\"blocked\"}"),
+            ],
+        );
+        let blocked = rt
+            .run(
+                &pkg,
+                RunOptions {
+                    inputs: IndexMap::from([
+                        ("task".into(), json!("SECRET_TASK_VALUE")),
+                        ("allow".into(), json!(["fs.read"])),
+                        ("max_steps".into(), json!(4)),
+                    ]),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(blocked.outputs["stop_reason"], json!("finished"));
+        assert_eq!(blocked.outputs["steps"][0]["ok"], json!(false));
+        let err = blocked.outputs["steps"][0]["result"]["error"]
+            .as_str()
+            .unwrap();
+        assert!(err.contains("outside this agent allow"), "{err}");
+
+        let widened = rt
+            .run(
+                &pkg,
+                RunOptions {
+                    inputs: IndexMap::from([
+                        ("task".into(), json!("SECRET_TASK_VALUE")),
+                        ("allow".into(), json!(["fs.write"])),
+                    ]),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(widened.to_string().contains("widens"), "{widened}");
+
+        let timeout = rt
+            .run(
+                &pkg,
+                RunOptions {
+                    inputs: IndexMap::from([
+                        ("task".into(), json!("SECRET_TASK_VALUE")),
+                        ("allow".into(), json!(["fs.read"])),
+                        ("timeout_ms".into(), json!(120_000)),
+                    ]),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(timeout.to_string().contains("widens"), "{timeout}");
+
+        mock.clear_agent_scripts();
+        mock.set_agent_script(
+            "investigate",
+            vec![agent_stop("{\"summary\":1}"), agent_stop("{\"summary\":1}")],
+        );
+        let invalid = rt
+            .run(
+                &pkg,
+                RunOptions {
+                    inputs: IndexMap::from([
+                        ("task".into(), json!("SECRET_TASK_VALUE")),
+                        ("allow".into(), json!(["fs.read"])),
+                        ("max_steps".into(), json!(2)),
+                    ]),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(invalid.outputs["stop_reason"], json!("invalid_output"));
+        assert!(invalid.outputs["artifact"].is_null());
+    }
+
+    #[tokio::test]
+    async fn agent_run_routes_elevation_through_the_approval_channel() {
+        let prompt = r#"---
+name: investigate
+inputs:
+  task: { type: string, max_chars: 40 }
+output:
+  type: object
+  additionalProperties: false
+  required: [summary]
+  properties:
+    summary: { type: string }
+---
+Task: {{ task }}
+"#;
+        let lua = r#"
+function harness.main(inputs)
+  return agent.run("investigate", {
+    inputs = { task = inputs.task },
+    allow = { "fs.read" },
+    max_steps = 3,
+  })
+end
+"#;
+        let manifest = r#"
+schema: lazyhand/1
+name: agent-ask
+version: 0.1.0
+inputs:
+  task: { type: string, required: true }
+limits:
+  timeout: 30s
+  folders:
+    read: ["./secret-only"]
+grants:
+  - action: fs.read
+    when: { path_within: ["./secret-only"] }
+approvals:
+  default_channel: terminal
+  channels:
+    terminal: { type: terminal, timeout: 5s }
+  rules: []
+providers:
+  default: mock
+  allow: [mock]
+"#;
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("secret-only")).unwrap();
+        std::fs::write(tmp.path().join("note.txt"), "elevated").unwrap();
+        let pkg = write_harness(
+            tmp.path(),
+            manifest,
+            lua,
+            &[("investigate.md", prompt)],
+            &[],
+        );
+        let mock = Arc::new(MockProvider::new("mock"));
+        mock.set_agent_script(
+            "investigate",
+            vec![
+                lazyhand_providers::AgentTurn {
+                    message: lazyhand_providers::AgentMessage {
+                        role: lazyhand_providers::AgentRole::Assistant,
+                        content: String::new(),
+                        name: None,
+                        tool_call_id: None,
+                        tool_calls: vec![
+                            lazyhand_providers::AgentToolCall {
+                                id: "a".into(),
+                                name: "fs.read".into(),
+                                arguments: json!({ "path": "./note.txt" }),
+                            },
+                            lazyhand_providers::AgentToolCall {
+                                id: "b".into(),
+                                name: "fs.read".into(),
+                                arguments: json!({ "path": "./note.txt" }),
+                            },
+                        ],
+                    },
+                    finish: lazyhand_providers::TurnFinish::ToolCalls,
+                    usage: lazyhand_providers::Usage {
+                        input_tokens: Some(1),
+                        output_tokens: Some(1),
+                    },
+                    model: "mock-agent".into(),
+                },
+                agent_stop("{\"summary\":\"elevated\"}"),
+            ],
+        );
+        let mut reg = ProviderRegistry::new();
+        reg.register("mock", mock);
+        let sink = lazyhand_telemetry::MemoryEventSink::new();
+        let asks = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let channel = Arc::new(CountingRunChannel {
+            asks: Arc::clone(&asks),
+        });
+        let rt = Runtime::new(reg, Arc::new(MapSecretProvider::new()));
+        let res = rt
+            .run(
+                &pkg,
+                RunOptions {
+                    inputs: IndexMap::from([("task".into(), json!("read"))]),
+                    approval_channel: Some(channel),
+                    event_sinks: vec![Arc::new(sink.clone())],
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.outputs["artifact"]["summary"], json!("elevated"));
+        assert_eq!(res.outputs["steps"][0]["result"], json!("elevated"));
+        assert_eq!(res.outputs["steps"][1]["result"], json!("elevated"));
+        assert_eq!(asks.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let events = sink.snapshot();
+        let agent = events
+            .iter()
+            .find(|event| event.event == "agent.start")
+            .expect("agent.start");
+        let approval = events
+            .iter()
+            .find(|event| event.event == "approval.requested")
+            .expect("approval.requested");
+        assert_eq!(
+            approval.parent_span_id.as_deref(),
+            Some(agent.span_id.as_str())
+        );
+        assert!(
+            approval.data["reason"]
+                .as_str()
+                .unwrap()
+                .contains("[investigate]"),
+            "{}",
+            approval.data["reason"]
+        );
+        let resolved = events
+            .iter()
+            .find(|event| event.event == "approval.resolved")
+            .expect("approval.resolved");
+        assert_eq!(resolved.data["scope"], json!("run"));
+        assert_eq!(resolved.data["outcome"], json!("approved"));
+        assert!(events.iter().any(|event| event.event == "grant.proposed"));
+        assert!(events.iter().any(|event| {
+            event.event == "capability.started"
+                && event.parent_span_id.as_deref() == Some(agent.span_id.as_str())
+        }));
+    }
+
+    #[tokio::test]
+    async fn lua_tests_stub_agent_allow_compaction_and_parent_span() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("tests")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("prompts")).unwrap();
+        std::fs::write(tmp.path().join("note.txt"), "from-fixture").unwrap();
+        std::fs::write(
+            tmp.path().join("manifest.yaml"),
+            r#"
+schema: lazyhand/1
+name: agent-lua
+version: 0.1.0
+inputs:
+  task: { type: string, required: false }
+  allow: { type: array }
+  max_steps: { type: integer }
+  max_context_tokens: { type: integer }
+limits:
+  folders:
+    read: ["./"]
+grants:
+  - action: fs.read
+    when: { path_within: ["./note.txt"] }
+approvals:
+  default_channel: terminal
+  channels:
+    terminal: { type: terminal, timeout: 5s }
+  rules:
+    - action: fs.read
+      channel: terminal
+providers:
+  default: mock
+  allow: [mock]
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("prompts/investigate.md"),
+            r#"---
+name: investigate
+inputs:
+  task: { type: string, max_chars: 80 }
+output:
+  type: object
+  additionalProperties: false
+  required: [summary]
+  properties:
+    summary: { type: string }
+---
+Task: {{ task }}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("harness.lua"),
+            r#"
+function harness.main(inputs)
+  return agent.run("investigate", {
+    inputs = { task = inputs.task or "look" },
+    allow = inputs.allow or { "fs.read" },
+    max_steps = inputs.max_steps or 4,
+    max_context_tokens = inputs.max_context_tokens or 8192,
+  })
+end
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("tests/agent.test.lua"),
+            r#"
+local t = require("lazyhand.test")
+
+t.test("allow, compaction, approval, and parent span", function()
+  t.mock.approvals({ default = "denied", ["fs.read"] = "approved" })
+  t.mock.agent("investigate", {
+    turns = {
+      { tool_calls = { { name = "fs.write", arguments = { path = "./nope.txt", content = "x" } } } },
+      { tool_calls = { { name = "fs.read", arguments = { path = "./side.txt" } } } },
+      { content = { summary = "saw-note" } },
+    }
+  })
+  local out = t.run({ task = "look", max_context_tokens = 32 })
+  t.expect(out.stop_reason):equals("finished")
+  t.expect(out.artifact.summary):equals("saw-note")
+  t.expect(out.steps[1].ok):is_false()
+  t.expect(out.steps[2].ok):is_true()
+
+  local agent_id = nil
+  local cap_id = nil
+  local compacted = false
+  local tagged = false
+  for _, span in ipairs(t.trace) do
+    if span.name == "lazyhand.agent" then
+      agent_id = span.span_id
+      if span.attributes["context.compacted"] == true then
+        compacted = true
+      end
+    end
+  end
+  for _, span in ipairs(t.trace) do
+    if span.parent_span_id == agent_id and span.name == "lazyhand.capability" then
+      cap_id = span.span_id
+    end
+  end
+  for _, span in ipairs(t.trace) do
+    if span.parent_span_id == cap_id and span.name == "lazyhand.approval" then
+      local reason = span.attributes["reason"]
+      if type(reason) == "string" and string.find(reason, "[investigate]", 1, true) then
+        tagged = true
+      end
+    end
+  end
+  t.expect(agent_id):not_nil()
+  t.expect(compacted):is_true()
+  t.expect(cap_id):not_nil()
+  t.expect(tagged):is_true()
+end)
+
+t.test("widening allow is rejected", function()
+  t.mock.agent("investigate", { turns = { { content = { summary = "nope" } } } })
+  local ok, err = pcall(function()
+    t.run({ allow = { "fs.write" }, task = "look" })
+  end)
+  t.expect(ok):is_false()
+  t.expect(tostring(err)):contains("widens")
+end)
+"#,
+        )
+        .unwrap();
+        std::fs::write(tmp.path().join("side.txt"), "side").unwrap();
+        let pkg = HarnessPackage::load(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
+        let suite = run_lua_tests(&pkg, Arc::new(MapSecretProvider::new()))
+            .await
+            .unwrap();
+        assert!(suite.all_passed(), "{suite:?}");
+    }
+
+    fn agent_tool(name: &str, arguments: serde_json::Value) -> lazyhand_providers::AgentTurn {
+        lazyhand_providers::AgentTurn {
+            message: lazyhand_providers::AgentMessage {
+                role: lazyhand_providers::AgentRole::Assistant,
+                content: String::new(),
+                name: None,
+                tool_call_id: None,
+                tool_calls: vec![lazyhand_providers::AgentToolCall {
+                    id: "call".into(),
+                    name: name.into(),
+                    arguments,
+                }],
+            },
+            finish: lazyhand_providers::TurnFinish::ToolCalls,
+            usage: lazyhand_providers::Usage {
+                input_tokens: Some(2),
+                output_tokens: Some(2),
+            },
+            model: "mock-agent".into(),
+        }
+    }
+
+    fn agent_stop(content: &str) -> lazyhand_providers::AgentTurn {
+        lazyhand_providers::AgentTurn {
+            message: lazyhand_providers::AgentMessage {
+                role: lazyhand_providers::AgentRole::Assistant,
+                content: content.into(),
+                name: None,
+                tool_call_id: None,
+                tool_calls: Vec::new(),
+            },
+            finish: lazyhand_providers::TurnFinish::Stop,
+            usage: lazyhand_providers::Usage {
+                input_tokens: Some(2),
+                output_tokens: Some(2),
+            },
+            model: "mock-agent".into(),
+        }
+    }
+
+    struct CountingRunChannel {
+        asks: Arc<std::sync::atomic::AtomicU32>,
+    }
+
+    #[async_trait::async_trait]
+    impl lazyhand_policy::ApprovalChannel for CountingRunChannel {
+        fn id(&self) -> &str {
+            "counting-run"
+        }
+
+        async fn ask(
+            &self,
+            _req: lazyhand_policy::ApprovalRequest,
+            _deadline: std::time::Duration,
+        ) -> lazyhand_policy::ApprovalDecision {
+            self.asks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            lazyhand_policy::ApprovalDecision::approved(lazyhand_policy::ApprovalScope::Run)
+        }
+    }
 }

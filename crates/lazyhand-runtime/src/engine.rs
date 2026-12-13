@@ -22,6 +22,7 @@ use serde_json::{Value as JsonValue, json};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::capabilities::agent::install_agent;
 use crate::capabilities::subharness::install_harness_run;
 use crate::capabilities::{
     CapabilityCx, CheckRecord, TestMockState, authorize_with_events, emit_grant_persisted,
@@ -350,6 +351,7 @@ impl Runtime {
         });
 
         register_all_capabilities(&lua, Arc::clone(&cx))?;
+        install_agent(&lua, Arc::clone(&cx))?;
 
         // `harness.config` is a no-op during top-level load (already resolved), then frozen before `main`.
         let config_frozen = Arc::new(AtomicBool::new(false));

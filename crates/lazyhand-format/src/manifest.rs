@@ -176,6 +176,18 @@ fn default_max_judge_calls() -> u32 {
     100
 }
 
+fn default_max_agent_steps() -> u32 {
+    32
+}
+
+fn default_max_agent_tokens() -> u64 {
+    32_768
+}
+
+fn default_max_context_tokens() -> u64 {
+    8_192
+}
+
 fn default_true() -> bool {
     true
 }
@@ -197,6 +209,15 @@ pub struct LimitsSpec {
     pub max_output_bytes: u64,
     #[serde(default = "default_max_judge_calls")]
     pub max_judge_calls: u32,
+    /// Ceiling for `agent.run` model turns. Callers can only narrow it.
+    #[serde(default = "default_max_agent_steps")]
+    pub max_agent_steps: u32,
+    /// Ceiling for tokens charged to one `agent.run`. Callers can only narrow it.
+    #[serde(default = "default_max_agent_tokens")]
+    pub max_agent_tokens: u64,
+    /// Ceiling for the agent transcript. Callers can only narrow it.
+    #[serde(default = "default_max_context_tokens")]
+    pub max_context_tokens: u64,
 }
 
 impl Default for LimitsSpec {
@@ -209,6 +230,9 @@ impl Default for LimitsSpec {
             limit_runtime_hosts: false,
             max_output_bytes: default_max_output_bytes(),
             max_judge_calls: default_max_judge_calls(),
+            max_agent_steps: default_max_agent_steps(),
+            max_agent_tokens: default_max_agent_tokens(),
+            max_context_tokens: default_max_context_tokens(),
         }
     }
 }

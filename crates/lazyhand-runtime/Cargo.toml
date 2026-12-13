@@ -34,5 +34,6 @@ uuid.workspace = true
 which.workspace = true
 
 [dev-dependencies]
+async-trait.workspace = true
 tempfile.workspace = true
 wiremock.workspace = true

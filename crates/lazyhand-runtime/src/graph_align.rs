@@ -24,7 +24,8 @@ fn specificity(kind: NodeKind) -> u8 {
         | NodeKind::Step
         | NodeKind::Check
         | NodeKind::Return
-        | NodeKind::Subharness => 2,
+        | NodeKind::Subharness
+        | NodeKind::Agent => 2,
         NodeKind::Branch | NodeKind::Loop => 1,
         NodeKind::Entry | NodeKind::Exit => 0,
     }
@@ -46,7 +47,9 @@ fn tightest(graph: &WorkflowGraph, line: usize) -> Option<&lazyhand_format::Grap
 
 fn expected_kind(source: &str) -> Option<NodeKind> {
     let trimmed = source.trim();
-    if trimmed.contains("permissions.request") {
+    if trimmed.contains("agent.run") {
+        Some(NodeKind::Agent)
+    } else if trimmed.contains("permissions.request") {
         Some(NodeKind::Permission)
     } else if trimmed.contains("check.record") {
         Some(NodeKind::Check)

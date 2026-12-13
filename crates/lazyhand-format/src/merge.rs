@@ -154,6 +154,12 @@ pub struct LimitsOverride {
     pub max_output_bytes: Option<u64>,
     #[serde(default)]
     pub max_judge_calls: Option<u32>,
+    #[serde(default)]
+    pub max_agent_steps: Option<u32>,
+    #[serde(default)]
+    pub max_agent_tokens: Option<u64>,
+    #[serde(default)]
+    pub max_context_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -379,6 +385,27 @@ pub fn merge(manifest: &Manifest, over: ConfigOverride) -> (EffectiveConfig, Mer
                 "limits.max_judge_calls",
                 &mut effective.limits.max_judge_calls,
                 ov_jc,
+            );
+        }
+        if let Some(ov_steps) = lim.max_agent_steps {
+            report.apply_tighten(
+                "limits.max_agent_steps",
+                &mut effective.limits.max_agent_steps,
+                ov_steps,
+            );
+        }
+        if let Some(ov_tokens) = lim.max_agent_tokens {
+            report.apply_tighten(
+                "limits.max_agent_tokens",
+                &mut effective.limits.max_agent_tokens,
+                ov_tokens,
+            );
+        }
+        if let Some(ov_ctx) = lim.max_context_tokens {
+            report.apply_tighten(
+                "limits.max_context_tokens",
+                &mut effective.limits.max_context_tokens,
+                ov_ctx,
             );
         }
     }

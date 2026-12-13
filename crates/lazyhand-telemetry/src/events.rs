@@ -190,6 +190,13 @@ pub(crate) fn span_to_workflow(
                 "judge.started"
             }
         }
+        "lazyhand.agent" => {
+            if finished {
+                "agent.end"
+            } else {
+                "agent.start"
+            }
+        }
         _ => return None,
     };
     Some((
@@ -247,6 +254,21 @@ fn shape_span_data(
             }
             if !usage.is_empty() {
                 data.insert("usage".into(), Value::Object(usage));
+            }
+        }
+        "lazyhand.agent" => {
+            copy_attr(&mut data, attrs, "prompt.name", "prompt");
+            copy_attr(&mut data, attrs, "allow", "allow");
+            copy_attr(&mut data, attrs, "max_steps", "max_steps");
+            copy_attr(&mut data, attrs, "max_tokens", "max_tokens");
+            copy_attr(&mut data, attrs, "max_context_tokens", "max_context_tokens");
+            copy_attr(&mut data, attrs, "inputs", "inputs");
+            if finished {
+                copy_attr(&mut data, attrs, "stop_reason", "stop_reason");
+                copy_attr(&mut data, attrs, "artifact", "artifact");
+                copy_attr(&mut data, attrs, "steps", "steps");
+                copy_attr(&mut data, attrs, "usage", "usage");
+                copy_attr(&mut data, attrs, "context.compacted", "compacted");
             }
         }
         _ => {}

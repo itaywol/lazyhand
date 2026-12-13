@@ -191,6 +191,9 @@ Hello {{{ a }}} and {{ missing }}
                 limit_runtime_hosts: Some(true),
                 max_output_bytes: Some(1024),
                 max_judge_calls: Some(10),
+                max_agent_steps: None,
+                max_agent_tokens: None,
+                max_context_tokens: None,
             }),
             providers: Some(ProvidersOverride {
                 default: Some("jev".into()),
@@ -383,6 +386,9 @@ end
                     limit_runtime_hosts: Some(m.limits.limit_runtime_hosts),
                     max_output_bytes: Some(m.limits.max_output_bytes),
                     max_judge_calls: Some(m.limits.max_judge_calls),
+                    max_agent_steps: Some(m.limits.max_agent_steps),
+                    max_agent_tokens: Some(m.limits.max_agent_tokens),
+                    max_context_tokens: Some(m.limits.max_context_tokens),
                 }),
                 providers: Some(ProvidersOverride {
                     default: m.providers.default.clone(),
