@@ -1,3 +1,7 @@
+[workspace]
+harnesses = [".", "harnesses/*"]
+promote_to = "harnesses"
+
 [providers.ollama]
 kind = "ollama"
 base_url = "http://127.0.0.1:11434"

@@ -630,7 +630,8 @@ fn copy_sandbox_dir(src_dir: &Path, dst_dir: &Path, is_root: bool) -> std::io::R
     for entry in std::fs::read_dir(src_dir)? {
         let entry = entry?;
         let fname = entry.file_name();
-        if (is_root && (fname == "work" || fname == ".lazyhand"))
+        if (is_root
+            && (fname == "work" || fname == ".lazyhand" || fname == "runs" || fname == "_drafts"))
             || fname == ".git"
             || fname == "target"
             || fname == "node_modules"

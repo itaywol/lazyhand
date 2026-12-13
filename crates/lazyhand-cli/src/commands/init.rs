@@ -21,28 +21,28 @@ const STARTER_FILES: &[(&str, &str)] = &[
         include_str!("../../templates/starter/README.md"),
     ),
     (
-        "harnesses/root/manifest.yaml",
-        include_str!("../../templates/starter/harnesses/root/manifest.yaml"),
+        "manifest.yaml",
+        include_str!("../../templates/starter/manifest.yaml"),
     ),
     (
-        "harnesses/root/harness.lua",
-        include_str!("../../templates/starter/harnesses/root/harness.lua"),
+        "harness.lua",
+        include_str!("../../templates/starter/harness.lua"),
     ),
     (
-        "harnesses/root/prompts/route.md",
-        include_str!("../../templates/starter/harnesses/root/prompts/route.md"),
+        "prompts/route.md",
+        include_str!("../../templates/starter/prompts/route.md"),
     ),
     (
-        "harnesses/root/prompts/explore.md",
-        include_str!("../../templates/starter/harnesses/root/prompts/explore.md"),
+        "prompts/explore.md",
+        include_str!("../../templates/starter/prompts/explore.md"),
     ),
     (
-        "harnesses/root/prompts/evolve.md",
-        include_str!("../../templates/starter/harnesses/root/prompts/evolve.md"),
+        "prompts/evolve.md",
+        include_str!("../../templates/starter/prompts/evolve.md"),
     ),
     (
-        "harnesses/root/tests/root.test.lua",
-        include_str!("../../templates/starter/harnesses/root/tests/root.test.lua"),
+        "tests/root.test.lua",
+        include_str!("../../templates/starter/tests/root.test.lua"),
     ),
 ];
 
@@ -78,7 +78,7 @@ pub(crate) struct InitArgs {
     #[arg(default_value = ".")]
     pub(crate) dir: PathBuf,
 
-    /// Model provider preset for lazyhand.toml and harnesses/root/manifest.yaml.
+    /// Model provider preset for lazyhand.toml and manifest.yaml.
     #[arg(long, value_enum, default_value_t = StarterProvider::Ollama)]
     pub(crate) provider: StarterProvider,
 
@@ -86,7 +86,7 @@ pub(crate) struct InitArgs {
     #[arg(long)]
     pub(crate) force: bool,
 
-    /// Skip writing LuaLS typings and manifest.schema.json into harnesses/root.
+    /// Skip writing LuaLS typings and manifest.schema.json into the root harness.
     #[arg(long)]
     pub(crate) no_lsp: bool,
 }
@@ -99,7 +99,7 @@ pub(crate) fn execute(args: InitArgs) -> Result<ExitCode> {
     }
     if !args.no_lsp {
         for (name, content) in init_lsp::lsp_files()? {
-            planned.push((PathBuf::from("harnesses/root").join(name), content));
+            planned.push((PathBuf::from(name), content));
         }
     }
 
@@ -141,15 +141,17 @@ fn render_template(rel: &str, raw: &str, provider: StarterProvider) -> String {
     match (rel, provider) {
         (_, StarterProvider::Ollama) => raw.to_string(),
         ("lazyhand.toml", StarterProvider::OpenaiCompat) => {
-            let mcp_tail = raw
+            let head = raw
+                .find("[providers.ollama]")
+                .map(|idx| &raw[..idx])
+                .unwrap_or("");
+            let tail = raw
                 .find("\n# Optional:")
                 .map(|idx| &raw[idx..])
                 .unwrap_or("");
-            format!("{OPENAI_COMPAT_PROVIDER_BLOCK}{mcp_tail}")
+            format!("{head}{OPENAI_COMPAT_PROVIDER_BLOCK}{tail}")
         }
-        ("harnesses/root/manifest.yaml", StarterProvider::OpenaiCompat) => {
-            raw.replace("ollama", provider.alias())
-        }
+        ("manifest.yaml", StarterProvider::OpenaiCompat) => raw.replace("ollama", provider.alias()),
         _ => raw.to_string(),
     }
 }
@@ -163,20 +165,20 @@ fn print_next_steps(dir: &Path, provider: StarterProvider) {
     if provider == StarterProvider::OpenaiCompat {
         println!("Set OPENAI_API_KEY in your environment before running.");
     }
-    let root_path = if dir == Path::new(".") {
-        PathBuf::from("harnesses/root")
-    } else {
-        dir.join("harnesses/root")
-    };
     println!("\nNext steps:");
-    println!(
-        "  1. cd {} && lazyhand check && lazyhand test",
-        root_path.display()
-    );
+    if dir == Path::new(".") {
+        println!("  1. lazyhand check && lazyhand test");
+    } else {
+        println!(
+            "  1. cd {} && lazyhand check && lazyhand test",
+            dir.display()
+        );
+    }
     println!(
         "  2. lazyhand run --approve terminal --input task=\"draft a harness that checks git status\""
     );
     println!("  3. lazyhand harness promote <name>");
+    println!("  4. lazyhand run <name>");
 }
 
 #[cfg(test)]
@@ -192,7 +194,7 @@ mod tests {
             .1;
         let manifest_raw = STARTER_FILES
             .iter()
-            .find(|(rel, _)| *rel == "harnesses/root/manifest.yaml")
+            .find(|(rel, _)| *rel == "manifest.yaml")
             .unwrap()
             .1;
 
@@ -203,10 +205,10 @@ mod tests {
             let (cfg, _) =
                 lazyhand_providers::UserConfig::load_with_defaults(Some(tmp.path())).unwrap();
             assert!(cfg.providers.contains_key(provider.alias()));
+            assert!(rendered_toml.contains("[workspace]"));
             assert!(rendered_toml.contains("# [mcp.github]"));
 
-            let rendered_manifest =
-                render_template("harnesses/root/manifest.yaml", manifest_raw, provider);
+            let rendered_manifest = render_template("manifest.yaml", manifest_raw, provider);
             assert!(rendered_manifest.contains(&format!("default: {}", provider.alias())));
             assert!(rendered_manifest.contains(&format!("allow: [{}]", provider.alias())));
         }

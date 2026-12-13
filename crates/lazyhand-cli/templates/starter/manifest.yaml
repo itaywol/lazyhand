@@ -18,7 +18,7 @@ limits:
   timeout: 5m
   memory: 512MiB
   folders:
-    read:  ["./", "../"]
+    read:  ["./"]
     write: ["./work"]
   hosts: []
   max_judge_calls: 20

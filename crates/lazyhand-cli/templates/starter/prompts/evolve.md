@@ -22,7 +22,7 @@ When to draft:
 Design rules for generated harnesses:
 1. Prefer direct Lua code and narrow capabilities (`fs.read`, `shell.run`, `judge`, or direct `mcp.call`) over open-ended `agent.run` loops.
 2. Keep `manifest.yaml` minimal: declare only required `inputs`, narrow `limits`, explicit `grants`, and a pinned `mcp:` tool allowlist rather than `"*"` when tools are known.
-3. Use `base_template` in caller context (and `fs.read` on `./prompts/*.md` or `./tests/root.test.lua`) as the concrete reference for valid layout and conventions. Call `introspect.spec` when you need full JSON Schemas.
+3. The root harness at `.` is the base template: use `base_template` in caller context (and `fs.read` on `./manifest.yaml`, `./harness.lua`, `./prompts/*.md`, or `./tests/root.test.lua`) for valid layout and conventions. Call `introspect.spec` when you need full JSON Schemas.
 4. Pick a lowercase kebab-case `<slug>` (letters, digits, `-`) and write every file via `drafts.write`:
    - `manifest.yaml` (`schema: lazyhand/1`, matching `name: <slug>`)
    - `harness.lua` (`function harness.main(inputs) ... end`)

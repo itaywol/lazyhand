@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
-use lazyhand_format::{HarnessPackage, Workspace, api_spec_value, build_workflow_graph};
+use lazyhand_format::{HarnessPackage, WorkspaceMember, api_spec_value, build_workflow_graph};
 use lazyhand_policy::Action;
 use lazyhand_telemetry::redact_json_value;
 use mlua::{Lua, LuaSerdeExt};
@@ -138,9 +138,10 @@ fn live_workspace(cx: &CapabilityCx) -> Result<JsonValue, String> {
     let Some(workspace) = cx.workspace.clone() else {
         return Err("introspect.workspace requires a workspace (lazyhand.toml)".into());
     };
-    let mut harnesses = Vec::new();
-    for name in workspace.promoted_names() {
-        harnesses.push(harness_summary(&workspace, &name));
+    let members = workspace.members()?;
+    let mut harnesses = Vec::with_capacity(members.len());
+    for member in &members {
+        harnesses.push(harness_summary(member));
     }
     Ok(json!({
         "root": workspace.root.as_str(),
@@ -148,17 +149,19 @@ fn live_workspace(cx: &CapabilityCx) -> Result<JsonValue, String> {
     }))
 }
 
-fn harness_summary(workspace: &Workspace, name: &str) -> JsonValue {
-    let dir = workspace.harness_dir(name);
-    let Some(utf8) = camino::Utf8Path::from_path(&dir) else {
-        return json!({ "name": name, "error": "path is not UTF-8" });
+fn harness_summary(member: &WorkspaceMember) -> JsonValue {
+    let Some(utf8) = camino::Utf8Path::from_path(&member.dir) else {
+        return json!({ "name": member.name, "path": member.rel_path, "error": "path is not UTF-8" });
     };
     let pkg = match HarnessPackage::load(utf8) {
         Ok(pkg) => pkg,
-        Err(err) => return json!({ "name": name, "error": err.to_string() }),
+        Err(err) => {
+            return json!({ "name": member.name, "path": member.rel_path, "error": err.to_string() });
+        }
     };
     json!({
         "name": pkg.manifest.name,
+        "path": member.rel_path,
         "version": pkg.manifest.version,
         "graph": graph_summary(&pkg),
     })

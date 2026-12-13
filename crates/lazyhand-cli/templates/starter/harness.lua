@@ -96,7 +96,7 @@ function harness.main(inputs)
       return {
         result = child.output,
         delegated_to = target,
-        next_step = "Delegated to harnesses/" .. target .. ".",
+        next_step = "Delegated to harness `" .. target .. "`.",
       }
     end
     local err_text = not ok and tostring(child) or (child and child.error) or "sub-harness failed"
@@ -105,7 +105,7 @@ function harness.main(inputs)
       return {
         result = { status = (ok and child and child.status) or "failed", error = err_text },
         delegated_to = target,
-        next_step = "Inspect harnesses/" .. target .. " or run `lazyhand trace last`.",
+        next_step = "Inspect harness `" .. target .. "` or run `lazyhand trace last`.",
       }
     end
     log.warn("mcp.drift caught from delegated harness; falling back to explore", {

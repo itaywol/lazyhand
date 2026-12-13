@@ -28,29 +28,37 @@ cargo install --path crates/lazyhand-cli
 ## Usage
 
 ```bash
-# Initialize a workspace with a starter root harness
+# Initialize a workspace with the root harness at `.` next to lazyhand.toml
 lazyhand init [dir]
 
-# Validate manifest, prompts, local require() modules, and Lua syntax (defaults to cwd if in a harness)
-lazyhand check [harness-dir]
+# List workspace harness members (name + relative path)
+lazyhand harness list
 
-# Run Lua unit tests with mocked capabilities
-lazyhand test [harness-dir]
-
-# Run a harness (supports --dry-run, --stubs, --judge-fixtures, --record-judge, --hot, --step, --trace)
-lazyhand run [harness-dir] --input key=value
+# Target any harness by path, workspace member name, or omit when inside a harness directory
+lazyhand check [target]
+lazyhand test [target]
+lazyhand run [target] --input key=value
+lazyhand graph [target]
+lazyhand repl [target]
+lazyhand init-lsp [target]
 
 # Inspect the most recent recorded trace
 lazyhand trace last
 
-# Start an interactive dry-run REPL for a harness
-lazyhand repl [harness-dir]
-
 # Check configured model providers
 lazyhand providers doctor
-
-# Generate LuaLS typings and manifest JSON Schema in a harness directory
-lazyhand init-lsp [harness-dir]
 ```
+
+## Workspaces
+
+`lazyhand.toml` declares workspace harness members under `[workspace]` (paths or single-segment `*` globs, relative to `lazyhand.toml`):
+
+```toml
+[workspace]
+harnesses = [".", "harnesses/*"] # or flat: [".", "scraper", "triage"] / ["*"]
+promote_to = "harnesses"         # destination for `lazyhand harness promote <name>`
+```
+
+When `[workspace].harnesses` is omitted, workspaces default to `harnesses/*`. Promoting a draft outside the configured globs appends its path to `[workspace].harnesses`.
 
 See `examples/vuln-triage` for a complete runnable harness.

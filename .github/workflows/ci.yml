@@ -36,5 +36,5 @@ jobs:
         run: |
           cargo run -p lazyhand-cli -- check examples/vuln-triage
           cargo run -p lazyhand-cli -- test examples/vuln-triage
-          cargo run -p lazyhand-cli -- check crates/lazyhand-cli/templates/starter/harnesses/root
-          cargo run -p lazyhand-cli -- test crates/lazyhand-cli/templates/starter/harnesses/root
+          cargo run -p lazyhand-cli -- check crates/lazyhand-cli/templates/starter
+          cargo run -p lazyhand-cli -- test crates/lazyhand-cli/templates/starter

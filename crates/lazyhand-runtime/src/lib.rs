@@ -1905,6 +1905,79 @@ end
     }
 
     #[tokio::test]
+    async fn flat_workspace_members_support_harness_run_and_introspect() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("lazyhand.toml"),
+            "[workspace]\nharnesses = [\".\", \"scraper\"]\npromote_to = \".\"\n",
+        )
+        .unwrap();
+
+        let scraper = root.join("scraper");
+        std::fs::create_dir_all(&scraper).unwrap();
+        write_harness(
+            &scraper,
+            "schema: lazyhand/1\nname: scraper\nversion: 0.1.0\ninputs:\n  url: { type: string }\n",
+            "function harness.main(inputs)\n  return { scraped = inputs.url or \"none\" }\nend\n",
+            &[],
+            &[],
+        );
+
+        let staged = root.join("_drafts/staged");
+        std::fs::create_dir_all(&staged).unwrap();
+        write_harness(
+            &staged,
+            "schema: lazyhand/1\nname: staged\nversion: 0.1.0\n",
+            "function harness.main()\n  return { from = \"draft\" }\nend\n",
+            &[],
+            &[],
+        );
+
+        let root_pkg = write_harness(
+            root,
+            r#"
+schema: lazyhand/1
+name: root
+version: 0.1.0
+limits:
+  folders:
+    read: ["./"]
+    write: ["./work"]
+grants:
+  - action: harness.run
+  - action: introspect
+"#,
+            r#"
+function harness.main()
+  local ws = introspect.workspace()
+  local child = harness.run("scraper", { url = "https://example.com" })
+  local draft = harness.run("staged", {})
+  local names = {}
+  for _, h in ipairs(ws.harnesses) do
+    names[#names + 1] = h.name .. ":" .. h.path
+  end
+  return {
+    names = names,
+    child_status = child.status,
+    scraped = child.output and child.output.scraped or "",
+    draft_status = draft.status,
+  }
+end
+"#,
+            &[],
+            &[],
+        );
+
+        let rt = Runtime::new(ProviderRegistry::new(), Arc::new(MapSecretProvider::new()));
+        let res = rt.run(&root_pkg, RunOptions::default()).await.unwrap();
+        assert_eq!(res.outputs["names"], json!(["root:.", "scraper:scraper"]));
+        assert_eq!(res.outputs["child_status"], json!("ok"));
+        assert_eq!(res.outputs["scraped"], json!("https://example.com"));
+        assert_eq!(res.outputs["draft_status"], json!("denied"));
+    }
+
+    #[tokio::test]
     async fn mock_introspect_is_redacted() {
         let tmp = tempfile::tempdir().unwrap();
         let manifest = r#"

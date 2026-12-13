@@ -63,7 +63,7 @@ pub(crate) enum Commands {
     /// Print the version-locked manifest, overlay, prompt, and Lua API spec.
     Spec(SpecArgs),
 
-    /// Check a draft and promote it into `harnesses/`.
+    /// List, check, and promote workspace harnesses.
     Harness(HarnessArgs),
 
     /// Pin or inspect MCP tool contracts.

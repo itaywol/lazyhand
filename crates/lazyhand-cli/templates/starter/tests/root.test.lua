@@ -4,8 +4,8 @@ t.test("routes to a matching promoted harness", function()
   t.mock.introspect({
     workspace = {
       harnesses = {
-        { name = "root", version = "0.1.0", graph = {} },
-        { name = "vuln-triage", version = "0.1.0", graph = { nodes = 4 } },
+        { name = "root", path = ".", version = "0.1.0", graph = {} },
+        { name = "vuln-triage", path = "harnesses/vuln-triage", version = "0.1.0", graph = { nodes = 4 } },
       },
     },
   })
@@ -28,7 +28,7 @@ end)
 
 t.test("explores and drafts a reusable harness when no specialist matches", function()
   t.mock.introspect({
-    workspace = { harnesses = { { name = "root", version = "0.1.0", graph = {} } } },
+    workspace = { harnesses = { { name = "root", path = ".", version = "0.1.0", graph = {} } } },
     run = { run_id = "run-1", steps = {}, usage = {}, grants = {} },
     spec = { lazyhand_version = "0.1.0", workspace = {}, capabilities = {} },
   })
@@ -66,8 +66,8 @@ t.test("recovers from delegated mcp.drift via explore and evolve", function()
   t.mock.introspect({
     workspace = {
       harnesses = {
-        { name = "root", version = "0.1.0", graph = {} },
-        { name = "issues", version = "0.1.0", graph = { nodes = 3 } },
+        { name = "root", path = ".", version = "0.1.0", graph = {} },
+        { name = "issues", path = "harnesses/issues", version = "0.1.0", graph = { nodes = 3 } },
       },
     },
     run = { run_id = "run-2", steps = {}, usage = {}, grants = {} },
