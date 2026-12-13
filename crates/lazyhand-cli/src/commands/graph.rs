@@ -6,6 +6,8 @@ use camino::Utf8Path;
 use clap::{Args, ValueEnum};
 use lazyhand_format::{HarnessPackage, build_workflow_graph};
 
+use crate::commands::resolve_harness_dir;
+
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, ValueEnum)]
 pub(crate) enum GraphFormat {
     #[default]
@@ -15,8 +17,8 @@ pub(crate) enum GraphFormat {
 
 #[derive(Args)]
 pub(crate) struct GraphArgs {
-    /// Path to the harness folder.
-    pub(crate) dir: PathBuf,
+    /// Path to the harness folder (defaults to the current directory if it is a harness).
+    pub(crate) dir: Option<PathBuf>,
 
     /// Graph output format.
     #[arg(long, value_enum, default_value = "json")]
@@ -28,7 +30,8 @@ pub(crate) struct GraphArgs {
 }
 
 pub(crate) fn execute(args: GraphArgs) -> Result<ExitCode> {
-    let utf8 = Utf8Path::from_path(&args.dir).context("harness path is not valid UTF-8")?;
+    let dir = resolve_harness_dir(args.dir)?;
+    let utf8 = Utf8Path::from_path(&dir).context("harness path is not valid UTF-8")?;
     let pkg = HarnessPackage::load(utf8)?;
     let graph = build_workflow_graph(&pkg)?;
     let body = match args.format {

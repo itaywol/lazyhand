@@ -6,10 +6,12 @@ use clap::Args;
 use lazyhand_format::generate_manifest_schema;
 use lazyhand_runtime::LAZYHAND_D_LUA;
 
+use crate::commands::resolve_harness_dir;
+
 #[derive(Args)]
 pub(crate) struct InitLspArgs {
-    /// Path to the harness folder.
-    pub(crate) dir: PathBuf,
+    /// Path to the harness folder (defaults to the current directory if it is a harness).
+    pub(crate) dir: Option<PathBuf>,
 }
 
 pub(crate) fn lsp_files() -> Result<[(&'static str, String); 3]> {
@@ -49,7 +51,8 @@ pub(crate) fn write_lsp_files(dir: &Path) -> Result<Vec<PathBuf>> {
 }
 
 pub(crate) fn execute(args: InitLspArgs) -> Result<ExitCode> {
-    let written = write_lsp_files(&args.dir)?;
+    let dir = resolve_harness_dir(args.dir)?;
+    let written = write_lsp_files(&dir)?;
     println!("Wrote:");
     for path in written {
         println!("  {}", path.display());

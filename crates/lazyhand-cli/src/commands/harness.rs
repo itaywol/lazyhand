@@ -11,6 +11,7 @@ use lazyhand_runtime::run_lua_tests;
 use lazyhand_secrets::EnvSecretProvider;
 
 use crate::commands::check::{print_check_summary, run_check_once};
+use crate::commands::resolve_harness_dir;
 
 #[derive(Args)]
 pub(crate) struct HarnessArgs {
@@ -22,8 +23,8 @@ pub(crate) struct HarnessArgs {
 enum HarnessCommand {
     /// Validate a harness directory, `_drafts/<name>`, or a draft name.
     Check {
-        /// Directory, `_drafts/<name>`, or draft name.
-        target: PathBuf,
+        /// Directory, `_drafts/<name>`, or draft name (defaults to the current directory if it is a harness).
+        target: Option<PathBuf>,
     },
     /// Check, test, show the permissions diff, and move a draft into `harnesses/`.
     Promote {
@@ -41,7 +42,10 @@ enum HarnessCommand {
 pub(crate) async fn execute(args: HarnessArgs) -> Result<ExitCode> {
     match args.command {
         HarnessCommand::Check { target } => {
-            let dir = resolve_check_target(&target);
+            let dir = match target {
+                Some(target) => resolve_check_target(&target),
+                None => resolve_harness_dir(None)?,
+            };
             let summary = run_check_once(&dir);
             print_check_summary(&dir, &summary, false);
             if summary.is_ok() {

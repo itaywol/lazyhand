@@ -533,11 +533,9 @@ fn cli_init_scaffolds_root_harness_and_passes_check_test_and_overwrite_guard() {
         .assert()
         .success()
         .stdout(predicate::str::contains(
-            "lazyhand check harnesses/root && lazyhand test harnesses/root",
+            "harnesses/root && lazyhand check && lazyhand test",
         ))
-        .stdout(predicate::str::contains(
-            "lazyhand run harnesses/root --approve",
-        ))
+        .stdout(predicate::str::contains("lazyhand run --approve"))
         .stdout(predicate::str::contains("lazyhand harness promote"));
 
     assert!(ws.join("lazyhand.toml").is_file());
@@ -630,4 +628,83 @@ fn cli_init_scaffolds_root_harness_and_passes_check_test_and_overwrite_guard() {
     assert!(!no_lsp.join("harnesses/root/lazyhand.d.lua").exists());
     assert!(!no_lsp.join("harnesses/root/.luarc.json").exists());
     assert!(!no_lsp.join("harnesses/root/manifest.schema.json").exists());
+}
+
+#[test]
+fn cli_defaults_to_cwd_inside_harness_dir() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path().join("workspace");
+
+    AssertCommand::new(lazyhand_bin())
+        .args(["init", ws.to_str().unwrap()])
+        .assert()
+        .success();
+
+    let root = ws.join("harnesses/root");
+
+    AssertCommand::new(lazyhand_bin())
+        .current_dir(&root)
+        .args(["check"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("OK (0 errors, 0 warnings)"));
+
+    AssertCommand::new(lazyhand_bin())
+        .current_dir(&root)
+        .args(["test"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("4 passed, 0 failed"));
+
+    AssertCommand::new(lazyhand_bin())
+        .current_dir(&root)
+        .args(["harness", "check"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("OK (0 errors, 0 warnings)"));
+
+    let draft = ws.join("_drafts/echo-task");
+    std::fs::create_dir_all(draft.join("tests")).unwrap();
+    std::fs::write(
+        draft.join("manifest.yaml"),
+        "schema: lazyhand/1\nname: echo-task\nversion: 0.1.0\ngrants: []\n",
+    )
+    .unwrap();
+    std::fs::write(
+        draft.join("harness.lua"),
+        "function harness.main()\n  return { ok = true }\nend\n",
+    )
+    .unwrap();
+    std::fs::write(
+        draft.join("tests/basic.test.lua"),
+        "local t = require(\"lazyhand.test\")\nt.test(\"returns ok\", function()\n  local out = t.run({})\n  t.expect(out.ok):equals(true)\nend)\n",
+    )
+    .unwrap();
+
+    AssertCommand::new(lazyhand_bin())
+        .current_dir(&root)
+        .args(["harness", "promote", "echo-task", "--yes"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "promoted `_drafts/echo-task` -> `harnesses/echo-task`",
+        ));
+    assert!(ws.join("harnesses/echo-task/manifest.yaml").is_file());
+}
+
+#[test]
+fn cli_omitted_harness_dir_outside_harness_reports_clear_error() {
+    let tmp = tempfile::tempdir().unwrap();
+
+    for args in [&["check"][..], &["test"][..]] {
+        AssertCommand::new(lazyhand_bin())
+            .current_dir(tmp.path())
+            .args(args)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("manifest.yaml"))
+            .stderr(predicate::str::contains("harness.lua"))
+            .stderr(predicate::str::contains("lazyhand init"))
+            .stderr(predicate::str::contains("pass a harness path"));
+    }
 }

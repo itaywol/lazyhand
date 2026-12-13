@@ -31,26 +31,26 @@ cargo install --path crates/lazyhand-cli
 # Initialize a workspace with a starter root harness
 lazyhand init [dir]
 
-# Validate manifest, prompts, local require() modules, and Lua syntax
-lazyhand check <harness-dir>
+# Validate manifest, prompts, local require() modules, and Lua syntax (defaults to cwd if in a harness)
+lazyhand check [harness-dir]
 
 # Run Lua unit tests with mocked capabilities
-lazyhand test <harness-dir>
+lazyhand test [harness-dir]
 
 # Run a harness (supports --dry-run, --stubs, --judge-fixtures, --record-judge, --hot, --step, --trace)
-lazyhand run <harness-dir> --input key=value
+lazyhand run [harness-dir] --input key=value
 
 # Inspect the most recent recorded trace
 lazyhand trace last
 
 # Start an interactive dry-run REPL for a harness
-lazyhand repl <harness-dir>
+lazyhand repl [harness-dir]
 
 # Check configured model providers
 lazyhand providers doctor
 
 # Generate LuaLS typings and manifest JSON Schema in a harness directory
-lazyhand init-lsp <harness-dir>
+lazyhand init-lsp [harness-dir]
 ```
 
 See `examples/vuln-triage` for a complete runnable harness.

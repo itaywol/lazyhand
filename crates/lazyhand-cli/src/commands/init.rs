@@ -163,15 +163,18 @@ fn print_next_steps(dir: &Path, provider: StarterProvider) {
     if provider == StarterProvider::OpenaiCompat {
         println!("Set OPENAI_API_KEY in your environment before running.");
     }
-    let scope = if dir == Path::new(".") {
-        String::new()
+    let root_path = if dir == Path::new(".") {
+        PathBuf::from("harnesses/root")
     } else {
-        format!(" (from `{}`)", dir.display())
+        dir.join("harnesses/root")
     };
-    println!("\nNext steps{scope}:");
-    println!("  1. lazyhand check harnesses/root && lazyhand test harnesses/root");
+    println!("\nNext steps:");
     println!(
-        "  2. lazyhand run harnesses/root --approve terminal --input task=\"draft a harness that checks git status\""
+        "  1. cd {} && lazyhand check && lazyhand test",
+        root_path.display()
+    );
+    println!(
+        "  2. lazyhand run --approve terminal --input task=\"draft a harness that checks git status\""
     );
     println!("  3. lazyhand harness promote <name>");
 }

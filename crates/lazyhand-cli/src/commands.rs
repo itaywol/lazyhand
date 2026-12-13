@@ -12,12 +12,32 @@ pub(crate) mod spec;
 pub(crate) mod test;
 pub(crate) mod trace;
 
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use lazyhand_format::generate_manifest_schema;
 
 use crate::cli::Commands;
+
+pub(crate) fn resolve_harness_dir(dir: Option<PathBuf>) -> Result<PathBuf> {
+    if let Some(path) = dir {
+        return Ok(path);
+    }
+    let cwd = std::env::current_dir()?;
+    if is_harness_dir(&cwd) {
+        return Ok(cwd);
+    }
+    bail!(
+        "no harness found in `{}` (expected `manifest.yaml` and `harness.lua`); pass a harness path or run `lazyhand init`",
+        cwd.display()
+    )
+}
+
+fn is_harness_dir(dir: &Path) -> bool {
+    dir.join("manifest.yaml").is_file()
+        && (dir.join("harness.lua").is_file() || dir.join("workflow.lua").is_file())
+}
 
 pub(crate) async fn dispatch(command: Commands) -> Result<ExitCode> {
     match command {

@@ -7,6 +7,8 @@ use clap::{Args, Subcommand};
 use lazyhand_mcp::write_harness_lock;
 use lazyhand_secrets::EnvSecretProvider;
 
+use crate::commands::resolve_harness_dir;
+
 #[derive(Args)]
 pub(crate) struct McpArgs {
     #[command(subcommand)]
@@ -17,14 +19,15 @@ pub(crate) struct McpArgs {
 enum McpCommand {
     /// Connect to the harness MCP servers and write `mcp.lock.json`.
     Lock {
-        /// Harness directory.
-        dir: PathBuf,
+        /// Harness directory (defaults to the current directory if it is a harness).
+        dir: Option<PathBuf>,
     },
 }
 
 pub(crate) async fn execute(args: McpArgs) -> Result<ExitCode> {
     match args.command {
         McpCommand::Lock { dir } => {
+            let dir = resolve_harness_dir(dir)?;
             let lock = write_harness_lock(&dir, Arc::new(EnvSecretProvider))
                 .await
                 .map_err(anyhow::Error::msg)?;

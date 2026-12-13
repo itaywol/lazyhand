@@ -11,12 +11,13 @@ use lazyhand_runtime::Runtime;
 use lazyhand_secrets::EnvSecretProvider;
 use lazyhand_telemetry::format_trace_tree;
 
+use crate::commands::resolve_harness_dir;
 use crate::runtime_setup::{build_provider_registry, parse_approval_channel};
 
 #[derive(Args)]
 pub(crate) struct ReplArgs {
-    /// Path to the harness folder.
-    pub(crate) dir: PathBuf,
+    /// Path to the harness folder (defaults to the current directory if it is a harness).
+    pub(crate) dir: Option<PathBuf>,
 
     /// Provider alias override.
     #[arg(long)]
@@ -32,12 +33,13 @@ pub(crate) struct ReplArgs {
 }
 
 pub(crate) async fn execute(args: ReplArgs) -> Result<ExitCode> {
-    let utf8 = Utf8Path::from_path(&args.dir).context("harness path is not UTF-8")?;
+    let dir = resolve_harness_dir(args.dir)?;
+    let utf8 = Utf8Path::from_path(&dir).context("harness path is not UTF-8")?;
     let pkg = HarnessPackage::load(utf8)?;
     let approval_channel = parse_approval_channel(&args.approve)?;
     let secrets = Arc::new(EnvSecretProvider);
     let providers = build_provider_registry(
-        &args.dir,
+        &dir,
         &pkg,
         &args.judge_fixtures,
         &None,
