@@ -2,11 +2,11 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/brand/banners/readme-banner-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="assets/brand/banners/readme-banner-light.png">
-    <img alt="Lazyhand: composable harnesses for AI agents" src="assets/brand/banners/readme-banner-light.png" width="720">
+    <img alt="Lazyhand: composable evolving agentic workflows" src="assets/brand/banners/readme-banner-light.png" width="720">
   </picture>
 </p>
 
-**Composable harnesses for AI agents.** Write them in Lua; run them under explicit permissions, limits, and approvals.
+**Composable evolving agentic workflows.** Write them in Lua; run them under explicit permissions, limits, and approvals.
 
 ## Install
 
