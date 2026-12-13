@@ -17,6 +17,7 @@ humantime.workspace = true
 indexmap.workspace = true
 lazyhand-format.workspace = true
 lazyhand-policy.workspace = true
+lazyhand-mcp.workspace = true
 lazyhand-providers.workspace = true
 lazyhand-secrets.workspace = true
 lazyhand-telemetry.workspace = true

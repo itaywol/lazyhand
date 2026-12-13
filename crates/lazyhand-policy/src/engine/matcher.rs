@@ -32,6 +32,14 @@ fn compile_folder_rules(
     })
 }
 
+fn mcp_tool_ok(list: &Option<Vec<String>>, tool: &str) -> bool {
+    match list {
+        None => true,
+        Some(items) if tool.is_empty() => items.iter().any(|item| item == "*"),
+        Some(_) => matches_wildcard(list, tool),
+    }
+}
+
 fn matches_wildcard(list: &Option<Vec<String>>, value: &str) -> bool {
     list.as_ref()
         .is_none_or(|items| items.iter().any(|item| item == "*" || item == value))
@@ -71,6 +79,8 @@ pub(super) struct CompiledWhen {
     custom_names: Option<Vec<String>>,
     targets: Option<Vec<String>>,
     prompts: Option<Vec<String>>,
+    servers: Option<Vec<String>>,
+    tools: Option<Vec<String>>,
     valid: bool,
 }
 
@@ -114,6 +124,8 @@ impl CompiledWhen {
             custom_names: spec.custom_name.clone(),
             targets: spec.target.clone(),
             prompts: spec.prompt.clone(),
+            servers: spec.server.clone(),
+            tools: spec.tool.clone(),
             valid,
         }
     }
@@ -129,6 +141,8 @@ impl CompiledWhen {
             && self.custom_names.is_none()
             && self.targets.is_none()
             && self.prompts.is_none()
+            && self.servers.is_none()
+            && self.tools.is_none()
     }
 
     pub(super) fn matches(&self, action: &Action) -> bool {
@@ -192,6 +206,9 @@ impl CompiledWhen {
                     .as_ref()
                     .is_none_or(|rules| rules.iter().any(|rule| rule.matches(path)));
                 name_ok && path_ok
+            }
+            Action::Mcp { server, tool, .. } => {
+                matches_wildcard(&self.servers, server) && mcp_tool_ok(&self.tools, tool)
             }
             Action::Custom { name, .. } => matches_wildcard(&self.custom_names, name),
         }

@@ -274,6 +274,15 @@ pub enum ActionKind {
     IntrospectWorkspace,
     #[serde(rename = "drafts.write")]
     DraftsWrite,
+    /// Any `mcp.*` method.
+    #[serde(rename = "mcp")]
+    Mcp,
+    #[serde(rename = "mcp.call")]
+    McpCall,
+    #[serde(rename = "mcp.list")]
+    McpList,
+    #[serde(rename = "mcp.search")]
+    McpSearch,
     #[serde(rename = "custom")]
     Custom,
 }
@@ -294,6 +303,10 @@ impl std::fmt::Display for ActionKind {
             ActionKind::IntrospectSpec => "introspect.spec",
             ActionKind::IntrospectWorkspace => "introspect.workspace",
             ActionKind::DraftsWrite => "drafts.write",
+            ActionKind::Mcp => "mcp",
+            ActionKind::McpCall => "mcp.call",
+            ActionKind::McpList => "mcp.list",
+            ActionKind::McpSearch => "mcp.search",
             ActionKind::Custom => "custom",
         };
         f.write_str(s)
@@ -331,6 +344,12 @@ pub struct WhenSpec {
     /// Prompt names for `judge.call`. Absent matches any prompt.
     #[serde(default)]
     pub prompt: Option<Vec<String>>,
+    /// MCP server names for `mcp.*`. Absent matches any server.
+    #[serde(default)]
+    pub server: Option<Vec<String>>,
+    /// MCP tool names for `mcp.call`. Absent matches any tool.
+    #[serde(default)]
+    pub tool: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -424,16 +443,78 @@ pub struct SecretDecl {
     pub required: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct McpDecl {
-    pub name: String,
-    #[serde(default)]
-    pub command: Option<String>,
-    #[serde(default)]
-    pub args: Vec<String>,
-    #[serde(default)]
-    pub url: Option<String>,
+/// Tools one MCP server may call. `"*"` is the only wildcard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpAllow {
+    All,
+    Tools(Vec<String>),
+}
+
+impl McpAllow {
+    pub fn permits(&self, tool: &str) -> bool {
+        match self {
+            McpAllow::All => true,
+            McpAllow::Tools(tools) => tools.iter().any(|name| name == tool),
+        }
+    }
+}
+
+impl Serialize for McpAllow {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            McpAllow::All => serializer.serialize_str("*"),
+            McpAllow::Tools(tools) => tools.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for McpAllow {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Tools(Vec<String>),
+            Star(String),
+        }
+        match Raw::deserialize(deserializer)? {
+            Raw::Tools(tools) => {
+                if tools.iter().any(|tool| tool == "*") {
+                    return Err(serde::de::Error::custom(
+                        "mcp wildcard \"*\" cannot be mixed with tool names; use \"*\" or a list",
+                    ));
+                }
+                if tools.iter().any(|tool| tool.is_empty()) {
+                    return Err(serde::de::Error::custom("mcp tool names must be non-empty"));
+                }
+                Ok(McpAllow::Tools(tools))
+            }
+            Raw::Star(star) if star == "*" => Ok(McpAllow::All),
+            Raw::Star(other) => Err(serde::de::Error::custom(format!(
+                "mcp allow must be a tool list or \"*\", got `{other}`"
+            ))),
+        }
+    }
+}
+
+impl JsonSchema for McpAllow {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed("McpAllow")
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let _ = generator;
+        serde_json::from_value(serde_json::json!({
+            "oneOf": [
+                { "type": "string", "enum": ["*"] },
+                { "type": "array", "items": { "type": "string" } }
+            ]
+        }))
+        .expect("mcp allow schema")
+    }
+}
+
+pub fn mcp_permits(mcp: &IndexMap<String, McpAllow>, server: &str, tool: &str) -> bool {
+    mcp.get(server).is_some_and(|allow| allow.permits(tool))
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -464,7 +545,8 @@ pub struct Manifest {
     #[schemars(with = "std::collections::BTreeMap<String, SecretDecl>")]
     pub secrets: IndexMap<String, SecretDecl>,
     #[serde(default)]
-    pub mcp_servers: Vec<McpDecl>,
+    #[schemars(with = "std::collections::BTreeMap<String, McpAllow>")]
+    pub mcp: IndexMap<String, McpAllow>,
 }
 
 /// Generate JSON Schema for `Manifest` so editors can validate `manifest.yaml`.

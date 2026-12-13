@@ -42,6 +42,11 @@ pub enum Action {
         rel: String,
         path: PathBuf,
     },
+    Mcp {
+        method: String,
+        server: String,
+        tool: String,
+    },
     Custom {
         name: String,
         details: Value,
@@ -66,6 +71,12 @@ impl Action {
                 _ => ActionKind::Introspect,
             },
             Action::DraftsWrite { .. } => ActionKind::DraftsWrite,
+            Action::Mcp { method, .. } => match method.as_str() {
+                "list" => ActionKind::McpList,
+                "search" => ActionKind::McpSearch,
+                "call" => ActionKind::McpCall,
+                _ => ActionKind::Mcp,
+            },
             Action::Custom { .. } => ActionKind::Custom,
         }
     }
@@ -83,6 +94,23 @@ impl Action {
             Action::HarnessRun { target } => target.clone(),
             Action::Introspect { method } => format!("introspect.{method}"),
             Action::DraftsWrite { name, rel, .. } => format!("_drafts/{name}/{rel}"),
+            Action::Mcp {
+                server,
+                tool,
+                method,
+            } => {
+                if tool.is_empty() {
+                    if server.is_empty() {
+                        method.clone()
+                    } else {
+                        server.clone()
+                    }
+                } else if server.is_empty() {
+                    tool.clone()
+                } else {
+                    format!("{server}.{tool}")
+                }
+            }
             Action::Custom { name, .. } => name.clone(),
         }
     }

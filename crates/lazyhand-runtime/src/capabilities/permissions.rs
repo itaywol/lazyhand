@@ -191,6 +191,19 @@ fn parse_requested_action(
                 .to_string();
             Action::Introspect { method }
         }
+        "mcp.call" | "mcp.list" | "mcp.search" => {
+            let method = action_str
+                .strip_prefix("mcp.")
+                .unwrap_or("call")
+                .to_string();
+            let server: String = opts.get::<Option<String>>("server")?.unwrap_or_default();
+            let tool: String = opts.get::<Option<String>>("tool")?.unwrap_or_default();
+            Action::Mcp {
+                method,
+                server,
+                tool,
+            }
+        }
         "drafts.write" => {
             let name: String = opts.get("name")?;
             let rel: String = opts.get("path")?;

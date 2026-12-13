@@ -293,9 +293,12 @@ impl PolicyEngine {
         if self.has_grant_or_ask(kind) {
             return true;
         }
-        is_introspect_method(kind)
+        (is_introspect_method(kind)
             && !self.blanket_denies(ActionKind::Introspect)
-            && self.has_grant_or_ask(ActionKind::Introspect)
+            && self.has_grant_or_ask(ActionKind::Introspect))
+            || (is_mcp_method(kind)
+                && !self.blanket_denies(ActionKind::Mcp)
+                && self.has_grant_or_ask(ActionKind::Mcp))
     }
 
     fn blanket_denies(&self, kind: ActionKind) -> bool {
@@ -698,9 +701,17 @@ fn is_introspect_method(kind: ActionKind) -> bool {
     )
 }
 
+fn is_mcp_method(kind: ActionKind) -> bool {
+    matches!(
+        kind,
+        ActionKind::McpCall | ActionKind::McpList | ActionKind::McpSearch
+    )
+}
+
 fn kind_covers(rule: ActionKind, action: &Action) -> bool {
     rule == action.kind()
         || (rule == ActionKind::Introspect && matches!(action, Action::Introspect { .. }))
+        || (rule == ActionKind::Mcp && matches!(action, Action::Mcp { .. }))
 }
 
 /// An empty `judge.call` prompt is a wildcard for that provider. Every other approval is exact.

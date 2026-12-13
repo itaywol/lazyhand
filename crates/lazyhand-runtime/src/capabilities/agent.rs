@@ -15,8 +15,26 @@ use lazyhand_telemetry::SpanStatus;
 use mlua::{Function, Lua, LuaSerdeExt, Table, Value as LuaValue};
 use serde_json::{Value as JsonValue, json};
 
+use crate::capabilities::mcp::{self, McpFail, McpScope};
 use crate::capabilities::{CapabilityCx, SensitiveValue, elevate_with_events};
 use crate::engine::RunMode;
+
+#[derive(Debug, PartialEq, Eq)]
+struct AllowSet {
+    names: Vec<String>,
+    mcp: Option<McpScope>,
+}
+
+enum ToolFailure {
+    Message(String),
+    Value(JsonValue),
+}
+
+impl From<String> for ToolFailure {
+    fn from(message: String) -> Self {
+        ToolFailure::Message(message)
+    }
+}
 
 struct ApprovalTagGuard {
     policy: Arc<lazyhand_policy::PolicyEngine>,
@@ -87,7 +105,7 @@ async fn run_agent(
             ("prompt.name".into(), json!(prompt_id)),
             ("prompt.hash".into(), json!(tpl.hash)),
             ("provider.alias".into(), json!(provider_alias)),
-            ("allow".into(), json!(allow)),
+            ("allow".into(), json!(allow.names)),
             ("max_steps".into(), json!(limits.max_steps)),
             ("max_tokens".into(), json!(limits.max_tokens)),
             ("max_output_tokens".into(), json!(limits.max_output_tokens)),
@@ -127,7 +145,7 @@ async fn run_agent(
     let mut compacted = false;
     let mut repairs = 0u32;
     let deadline = Instant::now() + Duration::from_millis(limits.timeout_ms);
-    let tools = tool_definitions(&allow);
+    let tools = tool_definitions(&allow.names);
 
     for step in 0..limits.max_steps {
         if cx.cancel.is_cancelled() {
@@ -184,7 +202,8 @@ async fn run_agent(
                     let outcome = dispatch_tool(lua, cx, &provider_alias, &allow, call).await;
                     let (ok, result) = match outcome {
                         Ok(value) => (true, value),
-                        Err(err) => (false, json!({ "error": err })),
+                        Err(ToolFailure::Message(err)) => (false, json!({ "error": err })),
+                        Err(ToolFailure::Value(value)) => (false, value),
                     };
                     steps.push(json!({
                         "tool": call.name,
@@ -392,12 +411,20 @@ fn optional_u64(opts: Option<&Table>, key: &str) -> mlua::Result<Option<u64>> {
     opts.get(key)
 }
 
-fn resolve_allow(cx: &CapabilityCx, opts: Option<&Table>) -> mlua::Result<Vec<String>> {
+fn resolve_allow(cx: &CapabilityCx, opts: Option<&Table>) -> mlua::Result<AllowSet> {
     let Some(opts) = opts else {
-        return Ok(Vec::new());
+        return Ok(AllowSet {
+            names: Vec::new(),
+            mcp: None,
+        });
     };
     let listed = match opts.get::<LuaValue>("allow")? {
-        LuaValue::Nil => return Ok(Vec::new()),
+        LuaValue::Nil => {
+            return Ok(AllowSet {
+                names: Vec::new(),
+                mcp: None,
+            });
+        }
         LuaValue::Table(table) => {
             let mut names = Vec::new();
             for item in table.sequence_values::<String>() {
@@ -412,7 +439,15 @@ fn resolve_allow(cx: &CapabilityCx, opts: Option<&Table>) -> mlua::Result<Vec<St
         }
     };
     let allow = expand_allow(&listed).map_err(runtime)?;
-    for name in &allow {
+    if let Some(scope) = &allow.mcp {
+        for selector in &scope.entries {
+            mcp::selector_within_policy(cx, selector).map_err(runtime)?;
+        }
+    }
+    for name in &allow.names {
+        if name == "mcp.search" || name == "mcp.call" || name.starts_with("mcp.") {
+            continue;
+        }
         let kind = tool_kind(name).expect("expand_allow only returns known tools");
         if !cx.policy.permits_action_kind(kind) {
             return Err(runtime(format!(
@@ -423,16 +458,17 @@ fn resolve_allow(cx: &CapabilityCx, opts: Option<&Table>) -> mlua::Result<Vec<St
     Ok(allow)
 }
 
-fn expand_allow(listed: &[String]) -> Result<Vec<String>, String> {
-    let mut out = Vec::new();
+fn expand_allow(listed: &[String]) -> Result<AllowSet, String> {
+    let mut names = Vec::new();
+    let mut selectors = Vec::new();
     for item in listed {
         match item.as_str() {
             "fs.*" => {
                 for name in ["fs.read", "fs.write", "fs.list", "fs.exists"] {
-                    push_unique(&mut out, name.to_string());
+                    push_unique(&mut names, name.to_string());
                 }
             }
-            "judge" | "judge.call" => push_unique(&mut out, "judge".into()),
+            "judge" | "judge.call" => push_unique(&mut names, "judge".into()),
             "fs.read"
             | "fs.write"
             | "fs.list"
@@ -443,20 +479,30 @@ fn expand_allow(listed: &[String]) -> Result<Vec<String>, String> {
             | "drafts.write"
             | "introspect.run"
             | "introspect.spec"
-            | "introspect.workspace" => push_unique(&mut out, item.clone()),
+            | "introspect.workspace" => push_unique(&mut names, item.clone()),
             "introspect.*" => {
                 for name in ["introspect.run", "introspect.spec", "introspect.workspace"] {
-                    push_unique(&mut out, name.to_string());
+                    push_unique(&mut names, name.to_string());
                 }
+            }
+            other if other.starts_with("mcp.") => {
+                let selector = mcp::parse_mcp_selector(other)?;
+                selectors.push(selector);
+                push_unique(&mut names, other.to_string());
+                push_unique(&mut names, "mcp.search".into());
+                push_unique(&mut names, "mcp.call".into());
             }
             other => {
                 return Err(format!(
-                    "unknown agent allow `{other}`; expected fs.*, fs.read, fs.write, fs.list, fs.exists, shell.run, http.request, judge, harness.run, drafts.write, introspect.*, introspect.run, introspect.spec, or introspect.workspace"
+                    "unknown agent allow `{other}`; expected fs.*, fs.read, fs.write, fs.list, fs.exists, shell.run, http.request, judge, harness.run, drafts.write, introspect.*, introspect.run, introspect.spec, introspect.workspace, mcp.*, mcp.<server>, or mcp.<server>.<tool>"
                 ));
             }
         }
     }
-    Ok(out)
+    Ok(AllowSet {
+        names,
+        mcp: (!selectors.is_empty()).then(|| mcp::scope_from(selectors)),
+    })
 }
 
 fn push_unique(out: &mut Vec<String>, value: String) {
@@ -537,6 +583,14 @@ fn tool_definition(name: &str) -> Option<ToolDefinition> {
         "introspect.workspace" => (
             "List promoted harnesses and static graph summaries.",
             json!({"type":"object","properties":{},"additionalProperties":false}),
+        ),
+        "mcp.search" => (
+            "Search allowlisted MCP tools. Returns server, name, description, and input schema.",
+            json!({"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}),
+        ),
+        "mcp.call" => (
+            "Call one allowlisted MCP tool.",
+            json!({"type":"object","properties":{"server":{"type":"string"},"tool":{"type":"string"},"arguments":{"type":"object"}},"required":["server","tool"],"additionalProperties":false}),
         ),
         _ => return None,
     };
@@ -637,19 +691,23 @@ async fn dispatch_tool(
     lua: &Lua,
     cx: &CapabilityCx,
     provider_alias: &str,
-    allow: &[String],
+    allow: &AllowSet,
     call: &lazyhand_providers::AgentToolCall,
-) -> Result<JsonValue, String> {
-    if !allow.iter().any(|name| name == &call.name) {
+) -> Result<JsonValue, ToolFailure> {
+    if !allow.names.iter().any(|name| name == &call.name) {
         return Err(format!(
             "`{}` is outside this agent allow {:?}",
-            call.name, allow
-        ));
+            call.name, allow.names
+        )
+        .into());
+    }
+    if call.name == "mcp.search" || call.name == "mcp.call" {
+        return dispatch_mcp(cx, allow, call).await;
     }
     let action = action_for(cx, provider_alias, &call.name, &call.arguments)?;
     if let lazyhand_policy::Verdict::Deny { .. } = cx.policy.evaluate(&action) {
         if let Some(reason) = cx.policy.explicit_denial(&action) {
-            return Err(reason);
+            return Err(reason.into());
         }
         elevate_with_events(
             cx,
@@ -659,7 +717,44 @@ async fn dispatch_tool(
         .await
         .map_err(|err| err.to_string())?;
     }
-    invoke_lua(lua, cx, provider_alias, &call.name, &call.arguments).await
+    invoke_lua(lua, cx, provider_alias, &call.name, &call.arguments)
+        .await
+        .map_err(ToolFailure::from)
+}
+
+async fn dispatch_mcp(
+    cx: &CapabilityCx,
+    allow: &AllowSet,
+    call: &lazyhand_providers::AgentToolCall,
+) -> Result<JsonValue, ToolFailure> {
+    let Some(scope) = &allow.mcp else {
+        return Err("mcp tools are outside this agent allow".to_string().into());
+    };
+    let result = match call.name.as_str() {
+        "mcp.search" => {
+            let query = call
+                .arguments
+                .get("query")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            mcp::mcp_search(cx, query, Some(scope)).await
+        }
+        "mcp.call" => {
+            let server = required_string(&call.arguments, "server")?;
+            let tool = required_string(&call.arguments, "tool")?;
+            let args = call
+                .arguments
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            mcp::mcp_call(cx, &server, &tool, &args, Some(scope)).await
+        }
+        other => return Err(format!("unknown agent tool `{other}`").into()),
+    };
+    result.map_err(|err| match err {
+        McpFail::Drift(value) => ToolFailure::Value(value),
+        McpFail::Message(message) => ToolFailure::Message(cx.trace.redactor().redact(&message)),
+    })
 }
 
 fn action_for(
@@ -1072,7 +1167,9 @@ mod tests {
 
     #[test]
     fn allow_expands_fs_star_and_rejects_unknown() {
-        let allow = expand_allow(&["fs.*".into(), "judge.call".into()]).unwrap();
+        let allow = expand_allow(&["fs.*".into(), "judge.call".into()])
+            .unwrap()
+            .names;
         assert_eq!(
             allow,
             vec![
@@ -1085,7 +1182,7 @@ mod tests {
         );
         let err = expand_allow(&["secret.use".into()]).unwrap_err();
         assert!(err.contains("unknown agent allow"), "{err}");
-        let introspect = expand_allow(&["introspect.*".into()]).unwrap();
+        let introspect = expand_allow(&["introspect.*".into()]).unwrap().names;
         assert_eq!(
             introspect,
             vec![

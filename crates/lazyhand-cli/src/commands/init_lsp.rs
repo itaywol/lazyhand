@@ -29,7 +29,7 @@ pub(crate) fn execute(args: InitLspArgs) -> Result<ExitCode> {
             "checkThirdParty": false
         },
         "diagnostics": {
-            "globals": ["harness", "fs", "shell", "http", "json", "judge", "permissions", "secrets", "log", "check", "step", "sensitive", "agent", "introspect", "drafts"]
+            "globals": ["harness", "fs", "shell", "http", "json", "judge", "permissions", "secrets", "log", "check", "step", "sensitive", "agent", "introspect", "drafts", "mcp"]
         }
     });
     std::fs::write(&luarc_path, serde_json::to_string_pretty(&luarc)? + "\n")?;

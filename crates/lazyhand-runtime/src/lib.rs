@@ -28,7 +28,33 @@ pub const LAZYHAND_D_LUA: &str = include_str!("../../../lua/lazyhand.d.lua");
 pub fn check_package(pkg: &lazyhand_format::HarnessPackage) -> Vec<lazyhand_format::Diagnostic> {
     let mut diags = pkg.check();
     diags.extend(check_lua_syntax(pkg));
+    diags.extend(mcp_lock_diagnostics(pkg));
     diags
+}
+
+fn mcp_lock_diagnostics(pkg: &lazyhand_format::HarnessPackage) -> Vec<lazyhand_format::Diagnostic> {
+    let lock = match lazyhand_mcp::read_lock(pkg.root.as_std_path()) {
+        Ok(lock) => lock,
+        Err(err) => {
+            return vec![lazyhand_format::Diagnostic::error(
+                lazyhand_format::SourceLocation::file(pkg.root.join(lazyhand_mcp::LOCK_FILE)),
+                "mcp.lock_invalid",
+                err,
+            )];
+        }
+    };
+    lazyhand_mcp::verify_declared(&pkg.manifest.mcp, lock.as_ref())
+        .into_iter()
+        .map(|issue| {
+            let location =
+                lazyhand_format::SourceLocation::file(pkg.root.join(lazyhand_mcp::LOCK_FILE));
+            if issue.error {
+                lazyhand_format::Diagnostic::error(location, issue.code, issue.message)
+            } else {
+                lazyhand_format::Diagnostic::warning(location, issue.code, issue.message)
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]

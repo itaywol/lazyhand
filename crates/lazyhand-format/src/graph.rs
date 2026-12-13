@@ -795,6 +795,39 @@ fn describe_call(call: Node<'_>, src: &str) -> Option<CallInfo> {
             }
             (NodeKind::Capability, with_detail(&action, path))
         }
+        ("mcp", Some(method @ ("call" | "list" | "search"))) => {
+            let server = (method != "search")
+                .then(|| positional_string(call, src, 0))
+                .flatten();
+            let tool = (method == "call")
+                .then(|| positional_string(call, src, 1))
+                .flatten();
+            let query = (method == "search")
+                .then(|| positional_string(call, src, 0))
+                .flatten();
+            let action = format!("mcp.{method}");
+            insert_str(&mut meta, "capability", "mcp");
+            insert_str(&mut meta, "action", &action);
+            if let Some(server) = &server {
+                insert_str(&mut meta, "server", server);
+            }
+            if let Some(tool) = &tool {
+                insert_str(&mut meta, "tool", tool);
+            }
+            if let Some(query) = &query {
+                insert_str(&mut meta, "query", query);
+            }
+            let detail = match method {
+                "call" => match (&server, &tool) {
+                    (Some(server), Some(tool)) => Some(format!("{server}.{tool}")),
+                    (Some(server), None) => Some(server.clone()),
+                    _ => None,
+                },
+                "list" => server.clone(),
+                _ => query.clone(),
+            };
+            (NodeKind::Capability, with_detail(&action, detail))
+        }
         ("http", Some("request")) => {
             let table = arg_table(call);
             let method = table.and_then(|table| table_string_field(table, "method", src));
@@ -1001,6 +1034,12 @@ fn named_field_value<'a>(table: Node<'a>, key: &str, src: &str) -> Option<Node<'
         }
     }
     None
+}
+
+fn positional_string(call: Node<'_>, src: &str, index: usize) -> Option<String> {
+    let args = call.child_by_field_name("arguments")?;
+    let node = named_children(args).into_iter().nth(index)?;
+    lua_string(node, src)
 }
 
 fn first_string_arg(call: Node<'_>, src: &str) -> Option<String> {
@@ -1350,6 +1389,43 @@ end
         assert!(dynamic_node.meta.get("prompt_id").is_none());
         assert!(dynamic_node.meta.get("allow").is_none());
         assert_eq!(dynamic_node.label, "agent.run");
+    }
+
+    #[test]
+    fn mcp_calls_are_capability_nodes() {
+        let graph = graph_of(
+            r#"function harness.main()
+  local tools = mcp.list("github")
+  local hits = mcp.search("pull")
+  return mcp.call("github", "get_pull_request", { id = 1 })
+end
+"#,
+        );
+        let labels: Vec<_> = graph.nodes.iter().map(|node| node.label.as_str()).collect();
+        assert!(labels.contains(&"mcp.list github"), "{labels:?}");
+        assert!(labels.contains(&"mcp.search pull"), "{labels:?}");
+        assert!(
+            labels.contains(&"mcp.call github.get_pull_request"),
+            "{labels:?}"
+        );
+        let call = graph
+            .nodes
+            .iter()
+            .find(|node| node.label == "mcp.call github.get_pull_request")
+            .unwrap();
+        assert_eq!(
+            call.meta.get("server").and_then(|v| v.as_str()),
+            Some("github")
+        );
+        assert_eq!(
+            call.meta.get("tool").and_then(|v| v.as_str()),
+            Some("get_pull_request")
+        );
+        assert!(
+            graph
+                .to_mermaid()
+                .contains("mcp.call github.get_pull_request")
+        );
     }
 
     #[test]

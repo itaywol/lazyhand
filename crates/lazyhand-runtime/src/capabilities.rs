@@ -5,6 +5,7 @@ mod fs;
 mod http;
 pub(crate) mod introspect;
 mod judge;
+pub(crate) mod mcp;
 mod permissions;
 mod shell;
 pub(crate) mod subharness;
@@ -36,6 +37,7 @@ use fs::FsCapability;
 use http::HttpCapability;
 use introspect::IntrospectCapability;
 use judge::JudgeCapability;
+use mcp::McpCapability;
 use permissions::PermissionsCapability;
 use shell::ShellCapability;
 
@@ -54,6 +56,7 @@ pub struct CallCounts {
     pub approvals: u32,
     pub fs_read: u32,
     pub fs_write: u32,
+    pub mcp: u32,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -78,6 +81,8 @@ pub struct TestMockState {
     pub http_mocks: Mutex<Vec<HttpStub>>,
     pub harness_mocks: Mutex<Vec<HarnessStub>>,
     pub introspect: Mutex<IntrospectMock>,
+    pub(crate) mcp_tools: Mutex<Vec<mcp::McpToolFixture>>,
+    pub(crate) mcp_calls: Mutex<Vec<mcp::McpCallFixture>>,
     pub calls: Mutex<CallCounts>,
 }
 
@@ -217,6 +222,8 @@ pub(crate) struct CapabilityCx {
     pub(crate) protected_roots: Vec<std::path::PathBuf>,
     pub(crate) workspace: Option<lazyhand_format::Workspace>,
     pub(crate) events: lazyhand_telemetry::MemoryEventSink,
+    pub(crate) mcp: lazyhand_mcp::McpHub,
+    pub(crate) mcp_state: Mutex<mcp::McpState>,
 }
 
 impl CapabilityCx {
@@ -574,6 +581,7 @@ pub(crate) fn register_all_capabilities(lua: &Lua, cx: Arc<CapabilityCx>) -> mlu
         Box::new(IntrospectCapability),
         Box::new(ShellCapability),
         Box::new(HttpCapability),
+        Box::new(McpCapability),
         Box::new(JsonCapability),
         Box::new(JudgeCapability),
         Box::new(PermissionsCapability),

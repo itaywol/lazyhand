@@ -150,6 +150,8 @@ function judge(opts) end
 ---@field custom_name? string[]
 ---@field target? string[]
 ---@field prompt? string[]
+---@field server? string[]
+---@field tool? string[]
 
 ---@class LazyhandGrant
 ---@field action string
@@ -263,7 +265,8 @@ function step(name, fn) end
 agent = {}
 
 --- Run a tool-calling agent over `prompts/<prompt_id>.md`.
---- `allow` is a narrow subset of the parent policy (`fs.*`, `fs.read`, `fs.write`, `fs.list`, `fs.exists`, `shell.run`, `http.request`, `judge`, `harness.run`, `drafts.write`, `introspect.*`, `introspect.run`, `introspect.spec`, `introspect.workspace`).
+--- `allow` is a narrow subset of the parent policy (`fs.*`, `fs.read`, `fs.write`, `fs.list`, `fs.exists`, `shell.run`, `http.request`, `judge`, `harness.run`, `drafts.write`, `introspect.*`, `introspect.run`, `introspect.spec`, `introspect.workspace`, `mcp.*`, `mcp.<server>`, `mcp.<server>.<tool>`).
+--- `mcp.*` exposes only `mcp.search` and `mcp.call`, not every MCP schema.
 ---@param prompt_id string
 ---@param opts? AgentRunOpts
 ---@return AgentRunResult
@@ -283,6 +286,41 @@ function introspect.spec() end
 --- Promoted harnesses and static graph summaries.
 ---@return table
 function introspect.workspace() end
+
+---@class McpCallResult
+---@field content any
+---@field isError? boolean
+---@field kind? "mcp.drift"
+---@field server? string
+---@field tool? string
+---@field change? string
+---@field reason? string
+
+---@class McpToolInfo
+---@field server? string
+---@field name string
+---@field description string
+---@field input_schema table
+
+---@class LazyhandMcp
+mcp = {}
+
+--- Call an allowlisted MCP tool without a model.
+---@param server string
+---@param tool string
+---@param args? table
+---@return table
+function mcp.call(server, tool, args) end
+
+--- List allowlisted tools on one server.
+---@param server string
+---@return McpToolInfo[]
+function mcp.list(server) end
+
+--- Search allowlisted tools. Direct calls are policy-gated.
+---@param query string
+---@return McpToolInfo[]
+function mcp.search(query) end
 
 ---@class LazyhandDrafts
 drafts = {}

@@ -7,9 +7,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::error::FormatError;
+use indexmap::IndexMap;
+
 use crate::manifest::{
     ApprovalConfigSpec, ByteSizeSpec, DurationSpec, GrantDuration, GrantSpec, LimitsSpec, Manifest,
-    ProviderPolicy, WhenSpec,
+    McpAllow, ProviderPolicy, WhenSpec,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,6 +126,8 @@ fn grant_covered_by(candidate: &GrantSpec, base: &GrantSpec) -> bool {
         opt_allowlist_relation(&b.custom_name, &c.custom_name),
         opt_allowlist_relation(&b.target, &c.target),
         opt_allowlist_relation(&b.prompt, &c.prompt),
+        opt_allowlist_relation(&b.server, &c.server),
+        opt_allowlist_relation(&b.tool, &c.tool),
     ]
     .iter()
     .all(|r| matches!(r, Relation::Equal | Relation::Tighter))
@@ -185,6 +189,9 @@ pub struct ConfigOverride {
     pub providers: Option<ProvidersOverride>,
     #[serde(default)]
     pub grants: Option<Vec<GrantSpec>>,
+    #[serde(default)]
+    #[schemars(with = "Option<std::collections::BTreeMap<String, McpAllow>>")]
+    pub mcp: Option<IndexMap<String, McpAllow>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -282,6 +289,8 @@ pub struct EffectiveConfig {
     pub grants: Vec<GrantSpec>,
     pub approvals: ApprovalConfigSpec,
     pub providers: ProviderPolicy,
+    #[serde(default)]
+    pub mcp: IndexMap<String, McpAllow>,
     pub config_hash: String,
 }
 
@@ -293,6 +302,7 @@ impl EffectiveConfig {
             grants: manifest.grants.clone(),
             approvals: manifest.approvals.clone(),
             providers: manifest.providers.clone(),
+            mcp: manifest.mcp.clone(),
             config_hash: String::new(),
         };
         cfg.recompute_hash();
@@ -445,6 +455,13 @@ pub fn merge(manifest: &Manifest, over: ConfigOverride) -> (EffectiveConfig, Mer
         }
     }
 
+    if let Some(ov_mcp) = over.mcp {
+        let rel = mcp_relation(&effective.mcp, &ov_mcp);
+        let configured = format_mcp(&effective.mcp);
+        let lua_val = format_mcp(&ov_mcp);
+        report.apply("mcp", rel, configured, lua_val, &mut effective.mcp, ov_mcp);
+    }
+
     if let Some(ov_grants) = over.grants {
         let rel = if ov_grants == effective.grants {
             Relation::Equal
@@ -472,6 +489,75 @@ pub fn merge(manifest: &Manifest, over: ConfigOverride) -> (EffectiveConfig, Mer
 
     effective.recompute_hash();
     (effective, report)
+}
+
+pub fn mcp_relation(
+    base: &IndexMap<String, McpAllow>,
+    other: &IndexMap<String, McpAllow>,
+) -> Relation {
+    let mut saw_tighter = false;
+    let mut saw_looser = false;
+    let mut saw_incomparable = false;
+    for (server, proposed) in other {
+        match base.get(server) {
+            None => saw_looser = true,
+            Some(current) => match server_relation(current, proposed) {
+                Relation::Equal => {}
+                Relation::Tighter => saw_tighter = true,
+                Relation::Looser => saw_looser = true,
+                Relation::Incomparable => saw_incomparable = true,
+            },
+        }
+    }
+    for server in base.keys() {
+        if !other.contains_key(server) {
+            saw_tighter = true;
+        }
+    }
+    if saw_incomparable || (saw_looser && saw_tighter) {
+        Relation::Incomparable
+    } else if saw_looser {
+        Relation::Looser
+    } else if saw_tighter {
+        Relation::Tighter
+    } else {
+        Relation::Equal
+    }
+}
+
+pub fn mcp_allow_covered(
+    base: &IndexMap<String, McpAllow>,
+    proposed: &IndexMap<String, McpAllow>,
+) -> bool {
+    matches!(
+        mcp_relation(base, proposed),
+        Relation::Equal | Relation::Tighter
+    )
+}
+
+fn server_relation(base: &McpAllow, other: &McpAllow) -> Relation {
+    match (base, other) {
+        (McpAllow::All, McpAllow::All) => Relation::Equal,
+        (McpAllow::All, McpAllow::Tools(_)) => Relation::Tighter,
+        (McpAllow::Tools(_), McpAllow::All) => Relation::Looser,
+        (McpAllow::Tools(base), McpAllow::Tools(other)) => relation_allowlist(base, other),
+    }
+}
+
+fn format_mcp(mcp: &IndexMap<String, McpAllow>) -> String {
+    let mut parts: Vec<_> = mcp
+        .iter()
+        .map(|(server, allow)| match allow {
+            McpAllow::All => format!("{server}=*"),
+            McpAllow::Tools(tools) => format!("{server}=[{}]", tools.join(",")),
+        })
+        .collect();
+    parts.sort();
+    if parts.is_empty() {
+        "(none)".into()
+    } else {
+        parts.join(" ")
+    }
 }
 
 /// Apply narrowing merge and reject any loosening or incomparable override.

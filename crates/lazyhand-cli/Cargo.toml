@@ -21,6 +21,7 @@ chrono.workspace = true
 clap.workspace = true
 indexmap.workspace = true
 lazyhand-format.workspace = true
+lazyhand-mcp.workspace = true
 lazyhand-policy.workspace = true
 lazyhand-providers.workspace = true
 lazyhand-runtime = { workspace = true, default-features = false }

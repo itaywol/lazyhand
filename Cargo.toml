@@ -6,6 +6,7 @@ members = [
     "crates/lazyhand-telemetry",
     "crates/lazyhand-policy",
     "crates/lazyhand-providers",
+    "crates/lazyhand-mcp",
     "crates/lazyhand-runtime",
     "crates/lazyhand-testkit",
     "crates/lazyhand-cli",
@@ -23,6 +24,7 @@ lazyhand-secrets = { path = "crates/lazyhand-secrets" }
 lazyhand-telemetry = { path = "crates/lazyhand-telemetry" }
 lazyhand-policy = { path = "crates/lazyhand-policy" }
 lazyhand-providers = { path = "crates/lazyhand-providers" }
+lazyhand-mcp = { path = "crates/lazyhand-mcp" }
 lazyhand-runtime = { path = "crates/lazyhand-runtime" }
 lazyhand-testkit = { path = "crates/lazyhand-testkit" }
 
