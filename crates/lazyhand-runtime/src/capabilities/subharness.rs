@@ -4,7 +4,10 @@ use std::time::Duration;
 
 use camino::Utf8Path;
 use indexmap::IndexMap;
-use lazyhand_format::{ActionKind, DurationSpec, GrantDuration, GrantSpec, HarnessPackage};
+use lazyhand_format::{
+    ActionKind, DurationSpec, GrantDuration, GrantSpec, HarnessPackage, Workspace,
+    is_logical_harness_name, mentions_drafts, path_is_drafts,
+};
 use lazyhand_policy::{AccessMode, Action};
 use lazyhand_telemetry::SpanStatus;
 use mlua::{Lua, LuaSerdeExt, Table, Value as LuaValue};
@@ -87,13 +90,14 @@ async fn run_child(
         return stub_table(lua, stub);
     }
 
-    let child_dir = match resolve_child_dir(cx.pkg.root.as_std_path(), target) {
-        Ok(dir) => dir,
-        Err(err) => {
-            span.set_status(SpanStatus::Error);
-            return result_table(lua, "denied", JsonValue::Null, "", &[], Some(err));
-        }
-    };
+    let child_dir =
+        match resolve_harness_target(cx.pkg.root.as_std_path(), target, cx.workspace.as_ref()) {
+            Ok(dir) => dir,
+            Err(err) => {
+                span.set_status(SpanStatus::Error);
+                return result_table(lua, "denied", JsonValue::Null, "", &[], Some(err));
+            }
+        };
     if let Err(err) = cx
         .policy
         .enforcer()
@@ -153,7 +157,11 @@ async fn run_child(
     }
     let allow = parse_allow(lua, opts.as_ref())?;
     let timeout_cap = parse_timeout(opts.as_ref())?;
-    let rel = child_harness_dir(&cx.harness_dir, target);
+    let rel = if is_logical_harness_name(target) {
+        format!("harnesses/{target}")
+    } else {
+        child_harness_dir(&cx.harness_dir, target)
+    };
     let work_base = cx
         .work_base
         .as_ref()
@@ -183,6 +191,8 @@ async fn run_child(
                 allow_grants: allow,
                 timeout_cap,
                 protected_roots: cx.protected_roots.clone(),
+                workspace: cx.workspace.clone(),
+                event_memory: Some(cx.events.clone()),
                 ..Default::default()
             },
         )
@@ -321,6 +331,43 @@ fn parse_timeout(opts: Option<&Table>) -> mlua::Result<Option<DurationSpec>> {
     };
     let secs = opts.get::<Option<u64>>("timeout_sec")?;
     Ok(secs.map(|secs| DurationSpec(Duration::from_secs(secs))))
+}
+
+pub(crate) fn resolve_harness_target(
+    parent_root: &Path,
+    target: &str,
+    workspace: Option<&Workspace>,
+) -> Result<PathBuf, String> {
+    let target = target.trim();
+    if mentions_drafts(target) {
+        return Err(format!(
+            "harness.run cannot execute a harness inside `_drafts/` (`{target}`)"
+        ));
+    }
+    if is_logical_harness_name(target) {
+        let workspace = workspace.ok_or_else(|| {
+            format!("no workspace found for logical harness `{target}` (walk up to lazyhand.toml)")
+        })?;
+        let dir = workspace.harness_dir(target);
+        if !dir.is_dir() {
+            return Err(format!(
+                "harness `{target}` is not promoted under harnesses/"
+            ));
+        }
+        if path_is_drafts(&dir) {
+            return Err(format!(
+                "harness.run cannot execute a harness inside `_drafts/` (`{target}`)"
+            ));
+        }
+        return Ok(dir);
+    }
+    let resolved = resolve_child_dir(parent_root, target)?;
+    if path_is_drafts(&resolved) {
+        return Err(format!(
+            "harness.run cannot execute a harness inside `_drafts/` (`{target}`)"
+        ));
+    }
+    Ok(resolved)
 }
 
 pub(crate) fn resolve_child_dir(parent_root: &Path, target: &str) -> Result<PathBuf, String> {

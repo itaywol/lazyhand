@@ -251,6 +251,7 @@ pub fn narrow_limits(parent: &LimitsSpec, child: &LimitsSpec) -> LimitsSpec {
         max_agent_steps: parent.max_agent_steps.min(child.max_agent_steps),
         max_agent_tokens: parent.max_agent_tokens.min(child.max_agent_tokens),
         max_context_tokens: parent.max_context_tokens.min(child.max_context_tokens),
+        max_output_tokens: parent.max_output_tokens.min(child.max_output_tokens),
     }
 }
 
@@ -415,6 +416,7 @@ mod narrow_tests {
             max_agent_steps: 4,
             max_agent_tokens: 100,
             max_context_tokens: 200,
+            max_output_tokens: 80,
         };
         let child = LimitsSpec {
             timeout: DurationSpec(Duration::from_secs(120)),
@@ -434,6 +436,7 @@ mod narrow_tests {
             max_agent_steps: 40,
             max_agent_tokens: 9_000,
             max_context_tokens: 9_000,
+            max_output_tokens: 400,
         };
         let narrowed = narrow_limits(&parent, &child);
         assert_eq!(narrowed.timeout.0, Duration::from_secs(30));
@@ -443,6 +446,7 @@ mod narrow_tests {
         assert_eq!(narrowed.max_agent_steps, 4);
         assert_eq!(narrowed.max_agent_tokens, 100);
         assert_eq!(narrowed.max_context_tokens, 200);
+        assert_eq!(narrowed.max_output_tokens, 80);
         assert!(narrowed.limit_runtime_hosts);
         assert_eq!(narrowed.hosts, vec!["api.example.com".to_string()]);
         assert_eq!(narrowed.folders.write, child.folders.write);

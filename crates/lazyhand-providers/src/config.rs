@@ -29,6 +29,12 @@ pub struct ProviderDef {
     pub model: Option<String>,
     #[serde(default)]
     pub api_key: Option<ApiKeyConfig>,
+    /// Model context window. Unset Ollama providers discover this from `/api/show`.
+    #[serde(default)]
+    pub max_context_tokens: Option<u64>,
+    /// Per-turn completion cap for agent calls against this model.
+    #[serde(default)]
+    pub max_output_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -79,6 +85,8 @@ impl UserConfig {
                     ),
                     model: Some(DEFAULT_OLLAMA_MODEL.into()),
                     api_key: None,
+                    max_context_tokens: None,
+                    max_output_tokens: None,
                 },
             );
         }

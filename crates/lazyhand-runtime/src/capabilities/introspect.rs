@@ -1,0 +1,195 @@
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+
+use lazyhand_format::{HarnessPackage, Workspace, api_spec_value, build_workflow_graph};
+use lazyhand_policy::Action;
+use lazyhand_telemetry::redact_json_value;
+use mlua::{Lua, LuaSerdeExt};
+use serde_json::{Value as JsonValue, json};
+
+use crate::capabilities::{CapSpec, Capability, CapabilityCx};
+
+pub(super) struct IntrospectCapability;
+
+impl Capability for IntrospectCapability {
+    fn register(&self, lua: &Lua, cx: Arc<CapabilityCx>) -> mlua::Result<()> {
+        let tbl = lua.create_table()?;
+        install_method(lua, &tbl, Arc::clone(&cx), "run")?;
+        install_method(lua, &tbl, Arc::clone(&cx), "spec")?;
+        install_method(lua, &tbl, cx, "workspace")?;
+        lua.globals().set("introspect", tbl)
+    }
+}
+
+fn install_method(
+    lua: &Lua,
+    tbl: &mlua::Table,
+    cx: Arc<CapabilityCx>,
+    method: &'static str,
+) -> mlua::Result<()> {
+    tbl.set(
+        method,
+        lua.create_async_function(move |lua, ()| {
+            let cx = Arc::clone(&cx);
+            async move {
+                let value = call_introspect(&cx, method).await?;
+                lua.to_value(&value)
+            }
+        })?,
+    )
+}
+
+async fn call_introspect(cx: &CapabilityCx, method: &str) -> mlua::Result<JsonValue> {
+    let action = Action::Introspect {
+        method: method.to_string(),
+    };
+    let mut opened = cx
+        .open_capability(
+            action,
+            CapSpec {
+                span_name: "lazyhand.capability",
+                step_label: "introspect",
+                step_detail: format!("introspect.{method}"),
+                reason: format!("read introspect.{method}"),
+                attributes: BTreeMap::from([
+                    ("capability".into(), json!("introspect")),
+                    ("action.kind".into(), json!(format!("introspect.{method}"))),
+                    ("target".into(), json!(method)),
+                ]),
+            },
+        )
+        .await?;
+    let mocked = cx
+        .test_mocks
+        .as_ref()
+        .map(|mocks| mocks.introspect_mock())
+        .unwrap_or_default();
+    let value = match method {
+        "run" => mocked.run.unwrap_or_else(|| live_run(cx)),
+        "spec" => mocked.spec.unwrap_or_else(api_spec_value),
+        "workspace" => match mocked.workspace {
+            Some(value) => value,
+            None => live_workspace(cx).map_err(mlua::Error::RuntimeError)?,
+        },
+        other => {
+            opened
+                .span
+                .set_status(lazyhand_telemetry::SpanStatus::Error);
+            opened.span.finish();
+            return Err(mlua::Error::RuntimeError(format!(
+                "unknown introspect method `{other}`"
+            )));
+        }
+    };
+    let redacted = redact_json_value(cx.trace.redactor(), value);
+    opened.span.finish();
+    Ok(redacted)
+}
+
+fn live_run(cx: &CapabilityCx) -> JsonValue {
+    let events: Vec<_> = cx
+        .events
+        .snapshot()
+        .into_iter()
+        .filter(|event| event.run_id == cx.run_id)
+        .collect();
+    let span_ids: HashSet<_> = events.iter().map(|event| event.span_id.clone()).collect();
+    let spans: Vec<_> = cx
+        .trace
+        .spans()
+        .into_iter()
+        .filter(|span| span_ids.contains(&span.span_id))
+        .collect();
+    let agent_ends: Vec<_> = events
+        .iter()
+        .filter(|event| event.event == "agent.end")
+        .map(|event| event.data.clone())
+        .collect();
+    let grants: Vec<_> = events
+        .iter()
+        .filter(|event| event.event == "grant.proposed")
+        .map(|event| event.data.clone())
+        .collect();
+    let steps: Vec<_> = agent_ends
+        .iter()
+        .filter_map(|data| data.get("steps").cloned())
+        .collect();
+    let usage: Vec<_> = agent_ends
+        .iter()
+        .filter_map(|data| data.get("usage").cloned())
+        .collect();
+    let compacted: Vec<_> = agent_ends
+        .iter()
+        .filter_map(|data| data.get("compacted").cloned())
+        .collect();
+    json!({
+        "run_id": cx.run_id,
+        "trace_id": cx.trace.trace_id(),
+        "events": events,
+        "spans": spans,
+        "steps": steps,
+        "usage": usage,
+        "grants": grants,
+        "compacted": compacted,
+    })
+}
+
+fn live_workspace(cx: &CapabilityCx) -> Result<JsonValue, String> {
+    let Some(workspace) = cx.workspace.clone() else {
+        return Err("introspect.workspace requires a workspace (lazyhand.toml)".into());
+    };
+    let mut harnesses = Vec::new();
+    for name in workspace.promoted_names() {
+        harnesses.push(harness_summary(&workspace, &name));
+    }
+    Ok(json!({
+        "root": workspace.root.as_str(),
+        "harnesses": harnesses,
+    }))
+}
+
+fn harness_summary(workspace: &Workspace, name: &str) -> JsonValue {
+    let dir = workspace.harness_dir(name);
+    let Some(utf8) = camino::Utf8Path::from_path(&dir) else {
+        return json!({ "name": name, "error": "path is not UTF-8" });
+    };
+    let pkg = match HarnessPackage::load(utf8) {
+        Ok(pkg) => pkg,
+        Err(err) => return json!({ "name": name, "error": err.to_string() }),
+    };
+    json!({
+        "name": pkg.manifest.name,
+        "version": pkg.manifest.version,
+        "graph": graph_summary(&pkg),
+    })
+}
+
+fn graph_summary(pkg: &HarnessPackage) -> JsonValue {
+    let graph = match build_workflow_graph(pkg) {
+        Ok(graph) => graph,
+        Err(err) => return json!({ "error": err.to_string() }),
+    };
+    let mut kinds: BTreeMap<String, u32> = BTreeMap::new();
+    let mut agents = Vec::new();
+    let mut subharnesses = Vec::new();
+    for node in &graph.nodes {
+        let kind = serde_json::to_value(node.kind)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_string))
+            .unwrap_or_else(|| "unknown".into());
+        *kinds.entry(kind).or_insert(0) += 1;
+        if let Some(prompt) = node.meta.get("prompt_id").and_then(|value| value.as_str()) {
+            agents.push(prompt.to_string());
+        }
+        if let Some(target) = node.meta.get("target").and_then(|value| value.as_str()) {
+            subharnesses.push(target.to_string());
+        }
+    }
+    json!({
+        "nodes": graph.nodes.len(),
+        "edges": graph.edges.len(),
+        "kinds": kinds,
+        "agents": agents,
+        "subharnesses": subharnesses,
+    })
+}

@@ -3,10 +3,12 @@ use clap::{Parser, Subcommand};
 use crate::commands::check::CheckArgs;
 use crate::commands::grants::GrantsArgs;
 use crate::commands::graph::GraphArgs;
+use crate::commands::harness::HarnessArgs;
 use crate::commands::init_lsp::InitLspArgs;
 use crate::commands::providers::ProvidersArgs;
 use crate::commands::repl::ReplArgs;
 use crate::commands::run::RunArgs;
+use crate::commands::spec::SpecArgs;
 use crate::commands::test::TestArgs;
 use crate::commands::trace::TraceArgs;
 
@@ -52,4 +54,10 @@ pub(crate) enum Commands {
 
     /// Promote grants recorded during a run.
     Grants(GrantsArgs),
+
+    /// Print the version-locked manifest, overlay, prompt, and Lua API spec.
+    Spec(SpecArgs),
+
+    /// Check a draft and promote it into `harnesses/`.
+    Harness(HarnessArgs),
 }

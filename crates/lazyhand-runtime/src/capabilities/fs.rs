@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
+use lazyhand_format::{blocks_promoted_source, mentions_drafts, path_is_drafts};
 use lazyhand_policy::{AccessMode, Action};
 use lazyhand_telemetry::{ActiveSpan, SpanStatus};
 use mlua::{Lua, LuaSerdeExt};
@@ -175,10 +176,19 @@ impl Capability for FsCapability {
                         &path,
                         &resolved_for_guard,
                     );
-                    if protected {
+                    if protected
+                        || cx.workspace.as_ref().is_some_and(|workspace| {
+                            blocks_promoted_source(workspace, &resolved_for_guard)
+                        })
+                    {
                         return Err(mlua::Error::RuntimeError(
-                            "fs.write cannot modify manifest.yaml or overrides/; only the runtime can persist grants"
+                            "fs.write cannot modify live harnesses/, manifest.yaml, or overrides/; only the runtime can persist grants"
                                 .into(),
+                        ));
+                    }
+                    if mentions_drafts(&path) || path_is_drafts(&resolved_for_guard) {
+                        return Err(mlua::Error::RuntimeError(
+                            "fs.write cannot modify `_drafts/`; use drafts.write".into(),
                         ));
                     }
                     let (resolved, mut span) = authorize_fs_path(

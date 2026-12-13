@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::chat_schema::post_json;
 use crate::types::{
     Answer, CallContext, DecisionProvider, DecisionRequest, DecisionResponse, ProviderCaps,
-    ProviderError, Usage,
+    ProviderError, TokenLimits, Usage,
 };
 
 /// Adapter for TypeSafe's Jev and other System One decision models returning native probabilities.
@@ -20,6 +20,7 @@ pub struct SystemOneProvider {
     api_key_secret: Option<SecretName>,
     secrets: Arc<dyn SecretProvider>,
     client: reqwest::Client,
+    limits: TokenLimits,
 }
 
 impl SystemOneProvider {
@@ -37,7 +38,13 @@ impl SystemOneProvider {
             api_key_secret,
             secrets,
             client: reqwest::Client::new(),
+            limits: TokenLimits::default(),
         }
+    }
+
+    pub fn with_token_limits(mut self, limits: TokenLimits) -> Self {
+        self.limits = limits;
+        self
     }
 
     fn build_request_body(&self, req: &DecisionRequest) -> Value {
@@ -166,12 +173,7 @@ impl DecisionProvider for SystemOneProvider {
     }
 
     fn capabilities(&self) -> ProviderCaps {
-        ProviderCaps {
-            native_probabilities: true,
-            structured_output: true,
-            max_context: Some(262_000),
-            uses_network: true,
-        }
+        ProviderCaps::from_limits(true, true, self.limits, Some(262_000), true)
     }
 
     fn base_url(&self) -> Option<&str> {

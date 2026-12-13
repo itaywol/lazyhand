@@ -59,7 +59,12 @@ impl HarnessPackage {
         let mut manifest: Manifest = parse_yaml(&manifest_path, &manifest_text, 0)?;
         let overlay_paths = apply_overrides(&mut manifest, root)?;
 
-        let lua_source = LuaSource::load(&root.join("harness.lua"))?;
+        let lua_path = if root.join("harness.lua").exists() {
+            root.join("harness.lua")
+        } else {
+            root.join("workflow.lua")
+        };
+        let lua_source = LuaSource::load(&lua_path)?;
         let prompts = load_prompts(&root.join("prompts"))?;
         let test_files = load_test_files(&root.join("tests"))?;
 

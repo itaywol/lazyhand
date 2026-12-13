@@ -184,6 +184,25 @@ fn parse_requested_action(
             let target: String = opts.get("target")?;
             Action::HarnessRun { target }
         }
+        "introspect" | "introspect.run" | "introspect.spec" | "introspect.workspace" => {
+            let method = action_str
+                .strip_prefix("introspect.")
+                .unwrap_or("*")
+                .to_string();
+            Action::Introspect { method }
+        }
+        "drafts.write" => {
+            let name: String = opts.get("name")?;
+            let rel: String = opts.get("path")?;
+            let workspace = cx.workspace.as_ref().ok_or_else(|| {
+                mlua::Error::RuntimeError(
+                    "drafts.write requires a workspace (lazyhand.toml)".into(),
+                )
+            })?;
+            let path = lazyhand_format::resolve_draft_file(workspace, &name, &rel)
+                .map_err(mlua::Error::RuntimeError)?;
+            Action::DraftsWrite { name, rel, path }
+        }
         other => {
             let name: String = opts
                 .get::<Option<String>>("name")?

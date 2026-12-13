@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use indexmap::IndexMap;
 use lazyhand_format::{
     ConfigOverride, DurationSpec, EffectiveConfig, GrantPersistMode, GrantPersistRequest,
-    GrantSpec, HarnessPackage, LimitsSpec, ParamType, merge_strict, persist_grants,
+    GrantSpec, HarnessPackage, LimitsSpec, ParamType, Workspace, merge_strict, persist_grants,
 };
 use lazyhand_policy::{
     Action, ApprovalChannel, BoundedEnforcer, HostEnforcer, LimitEnforcer, PathResolver,
@@ -14,7 +14,7 @@ use lazyhand_policy::{
 };
 use lazyhand_providers::ProviderRegistry;
 use lazyhand_secrets::{Redactor, SecretProvider};
-use lazyhand_telemetry::{EventSink, SpanRecord, SpanStatus, TraceRecorder};
+use lazyhand_telemetry::{EventSink, MemoryEventSink, SpanRecord, SpanStatus, TraceRecorder};
 use mlua::chunk::ChunkMode;
 use mlua::{Function, Lua, LuaSerdeExt, Table, Value as LuaValue};
 use serde::{Deserialize, Serialize};
@@ -124,6 +124,10 @@ pub struct RunOptions {
     pub on_pending_grants: Option<GrantPersistCallback>,
     /// Harness roots whose `manifest.yaml` and `overrides/` Lua must not write.
     pub protected_roots: Vec<std::path::PathBuf>,
+    /// Explicit workspace. When unset, the runtime walks up to `lazyhand.toml`.
+    pub workspace: Option<Workspace>,
+    /// Shared in-memory workflow collector. Nested runs reuse the parent's sink.
+    pub event_memory: Option<MemoryEventSink>,
 }
 
 pub type GrantPersistCallback =
@@ -211,6 +215,14 @@ impl Runtime {
             previous: trace.run_id(),
         });
         trace.set_run_id(&run_id);
+        let workspace = opts
+            .workspace
+            .clone()
+            .or_else(|| Workspace::discover(pkg.root.as_std_path()));
+        let events = opts.event_memory.clone().unwrap_or_default();
+        if opts.event_memory.is_none() {
+            trace.add_sink(Arc::new(events.clone()));
+        }
         let validated = validate_inputs(pkg, &opts.inputs, trace.redactor())?;
         let mut resolved = self.resolve_config(pkg, opts.no_strict)?;
         if let Some(parent) = &opts.parent_limits {
@@ -340,6 +352,8 @@ impl Runtime {
             approval_channel: opts.approval_channel.clone(),
             nested_grants: Mutex::new(Vec::new()),
             work_base: opts.work_base_override.clone(),
+            workspace,
+            events,
             protected_roots: {
                 let mut roots = opts.protected_roots.clone();
                 let own = pkg.root.as_std_path().to_path_buf();

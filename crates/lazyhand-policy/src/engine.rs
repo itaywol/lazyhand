@@ -287,22 +287,32 @@ impl PolicyEngine {
     /// Whether the parent policy can ever authorize `kind` (a grant or ask rule).
     /// A blanket deny rule for that kind rejects it.
     pub fn permits_action_kind(&self, kind: ActionKind) -> bool {
-        let blanket_deny = self
-            .deny_rules
-            .iter()
-            .any(|rule| rule.action == kind && rule.when.is_open());
-        if blanket_deny {
+        if self.blanket_denies(kind) {
             return false;
         }
+        if self.has_grant_or_ask(kind) {
+            return true;
+        }
+        is_introspect_method(kind)
+            && !self.blanket_denies(ActionKind::Introspect)
+            && self.has_grant_or_ask(ActionKind::Introspect)
+    }
+
+    fn blanket_denies(&self, kind: ActionKind) -> bool {
+        self.deny_rules
+            .iter()
+            .any(|rule| rule.action == kind && rule.when.is_open())
+    }
+
+    fn has_grant_or_ask(&self, kind: ActionKind) -> bool {
         self.grants.iter().any(|grant| grant.action == kind)
             || self.ask_rules.iter().any(|rule| rule.action == kind)
     }
 
     /// Explicit deny rule matching `action`, when one exists.
     pub fn explicit_denial(&self, action: &Action) -> Option<String> {
-        let kind = action.kind();
         for rule in &self.deny_rules {
-            if rule.action == kind && rule.when.matches(action) {
+            if kind_covers(rule.action, action) && rule.when.matches(action) {
                 return Some(
                     rule.reason
                         .clone()
@@ -366,7 +376,7 @@ impl PolicyEngine {
         let kind = action.kind();
 
         for rule in &self.deny_rules {
-            if rule.action == kind && rule.when.matches(action) {
+            if kind_covers(rule.action, action) && rule.when.matches(action) {
                 return Verdict::Deny {
                     reason: rule
                         .reason
@@ -403,7 +413,7 @@ impl PolicyEngine {
         {
             let uses = self.grant_uses.lock().unwrap();
             for g in &self.grants {
-                if g.action == kind && g.when.matches(action) {
+                if kind_covers(g.action, action) && g.when.matches(action) {
                     let count = uses.get(&g.id).copied().unwrap_or(0);
                     let exhausted = match g.duration {
                         GrantDuration::Once => count >= 1,
@@ -419,7 +429,7 @@ impl PolicyEngine {
         }
 
         for rule in &self.ask_rules {
-            if rule.action == kind && rule.when.matches(action) {
+            if kind_covers(rule.action, action) && rule.when.matches(action) {
                 return Verdict::Ask {
                     rule: rule.id.clone(),
                     channel: rule.channel.clone(),
@@ -679,6 +689,18 @@ impl PolicyEngine {
         }
         self.enforcer.check_path(resolved, mode)
     }
+}
+
+fn is_introspect_method(kind: ActionKind) -> bool {
+    matches!(
+        kind,
+        ActionKind::IntrospectRun | ActionKind::IntrospectSpec | ActionKind::IntrospectWorkspace
+    )
+}
+
+fn kind_covers(rule: ActionKind, action: &Action) -> bool {
+    rule == action.kind()
+        || (rule == ActionKind::Introspect && matches!(action, Action::Introspect { .. }))
 }
 
 /// An empty `judge.call` prompt is a wildcard for that provider. Every other approval is exact.

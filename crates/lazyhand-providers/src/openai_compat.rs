@@ -11,7 +11,7 @@ use crate::agent::{
 use crate::chat_schema::{decide_chat_json, post_json};
 use crate::types::{
     CallContext, DecisionProvider, DecisionRequest, DecisionResponse, ProviderCaps, ProviderError,
-    Usage,
+    TokenLimits, Usage,
 };
 
 /// Adapter for OpenAI-compatible chat completion APIs. Probabilities are always `None`.
@@ -22,6 +22,7 @@ pub struct OpenAiCompatProvider {
     api_key_secret: Option<SecretName>,
     secrets: Arc<dyn SecretProvider>,
     client: reqwest::Client,
+    limits: TokenLimits,
 }
 
 impl OpenAiCompatProvider {
@@ -39,7 +40,13 @@ impl OpenAiCompatProvider {
             api_key_secret,
             secrets,
             client: reqwest::Client::new(),
+            limits: TokenLimits::default(),
         }
+    }
+
+    pub fn with_token_limits(mut self, limits: TokenLimits) -> Self {
+        self.limits = limits;
+        self
     }
 
     fn endpoint(&self) -> String {
@@ -103,12 +110,7 @@ impl DecisionProvider for OpenAiCompatProvider {
     }
 
     fn capabilities(&self) -> ProviderCaps {
-        ProviderCaps {
-            native_probabilities: false,
-            structured_output: true,
-            max_context: None,
-            uses_network: true,
-        }
+        ProviderCaps::from_limits(false, true, self.limits, None, true)
     }
 
     fn base_url(&self) -> Option<&str> {

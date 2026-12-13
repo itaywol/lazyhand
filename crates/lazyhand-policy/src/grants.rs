@@ -66,6 +66,14 @@ pub fn action_to_grant(action: &Action, scope: ApprovalScope, base: &Path) -> Gr
             target: Some(vec![target.clone()]),
             ..Default::default()
         },
+        Action::Introspect { method } => WhenSpec {
+            target: Some(vec![method.clone()]),
+            ..Default::default()
+        },
+        Action::DraftsWrite { name, .. } => WhenSpec {
+            target: Some(vec![name.clone()]),
+            ..Default::default()
+        },
         Action::Custom { name, .. } => WhenSpec {
             custom_name: Some(vec![name.clone()]),
             ..Default::default()

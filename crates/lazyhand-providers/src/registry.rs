@@ -11,7 +11,7 @@ use crate::mock::{MockProvider, RecordingProvider};
 use crate::ollama::OllamaProvider;
 use crate::openai_compat::OpenAiCompatProvider;
 use crate::systemone::SystemOneProvider;
-use crate::types::{DecisionProvider, ProviderError};
+use crate::types::{DecisionProvider, ProviderError, TokenLimits};
 
 #[derive(Clone, Default)]
 pub struct ProviderRegistry {
@@ -42,35 +42,48 @@ impl ProviderRegistry {
 
         for (alias, def) in &cfg.providers {
             let key_name = def.api_key.as_ref().map(|k| SecretName::new(&k.secret));
+            let limits = TokenLimits {
+                max_context_tokens: def.max_context_tokens,
+                max_output_tokens: def.max_output_tokens,
+            };
             let provider: Arc<dyn DecisionProvider> = match def.kind {
                 ProviderKind::Mock => Arc::new(MockProvider::new(alias.clone())),
-                ProviderKind::Systemone => Arc::new(SystemOneProvider::new(
-                    alias.clone(),
-                    def.base_url.clone().unwrap_or_else(|| {
-                        "https://opencode.ai/inference/systemone/v1/systemone".into()
-                    }),
-                    def.model.clone().unwrap_or_else(|| "jev-1.14".into()),
-                    key_name,
-                    Arc::clone(&secrets),
-                )),
-                ProviderKind::Ollama => Arc::new(OllamaProvider::new(
-                    alias.clone(),
-                    def.base_url
-                        .clone()
-                        .unwrap_or_else(|| DEFAULT_OLLAMA_URL.into()),
-                    def.model
-                        .clone()
-                        .unwrap_or_else(|| DEFAULT_OLLAMA_MODEL.into()),
-                )),
-                ProviderKind::OpenaiCompat => Arc::new(OpenAiCompatProvider::new(
-                    alias.clone(),
-                    def.base_url
-                        .clone()
-                        .unwrap_or_else(|| "https://api.openai.com/v1".into()),
-                    def.model.clone().unwrap_or_else(|| "gpt-4o-mini".into()),
-                    key_name,
-                    Arc::clone(&secrets),
-                )),
+                ProviderKind::Systemone => Arc::new(
+                    SystemOneProvider::new(
+                        alias.clone(),
+                        def.base_url.clone().unwrap_or_else(|| {
+                            "https://opencode.ai/inference/systemone/v1/systemone".into()
+                        }),
+                        def.model.clone().unwrap_or_else(|| "jev-1.14".into()),
+                        key_name,
+                        Arc::clone(&secrets),
+                    )
+                    .with_token_limits(limits),
+                ),
+                ProviderKind::Ollama => Arc::new(
+                    OllamaProvider::new(
+                        alias.clone(),
+                        def.base_url
+                            .clone()
+                            .unwrap_or_else(|| DEFAULT_OLLAMA_URL.into()),
+                        def.model
+                            .clone()
+                            .unwrap_or_else(|| DEFAULT_OLLAMA_MODEL.into()),
+                    )
+                    .with_token_limits(limits),
+                ),
+                ProviderKind::OpenaiCompat => Arc::new(
+                    OpenAiCompatProvider::new(
+                        alias.clone(),
+                        def.base_url
+                            .clone()
+                            .unwrap_or_else(|| "https://api.openai.com/v1".into()),
+                        def.model.clone().unwrap_or_else(|| "gpt-4o-mini".into()),
+                        key_name,
+                        Arc::clone(&secrets),
+                    )
+                    .with_token_limits(limits),
+                ),
             };
             reg.register(alias.clone(), provider);
         }
