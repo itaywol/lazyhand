@@ -27,6 +27,9 @@ pub enum RuntimeError {
     #[error("secret error: {0}")]
     Secret(#[from] SecretError),
 
+    #[error("{0}")]
+    ApprovalScript(String),
+
     #[error("input validation error: {0}")]
     InputValidation(String),
 

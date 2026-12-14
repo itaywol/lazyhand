@@ -26,9 +26,13 @@ mod tests {
     use std::io::IsTerminal;
     use std::sync::Arc;
 
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    use indexmap::IndexMap;
     use lazyhand_format::{
-        ApprovalConfigSpec, ApprovalRuleSpec, GrantDuration, GrantSpec, LimitsSpec, RuleEffect,
-        WhenSpec,
+        ActionKind, ApprovalChannelSpec, ApprovalChannelType, ApprovalConfigSpec, ApprovalRuleSpec,
+        DurationSpec, GrantDuration, GrantSpec, LimitsSpec, RuleEffect, WhenSpec,
     };
     use serde_json::Value;
 
@@ -92,7 +96,9 @@ mod tests {
             resolver.clone(),
             enforcer,
             Some(scripted),
-        );
+            tmp.path(),
+        )
+        .unwrap();
 
         let forbidden = resolver.resolve_path("./work/forbidden.txt").unwrap();
         assert!(matches!(
@@ -211,7 +217,8 @@ mod tests {
                 reason: None,
             }],
         };
-        PolicyEngine::new(&[], &approvals, resolver, enforcer, Some(channel))
+        let root = std::env::temp_dir();
+        PolicyEngine::new(&[], &approvals, resolver, enforcer, Some(channel), &root).unwrap()
     }
 
     #[tokio::test]
@@ -463,5 +470,203 @@ mod tests {
         assert!(enforcer.check_judge_call().is_err());
         assert!(enforcer.check_output_bytes(100).is_ok());
         assert!(enforcer.check_output_bytes(101).is_err());
+    }
+
+    fn shell_action(program: &str) -> Action {
+        Action::ShellRun {
+            program: PathBuf::from(format!("/usr/bin/{program}")),
+            program_name: program.into(),
+            args: vec!["hi".into()],
+            cwd: PathBuf::from("/tmp/work"),
+        }
+    }
+
+    fn scripted_approvals(script: Option<&str>, extra_write: bool) -> ApprovalConfigSpec {
+        let mut channels = IndexMap::new();
+        channels.insert(
+            "sim".into(),
+            ApprovalChannelSpec {
+                channel_type: ApprovalChannelType::Scripted,
+                timeout: DurationSpec(Duration::from_secs(5)),
+                script: script.map(str::to_string),
+            },
+        );
+        let mut rules = vec![ApprovalRuleSpec {
+            id: Some("ask-shell".into()),
+            action: ActionKind::ShellRun,
+            when: WhenSpec::default(),
+            channel: Some("sim".into()),
+            effect: RuleEffect::Ask,
+            reason: None,
+        }];
+        if extra_write {
+            rules.push(ApprovalRuleSpec {
+                id: Some("ask-write".into()),
+                action: ActionKind::FsWrite,
+                when: WhenSpec::default(),
+                channel: Some("sim".into()),
+                effect: RuleEffect::Ask,
+                reason: None,
+            });
+        }
+        ApprovalConfigSpec {
+            default_channel: Some("sim".into()),
+            channels,
+            rules,
+        }
+    }
+
+    fn engine_with(
+        root: &Path,
+        approvals: &ApprovalConfigSpec,
+        channel: Option<Arc<dyn ApprovalChannel>>,
+    ) -> Result<PolicyEngine, String> {
+        let resolver = PathResolver::new(root, HashMap::new());
+        let enforcer = Arc::new(HostEnforcer::new(&LimitsSpec::default(), &resolver));
+        PolicyEngine::new(&[], approvals, resolver, enforcer, channel, root)
+    }
+
+    #[tokio::test]
+    async fn manifest_scripted_channel_approves_program_or_path_and_denies_the_rest() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("approvals.yaml"),
+            r#"
+default: denied
+rules:
+  - action: shell.run
+    target_glob: echo
+    outcome: approved
+  - action: fs.write
+    target_glob: "*allowed*"
+    outcome: approved
+"#,
+        )
+        .unwrap();
+        let approvals = scripted_approvals(Some("approvals.yaml"), true);
+        let engine = engine_with(tmp.path(), &approvals, None).unwrap();
+
+        let echo = engine
+            .authorize(shell_action("echo"), "run", "shell")
+            .await
+            .unwrap();
+        assert_eq!(echo.approval_outcome, Some(ApprovalOutcome::Approved));
+        assert_eq!(echo.channel_used.as_deref(), Some("sim"));
+
+        let denied = engine
+            .authorize(shell_action("rm"), "run", "shell")
+            .await
+            .unwrap_err();
+        match denied {
+            PermissionError::ApprovalRejected {
+                channel, outcome, ..
+            } => {
+                assert_eq!(channel, "sim");
+                assert_eq!(outcome, ApprovalOutcome::Denied);
+            }
+            other => panic!("expected a scripted deny, got {other}"),
+        }
+
+        engine
+            .authorize(
+                Action::FsWrite {
+                    path: tmp.path().join("allowed.txt"),
+                },
+                "run",
+                "write",
+            )
+            .await
+            .unwrap();
+        let other = engine
+            .authorize(
+                Action::FsWrite {
+                    path: tmp.path().join("secret.txt"),
+                },
+                "run",
+                "write",
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            other,
+            PermissionError::ApprovalRejected {
+                outcome: ApprovalOutcome::Denied,
+                ..
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn approve_override_beats_a_manifest_script_that_would_approve() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("approvals.yaml"), "default: approved\n").unwrap();
+        let approvals = scripted_approvals(Some("approvals.yaml"), false);
+        let engine =
+            engine_with(tmp.path(), &approvals, Some(Arc::new(AutoChannel::deny()))).unwrap();
+        let err = engine
+            .authorize(shell_action("echo"), "run", "shell")
+            .await
+            .unwrap_err();
+        match err {
+            PermissionError::ApprovalRejected {
+                channel, outcome, ..
+            } => {
+                assert_eq!(channel, "auto-deny");
+                assert_eq!(outcome, ApprovalOutcome::Denied);
+            }
+            other => panic!("expected the override deny, got {other}"),
+        }
+    }
+
+    #[test]
+    fn invalid_manifest_script_is_a_startup_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = scripted_approvals(Some("missing.yaml"), false);
+        let err = engine_with(tmp.path(), &missing, None)
+            .map(|_| ())
+            .unwrap_err();
+        assert!(
+            err.contains("sim") && err.contains("missing.yaml") && err.contains("failed to read"),
+            "{err}"
+        );
+        let hidden = engine_with(tmp.path(), &missing, Some(Arc::new(AutoChannel::allow())))
+            .map(|_| ())
+            .unwrap_err();
+        assert!(
+            hidden.contains("missing.yaml"),
+            "override must not hide a missing script: {hidden}"
+        );
+
+        std::fs::write(tmp.path().join("bad.yaml"), "default: sometimes\n").unwrap();
+        let invalid = scripted_approvals(Some("bad.yaml"), false);
+        let err = engine_with(tmp.path(), &invalid, None)
+            .map(|_| ())
+            .unwrap_err();
+        assert!(err.contains("sim") && err.contains("bad.yaml"), "{err}");
+
+        let absent = scripted_approvals(None, false);
+        let err = engine_with(tmp.path(), &absent, None)
+            .map(|_| ())
+            .unwrap_err();
+        assert!(err.contains("no `script` path"), "{err}");
+
+        let mut channels = IndexMap::new();
+        channels.insert(
+            "term".into(),
+            ApprovalChannelSpec {
+                channel_type: ApprovalChannelType::Terminal,
+                timeout: DurationSpec(Duration::from_secs(5)),
+                script: Some("approvals.yaml".into()),
+            },
+        );
+        let wrong_type = ApprovalConfigSpec {
+            default_channel: Some("term".into()),
+            channels,
+            rules: Vec::new(),
+        };
+        let err = engine_with(tmp.path(), &wrong_type, None)
+            .map(|_| ())
+            .unwrap_err();
+        assert!(err.contains("only valid when type is scripted"), "{err}");
     }
 }

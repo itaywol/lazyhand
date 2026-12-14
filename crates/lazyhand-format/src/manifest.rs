@@ -387,6 +387,8 @@ pub struct ApprovalChannelSpec {
     pub channel_type: ApprovalChannelType,
     #[serde(default = "default_channel_timeout")]
     pub timeout: DurationSpec,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

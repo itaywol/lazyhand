@@ -70,8 +70,13 @@ impl Runtime {
         let workspace = Workspace::discover(pkg.root.as_std_path());
         let resolver = PathResolver::new(pkg.root.as_std_path(), HashMap::new())
             .with_unresolved_programs(true);
-        let mut engine =
-            PolicyEngine::from_effective(&effective, resolver, approval_channel.clone());
+        let mut engine = PolicyEngine::from_effective(
+            &effective,
+            resolver,
+            approval_channel.clone(),
+            pkg.root.as_std_path(),
+        )
+        .map_err(RuntimeError::ApprovalScript)?;
         engine.set_identity(&pkg.manifest.name, ".", pkg.root.as_std_path());
         let policy = Arc::new(engine);
 
