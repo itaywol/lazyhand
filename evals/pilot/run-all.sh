@@ -186,6 +186,7 @@ setup_cluster() {
   {
     echo "node=$node"
     docker exec "$node" ps -eo args | grep -E 'kube-proxy|kubelet' | head -n 20 || true
+    docker exec "$node" grep -E '^mode:' /var/lib/kube-proxy/config.conf || true
   } > "$OUT/kube-proxy.txt"
   kubectl apply -f "$ROOT/app.yaml"
   kubectl apply -f "$ROOT/rbac.yaml"
@@ -348,7 +349,8 @@ patch_workspace() {
   local timeout_s=$1
   python3 - "$WS/lazyhand.toml" "$MODEL" "$OLLAMA_CONTEXT_LENGTH" <<'PY'
 import pathlib, re, sys
-path, model, ctx = sys.argv[1:]
+path = pathlib.Path(sys.argv[1])
+model, ctx = sys.argv[2], sys.argv[3]
 text = path.read_text()
 text2, n1 = re.subn(r'(?m)^model = ".*"$', f'model = "{model}"', text, count=1)
 text3, n2 = re.subn(r'(?m)^max_context_tokens = \d+$', f'max_context_tokens = {ctx}', text2, count=1)
@@ -358,7 +360,8 @@ path.write_text(text3)
 PY
   python3 - "$WS/manifest.yaml" "$timeout_s" <<'PY'
 import pathlib, re, sys
-path, seconds = sys.argv[1:]
+path = pathlib.Path(sys.argv[1])
+seconds = sys.argv[2]
 text = path.read_text()
 text2, n = re.subn(r"(?m)^  timeout: .*$", f"  timeout: {seconds}s", text, count=1)
 if n != 1:
