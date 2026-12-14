@@ -42,6 +42,26 @@ lazyhand run <name>
 
 More: [CLI and workspace reference](docs/reference.md) · [examples/vuln-triage](examples/vuln-triage)
 
+## FYI
+
+<details>
+<summary>Why does the glove have four fingers?</summary>
+
+Because five looked too cringy in the illustrations.
+</details>
+
+<details>
+<summary>Why gloves?</summary>
+
+Lazy hand. It came naturally, and a glove was the most aesthetic way to draw the mascot and logo.
+</details>
+
+<details>
+<summary>Why Lazyhand?</summary>
+
+We work with agents and we write harnesses, and both are always processes. So why not combine the two into something that grows with you and stays under your control.
+</details>
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md). Licensed under [Apache-2.0](LICENSE); attribution is in [NOTICE](NOTICE).
