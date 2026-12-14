@@ -1,6 +1,6 @@
 # Lazyhand Workspace
 
-The root harness lives right here at `.` next to `lazyhand.toml`. It routes tasks to promoted harnesses, explores new ones under narrow permissions, and drafts reusable workflows into `_drafts/<slug>/` using `.` as the base template.
+The root harness lives right here at `.` next to `lazyhand.toml`. It routes tasks to promoted harnesses, explores new ones under narrow permissions, and drafts reusable workflows into `_drafts/<slug>/`.
 
 ## Quick start
 

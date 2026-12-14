@@ -123,6 +123,11 @@ pub struct AgentCompletion {
 pub trait AgentBackend: Send + Sync {
     fn id(&self) -> &str;
 
+    /// Configured model name. Empty when this backend has none.
+    fn model(&self) -> &str {
+        ""
+    }
+
     async fn complete(
         &self,
         req: AgentCompletion,

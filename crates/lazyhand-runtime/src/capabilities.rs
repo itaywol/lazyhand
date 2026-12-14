@@ -8,6 +8,7 @@ pub(crate) mod introspect;
 mod judge;
 pub(crate) mod mcp;
 mod permissions;
+mod prompt;
 mod shell;
 pub(crate) mod subharness;
 
@@ -35,7 +36,7 @@ use crate::stubs::{DryRunStubs, HttpStub, ShellStub};
 use builtins::{CheckCapability, JsonCapability, LogCapability, SecretsCapability, StepCapability};
 
 use drafts::DraftsCapability;
-pub(crate) use fault::install_fault_guards;
+pub(crate) use fault::{KIND_CHILD, install_fault_guards};
 use fs::FsCapability;
 use http::HttpCapability;
 use introspect::IntrospectCapability;

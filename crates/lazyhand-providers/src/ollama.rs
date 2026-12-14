@@ -215,6 +215,10 @@ impl AgentBackend for OllamaProvider {
         &self.id
     }
 
+    fn model(&self) -> &str {
+        &self.model
+    }
+
     async fn complete(
         &self,
         req: AgentCompletion,

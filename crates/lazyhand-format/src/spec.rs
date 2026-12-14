@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 use crate::manifest::generate_manifest_schema;
 use crate::merge::ConfigOverride;
 use crate::prompt::PromptMeta;
+use crate::registry::capability_docs;
 
 pub const API_SPEC_VERSION: u32 = 1;
 
@@ -69,30 +70,18 @@ fn schema_value(schema: schemars::Schema) -> Value {
 }
 
 fn capability_signatures() -> Value {
-    json!([
-        { "name": "fs.read", "signature": "fs.read(path) -> string", "notes": "read a file" },
-        { "name": "fs.write", "signature": "fs.write(path, content) -> boolean", "notes": "cannot write live harness source, manifest.yaml, overrides/, or _drafts/" },
-        { "name": "fs.list", "signature": "fs.list(path) -> string[]", "notes": "list a directory" },
-        { "name": "fs.exists", "signature": "fs.exists(path) -> boolean", "notes": "path exists" },
-        { "name": "shell.run", "signature": "shell.run(opts) -> { exit_code, stdout, stderr }", "notes": "run a program" },
-        { "name": "http.request", "signature": "http.request(opts) -> { status, headers, body }", "notes": "HTTP request" },
-        { "name": "judge", "signature": "judge(opts) -> answers", "notes": "typed model call" },
-        { "name": "harness.run", "signature": "harness.run(target, inputs, opts) -> result", "notes": "logical names resolve under harnesses/; _drafts/ is rejected" },
-        { "name": "agent.run", "signature": "agent.run(prompt_id, opts) -> result", "notes": "opts.allow is narrow-only; mcp.* exposes mcp.search and mcp.call" },
-        { "name": "mcp.call", "signature": "mcp.call(server, tool, args) -> result", "notes": "direct MCP tool call, 0 model tokens" },
-        { "name": "mcp.list", "signature": "mcp.list(server) -> tools", "notes": "allowlisted tools on one server" },
-        { "name": "mcp.search", "signature": "mcp.search(query) -> matches", "notes": "compact matches across allowlisted tools" },
-        { "name": "introspect.run", "signature": "introspect.run() -> trace", "notes": "read-only redacted run trace" },
-        { "name": "introspect.spec", "signature": "introspect.spec() -> spec", "notes": "read-only version-locked API spec" },
-        { "name": "introspect.workspace", "signature": "introspect.workspace() -> summary", "notes": "promoted harnesses and static graph summaries" },
-        { "name": "drafts.write", "signature": "drafts.write(name, path, content) -> boolean", "notes": "writes only under _drafts/<name>/" },
-        { "name": "permissions.request", "signature": "permissions.request(action, opts) -> outcome", "notes": "ask for a grant" },
-        { "name": "secrets.ref", "signature": "secrets.ref(name) -> handle", "notes": "secret handle, never the value" },
-        { "name": "log.info", "signature": "log.info(message, fields?)", "notes": "redacted log event" },
-        { "name": "check.record", "signature": "check.record(name, passed, details)", "notes": "record a check" },
-        { "name": "step", "signature": "step(name, fn) -> T", "notes": "named step" },
-        { "name": "sensitive", "signature": "sensitive(value) -> userdata", "notes": "taint a value for redaction" }
-    ])
+    Value::Array(
+        capability_docs()
+            .iter()
+            .map(|doc| {
+                json!({
+                    "name": doc.name,
+                    "signature": doc.signature,
+                    "notes": doc.notes,
+                })
+            })
+            .collect(),
+    )
 }
 
 pub fn spec_document(format: &str) -> Result<String, String> {

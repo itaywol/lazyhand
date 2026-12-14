@@ -5,12 +5,53 @@ use mlua::{AnyUserData, Function, Lua, MultiValue, Table, UserData, Value as Lua
 
 use crate::capabilities::CapabilityCx;
 
+pub(crate) const KIND_DENIED: &str = "denied";
+pub(crate) const KIND_TIMEOUT: &str = "timeout";
+pub(crate) const KIND_LIMIT: &str = "limit";
+pub(crate) const KIND_CAPABILITY: &str = "capability_error";
+pub(crate) const KIND_CHILD: &str = "child_failed";
+
+const FAULT_FIELDS: &[(&str, bool)] = &[
+    ("kind", true),
+    ("message", true),
+    ("target", false),
+    ("span_id", false),
+    ("run_id", false),
+];
+
 pub(crate) struct Fault {
     pub kind: &'static str,
     pub message: String,
     pub target: Option<String>,
     pub span_id: Option<String>,
     pub run_id: Option<String>,
+}
+
+pub(crate) fn fault_table_shape() -> String {
+    let mut parts = Vec::new();
+    for (key, required) in FAULT_FIELDS {
+        if *required {
+            parts.push((*key).to_string());
+        } else {
+            parts.push(format!("{key}?"));
+        }
+    }
+    format!("{{{}}}", parts.join(", "))
+}
+
+pub(crate) fn raises_fault_table(name: &str) -> bool {
+    matches!(
+        name,
+        "fs.read"
+            | "fs.write"
+            | "fs.list"
+            | "fs.exists"
+            | "shell.run"
+            | "http.request"
+            | "judge"
+            | "agent.run"
+            | "harness.run"
+    )
 }
 
 struct RaiseSentinel;
@@ -25,9 +66,11 @@ impl Fault {
         run_id: &str,
     ) -> Self {
         let kind = match err {
-            PermissionError::Denied { .. } | PermissionError::ApprovalRejected { .. } => "denied",
-            PermissionError::Limit(LimitError::Timeout(_)) => "timeout",
-            PermissionError::Limit(_) => "limit",
+            PermissionError::Denied { .. } | PermissionError::ApprovalRejected { .. } => {
+                KIND_DENIED
+            }
+            PermissionError::Limit(LimitError::Timeout(_)) => KIND_TIMEOUT,
+            PermissionError::Limit(_) => KIND_LIMIT,
         };
         Self {
             kind,
@@ -40,7 +83,7 @@ impl Fault {
 
     fn fallback(raw: &str, run_id: &str) -> Self {
         Self {
-            kind: "capability_error",
+            kind: KIND_CAPABILITY,
             message: plain_message(raw),
             target: None,
             span_id: None,
