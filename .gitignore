@@ -2,5 +2,7 @@
 **/*.rs.bk
 *.pdb
 .lazyhand/
+/evals-out/
+/.ollama/
 examples/vuln-triage/work/
 examples/vuln-triage/fixtures/sample-repo/target/

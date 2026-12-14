@@ -1,0 +1,137 @@
+name: Eval pilot
+
+# Dispatch, and pushes to eval-pilot/**. Not pull_request.
+on:
+  workflow_dispatch:
+    inputs:
+      model_key:
+        description: Which model to run
+        required: true
+        type: choice
+        options:
+          - both
+          - qwen3-1.7b
+          - qwen3-4b-instruct
+        default: both
+  push:
+    branches:
+      - "eval-pilot/**"
+
+permissions:
+  contents: read
+  actions: write
+
+env:
+  CARGO_TERM_COLOR: always
+  OLLAMA_CONTEXT_LENGTH: "8192"
+  JOB_TIMEOUT_MINUTES: "40"
+
+jobs:
+  pilot:
+    name: pilot (${{ matrix.model }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    concurrency:
+      group: eval-pilot-${{ github.ref }}-${{ matrix.model_key }}
+      cancel-in-progress: true
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.model_key == 'both' || inputs.model_key == matrix.model_key }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - model: qwen3:1.7b
+            model_key: qwen3-1.7b
+          - model: qwen3:4b-instruct
+            model_key: qwen3-4b-instruct
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Mark job start
+        run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Restore Cargo cache
+        id: cargo-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git
+            target
+          key: pilot-cargo-v1-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            pilot-cargo-v1-
+
+      - name: Build lazyhand
+        id: build
+        run: cargo build -p lazyhand-cli
+
+      - name: Save Cargo cache
+        if: steps.build.outcome == 'success' && steps.cargo-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git
+            target
+          key: pilot-cargo-v1-${{ hashFiles('Cargo.lock') }}
+
+      - name: Restore Ollama models
+        id: model-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ github.workspace }}/.ollama/models
+          key: ollama-${{ matrix.model_key }}-v1
+
+      - name: Run pilot
+        env:
+          MODEL: ${{ matrix.model }}
+          MODEL_KEY: ${{ matrix.model_key }}
+          OUT_DIR: ${{ github.workspace }}/evals-out
+          OLLAMA_MODELS: ${{ github.workspace }}/.ollama/models
+          LAZYHAND: ${{ github.workspace }}/target/debug/lazyhand
+        run: bash evals/pilot/run-all.sh
+
+      - name: Save Ollama models
+        if: always() && steps.model-cache.outputs.cache-hit != 'true' && hashFiles('evals-out/model-ready') != ''
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ github.workspace }}/.ollama/models
+          key: ollama-${{ matrix.model_key }}-v1
+
+      - name: Job summary
+        if: always()
+        run: |
+          mkdir -p evals-out
+          if [ -f evals-out/summary.md ]; then
+            cat evals-out/summary.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Pilot did not write a summary. See the step log." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if sudo dmesg -T 2>/dev/null | grep -Ei 'out of memory|killed process' | tail -n 20 > evals-out/oom.txt; then
+            if [ -s evals-out/oom.txt ]; then
+              {
+                echo
+                echo "### Kernel OOM lines"
+                echo '```'
+                cat evals-out/oom.txt
+                echo '```'
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+
+      - name: Upload traces and summary
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: eval-pilot-${{ matrix.model_key }}
+          path: evals-out
+          if-no-files-found: warn
+          retention-days: 14

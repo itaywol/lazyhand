@@ -1,0 +1,5 @@
+default: denied
+rules:
+  - action: shell.run
+    target_glob: kubectl
+    outcome: approved
