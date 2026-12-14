@@ -1,64 +1,42 @@
-# Lazyhand
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/banners/readme-banner-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/brand/banners/readme-banner-light.png">
+    <img alt="Lazyhand: composable evolving agentic workflows" src="assets/brand/banners/readme-banner-light.png" width="720">
+  </picture>
+</p>
 
-Lazyhand is a Rust runtime for running hand-written Lua harnesses under explicit permissions, resource limits, and approval rules. It provides typed `judge()` model calls, secret references by name, and structured OpenTelemetry traces.
+**Composable evolving agentic workflows.** Write them in Lua; run them under explicit permissions, limits, and approvals.
 
-## Prerequisites
+## Install
 
-- Rust toolchain (`>= 1.88`, `stable`)
-- A C compiler (`cc` / `gcc` / `clang`) for building vendored Lua
-
-## Build & Test
-
-```bash
-cargo test --workspace
-```
-
-Code coverage (requires `cargo-llvm-cov` and `llvm-tools-preview`):
+Requires Rust 1.91+ and a C compiler (Lua is vendored and built from source).
 
 ```bash
-cargo cov
-```
-
-Install the CLI locally:
-
-```bash
+git clone https://github.com/itaywol/lazyhand && cd lazyhand
 cargo install --path crates/lazyhand-cli
 ```
 
-## Usage
+## Quickstart
 
 ```bash
-# Initialize a workspace with the root harness at `.` next to lazyhand.toml
-lazyhand init [dir]
-
-# List workspace harness members (name + relative path)
-lazyhand harness list
-
-# Target any harness by path, workspace member name, or omit when inside a harness directory
-lazyhand check [target]
-lazyhand test [target]
-lazyhand run [target] --input key=value
-lazyhand graph [target]
-lazyhand repl [target]
-lazyhand init-lsp [target]
-
-# Inspect the most recent recorded trace
-lazyhand trace last
-
-# Check configured model providers
-lazyhand providers doctor
+lazyhand init my-ws && cd my-ws && lazyhand check && lazyhand test   # scaffold the root harness, validate, test offline
+lazyhand run --approve terminal --input task="draft a harness that checks git status"
+lazyhand harness promote <name>                                       # review the draft in _drafts/, then promote it
+lazyhand run <name>
 ```
 
-## Workspaces
+`init` defaults to a local Ollama model (`gpt-oss:20b`). Use `lazyhand init --provider openai-compat` and set `OPENAI_API_KEY` for an OpenAI-compatible API. Run `lazyhand --help` for every command.
 
-`lazyhand.toml` declares workspace harness members under `[workspace]` (paths or single-segment `*` globs, relative to `lazyhand.toml`):
+## How it works
 
-```toml
-[workspace]
-harnesses = [".", "harnesses/*"] # or flat: [".", "scraper", "triage"] / ["*"]
-promote_to = "harnesses"         # destination for `lazyhand harness promote <name>`
-```
+- A harness is a folder: `manifest.yaml`, `harness.lua`, `prompts/`, `tests/`.
+- Capabilities (shell, fs, http, MCP, sub-harnesses) are declared up front; anything beyond that needs approval at run time.
+- `judge()` makes typed model calls; secrets are referenced by name; runs emit OpenTelemetry traces.
+- The generated `root` harness drafts new harnesses into `_drafts/`; `harness promote` checks and tests a draft, shows its permissions diff, and moves it into the workspace.
 
-When `[workspace].harnesses` is omitted, workspaces default to `harnesses/*`. Promoting a draft outside the configured globs appends its path to `[workspace].harnesses`.
+More: [CLI and workspace reference](docs/reference.md) · [examples/vuln-triage](examples/vuln-triage)
 
-See `examples/vuln-triage` for a complete runnable harness.
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md). Licensed under [Apache-2.0](LICENSE); attribution is in [NOTICE](NOTICE).
