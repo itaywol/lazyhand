@@ -27,22 +27,36 @@ env:
   JOB_TIMEOUT_MINUTES: "40"
 
 jobs:
+  select:
+    name: select models
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      include: ${{ steps.set.outputs.include }}
+    steps:
+      - id: set
+        env:
+          MODEL_KEY: ${{ github.event_name == 'workflow_dispatch' && inputs.model_key || 'both' }}
+        run: |
+          both='[{"model":"qwen3:1.7b","model_key":"qwen3-1.7b"},{"model":"qwen3:4b-instruct","model_key":"qwen3-4b-instruct"}]'
+          case "$MODEL_KEY" in
+            qwen3-1.7b) echo 'include=[{"model":"qwen3:1.7b","model_key":"qwen3-1.7b"}]' >> "$GITHUB_OUTPUT" ;;
+            qwen3-4b-instruct) echo 'include=[{"model":"qwen3:4b-instruct","model_key":"qwen3-4b-instruct"}]' >> "$GITHUB_OUTPUT" ;;
+            *) echo "include=$both" >> "$GITHUB_OUTPUT" ;;
+          esac
+
   pilot:
     name: pilot (${{ matrix.model }})
+    needs: select
     runs-on: ubuntu-latest
     timeout-minutes: 40
     concurrency:
       group: eval-pilot-${{ github.ref }}-${{ matrix.model_key }}
       cancel-in-progress: true
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.model_key == 'both' || inputs.model_key == matrix.model_key }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - model: qwen3:1.7b
-            model_key: qwen3-1.7b
-          - model: qwen3:4b-instruct
-            model_key: qwen3-4b-instruct
+        include: ${{ fromJSON(needs.select.outputs.include) }}
     steps:
       - uses: actions/checkout@v7
         with:
