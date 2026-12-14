@@ -32,7 +32,7 @@ lazyhand harness list
 # Target any harness by path, workspace member name, or omit when inside a harness directory
 lazyhand check [target]
 lazyhand test [target]
-lazyhand run [target] [task]
+lazyhand run [target] [value]
 lazyhand run [target] --input key=value
 lazyhand graph [target]
 lazyhand repl [target]
@@ -72,20 +72,20 @@ channel = "terminal" # or "deny"
 
 `lazyhand init` writes `channel = "terminal"`. With no `[approvals]` table, runs deny. `--approve allow` and `--approve deny` still override the file.
 
-## Positional task
+## Positional value
 
 ```bash
 lazyhand run
 lazyhand run <target>
-lazyhand run "<task>"
-lazyhand run <target> "<task>"
+lazyhand run "<value>"
+lazyhand run <target> "<value>"
 ```
 
 - No positional uses the harness in the current directory (or a parent harness, stopping at the workspace root).
-- The first positional is a harness when that path exists or it is a workspace member name. `lazyhand run demo` runs the member `demo`, not a task named `demo`.
-- One positional that is not a path (`/`, `\`, `.`, or `..`) and not a member is the `task` input when the current harness declares `task`. `lazyhand run "check git status"` is `--input task="check git status"` on that harness.
-- A path that does not exist is still a missing harness, not a task (`lazyhand run ./missing`).
-- `lazyhand run <target> <task>` requires the first value to name a harness and the harness to declare `task`.
-- A positional task together with `--input task=` is an error. Other inputs stay on `--input`.
+- The first positional is a harness when that path exists or it is a workspace member name. `lazyhand run demo` runs the member `demo`.
+- Otherwise one positional is the value of the only input on the harness in the current directory. The directory must be a harness, and that harness must declare exactly one input, under any name. `lazyhand run "check git status"` fills that input.
+- If the current directory is not a harness, or the harness declares no inputs or more than one, the command fails, names the declared inputs, and tells you to use `--input name=value`.
+- `lazyhand run <target> <value>` requires that target harness to declare exactly one input.
+- A positional value together with `--input` for that same input is an error.
 
 See `examples/vuln-triage` for a complete runnable harness.

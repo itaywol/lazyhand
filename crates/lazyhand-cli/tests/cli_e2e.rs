@@ -947,7 +947,8 @@ fn positional_task_and_config_approval_channel() {
         .args(["run", "demo", "check git status"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("no `task` input"));
+        .stderr(predicate::str::contains("declares no inputs"))
+        .stderr(predicate::str::contains("--input name=value"));
 
     let (asked, transcript) = run_on_pty(&ws, &["run", "check git status"]);
     assert!(asked, "expected a terminal approval prompt:\n{transcript}");
