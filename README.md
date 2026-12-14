@@ -14,9 +14,9 @@ Usual agents rethink every job on a frontier model and burn tokens doing it agai
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/svg/loop-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="assets/brand/svg/loop-light.svg">
-    <img alt="Explore, draft, promote, then rerun" src="assets/brand/svg/loop-light.svg" width="720">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/loop/loop-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/brand/loop/loop-light.png">
+    <img alt="Explore, draft, promote, then rerun" src="assets/brand/loop/loop-light.png" width="720">
   </picture>
 </p>
 
