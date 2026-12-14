@@ -149,7 +149,7 @@ docker_pull() {
   local image=$1
   local i
   for i in 1 2 3; do
-    if docker pull "$image"; then
+    if docker pull --platform linux/amd64 "$image"; then
       return 0
     fi
     sleep $((i * 5))
@@ -157,13 +157,27 @@ docker_pull() {
   return 1
 }
 
+# kind load uses `ctr import --all-platforms`, which fails when the Docker
+# image index references an attestation blob that was not pulled:
+# `ctr: content digest sha256:…: not found`.
+load_into_kind() {
+  local image=$1
+  local node="${CLUSTER}-control-plane"
+  local tar
+  tar=$(mktemp --suffix=.tar)
+  docker save "$image" -o "$tar"
+  docker exec -i "$node" ctr --namespace=k8s.io images import - < "$tar"
+  rm -f "$tar"
+}
+
 setup_cluster() {
   docker_pull nginx:1.27-alpine
   docker_pull busybox:1.36
   kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true
   kind create cluster --name "$CLUSTER" --config "$ROOT/kind-config.yaml"
-  kind load docker-image nginx:1.27-alpine --name "$CLUSTER"
-  kind load docker-image busybox:1.36 --name "$CLUSTER"
+  load_into_kind nginx:1.27-alpine
+  load_into_kind busybox:1.36
+  docker exec "${CLUSTER}-control-plane" ctr --namespace=k8s.io images ls
   kind get kubeconfig --name "$CLUSTER" > "$ADMIN_KUBECONFIG"
   chmod 600 "$ADMIN_KUBECONFIG"
   export KUBECONFIG=$ADMIN_KUBECONFIG
