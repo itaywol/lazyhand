@@ -21,6 +21,18 @@ fn lazyhand_bin() -> PathBuf {
 }
 
 #[test]
+fn cli_version_reports_crate_version() {
+    AssertCommand::new(lazyhand_bin())
+        .arg("--version")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(format!(
+            "lazyhand {}",
+            env!("CARGO_PKG_VERSION")
+        )));
+}
+
+#[test]
 fn cli_check_and_test_vuln_triage_example() {
     let example = repo_root().join("examples/vuln-triage");
 

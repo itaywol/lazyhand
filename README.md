@@ -10,23 +10,24 @@
 
 ## Install
 
-Requires Rust 1.91+ and a C compiler (Lua is vendored and built from source).
+```bash
+curl -fsSL https://raw.githubusercontent.com/itaywol/lazyhand/main/install.sh | sh
+```
+
+Prebuilt binaries are also on the [Releases](https://github.com/itaywol/lazyhand/releases) page (`install.ps1` on Windows). From source (Rust 1.91+ and a C compiler; Lua is vendored):
 
 ```bash
-git clone https://github.com/itaywol/lazyhand && cd lazyhand
 cargo install --path crates/lazyhand-cli
 ```
 
 ## Quickstart
 
 ```bash
-lazyhand init my-ws && cd my-ws && lazyhand check && lazyhand test   # scaffold the root harness, validate, test offline
+lazyhand init my-workflows && cd my-workflows
 lazyhand run --approve terminal --input task="draft a harness that checks git status"
-lazyhand harness promote <name>                                       # review the draft in _drafts/, then promote it
-lazyhand run <name>
 ```
 
-`init` defaults to a local Ollama model (`gpt-oss:20b`). Use `lazyhand init --provider openai-compat` and set `OPENAI_API_KEY` for an OpenAI-compatible API. Run `lazyhand --help` for every command.
+`check`, `test`, and `harness promote` are in the [reference](docs/reference.md). `init` defaults to a local Ollama model (`gpt-oss:20b`). Use `lazyhand init --provider openai-compat` and set `OPENAI_API_KEY` for an OpenAI-compatible API.
 
 ## How it works
 
