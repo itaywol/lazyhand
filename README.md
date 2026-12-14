@@ -6,7 +6,7 @@
   </picture>
 </p>
 
-**Composable evolving agentic workflows.** Explore a new task with a model, then reuse that harness on a smaller or local one: deterministic Lua steps, and direct `mcp.call` without a model.
+**Composable evolving agentic workflows.** A harness that writes itself. Describe a job, Lazyhand works it out once, saves it as a workflow, and can rerun it without a frontier model.
 
 ## Install
 
@@ -30,9 +30,9 @@ lazyhand run <name>
 
 ## How it works
 
-- `root` routes a known task with `judge` and `harness.run`. A new task goes through `agent.run` under a narrowed `allow`; `introspect.run` captures the run, and `evolve` writes `_drafts/<slug>/` via `drafts.write`. `harness promote` checks, tests, and moves it into the workspace.
-- Run that harness by name. Direct `mcp.call` does not call a model, so the rerun need not use a frontier model. Each provider in `lazyhand.toml` sets a `model`; `judge()` and `agent.run` take `provider`.
-- Breaking `mcp.drift` sends `root` back to explore, which can draft again. Capabilities are scoped; pass `--approve` when one is not granted.
+- The harness drafts new workflows from what it learned.
+- Workflows are plain folders you can read, test, and reuse.
+- Repeat jobs can run on a small or local model, or with no model at all.
 
 More: [CLI and workspace reference](docs/reference.md) · [examples/vuln-triage](examples/vuln-triage)
 
