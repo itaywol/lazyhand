@@ -10,12 +10,27 @@
 
 A harness that writes itself.
 
-- **Workflow driven.** A known job runs on the workflow that fits, and a new job is drafted as one.
-- **Self evolving.** The harness drafts the next workflow from a job it has already done.
-- **Agentic.** A model can work a new job and use tools to finish it.
-- **Customizable.** A workflow is a folder you can read, change, test, and reuse.
-- **Permissions and grants.** A workflow can only do what you grant, unless you approve more.
-- **Deep traceability.** Runs are traced, and the harness learns from those traces as it evolves.
+| Usual agents | Lazyhand |
+| --- | --- |
+| Rethink every job on a frontier model | Figure it out once, rerun on a small model or none |
+
+| | | | |
+| --- | --- | --- | --- |
+| **Workflow driven** | Known jobs reuse a saved workflow | **Self evolving** | Learns a job, then drafts it |
+| **Agentic** | A model works the first pass | **Customizable** | Folders you can read and edit |
+| **Permissions & grants** | Only what you grant, unless approved | **Deep traceability** | Traced runs teach the next draft |
+| **Lua** | Steps live in files you edit | **Workspaces** | Many workflows, one project |
+| **MCP** | Tool calls that skip the model | **Ollama** | Starts on a local model |
+| **Tests** | Check and test before you run | **Drafts** | Review a draft, then promote |
+| **Limits** | Caps on time, memory, and calls | **Secrets** | Named secrets, not pasted in |
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/svg/loop-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/brand/svg/loop-light.svg">
+    <img alt="Explore, draft, promote, then rerun" src="assets/brand/svg/loop-light.svg" width="720">
+  </picture>
+</p>
 
 ## Install
 
