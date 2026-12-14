@@ -295,6 +295,12 @@ async fn execute_single_run(
     }
 
     write_run_summary(&result, jsonl_stdout)?;
+    if !jsonl_stdout
+        && result.status == RunStatus::Error
+        && let Some(error) = &result.error
+    {
+        eprintln!("{error}");
+    }
     if !prompt_grants && !jsonl_stdout && !result.recorded_grants.is_empty() {
         eprintln!(
             "{} grant(s) pending; promote with `lazyhand grants apply <dir> --from-events <jsonl> [--mode overrides|manifest]`",
@@ -360,6 +366,13 @@ fn write_run_summary(result: &RunResult, to_stderr: bool) -> Result<()> {
             c.name,
             if c.passed { "PASS" } else { "FAIL" }
         ));
+    }
+    if let Some(error) = &result.error {
+        lines.push_str("error: ");
+        lines.push_str(error);
+        if !error.ends_with('\n') {
+            lines.push('\n');
+        }
     }
     lines.push_str(&serde_json::to_string_pretty(&result.outputs)?);
     lines.push('\n');

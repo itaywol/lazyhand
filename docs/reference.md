@@ -89,3 +89,21 @@ lazyhand run <target> "<value>"
 - A positional value together with `--input` for that same input is an error.
 
 See `examples/vuln-triage` for a complete runnable harness.
+
+## Run errors
+
+A Lua error or an uncaught capability error finishes the run with status `error`. `lazyhand run` prints that error, exits non-zero, and still writes `runs/<run_id>.jsonl` and `.lazyhand/last-trace.jsonl`.
+
+Inside a harness, `pcall` around `fs`, `shell`, `http`, `judge`, `agent.run`, and `harness.run` receives a table:
+
+```lua
+{
+  kind = "denied", -- capability_error, child_failed, timeout, or limit
+  message = "permission denied for fs.read (...): ...",
+  target = "/abs/path/secret.txt", -- when known
+  span_id = "span id", -- when known
+  run_id = "run id", -- when known
+}
+```
+
+`tostring` on that table is `message`. A child that fails while running raises `kind = "child_failed"` with that child's `run_id`; the parent trace still contains the child run span with status `error`. Denials before the child starts, such as `_drafts/` or `max_depth`, still return a result table.

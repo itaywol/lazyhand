@@ -11,7 +11,7 @@ use serde_json::Value as JsonValue;
 use tokio_util::sync::CancellationToken;
 
 use crate::capabilities::subharness::install_harness_run;
-use crate::capabilities::{CapabilityCx, register_all_capabilities};
+use crate::capabilities::{CapabilityCx, install_fault_guards, register_all_capabilities};
 use crate::engine::{RunMode, Runtime};
 use crate::error::RuntimeError;
 use crate::strict::{apply_strict_mode, setup_non_strict_package_path};
@@ -113,14 +113,16 @@ impl Runtime {
                 Arc::clone(&self.secrets),
             ),
             mcp_state: Mutex::new(crate::capabilities::mcp::McpState::default()),
+            pending_fault: Mutex::new(None),
         });
 
         register_all_capabilities(&lua, Arc::clone(&cx))?;
 
         let harness_tbl = lua.create_table()?;
         harness_tbl.set("config", lua.create_function(|_, _: LuaValue| Ok(()))?)?;
-        install_harness_run(&lua, &harness_tbl, cx)?;
+        install_harness_run(&lua, &harness_tbl, Arc::clone(&cx))?;
         lua.globals().set("harness", harness_tbl)?;
+        install_fault_guards(&lua, &cx)?;
 
         lua.load(&pkg.lua_source.text)
             .set_name(pkg.lua_chunk_name())

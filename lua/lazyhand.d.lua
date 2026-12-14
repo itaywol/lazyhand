@@ -5,6 +5,13 @@
 ---@field allow? (string|LazyhandGrant)[]
 ---@field timeout_sec? integer
 
+---@class LazyhandError
+---@field kind "denied"|"capability_error"|"child_failed"|"timeout"|"limit"
+---@field message string
+---@field target? string
+---@field span_id? string
+---@field run_id? string
+
 ---@class LazyhandHarnessRunResult
 ---@field status "ok"|"denied"|"failed"
 ---@field output any
@@ -15,6 +22,7 @@
 ---@class LazyhandHarness
 ---@field config fun(overrides: LazyhandConfigOverride)
 ---@field main fun(inputs: table<string, any>): table<string, any>
+--- Child execution failures raise `LazyhandError` (`kind = "child_failed"`). Setup denials return a result.
 ---@field run fun(target: string, inputs: table<string, any>?, opts: LazyhandHarnessRunOpts?): LazyhandHarnessRunResult
 harness = {}
 

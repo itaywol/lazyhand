@@ -1029,3 +1029,45 @@ sys.exit(0 if answered else 3)
     text.push_str(&format!("\npython status: {}", output.status));
     (output.status.success(), text)
 }
+
+#[test]
+fn cli_run_lua_error_persists_trace_and_exits_nonzero() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("lazyhand.toml"), "").unwrap();
+    std::fs::write(
+        tmp.path().join("manifest.yaml"),
+        "schema: lazyhand/1\nname: boom\nversion: 0.1.0\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.path().join("harness.lua"),
+        "function harness.main()\n  error(\"lua-trace-boom\")\nend\n",
+    )
+    .unwrap();
+
+    AssertCommand::new(lazyhand_bin())
+        .current_dir(tmp.path())
+        .arg("run")
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains("status=Error"))
+        .stdout(predicate::str::contains("error:"))
+        .stdout(predicate::str::contains("lua-trace-boom"));
+
+    let last = std::fs::read_to_string(tmp.path().join(".lazyhand/last-trace.jsonl"))
+        .expect("last-trace.jsonl");
+    assert!(last.contains("\"name\":\"lazyhand.run\""), "{last}");
+    assert!(last.contains("\"status\":\"error\""), "{last}");
+    assert!(last.contains("lua-trace-boom"), "{last}");
+
+    let runs = tmp.path().join("runs");
+    let traces: Vec<_> = std::fs::read_dir(&runs)
+        .unwrap_or_else(|err| panic!("runs dir {}: {err}", runs.display()))
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("jsonl"))
+        .collect();
+    assert_eq!(traces.len(), 1, "{traces:?}");
+    let run_trace = std::fs::read_to_string(&traces[0]).unwrap();
+    assert!(run_trace.contains("\"status\":\"error\""), "{run_trace}");
+    assert!(run_trace.contains("lua-trace-boom"), "{run_trace}");
+}

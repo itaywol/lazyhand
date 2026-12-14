@@ -13,6 +13,7 @@ use lazyhand_telemetry::SpanStatus;
 use mlua::{Lua, LuaSerdeExt, Table, Value as LuaValue};
 use serde_json::{Value as JsonValue, json};
 
+use crate::capabilities::fault::Fault;
 use crate::capabilities::{CapSpec, CapabilityCx};
 use crate::engine::{RunOptions, RunStatus, Runtime, effective_max_depth};
 
@@ -206,6 +207,26 @@ async fn run_child(
         .await;
 
     match run {
+        Ok(res) if res.status == RunStatus::Error => {
+            cx.nested_grants
+                .lock()
+                .unwrap()
+                .extend(res.recorded_grants.clone());
+            span.set_status(SpanStatus::Error);
+            span.set_attr("child.run_id", json!(res.run_id));
+            span.finish();
+            let message = res
+                .error
+                .clone()
+                .unwrap_or_else(|| "sub-harness failed".into());
+            Err(cx.fail(Fault {
+                kind: "child_failed",
+                message,
+                target: Some(target.to_string()),
+                span_id: None,
+                run_id: Some(res.run_id),
+            }))
+        }
         Ok(res) => {
             cx.nested_grants
                 .lock()
@@ -216,29 +237,32 @@ async fn run_child(
             }
             span.set_attr("child.run_id", json!(res.run_id));
             span.finish();
-            let (status, error) = match res.status {
-                RunStatus::Ok => ("ok", None),
-                RunStatus::Cancelled => {
-                    ("failed", res.error.clone().or(Some("run cancelled".into())))
-                }
-                RunStatus::Error => (
-                    "failed",
-                    res.error.clone().or(Some("sub-harness failed".into())),
-                ),
+            let failed = res.status != RunStatus::Ok;
+            let error = if failed {
+                res.error.clone().or(Some("run cancelled".into()))
+            } else {
+                None
             };
-            result_table(lua, status, res.outputs, &res.run_id, &res.checks, error)
+            result_table(
+                lua,
+                if failed { "failed" } else { "ok" },
+                res.outputs,
+                &res.run_id,
+                &res.checks,
+                error,
+            )
         }
         Err(err) => {
             span.set_status(SpanStatus::Error);
+            let span_id = span.span_id().to_string();
             span.finish();
-            result_table(
-                lua,
-                "failed",
-                JsonValue::Null,
-                "",
-                &[],
-                Some(cx.trace.redactor().redact(&err.to_string())),
-            )
+            Err(cx.fail(Fault {
+                kind: "child_failed",
+                message: cx.trace.redactor().redact(&err.to_string()),
+                target: Some(target.to_string()),
+                span_id: Some(span_id),
+                run_id: Some(cx.run_id.clone()),
+            }))
         }
     }
 }
