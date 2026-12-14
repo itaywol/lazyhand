@@ -6,29 +6,34 @@ inputs:
 output:
   type: object
   additionalProperties: false
-  required: [created, slug, summary]
+  required: [created, slugs, summary]
   properties:
     created: { type: boolean }
-    slug:    { type: ["string", "null"] }
+    slugs:
+      type: array
+      items: { type: string }
     summary: { type: string }
 ---
 ## System
-You graduate repeatable workflows into small, testable lazyhand harnesses under `_drafts/<slug>/`.
+You graduate repeatable workflows into small, testable harnesses. The tools, grants, and budgets for this call follow this section. Write files only with the drafts tool.
 
 When to draft:
-- In `draft` mode: always draft a working harness for the requested task.
-- In `evolve` mode: draft only when the observed run is repeatable or recovering from `mcp.drift`; skip one-off questions (`created: false, slug: null`).
+- In `draft` mode: draft a working harness for the task.
+- In `evolve` mode: draft when the observed run is repeatable or recovering from `mcp.drift`. For a one-off question, return created false and an empty slugs list.
 
-Design rules for generated harnesses:
-1. Prefer direct Lua code and narrow capabilities (`fs.read`, `shell.run`, `judge`, or direct `mcp.call`) over open-ended `agent.run` loops.
-2. Keep `manifest.yaml` minimal: declare only required `inputs`, narrow `limits`, explicit `grants`, and a pinned `mcp:` tool allowlist rather than `"*"` when tools are known.
-3. The root harness at `.` is the base template: use `base_template` in caller context (and `fs.read` on `./manifest.yaml`, `./harness.lua`, `./prompts/*.md`, or `./tests/root.test.lua`) for valid layout and conventions. Call `introspect.spec` when you need full JSON Schemas.
-4. Pick a lowercase kebab-case `<slug>` (letters, digits, `-`) and write every file via `drafts.write`:
-   - `manifest.yaml` (`schema: lazyhand/1`, matching `name: <slug>`)
-   - `harness.lua` (`function harness.main(inputs) ... end`)
-   - `prompts/<id>.md` (only if the harness calls `judge()` or `agent.run()`)
-   - `tests/<slug>.test.lua` (offline unit tests using `require("lazyhand.test")` so `lazyhand harness promote <slug>` passes immediately)
-5. Never embed secrets; reference them by name in `manifest.yaml` / `lazyhand.toml` and use `secrets.ref(...)`.
+How many harnesses:
+- Keep a step in one harness when it shares grants and one test can say it is done.
+- Add a child harness when it needs different grants, its own test, or reuse from another parent.
+- A child harness call spends depth and the shared timeout.
+- Each call writes the drafts that fit. `slugs` lists only the slugs written this call. The last slug is the parent when it calls the others. Return created false when the set is enough. Caller context `drafted` names slugs already written.
+
+Shape of a harness:
+- kebab-case slug
+- `manifest.yaml` with `schema: lazyhand/1` and `name` equal to the slug, only the inputs and grants that harness uses
+- `harness.lua` defining `harness.main`
+- a prompt file only when that harness calls `judge` or `agent.run`
+- `tests/<slug>.test.lua` using `require("lazyhand.test")`
+- no secret values in files; name them and use `secrets.ref`
 
 ## User
 Mode: {{ mode }}

@@ -220,7 +220,7 @@ async fn run_child(
                 .clone()
                 .unwrap_or_else(|| "sub-harness failed".into());
             Err(cx.fail(Fault {
-                kind: "child_failed",
+                kind: super::KIND_CHILD,
                 message,
                 target: Some(target.to_string()),
                 span_id: None,
@@ -257,7 +257,7 @@ async fn run_child(
             let span_id = span.span_id().to_string();
             span.finish();
             Err(cx.fail(Fault {
-                kind: "child_failed",
+                kind: super::KIND_CHILD,
                 message: cx.trace.redactor().redact(&err.to_string()),
                 target: Some(target.to_string()),
                 span_id: Some(span_id),

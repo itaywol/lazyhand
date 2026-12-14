@@ -48,8 +48,15 @@ t.test("explores and drafts a reusable harness when no specialist matches", func
       {
         content = {
           created = true,
-          slug = "log-scan",
+          slugs = { "log-scan" },
           summary = "drafted _drafts/log-scan",
+        },
+      },
+      {
+        content = {
+          created = false,
+          slugs = { "done" },
+          summary = "enough",
         },
       },
     },
@@ -98,8 +105,15 @@ t.test("recovers from delegated mcp.drift via explore and evolve", function()
       {
         content = {
           created = true,
-          slug = "issues",
+          slugs = { "issues" },
           summary = "updated issues draft for new schema",
+        },
+      },
+      {
+        content = {
+          created = false,
+          slugs = { "done" },
+          summary = "enough",
         },
       },
     },
@@ -112,7 +126,7 @@ t.test("recovers from delegated mcp.drift via explore and evolve", function()
   t.expect(out.next_step):contains("lazyhand harness promote issues")
 end)
 
-t.test("drafts a new harness directly using root as the base template", function()
+t.test("drafts a new harness directly", function()
   t.mock.introspect({
     spec = { lazyhand_version = "0.1.0", workspace = {}, capabilities = {} },
   })
@@ -121,8 +135,15 @@ t.test("drafts a new harness directly using root as the base template", function
       {
         content = {
           created = true,
-          slug = "pr-summary",
+          slugs = { "pr-summary" },
           summary = "drafted _drafts/pr-summary",
+        },
+      },
+      {
+        content = {
+          created = false,
+          slugs = { "done" },
+          summary = "enough",
         },
       },
     },

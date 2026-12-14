@@ -5,6 +5,7 @@ mod merge;
 mod overlay;
 mod package;
 mod prompt;
+mod registry;
 mod spec;
 mod workspace;
 pub mod yaml;
@@ -37,6 +38,7 @@ pub use prompt::{
     NoulCriteria, PromptError, PromptInputValue, PromptMeta, PromptSections, PromptTemplate,
     Question, RenderedPrompt, SanitizedInput, neutralize_data_markers,
 };
+pub use registry::{CapabilityDoc, action_covers, capability_doc, capability_docs};
 pub use spec::{API_SPEC_VERSION, api_spec_json, api_spec_markdown, api_spec_value, spec_document};
 pub use workspace::{
     ApprovalChannelSetting, ApprovalsConfig, DRAFTS_DIR, GrantDiff, HARNESSES_DIR, RUNS_DIR,

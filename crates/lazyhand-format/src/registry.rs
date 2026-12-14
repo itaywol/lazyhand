@@ -1,0 +1,168 @@
+/// One capability the runtime can expose to Lua and to a model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CapabilityDoc {
+    pub name: &'static str,
+    pub signature: &'static str,
+    pub notes: &'static str,
+    /// Grant action this capability spends. `None` when it is not a grant.
+    pub action: Option<&'static str>,
+}
+
+const DOCS: &[CapabilityDoc] = &[
+    doc(
+        "fs.read",
+        "fs.read(path) -> string",
+        "read a file",
+        Some("fs.read"),
+    ),
+    doc(
+        "fs.write",
+        "fs.write(path, content) -> boolean",
+        "cannot write live harness source, manifest.yaml, overrides/, or _drafts/",
+        Some("fs.write"),
+    ),
+    doc(
+        "fs.list",
+        "fs.list(path) -> string[]",
+        "list a directory",
+        Some("fs.read"),
+    ),
+    doc(
+        "fs.exists",
+        "fs.exists(path) -> boolean",
+        "path exists",
+        Some("fs.read"),
+    ),
+    doc(
+        "shell.run",
+        "shell.run(opts) -> { exit_code, stdout, stderr }",
+        "run a program",
+        Some("shell.run"),
+    ),
+    doc(
+        "http.request",
+        "http.request(opts) -> { status, headers, body }",
+        "HTTP request",
+        Some("http.request"),
+    ),
+    doc(
+        "judge",
+        "judge(opts) -> answers",
+        "typed model call",
+        Some("judge.call"),
+    ),
+    doc(
+        "harness.run",
+        "harness.run(target, inputs, opts) -> result",
+        "logical names resolve under harnesses/; _drafts/ is rejected",
+        Some("harness.run"),
+    ),
+    doc(
+        "agent.run",
+        "agent.run(prompt_id, opts) -> result",
+        "opts.allow is narrow-only; mcp.* exposes mcp.search and mcp.call",
+        Some("agent.run"),
+    ),
+    doc(
+        "mcp.call",
+        "mcp.call(server, tool, args) -> result",
+        "direct MCP tool call, 0 model tokens",
+        Some("mcp.call"),
+    ),
+    doc(
+        "mcp.list",
+        "mcp.list(server) -> tools",
+        "allowlisted tools on one server",
+        Some("mcp.list"),
+    ),
+    doc(
+        "mcp.search",
+        "mcp.search(query) -> matches",
+        "compact matches across allowlisted tools",
+        Some("mcp.search"),
+    ),
+    doc(
+        "introspect.run",
+        "introspect.run() -> trace",
+        "read-only redacted run trace",
+        Some("introspect.run"),
+    ),
+    doc(
+        "introspect.spec",
+        "introspect.spec() -> spec",
+        "read-only version-locked API spec",
+        Some("introspect.spec"),
+    ),
+    doc(
+        "introspect.workspace",
+        "introspect.workspace() -> summary",
+        "promoted harnesses and static graph summaries",
+        Some("introspect.workspace"),
+    ),
+    doc(
+        "drafts.write",
+        "drafts.write(name, path, content) -> boolean",
+        "writes one file under _drafts/<name>/; allowed paths are manifest.yaml, harness.lua, workflow.lua, prompts/*.md, and tests/*.lua",
+        Some("drafts.write"),
+    ),
+    doc(
+        "permissions.request",
+        "permissions.request(action, opts) -> outcome",
+        "ask for a grant",
+        Some("permissions.request"),
+    ),
+    doc(
+        "secrets.ref",
+        "secrets.ref(name) -> handle",
+        "secret handle, never the value",
+        Some("secret.use"),
+    ),
+    doc(
+        "log.info",
+        "log.info(message, fields?)",
+        "redacted log event",
+        None,
+    ),
+    doc(
+        "check.record",
+        "check.record(name, passed, details)",
+        "record a check",
+        None,
+    ),
+    doc("step", "step(name, fn) -> T", "named step", None),
+    doc(
+        "sensitive",
+        "sensitive(value) -> userdata",
+        "taint a value for redaction",
+        None,
+    ),
+];
+
+const fn doc(
+    name: &'static str,
+    signature: &'static str,
+    notes: &'static str,
+    action: Option<&'static str>,
+) -> CapabilityDoc {
+    CapabilityDoc {
+        name,
+        signature,
+        notes,
+        action,
+    }
+}
+
+pub fn capability_docs() -> &'static [CapabilityDoc] {
+    DOCS
+}
+
+pub fn capability_doc(name: &str) -> Option<&'static CapabilityDoc> {
+    DOCS.iter().find(|doc| doc.name == name)
+}
+
+/// A grant or rule action covers a capability action, including `introspect` and `mcp` parents.
+pub fn action_covers(granted: &str, tool_action: &str) -> bool {
+    granted == tool_action
+        || (granted == "introspect" && tool_action.starts_with("introspect."))
+        || (granted == "mcp" && (tool_action == "mcp" || tool_action.starts_with("mcp.")))
+}

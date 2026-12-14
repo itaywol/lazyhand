@@ -3,7 +3,8 @@ use std::time::{Duration, Instant};
 
 use indexmap::IndexMap;
 use lazyhand_format::{
-    ActionKind, PromptInputValue, PromptTemplate, RenderedPrompt, resolve_draft_file,
+    ActionKind, PromptInputValue, PromptTemplate, RenderedPrompt, capability_doc,
+    resolve_draft_file,
 };
 use lazyhand_policy::Action;
 use lazyhand_providers::{
@@ -16,6 +17,7 @@ use mlua::{Function, Lua, LuaSerdeExt, Table, Value as LuaValue};
 use serde_json::{Value as JsonValue, json};
 
 use crate::capabilities::mcp::{self, McpFail, McpScope};
+use crate::capabilities::prompt::{self, AgentBrief, estimate_text};
 use crate::capabilities::{CapabilityCx, SensitiveValue, elevate_with_events};
 use crate::engine::RunMode;
 
@@ -137,7 +139,46 @@ async fn run_agent(
         )));
     };
 
-    let mut messages = initial_messages(&rendered, &schema, context.as_ref());
+    let channel = cx
+        .approval_channel
+        .as_ref()
+        .map(|ch| ch.id().to_string())
+        .unwrap_or_else(|| cx.policy.default_channel_name().to_string());
+    let brief = |fuller| AgentBrief {
+        harness: &cx.pkg.manifest.name,
+        prompt: prompt_id,
+        allow: &allow.names,
+        grants: &cx.effective.grants,
+        rules: &cx.effective.approvals.rules,
+        channel: &channel,
+        steps: limits.max_steps,
+        tokens: limits.max_tokens,
+        timeout_ms: limits.timeout_ms,
+        depth_left: cx.max_depth.saturating_sub(cx.depth),
+        folders: &cx.effective.limits.folders,
+        hosts: &cx.effective.limits.hosts,
+        fuller,
+    };
+    let fuller_text = prompt::render_agent_brief(&brief(true));
+    let compact_text = prompt::render_agent_brief(&brief(false));
+    let used = rendered_tokens(&rendered, &schema)
+        + estimate_text(
+            &context
+                .as_ref()
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+        );
+    let block = if prompt::use_fuller_block(
+        limits.max_context_tokens,
+        used,
+        limits.max_output_tokens,
+        &fuller_text,
+    ) {
+        fuller_text
+    } else {
+        compact_text
+    };
+    let mut messages = initial_messages(&rendered, &schema, context.as_ref(), &block);
     let mut steps = Vec::new();
     let mut usage = Usage::default();
     let mut artifact = JsonValue::Null;
@@ -273,18 +314,36 @@ async fn run_agent(
     Ok(out)
 }
 
+fn rendered_tokens(rendered: &RenderedPrompt, schema: &JsonValue) -> u64 {
+    let body = if rendered.system.is_some() || rendered.user.is_some() {
+        format!(
+            "{}{}",
+            rendered.system.as_deref().unwrap_or(""),
+            rendered.user.as_deref().unwrap_or("")
+        )
+    } else {
+        rendered.text.clone()
+    };
+    let schema = serde_json::to_string(schema).unwrap_or_default();
+    estimate_text(&body) + estimate_text(&schema)
+}
+
 fn initial_messages(
     rendered: &RenderedPrompt,
     schema: &JsonValue,
     context: Option<&JsonValue>,
+    block: &str,
 ) -> Vec<AgentMessage> {
-    let mut system = String::from(
-        "You are a lazyhand agent. Use only this prompt, the caller context, and tool results. Do not assume other workspace state.\n\n",
-    );
-    if rendered.system.is_some() || rendered.user.is_some() {
-        system.push_str(rendered.system.as_deref().unwrap_or(""));
+    let mut system = if rendered.system.is_some() || rendered.user.is_some() {
+        rendered.system.clone().unwrap_or_default()
     } else {
-        system.push_str(&rendered.text);
+        rendered.text.clone()
+    };
+    if !block.is_empty() {
+        if !system.is_empty() {
+            system.push_str("\n\n");
+        }
+        system.push_str(block);
     }
     system.push_str(
         "\n\nWhen you are finished, reply with one JSON object matching this schema and no other text:\n",
@@ -535,69 +594,48 @@ fn tool_definitions(allow: &[String]) -> Vec<ToolDefinition> {
 }
 
 fn tool_definition(name: &str) -> Option<ToolDefinition> {
-    let (description, parameters) = match name {
-        "fs.read" => (
-            "Read a UTF-8 file. path is relative to the harness.",
-            json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}),
-        ),
-        "fs.write" => (
-            "Write a UTF-8 file.",
-            json!({"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"],"additionalProperties":false}),
-        ),
-        "fs.list" => (
-            "List names in a directory.",
-            json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}),
-        ),
-        "fs.exists" => (
-            "Return whether a path exists.",
-            json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}),
-        ),
-        "shell.run" => (
-            "Run a program.",
-            json!({"type":"object","properties":{"program":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string"}},"required":["program"],"additionalProperties":false}),
-        ),
-        "http.request" => (
-            "Send an HTTP request.",
-            json!({"type":"object","properties":{"method":{"type":"string"},"url":{"type":"string"},"body":{"type":"string"}},"required":["url"],"additionalProperties":false}),
-        ),
-        "judge" => (
-            "Call judge() with a prompt id and inputs.",
-            json!({"type":"object","properties":{"prompt":{"type":"string"},"inputs":{"type":"object"},"provider":{"type":"string"}},"required":["prompt"],"additionalProperties":false}),
-        ),
-        "harness.run" => (
-            "Run a child harness.",
-            json!({"type":"object","properties":{"target":{"type":"string"},"inputs":{"type":"object"}},"required":["target"],"additionalProperties":false}),
-        ),
-        "drafts.write" => (
-            "Write a proposed harness file under _drafts/<name>/.",
-            json!({"type":"object","properties":{"name":{"type":"string"},"path":{"type":"string"},"content":{"type":"string"}},"required":["name","path","content"],"additionalProperties":false}),
-        ),
-        "introspect.run" => (
-            "Read the redacted trace of the current run.",
-            json!({"type":"object","properties":{},"additionalProperties":false}),
-        ),
-        "introspect.spec" => (
-            "Read this binary's version-locked API spec.",
-            json!({"type":"object","properties":{},"additionalProperties":false}),
-        ),
-        "introspect.workspace" => (
-            "List promoted harnesses and static graph summaries.",
-            json!({"type":"object","properties":{},"additionalProperties":false}),
-        ),
-        "mcp.search" => (
-            "Search allowlisted MCP tools. Returns server, name, description, and input schema.",
-            json!({"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}),
-        ),
-        "mcp.call" => (
-            "Call one allowlisted MCP tool.",
-            json!({"type":"object","properties":{"server":{"type":"string"},"tool":{"type":"string"},"arguments":{"type":"object"}},"required":["server","tool"],"additionalProperties":false}),
-        ),
-        _ => return None,
-    };
+    let doc = capability_doc(name)?;
+    let parameters = tool_parameters(name)?;
     Some(ToolDefinition {
         name: name.to_string(),
-        description: description.into(),
+        description: doc.notes.to_string(),
         parameters,
+    })
+}
+
+fn tool_parameters(name: &str) -> Option<JsonValue> {
+    Some(match name {
+        "fs.read" | "fs.list" | "fs.exists" => {
+            json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false})
+        }
+        "fs.write" => {
+            json!({"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"],"additionalProperties":false})
+        }
+        "shell.run" => {
+            json!({"type":"object","properties":{"program":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string"}},"required":["program"],"additionalProperties":false})
+        }
+        "http.request" => {
+            json!({"type":"object","properties":{"method":{"type":"string"},"url":{"type":"string"},"body":{"type":"string"}},"required":["url"],"additionalProperties":false})
+        }
+        "judge" => {
+            json!({"type":"object","properties":{"prompt":{"type":"string"},"inputs":{"type":"object"},"provider":{"type":"string"}},"required":["prompt"],"additionalProperties":false})
+        }
+        "harness.run" => {
+            json!({"type":"object","properties":{"target":{"type":"string"},"inputs":{"type":"object"}},"required":["target"],"additionalProperties":false})
+        }
+        "drafts.write" => {
+            json!({"type":"object","properties":{"name":{"type":"string"},"path":{"type":"string"},"content":{"type":"string"}},"required":["name","path","content"],"additionalProperties":false})
+        }
+        "introspect.run" | "introspect.spec" | "introspect.workspace" => {
+            json!({"type":"object","properties":{},"additionalProperties":false})
+        }
+        "mcp.search" => {
+            json!({"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false})
+        }
+        "mcp.call" => {
+            json!({"type":"object","properties":{"server":{"type":"string"},"tool":{"type":"string"},"arguments":{"type":"object"}},"required":["server","tool"],"additionalProperties":false})
+        }
+        _ => return None,
     })
 }
 

@@ -35,36 +35,56 @@ local function promoted_candidates(workspace)
   return out
 end
 
+local function push_slugs(artifact, drafted)
+  if type(artifact) ~= "table" or type(artifact.slugs) ~= "table" then
+    return false
+  end
+  local added = false
+  for _, slug in ipairs(artifact.slugs) do
+    if non_empty(slug) then
+      drafted[#drafted + 1] = slug
+      added = true
+    end
+  end
+  return added
+end
+
+local function evolve_job(task, mode, outcome, drift, run)
+  local drafted = {}
+  local artifact = nil
+  while true do
+    local context = { drafted = drafted }
+    if outcome ~= nil then context.outcome = outcome end
+    if drift ~= nil then context.drift = drift end
+    if run ~= nil then context.run = run end
+    local evolved = agent.run("evolve", {
+      inputs = { task = task, mode = mode },
+      context = context,
+      allow = { "drafts.write", "fs.read", "introspect.spec" },
+      max_steps = 10,
+    })
+    artifact = evolved.artifact
+    if evolved.stop_reason ~= "finished" or type(artifact) ~= "table" or not artifact.created then
+      break
+    end
+    if not push_slugs(artifact, drafted) then
+      break
+    end
+  end
+  return drafted[#drafted], artifact
+end
+
 function harness.main(inputs)
   local mode = inputs.mode or "auto"
   local drift = nil
 
   if mode == "draft" or (mode == "auto" and is_draft_request(inputs.task)) then
-    local spec = introspect.spec()
-    local drafted = agent.run("evolve", {
-      inputs = { task = inputs.task, mode = "draft" },
-      context = {
-        spec = {
-          lazyhand_version = spec.lazyhand_version,
-          workspace = spec.workspace,
-          capabilities = spec.capabilities,
-        },
-        base_template = {
-          manifest = fs.read("./manifest.yaml"),
-          harness = fs.read("./harness.lua"),
-        },
-      },
-      allow = { "drafts.write", "fs.read", "introspect.spec" },
-      max_steps = 10,
-    })
-
-    local slug = drafted.artifact and drafted.artifact.created and non_empty(drafted.artifact.slug)
-      and drafted.artifact.slug or nil
+    local parent, artifact = evolve_job(inputs.task, "draft", nil, nil, nil)
     return {
-      result = drafted.artifact,
-      draft_created = slug,
-      next_step = slug
-        and ("Review _drafts/" .. slug .. " and run `lazyhand harness promote " .. slug .. "`.")
+      result = artifact,
+      draft_created = parent,
+      next_step = parent
+        and ("Review _drafts/" .. parent .. " and run `lazyhand harness promote " .. parent .. "`.")
         or "No draft was written. Describe the workflow you want to automate and try again.",
     }
   end
@@ -128,40 +148,18 @@ function harness.main(inputs)
     }
   end
 
-  local spec = introspect.spec()
   local trace = introspect.run()
-  local evolved = agent.run("evolve", {
-    inputs = { task = inputs.task, mode = "evolve" },
-    context = {
-      outcome = explored.artifact,
-      drift = drift,
-      run = {
-        run_id = trace.run_id,
-        steps = trace.steps,
-        usage = trace.usage,
-        grants = trace.grants,
-      },
-      spec = {
-        lazyhand_version = spec.lazyhand_version,
-        workspace = spec.workspace,
-        capabilities = spec.capabilities,
-      },
-      base_template = {
-        manifest = fs.read("./manifest.yaml"),
-        harness = fs.read("./harness.lua"),
-      },
-    },
-    allow = { "drafts.write", "fs.read", "introspect.spec" },
-    max_steps = 10,
+  local parent, _artifact = evolve_job(inputs.task, "evolve", explored.artifact, drift, {
+    run_id = trace.run_id,
+    steps = trace.steps,
+    usage = trace.usage,
+    grants = trace.grants,
   })
-
-  local slug = evolved.artifact and evolved.artifact.created and non_empty(evolved.artifact.slug)
-    and evolved.artifact.slug or nil
   return {
     result = explored.artifact,
-    draft_created = slug,
-    next_step = slug
-      and ("Review _drafts/" .. slug .. " and run `lazyhand harness promote " .. slug .. "`.")
+    draft_created = parent,
+    next_step = parent
+      and ("Review _drafts/" .. parent .. " and run `lazyhand harness promote " .. parent .. "`.")
       or "Done. Pass mode=draft or ask to draft a harness to scaffold a reusable workflow.",
   }
 end

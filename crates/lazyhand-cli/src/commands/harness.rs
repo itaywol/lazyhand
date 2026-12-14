@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -6,7 +7,10 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 use camino::Utf8Path;
 use clap::{Args, Subcommand, ValueEnum};
-use lazyhand_format::{GrantDiff, HarnessPackage, Workspace, format_grant};
+use lazyhand_format::{
+    GrantDiff, HarnessPackage, NodeKind, Workspace, build_workflow_graph, format_grant,
+    is_logical_harness_name,
+};
 use lazyhand_runtime::run_lua_tests;
 use lazyhand_secrets::EnvSecretProvider;
 use serde_json::json;
@@ -136,13 +140,112 @@ fn resolve_check_target(target: Option<PathBuf>) -> Result<PathBuf> {
     resolve_harness_dir(Some(raw))
 }
 
+struct ReadyDraft {
+    name: String,
+    draft: PathBuf,
+    dest_rel: String,
+    dest: PathBuf,
+    pkg: HarnessPackage,
+}
+
 async fn promote(name: &str, yes: bool, explicit: Option<PathBuf>) -> Result<ExitCode> {
     let workspace = open_workspace(explicit)?;
+    let order = promotion_set(&workspace, name)?;
+    let mut ready = Vec::with_capacity(order.len());
+    for draft_name in &order {
+        ready.push(prepare_draft(&workspace, draft_name).await?);
+    }
+    for item in &ready {
+        let previous = if item.dest.is_dir() {
+            Utf8Path::from_path(&item.dest).and_then(|path| HarnessPackage::load(path).ok())
+        } else {
+            None
+        };
+        print_permissions(&item.name, previous.as_ref(), &item.pkg);
+    }
+    confirm_set(&ready, yes)?;
+    for item in &ready {
+        if item.dest.exists() {
+            std::fs::remove_dir_all(&item.dest)
+                .with_context(|| format!("failed to replace `{}`", item.dest_rel))?;
+        }
+        if let Some(parent) = item.dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::rename(&item.draft, &item.dest).with_context(|| {
+            format!(
+                "failed to move `_drafts/{}` to `{}`",
+                item.name, item.dest_rel
+            )
+        })?;
+        if workspace
+            .append_member_to_toml(&item.dest_rel)
+            .map_err(anyhow::Error::msg)?
+        {
+            println!("added `{}` to lazyhand.toml", item.dest_rel);
+        }
+        println!("promoted `_drafts/{}` -> `{}`", item.name, item.dest_rel);
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn promotion_set(workspace: &Workspace, name: &str) -> Result<Vec<String>> {
     lazyhand_format::validate_harness_name(name).map_err(anyhow::Error::msg)?;
-    let draft = workspace.draft_dir(name);
-    if !draft.is_dir() {
+    let mut ordered = Vec::new();
+    let mut stack = Vec::new();
+    let mut done = HashSet::new();
+    walk_drafts(workspace, name, &mut stack, &mut done, &mut ordered)?;
+    if ordered.is_empty() {
         bail!("draft `_drafts/{name}` does not exist");
     }
+    Ok(ordered)
+}
+
+fn walk_drafts(
+    workspace: &Workspace,
+    name: &str,
+    stack: &mut Vec<String>,
+    done: &mut HashSet<String>,
+    ordered: &mut Vec<String>,
+) -> Result<()> {
+    if done.contains(name) || stack.iter().any(|seen| seen == name) {
+        return Ok(());
+    }
+    let draft = workspace.draft_dir(name);
+    if !draft.is_dir() {
+        if workspace
+            .find_member(name)
+            .map_err(anyhow::Error::msg)?
+            .is_some()
+        {
+            return Ok(());
+        }
+        bail!("`{name}` is not a draft or a workspace member");
+    }
+    stack.push(name.to_string());
+    let utf8 = Utf8Path::from_path(&draft).context("draft path is not UTF-8")?;
+    let pkg = HarnessPackage::load(utf8)?;
+    let graph = build_workflow_graph(&pkg)?;
+    let targets: Vec<String> = graph
+        .nodes
+        .iter()
+        .filter(|node| node.kind == NodeKind::Subharness)
+        .filter_map(|node| node.meta.get("target").and_then(|value| value.as_str()))
+        .map(str::trim)
+        .filter(|target| is_logical_harness_name(target))
+        .map(str::to_string)
+        .collect();
+    for target in targets {
+        walk_drafts(workspace, &target, stack, done, ordered)?;
+    }
+    stack.pop();
+    done.insert(name.to_string());
+    ordered.push(name.to_string());
+    Ok(())
+}
+
+async fn prepare_draft(workspace: &Workspace, name: &str) -> Result<ReadyDraft> {
+    let draft = workspace.draft_dir(name);
     let summary = run_check_once(&draft);
     print_check_summary(&draft, &summary, false);
     if !summary.is_ok() {
@@ -167,7 +270,6 @@ async fn promote(name: &str, yes: bool, explicit: Option<PathBuf>) -> Result<Exi
     if !suite.all_passed() {
         bail!("`lazyhand test` failed for `_drafts/{name}`");
     }
-
     let (dest_rel, dest) = workspace.promote_dest(name).map_err(anyhow::Error::msg)?;
     if let Some(existing) = workspace
         .find_member(&pkg.manifest.name)
@@ -180,31 +282,13 @@ async fn promote(name: &str, yes: bool, explicit: Option<PathBuf>) -> Result<Exi
             existing.rel_path
         );
     }
-
-    let previous = if dest.is_dir() {
-        Utf8Path::from_path(&dest).and_then(|path| HarnessPackage::load(path).ok())
-    } else {
-        None
-    };
-    print_permissions(name, previous.as_ref(), &pkg);
-    confirm(name, &dest_rel, yes)?;
-    if dest.exists() {
-        std::fs::remove_dir_all(&dest)
-            .with_context(|| format!("failed to replace `{dest_rel}`"))?;
-    }
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::rename(&draft, &dest)
-        .with_context(|| format!("failed to move `_drafts/{name}` to `{dest_rel}`"))?;
-    if workspace
-        .append_member_to_toml(&dest_rel)
-        .map_err(anyhow::Error::msg)?
-    {
-        println!("added `{dest_rel}` to lazyhand.toml");
-    }
-    println!("promoted `_drafts/{name}` -> `{dest_rel}`");
-    Ok(ExitCode::SUCCESS)
+    Ok(ReadyDraft {
+        name: name.to_string(),
+        draft,
+        dest_rel,
+        dest,
+        pkg,
+    })
 }
 
 fn open_workspace(explicit: Option<PathBuf>) -> Result<Workspace> {
@@ -247,14 +331,19 @@ fn print_permissions(name: &str, previous: Option<&HarnessPackage>, proposed: &H
     }
 }
 
-fn confirm(name: &str, dest_rel: &str, yes: bool) -> Result<()> {
+fn confirm_set(ready: &[ReadyDraft], yes: bool) -> Result<()> {
+    let listed = ready
+        .iter()
+        .map(|item| format!("`_drafts/{}` -> `{}`", item.name, item.dest_rel))
+        .collect::<Vec<_>>()
+        .join(", ");
     if yes {
         return Ok(());
     }
     if !std::io::stdin().is_terminal() {
-        bail!("refusing to promote `{name}` without --yes when stdin is not a terminal");
+        bail!("refusing to promote {listed} without --yes when stdin is not a terminal");
     }
-    eprint!("Promote `{name}` from `_drafts/{name}` to `{dest_rel}`? [y/N] ");
+    eprint!("Promote {listed}? [y/N] ");
     let _ = std::io::stderr().flush();
     let mut line = String::new();
     std::io::stdin().read_line(&mut line)?;
@@ -262,5 +351,70 @@ fn confirm(name: &str, dest_rel: &str, yes: bool) -> Result<()> {
         Ok(())
     } else {
         bail!("promotion cancelled");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use camino::Utf8Path;
+
+    use super::*;
+
+    fn write_harness(dir: &std::path::Path, name: &str, lua: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(
+            dir.join("manifest.yaml"),
+            format!("schema: lazyhand/1\nname: {name}\nversion: 0.1.0\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join("harness.lua"), lua).unwrap();
+    }
+
+    #[test]
+    fn promote_walks_literal_draft_callees_and_skips_members() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("lazyhand.toml"),
+            "[workspace]\nharnesses = [\"harnesses/*\"]\npromote_to = \"harnesses\"\n",
+        )
+        .unwrap();
+        write_harness(
+            &root.join("harnesses").join("kept"),
+            "kept",
+            "function harness.main() return {} end\n",
+        );
+        write_harness(
+            &root.join("_drafts").join("child"),
+            "child",
+            "function harness.main()\n  harness.run(\"parent\", {})\n  return {}\nend\n",
+        );
+        write_harness(
+            &root.join("_drafts").join("parent"),
+            "parent",
+            "function harness.main(inputs)\n  harness.run(\"child\", { task = inputs.task })\n  harness.run(\"kept\", {})\n  return {}\nend\n",
+        );
+        let workspace = Workspace::at(Utf8Path::from_path(root).unwrap());
+        let order = promotion_set(&workspace, "parent").unwrap();
+        assert_eq!(order, vec!["child".to_string(), "parent".to_string()]);
+    }
+
+    #[test]
+    fn promote_refuses_a_missing_callee() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("lazyhand.toml"),
+            "[workspace]\nharnesses = [\"harnesses/*\"]\n",
+        )
+        .unwrap();
+        write_harness(
+            &root.join("_drafts").join("parent"),
+            "parent",
+            "function harness.main()\n  harness.run(\"missing\", {})\n  return {}\nend\n",
+        );
+        let workspace = Workspace::at(Utf8Path::from_path(root).unwrap());
+        let err = promotion_set(&workspace, "parent").unwrap_err();
+        assert!(err.to_string().contains("missing"), "{err}");
     }
 }

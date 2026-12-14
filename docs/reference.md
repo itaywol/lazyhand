@@ -57,6 +57,8 @@ promote_to = "harnesses"         # destination for `lazyhand harness promote <na
 
 When `[workspace].harnesses` is omitted, workspaces default to `harnesses/*`. Promoting a draft outside the configured globs appends its path to `[workspace].harnesses`.
 
+`lazyhand harness promote <name>` also promotes `_drafts/` callees named by literal `harness.run` calls in that draft. It checks and tests every draft in the set, asks once, then moves them. A callee that is already a workspace member is left in place.
+
 ## Approvals
 
 `lazyhand run` picks an approval channel in this order:
