@@ -29,7 +29,39 @@ pub fn check_package(pkg: &lazyhand_format::HarnessPackage) -> Vec<lazyhand_form
     let mut diags = pkg.check();
     diags.extend(check_lua_syntax(pkg));
     diags.extend(mcp_lock_diagnostics(pkg));
+    diags.extend(scripted_approval_diagnostics(pkg));
     diags
+}
+
+fn scripted_approval_diagnostics(
+    pkg: &lazyhand_format::HarnessPackage,
+) -> Vec<lazyhand_format::Diagnostic> {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    use lazyhand_policy::{HostEnforcer, PathResolver, PolicyEngine};
+
+    let root = pkg.root.as_std_path();
+    let resolver = PathResolver::new(root, HashMap::new());
+    let enforcer = Arc::new(HostEnforcer::new(
+        &lazyhand_format::LimitsSpec::default(),
+        &resolver,
+    ));
+    match PolicyEngine::new(
+        &pkg.manifest.grants,
+        &pkg.manifest.approvals,
+        resolver,
+        enforcer,
+        None,
+        root,
+    ) {
+        Ok(_) => Vec::new(),
+        Err(err) => vec![lazyhand_format::Diagnostic::error(
+            lazyhand_format::SourceLocation::file(pkg.root.join("manifest.yaml")),
+            "approvals.script_invalid",
+            err,
+        )],
+    }
 }
 
 fn mcp_lock_diagnostics(pkg: &lazyhand_format::HarnessPackage) -> Vec<lazyhand_format::Diagnostic> {
@@ -276,8 +308,12 @@ providers:
   allow: [ollama]
 "#;
         let pkg1 = write_harness(tmp1.path(), m1, lua, &[("p1.md", prompt)], &[]);
-        let err = rt.run(&pkg1, RunOptions::default()).await.unwrap_err();
-        assert!(err.to_string().contains("limitRuntimeHosts"));
+        let blocked = rt.run(&pkg1, RunOptions::default()).await.unwrap();
+        assert_eq!(blocked.status, RunStatus::Error);
+        let blocked_err = blocked.error.unwrap_or_default();
+        assert!(blocked_err.contains("limitRuntimeHosts"), "{blocked_err}");
+        assert!(blocked.spans.iter().any(|span| span.name == "lazyhand.run"
+            && span.status == lazyhand_telemetry::SpanStatus::Error));
 
         let tmp2 = tempfile::tempdir().unwrap();
         let m2 = r#"
@@ -1375,8 +1411,10 @@ providers:
                 },
             )
             .await
-            .unwrap_err();
-        assert!(widened.to_string().contains("widens"), "{widened}");
+            .unwrap();
+        assert_eq!(widened.status, RunStatus::Error);
+        let widened_err = widened.error.unwrap_or_default();
+        assert!(widened_err.contains("widens"), "{widened_err}");
 
         let timeout = rt
             .run(
@@ -1391,8 +1429,10 @@ providers:
                 },
             )
             .await
-            .unwrap_err();
-        assert!(timeout.to_string().contains("widens"), "{timeout}");
+            .unwrap();
+        assert_eq!(timeout.status, RunStatus::Error);
+        let timeout_err = timeout.error.unwrap_or_default();
+        assert!(timeout_err.contains("widens"), "{timeout_err}");
 
         mock.clear_agent_scripts();
         mock.set_agent_script(
@@ -2017,6 +2057,263 @@ end)
                 .iter()
                 .map(|case| case.error.clone())
                 .collect::<Vec<_>>()
+        );
+    }
+
+    #[tokio::test]
+    async fn pcall_receives_a_structured_capability_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let manifest = r#"
+schema: lazyhand/1
+name: caught
+version: 0.1.0
+outputs:
+  ok: { type: boolean }
+  kind: { type: string }
+  target: { type: string }
+  span_id: { type: string }
+  run_id: { type: string }
+  text: { type: string }
+  shell_kind: { type: string }
+"#;
+        let lua = r#"
+function harness.main()
+  local ok, err = pcall(function()
+    fs.read("./secret.txt")
+  end)
+  local _, shell_err = pcall(function()
+    shell.run({ program = "echo", args = {} })
+  end)
+  return {
+    ok = ok,
+    kind = type(err) == "table" and err.kind or "",
+    target = type(err) == "table" and err.target or "",
+    span_id = type(err) == "table" and err.span_id or "",
+    run_id = type(err) == "table" and err.run_id or "",
+    text = tostring(err),
+    shell_kind = type(shell_err) == "table" and shell_err.kind or "",
+  }
+end
+"#;
+        let pkg = write_harness(tmp.path(), manifest, lua, &[], &[]);
+        let rt = Runtime::new(ProviderRegistry::new(), Arc::new(MapSecretProvider::new()));
+        let res = rt.run(&pkg, RunOptions::default()).await.unwrap();
+        assert_eq!(res.status, RunStatus::Ok, "{:?}", res.error);
+        assert_eq!(res.outputs["ok"], json!(false));
+        assert_eq!(res.outputs["kind"], json!("denied"));
+        let target = res.outputs["target"].as_str().unwrap();
+        assert!(target.contains("secret.txt"), "{target}");
+        let message = res.outputs["text"].as_str().unwrap();
+        assert!(message.contains("permission denied"), "{message}");
+        let span_id = res.outputs["span_id"].as_str().unwrap();
+        assert!(!span_id.is_empty());
+        assert_eq!(res.outputs["run_id"], json!(res.run_id));
+        assert!(res.spans.iter().any(|span| {
+            span.span_id == span_id && span.status == lazyhand_telemetry::SpanStatus::Error
+        }));
+        assert_eq!(res.outputs["shell_kind"], json!("denied"));
+    }
+
+    #[tokio::test]
+    async fn caught_child_failure_stays_in_the_shared_trace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let child = tmp.path().join("child");
+        std::fs::create_dir_all(&child).unwrap();
+        std::fs::write(
+            child.join("manifest.yaml"),
+            "schema: lazyhand/1\nname: child\nversion: 0.1.0\n",
+        )
+        .unwrap();
+        std::fs::write(
+            child.join("harness.lua"),
+            "function harness.main()\n  error(\"child blew up\")\nend\n",
+        )
+        .unwrap();
+        let manifest = r#"
+schema: lazyhand/1
+name: parent
+version: 0.1.0
+limits:
+  folders:
+    read: ["./"]
+grants:
+  - action: harness.run
+    when: { target: ["./child"] }
+"#;
+        let lua = r#"
+function harness.main()
+  local ok, err = pcall(harness.run, "./child", {})
+  return {
+    caught = not ok,
+    kind = type(err) == "table" and err.kind or "",
+    message = type(err) == "table" and err.message or tostring(err),
+    text = tostring(err),
+    target = type(err) == "table" and err.target or "",
+    run_id = type(err) == "table" and err.run_id or "",
+  }
+end
+"#;
+        let pkg = write_harness(tmp.path(), manifest, lua, &[], &[]);
+        let rt = Runtime::new(ProviderRegistry::new(), Arc::new(MapSecretProvider::new()));
+        let res = rt.run(&pkg, RunOptions::default()).await.unwrap();
+        assert_eq!(res.status, RunStatus::Ok, "{:?}", res.error);
+        assert_eq!(res.outputs["caught"], json!(true));
+        assert_eq!(res.outputs["kind"], json!("child_failed"));
+        let target = res.outputs["target"].as_str().unwrap();
+        assert!(target.contains("child"), "{target}");
+        let message = res.outputs["message"].as_str().unwrap();
+        assert!(message.contains("child blew up"), "{message}");
+        assert!(
+            res.outputs["text"]
+                .as_str()
+                .unwrap()
+                .contains("child blew up"),
+            "{:?}",
+            res.outputs["text"]
+        );
+        let child_run_id = res.outputs["run_id"].as_str().unwrap();
+        assert_ne!(child_run_id, res.run_id);
+        let child_span = res
+            .spans
+            .iter()
+            .find(|span| {
+                span.name == "lazyhand.run"
+                    && span
+                        .attributes
+                        .get("run.id")
+                        .and_then(|value| value.as_str())
+                        == Some(child_run_id)
+            })
+            .expect("child run in the parent trace");
+        assert_eq!(child_span.status, lazyhand_telemetry::SpanStatus::Error);
+        assert_eq!(child_span.trace_id, res.trace_id);
+    }
+
+    #[tokio::test]
+    async fn scripted_manifest_approvals_are_traced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let manifest = r#"
+schema: lazyhand/1
+name: scripted-approvals
+version: 0.1.0
+outputs:
+  out: { type: string }
+  denied: { type: boolean }
+approvals:
+  default_channel: sim
+  channels:
+    sim:
+      type: scripted
+      script: approvals.yaml
+  rules:
+    - action: shell.run
+      channel: sim
+"#;
+        let lua = r#"
+function harness.main()
+  local sh = shell.run { program = "echo", args = { "hi" } }
+  local ok, err = pcall(function()
+    shell.run { program = "true", args = { "x" } }
+  end)
+  return {
+    out = sh.stdout,
+    denied = not ok,
+    kind = type(err) == "table" and err.kind or "",
+    err = tostring(err or ""),
+  }
+end
+"#;
+        let script = r#"
+default: denied
+rules:
+  - action: shell.run
+    target_glob: echo
+    outcome: approved
+"#;
+        let pkg = write_harness(
+            tmp.path(),
+            manifest,
+            lua,
+            &[],
+            &[("approvals.yaml", script)],
+        );
+        assert!(check_package(&pkg).is_empty(), "{:?}", check_package(&pkg));
+
+        let rt = Runtime::new(ProviderRegistry::new(), Arc::new(MapSecretProvider::new()));
+        let res = rt.run(&pkg, RunOptions::default()).await.unwrap();
+        assert!(res.outputs["out"].as_str().unwrap().contains("hi"));
+        assert_eq!(res.outputs["denied"], json!(true));
+        assert_eq!(res.outputs["kind"], json!("denied"));
+        assert!(
+            res.outputs["err"]
+                .as_str()
+                .unwrap()
+                .contains("approval denied"),
+            "{:?}",
+            res.outputs["err"]
+        );
+
+        let approvals: Vec<_> = res
+            .spans
+            .iter()
+            .filter(|span| span.name == "lazyhand.approval")
+            .collect();
+        assert_eq!(approvals.len(), 2, "{approvals:?}");
+        let approved = approvals.iter().find(|span| {
+            span.attributes
+                .get("approval.outcome")
+                .and_then(|v| v.as_str())
+                == Some("approved")
+        });
+        let denied = approvals.iter().find(|span| {
+            span.attributes
+                .get("approval.outcome")
+                .and_then(|v| v.as_str())
+                == Some("denied")
+        });
+        let approved = approved.expect("approved approval span");
+        let denied = denied.expect("denied approval span");
+        assert!(
+            approved
+                .attributes
+                .get("target")
+                .and_then(|v| v.as_str())
+                .is_some_and(|target| target.contains("echo")),
+            "{approved:?}"
+        );
+        assert!(
+            denied
+                .attributes
+                .get("target")
+                .and_then(|v| v.as_str())
+                .is_some_and(|target| target.contains("true")),
+            "{denied:?}"
+        );
+        assert_eq!(
+            approved
+                .attributes
+                .get("approval.channel")
+                .and_then(|v| v.as_str()),
+            Some("sim")
+        );
+
+        std::fs::write(tmp.path().join("approvals.yaml"), "default: [").unwrap();
+        let broken = HarnessPackage::load(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
+        let err = rt
+            .run(&broken, RunOptions::default())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("sim") && err.contains("approvals.yaml"),
+            "{err}"
+        );
+        assert!(
+            check_package(&broken)
+                .iter()
+                .any(|diag| diag.code == "approvals.script_invalid"),
+            "{:?}",
+            check_package(&broken)
         );
     }
 }

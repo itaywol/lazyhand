@@ -509,6 +509,12 @@
         "timeout": {
           "$ref": "#/$defs/DurationSpec",
           "default": "2m"
+        },
+        "script": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false,

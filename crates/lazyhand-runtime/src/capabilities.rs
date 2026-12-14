@@ -1,6 +1,7 @@
 pub(crate) mod agent;
 mod builtins;
 mod drafts;
+mod fault;
 mod fs;
 mod http;
 pub(crate) mod introspect;
@@ -32,7 +33,9 @@ use crate::step::{StepAction, StepController};
 use crate::stubs::{DryRunStubs, HttpStub, ShellStub};
 
 use builtins::{CheckCapability, JsonCapability, LogCapability, SecretsCapability, StepCapability};
+
 use drafts::DraftsCapability;
+pub(crate) use fault::install_fault_guards;
 use fs::FsCapability;
 use http::HttpCapability;
 use introspect::IntrospectCapability;
@@ -224,6 +227,7 @@ pub(crate) struct CapabilityCx {
     pub(crate) events: lazyhand_telemetry::MemoryEventSink,
     pub(crate) mcp: lazyhand_mcp::McpHub,
     pub(crate) mcp_state: Mutex<mcp::McpState>,
+    pub(crate) pending_fault: Mutex<Option<fault::Fault>>,
 }
 
 impl CapabilityCx {
@@ -264,7 +268,7 @@ impl CapabilityCx {
         let auth = match authorize_with_events(
             &self.trace,
             &self.policy,
-            action,
+            action.clone(),
             &self.run_id,
             &spec.reason,
             &verdict,
@@ -273,9 +277,12 @@ impl CapabilityCx {
         {
             Ok(auth) => auth,
             Err(err) => {
+                let span_id = span.span_id().to_string();
+                let fault = fault::Fault::from_permission(&err, &action, &span_id, &self.run_id);
                 span.set_status(SpanStatus::Error);
+                span.set_attr("error", json!(fault.message));
                 span.finish();
-                return Err(mlua::Error::RuntimeError(err.to_string()));
+                return Err(self.fail(fault));
             }
         };
         Ok(OpenedCapability { span, auth })

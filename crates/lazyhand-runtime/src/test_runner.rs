@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
 use crate::capabilities::{HarnessStub, TestMockState};
-use crate::engine::{RunMode, RunOptions, Runtime};
+use crate::engine::{RunMode, RunOptions, RunStatus, Runtime};
 use crate::error::RuntimeError;
 use crate::strict::apply_strict_mode;
 use crate::stubs::{HttpStub, ShellStub};
@@ -498,7 +498,9 @@ fn register_run_bridge(
                 reg.register("mock", Arc::clone(&jm_clone) as _);
 
                 let script = app_clone.lock().unwrap().clone();
-                let channel = Arc::new(ScriptedChannel::from_script(script));
+                let channel = Arc::new(
+                    ScriptedChannel::from_script(script).map_err(mlua::Error::RuntimeError)?,
+                );
 
                 let rt = Runtime::new(reg, sec_clone);
                 let run_res = rt
@@ -515,6 +517,14 @@ fn register_run_bridge(
                     )
                     .await
                     .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
+                if run_res.status == RunStatus::Error {
+                    return Err(mlua::Error::RuntimeError(
+                        run_res
+                            .error
+                            .clone()
+                            .unwrap_or_else(|| "harness failed".into()),
+                    ));
+                }
 
                 *sb_clone.lock().unwrap() = Some(sandbox);
 

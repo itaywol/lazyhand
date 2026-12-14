@@ -3,6 +3,7 @@ use std::path::{Component, Path, PathBuf};
 
 use camino::{Utf8Path, Utf8PathBuf};
 use serde::Deserialize;
+use serde::de::{self, Deserializer};
 
 use crate::manifest::{GrantDuration, GrantSpec};
 
@@ -19,11 +20,34 @@ pub struct WorkspaceConfig {
 }
 
 /// `[approvals].channel` in `lazyhand.toml`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApprovalChannelSetting {
     Terminal,
     Deny,
+    Script(String),
+}
+
+impl<'de> Deserialize<'de> for ApprovalChannelSetting {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        let value = raw.trim();
+        match value {
+            "terminal" => Ok(Self::Terminal),
+            "deny" => Ok(Self::Deny),
+            other if is_approval_script_path(other) => Ok(Self::Script(other.to_string())),
+            _ => Err(de::Error::custom(
+                "approvals.channel must be \"terminal\", \"deny\", or a path to an approval script",
+            )),
+        }
+    }
+}
+
+fn is_approval_script_path(value: &str) -> bool {
+    if value.is_empty() {
+        return false;
+    }
+    let path = Path::new(value);
+    path.extension().is_some() || value.contains('/') || value.contains('\\')
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -1064,6 +1088,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ws.approvals().unwrap().channel, None);
+
+        std::fs::write(
+            root.join("lazyhand.toml"),
+            "[approvals]\nchannel = \"ci/approvals.yaml\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            ws.approvals().unwrap().channel,
+            Some(ApprovalChannelSetting::Script("ci/approvals.yaml".into()))
+        );
 
         std::fs::write(
             root.join("lazyhand.toml"),

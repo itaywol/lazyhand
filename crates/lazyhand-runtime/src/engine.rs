@@ -26,7 +26,7 @@ use crate::capabilities::agent::install_agent;
 use crate::capabilities::subharness::install_harness_run;
 use crate::capabilities::{
     CapabilityCx, CheckRecord, TestMockState, authorize_with_events, emit_grant_persisted,
-    register_all_capabilities,
+    install_fault_guards, register_all_capabilities,
 };
 use crate::error::RuntimeError;
 use crate::observe::{FlowTracing, SourceCache, install_debug_locals, install_runtime_hook};
@@ -261,7 +261,9 @@ impl Runtime {
             resolver,
             Arc::clone(&enforcer),
             opts.approval_channel.clone(),
-        );
+            pkg.root.as_std_path(),
+        )
+        .map_err(RuntimeError::ApprovalScript)?;
         engine.set_identity(
             &pkg.manifest.name,
             &opts.harness_dir,
@@ -359,6 +361,7 @@ impl Runtime {
                 Arc::clone(&self.secrets),
             ),
             mcp_state: Mutex::new(crate::capabilities::mcp::McpState::default()),
+            pending_fault: Mutex::new(None),
             protected_roots: {
                 let mut roots = opts.protected_roots.clone();
                 let own = pkg.root.as_std_path().to_path_buf();
@@ -389,6 +392,7 @@ impl Runtime {
         )?;
         install_harness_run(&lua, &harness_tbl, Arc::clone(&cx))?;
         lua.globals().set("harness", harness_tbl)?;
+        install_fault_guards(&lua, &cx)?;
 
         let chunk_name = pkg.lua_chunk_name();
         lua.load(&pkg.lua_source.text)
@@ -420,7 +424,10 @@ impl Runtime {
         let exec_res = tokio::select! {
             _ = run_cancel.cancelled() => Err(RuntimeError::Cancelled),
             res = main_fn.call_async::<LuaValue>(lua_inputs) => match res {
-                Ok(val) => Ok(lua.from_value::<JsonValue>(val)?),
+                Ok(val) => match lua.from_value::<JsonValue>(val) {
+                    Ok(outputs) => Ok(outputs),
+                    Err(err) => Err(RuntimeError::Lua(trace.redactor().redact(&err.to_string()))),
+                },
                 Err(e) => {
                     if run_cancel.is_cancelled() {
                         Err(RuntimeError::Cancelled)
@@ -477,11 +484,25 @@ impl Runtime {
                 })
             }
             Err(err) => {
-                let redacted_msg = trace.redactor().redact(&err.to_string());
+                let message = match &err {
+                    RuntimeError::Lua(message) => message.clone(),
+                    other => trace.redactor().redact(&other.to_string()),
+                };
+                run_span.set_attr("outputs", JsonValue::Null);
+                run_span.set_attr("error", json!(message));
                 run_span.set_status(SpanStatus::Error);
-                run_span.set_attr("error", json!(redacted_msg));
                 run_span.finish();
-                Err(RuntimeError::Lua(redacted_msg))
+                Ok(RunResult {
+                    run_id,
+                    trace_id,
+                    status: RunStatus::Error,
+                    outputs: JsonValue::Null,
+                    checks,
+                    effective: (*effective).clone(),
+                    spans: trace.spans(),
+                    error: Some(message),
+                    recorded_grants,
+                })
             }
         }
     }

@@ -114,4 +114,73 @@ impl Action {
             Action::Custom { name, .. } => name.clone(),
         }
     }
+
+    pub(crate) fn glob_targets(&self) -> Vec<String> {
+        let mut keys = Vec::new();
+        match self {
+            Action::FsRead { path } | Action::FsWrite { path } => {
+                push_glob_key(&mut keys, path.file_name().and_then(|n| n.to_str()));
+                push_glob_key(&mut keys, Some(path.display().to_string()));
+            }
+            Action::ShellRun {
+                program,
+                program_name,
+                args,
+                ..
+            } => {
+                push_glob_key(&mut keys, Some(program_name.clone()));
+                push_glob_key(&mut keys, program.file_name().and_then(|n| n.to_str()));
+                push_glob_key(&mut keys, Some(program.display().to_string()));
+                if !args.is_empty() {
+                    push_glob_key(
+                        &mut keys,
+                        Some(format!("{program_name} {}", args.join(" "))),
+                    );
+                }
+            }
+            Action::HttpRequest { url, host, .. } => {
+                push_glob_key(&mut keys, Some(host.clone()));
+                push_glob_key(&mut keys, Some(url.clone()));
+            }
+            Action::JudgeCall { provider, prompt } => {
+                push_glob_key(&mut keys, Some(provider.clone()));
+                if !prompt.is_empty() {
+                    push_glob_key(&mut keys, Some(prompt.clone()));
+                }
+            }
+            Action::SecretUse { name } | Action::Custom { name, .. } => {
+                push_glob_key(&mut keys, Some(name.clone()));
+            }
+            Action::HarnessRun { target } => push_glob_key(&mut keys, Some(target.clone())),
+            Action::Introspect { method } => {
+                push_glob_key(&mut keys, Some(method.clone()));
+            }
+            Action::DraftsWrite { name, rel, .. } => {
+                push_glob_key(&mut keys, Some(name.clone()));
+                push_glob_key(&mut keys, Some(rel.clone()));
+            }
+            Action::Mcp {
+                server,
+                tool,
+                method,
+            } => {
+                push_glob_key(&mut keys, Some(method.clone()));
+                push_glob_key(&mut keys, Some(server.clone()));
+                push_glob_key(&mut keys, Some(tool.clone()));
+            }
+            Action::DisableStrictMode => {}
+        }
+        push_glob_key(&mut keys, Some(self.target_summary()));
+        keys
+    }
+}
+
+fn push_glob_key(keys: &mut Vec<String>, value: Option<impl Into<String>>) {
+    let Some(value) = value else {
+        return;
+    };
+    let value = value.into();
+    if !value.is_empty() && !keys.iter().any(|existing| existing == &value) {
+        keys.push(value);
+    }
 }

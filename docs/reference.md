@@ -61,16 +61,48 @@ When `[workspace].harnesses` is omitted, workspaces default to `harnesses/*`. Pr
 
 `lazyhand run` picks an approval channel in this order:
 
-1. `--approve deny|allow|terminal|<script>` wins, including when there is no TTY.
-2. Otherwise, if `lazyhand.toml` sets `[approvals] channel = "terminal"` and both stdin and stdout are terminals, the run prompts in the terminal.
-3. Otherwise approval requests are denied. A `terminal` setting with no TTY prints one line and denies, so CI and other headless runs stay closed.
+1. `--approve deny|allow|terminal|<script>` wins, including when there is no TTY. A missing or invalid script file is an error.
+2. Otherwise `[approvals].channel` in `lazyhand.toml`, when it is set:
+   - `terminal` prompts when both stdin and stdout are terminals. With no TTY the run prints one line and denies.
+   - `deny` denies every approval.
+   - A script path loads that file. A relative path is resolved from the `lazyhand.toml` directory. A missing or invalid script is an error, not a silent deny.
+3. Otherwise the harness manifest's `approvals.channels` are used. A missing or invalid script on a `type: scripted` channel is an error at startup.
 
 ```toml
 [approvals]
-channel = "terminal" # or "deny"
+channel = "terminal" # or "deny", or "approvals.yaml"
 ```
 
-`lazyhand init` writes `channel = "terminal"`. With no `[approvals]` table, runs deny. `--approve allow` and `--approve deny` still override the file.
+`lazyhand init` writes `channel = "terminal"`. With no `[approvals]` table and no `--approve`, manifest channels apply. Ask rules that do not name a channel use the built-in `terminal` channel, which denies when stdin and stdout are not terminals.
+
+A manifest channel loads a script relative to the harness directory:
+
+```yaml
+approvals:
+  default_channel: sim
+  channels:
+    sim:
+      type: scripted
+      script: approvals.yaml
+  rules:
+    - action: shell.run
+      channel: sim
+```
+
+`script` is required when `type` is `scripted`, and it is rejected on any other type. `--approve` still overrides the manifest channel. The script file is the same format used by `--approve <script>`:
+
+```yaml
+default: denied
+rules:
+  - action: shell.run
+    target_glob: echo
+    outcome: approved
+  - action: fs.write
+    target_glob: "*allowed*"
+    outcome: approved
+```
+
+`action` is a capability name (`shell.run`, `fs.read`, `fs.write`, …) or `*`. `target_glob` is optional. It is matched against the program name (and program path) for `shell.run`, the file name and full path for `fs.read` and `fs.write`, and also the full target summary. A glob of `echo` matches a shell run whose summary is `/usr/bin/echo ["hi"] (cwd=/tmp/work)` without having to include the `(cwd=…)` suffix. The first matching rule wins. `default` applies when nothing matches (`approved`, `denied`, `timeout`, or `unavailable`). Decisions are recorded on a `lazyhand.approval` span with `approval.outcome` and `target`. JSON (`.json`) is accepted as well as YAML.
 
 ## Positional value
 
@@ -89,3 +121,21 @@ lazyhand run <target> "<value>"
 - A positional value together with `--input` for that same input is an error.
 
 See `examples/vuln-triage` for a complete runnable harness.
+
+## Run errors
+
+A Lua error or an uncaught capability error finishes the run with status `error`. `lazyhand run` prints that error, exits non-zero, and still writes `runs/<run_id>.jsonl` and `.lazyhand/last-trace.jsonl`.
+
+Inside a harness, `pcall` around `fs`, `shell`, `http`, `judge`, `agent.run`, and `harness.run` receives a table:
+
+```lua
+{
+  kind = "denied", -- capability_error, child_failed, timeout, or limit
+  message = "permission denied for fs.read (...): ...",
+  target = "/abs/path/secret.txt", -- when known
+  span_id = "span id", -- when known
+  run_id = "run id", -- when known
+}
+```
+
+`tostring` on that table is `message`. A child that fails while running raises `kind = "child_failed"` with that child's `run_id`; the parent trace still contains the child run span with status `error`. Denials before the child starts, such as `_drafts/` or `max_depth`, still return a result table.

@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use lazyhand_format::{
-    ActionKind, ApprovalChannelType, ApprovalConfigSpec, EffectiveConfig, GrantDuration, GrantSpec,
-    RuleEffect,
+    ActionKind, ApprovalChannelSpec, ApprovalChannelType, ApprovalConfigSpec, EffectiveConfig,
+    GrantDuration, GrantSpec, RuleEffect,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -16,7 +16,7 @@ use thiserror::Error;
 use crate::action::Action;
 use crate::approval::{
     ApprovalChannel, ApprovalDecision, ApprovalKind, ApprovalOutcome, ApprovalRequest,
-    ApprovalScope, AutoChannel, TerminalChannel,
+    ApprovalScope, AutoChannel, ScriptedChannel, TerminalChannel,
 };
 use crate::grants::{GrantRecordSource, RecordedGrant, action_to_grant};
 use crate::limits::{AccessMode, HostEnforcer, LimitEnforcer, LimitError};
@@ -110,7 +110,8 @@ impl PolicyEngine {
         effective: &EffectiveConfig,
         resolver: PathResolver,
         override_channel: Option<Arc<dyn ApprovalChannel>>,
-    ) -> Self {
+        harness_root: &Path,
+    ) -> Result<Self, String> {
         let enforcer = Arc::new(HostEnforcer::new(&effective.limits, &resolver));
         Self::new(
             &effective.grants,
@@ -118,6 +119,7 @@ impl PolicyEngine {
             resolver,
             enforcer,
             override_channel,
+            harness_root,
         )
     }
 
@@ -127,7 +129,8 @@ impl PolicyEngine {
         resolver: PathResolver,
         enforcer: Arc<dyn LimitEnforcer>,
         override_channel: Option<Arc<dyn ApprovalChannel>>,
-    ) -> Self {
+        harness_root: &Path,
+    ) -> Result<Self, String> {
         let compiled_grants = grants
             .iter()
             .enumerate()
@@ -162,31 +165,9 @@ impl PolicyEngine {
             }
         }
 
-        let mut channels = HashMap::new();
-        for (name, spec) in &approvals.channels {
-            let ch: Arc<dyn ApprovalChannel> = match spec.channel_type {
-                ApprovalChannelType::Terminal => Arc::new(TerminalChannel::new(name.clone())),
-                ApprovalChannelType::Allow => Arc::new(AutoChannel::allow()),
-                ApprovalChannelType::Deny | ApprovalChannelType::Scripted => {
-                    Arc::new(AutoChannel::deny())
-                }
-            };
-            channels.insert(
-                name.clone(),
-                ChannelEntry {
-                    channel: ch,
-                    timeout: spec.timeout.as_duration(),
-                },
-            );
-        }
-        channels
-            .entry("terminal".into())
-            .or_insert_with(|| ChannelEntry {
-                channel: Arc::new(TerminalChannel::default()),
-                timeout: Duration::from_secs(120),
-            });
+        let channels = build_channels(approvals, harness_root)?;
 
-        Self {
+        Ok(Self {
             resolver,
             grants: compiled_grants,
             deny_rules,
@@ -204,7 +185,7 @@ impl PolicyEngine {
             approved_once: Mutex::new(Vec::new()),
             approved_for_run: Mutex::new(Vec::new()),
             recorded: Mutex::new(Vec::new()),
-        }
+        })
     }
 
     pub fn set_identity(&mut self, name: impl Into<String>, dir: impl Into<String>, root: &Path) {
@@ -692,6 +673,85 @@ impl PolicyEngine {
         }
         self.enforcer.check_path(resolved, mode)
     }
+}
+
+fn build_channels(
+    approvals: &ApprovalConfigSpec,
+    harness_root: &Path,
+) -> Result<HashMap<String, ChannelEntry>, String> {
+    let mut channels = HashMap::new();
+    for (name, spec) in &approvals.channels {
+        channels.insert(
+            name.clone(),
+            ChannelEntry {
+                channel: open_manifest_channel(name, spec, harness_root)?,
+                timeout: spec.timeout.as_duration(),
+            },
+        );
+    }
+    channels
+        .entry("terminal".into())
+        .or_insert_with(|| ChannelEntry {
+            channel: Arc::new(TerminalChannel::default()),
+            timeout: Duration::from_secs(120),
+        });
+    Ok(channels)
+}
+
+fn open_manifest_channel(
+    name: &str,
+    spec: &ApprovalChannelSpec,
+    harness_root: &Path,
+) -> Result<Arc<dyn ApprovalChannel>, String> {
+    let script = spec
+        .script
+        .as_deref()
+        .map(str::trim)
+        .filter(|script| !script.is_empty());
+    match spec.channel_type {
+        ApprovalChannelType::Terminal => {
+            reject_script_path(name, "terminal", script)?;
+            Ok(Arc::new(TerminalChannel::new(name.to_string())))
+        }
+        ApprovalChannelType::Allow => {
+            reject_script_path(name, "allow", script)?;
+            Ok(Arc::new(AutoChannel::allow()))
+        }
+        ApprovalChannelType::Deny => {
+            reject_script_path(name, "deny", script)?;
+            Ok(Arc::new(AutoChannel::deny()))
+        }
+        ApprovalChannelType::Scripted => {
+            let script = script.ok_or_else(|| {
+                format!("approvals channel `{name}` has type scripted but no `script` path")
+            })?;
+            let path = harness_script_path(harness_root, script)
+                .map_err(|err| format!("approvals channel `{name}`: {err}"))?;
+            let channel = ScriptedChannel::from_file(&path)
+                .map_err(|err| format!("approvals channel `{name}`: {err}"))?
+                .with_id(name.to_string());
+            Ok(Arc::new(channel))
+        }
+    }
+}
+
+fn reject_script_path(name: &str, kind: &str, script: Option<&str>) -> Result<(), String> {
+    if script.is_some() {
+        return Err(format!(
+            "approvals channel `{name}` sets `script` but type is {kind}; `script` is only valid when type is scripted"
+        ));
+    }
+    Ok(())
+}
+
+fn harness_script_path(root: &Path, script: &str) -> Result<PathBuf, String> {
+    let rel = Path::new(script);
+    if rel.is_absolute() {
+        return Err(format!(
+            "script `{script}` must be a path relative to the harness directory"
+        ));
+    }
+    Ok(root.join(rel))
 }
 
 fn is_introspect_method(kind: ActionKind) -> bool {
