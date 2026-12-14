@@ -6,7 +6,19 @@
   </picture>
 </p>
 
-**Composable evolving agentic workflows.** Write them in Lua; run them under explicit permissions, limits, and approvals.
+**Composable evolving agentic workflows.**
+
+A harness that writes itself.
+
+Usual agents rethink every job on a frontier model and burn tokens doing it again. Lazyhand is **workflow driven** and **self evolving**: it figures a job out once, then reruns it on a small or local model, or with no model at all. You write the harness that powers your work, with no black box and no harness voodoo: settled steps run as plain code, the **agentic** part steps in only where a choice is still open, and the **customizable** workflow stays fully under your control. **Permissions & grants** set what it may do, and **deep traceability** is what powers the next evolution.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/loop/loop-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/brand/loop/loop-light.png">
+    <img alt="Explore, draft, promote, then rerun" src="assets/brand/loop/loop-light.png" width="720">
+  </picture>
+</p>
 
 ## Install
 
@@ -29,14 +41,27 @@ lazyhand run --approve terminal --input task="draft a harness that checks git st
 
 `check`, `test`, and `harness promote` are in the [reference](docs/reference.md). `init` defaults to a local Ollama model (`gpt-oss:20b`). Use `lazyhand init --provider openai-compat` and set `OPENAI_API_KEY` for an OpenAI-compatible API.
 
-## How it works
-
-- A harness is a folder: `manifest.yaml`, `harness.lua`, `prompts/`, `tests/`.
-- Capabilities (shell, fs, http, MCP, sub-harnesses) are declared up front; anything beyond that needs approval at run time.
-- `judge()` makes typed model calls; secrets are referenced by name; runs emit OpenTelemetry traces.
-- The generated `root` harness drafts new harnesses into `_drafts/`; `harness promote` checks and tests a draft, shows its permissions diff, and moves it into the workspace.
-
 More: [CLI and workspace reference](docs/reference.md) · [examples/vuln-triage](examples/vuln-triage)
+
+## FYI
+
+<details>
+<summary>Why does the glove have four fingers?</summary>
+
+Because five looked too cringy in the illustrations.
+</details>
+
+<details>
+<summary>Why gloves?</summary>
+
+Lazy hand. It came naturally, and a glove was the most aesthetic way to draw the mascot and logo.
+</details>
+
+<details>
+<summary>Why Lazyhand?</summary>
+
+We work with agents and we write harnesses, and both are always processes. So why not combine the two into something that grows with you and stays under your control.
+</details>
 
 ## Contributing
 
