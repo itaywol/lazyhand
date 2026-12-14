@@ -49,6 +49,7 @@ t.test("explores and drafts a reusable harness when no specialist matches", func
         content = {
           created = true,
           slugs = { "log-scan" },
+          parent = "log-scan",
           summary = "drafted _drafts/log-scan",
         },
       },
@@ -56,6 +57,7 @@ t.test("explores and drafts a reusable harness when no specialist matches", func
         content = {
           created = false,
           slugs = { "done" },
+          parent = "",
           summary = "enough",
         },
       },
@@ -106,6 +108,7 @@ t.test("recovers from delegated mcp.drift via explore and evolve", function()
         content = {
           created = true,
           slugs = { "issues" },
+          parent = "issues",
           summary = "updated issues draft for new schema",
         },
       },
@@ -113,6 +116,7 @@ t.test("recovers from delegated mcp.drift via explore and evolve", function()
         content = {
           created = false,
           slugs = { "done" },
+          parent = "",
           summary = "enough",
         },
       },
@@ -136,6 +140,7 @@ t.test("drafts a new harness directly", function()
         content = {
           created = true,
           slugs = { "pr-summary" },
+          parent = "pr-summary",
           summary = "drafted _drafts/pr-summary",
         },
       },
@@ -143,6 +148,7 @@ t.test("drafts a new harness directly", function()
         content = {
           created = false,
           slugs = { "done" },
+          parent = "",
           summary = "enough",
         },
       },

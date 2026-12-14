@@ -152,6 +152,10 @@ impl AgentBackend for OpenAiCompatProvider {
         &self.id
     }
 
+    fn model(&self) -> &str {
+        &self.model
+    }
+
     async fn complete(
         &self,
         req: AgentCompletion,

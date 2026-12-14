@@ -144,19 +144,47 @@ async fn run_agent(
         .as_ref()
         .map(|ch| ch.id().to_string())
         .unwrap_or_else(|| cx.policy.default_channel_name().to_string());
+    let model = backend.model().to_string();
+    let utc_date = prompt::utc_date();
+    let harnesses = if allow.names.iter().any(|name| name == "harness.run") {
+        prompt::callable_harnesses(
+            cx.workspace.as_ref(),
+            &cx.pkg.manifest.name,
+            &cx.effective.grants,
+        )
+    } else {
+        Vec::new()
+    };
+    let providers = if allow.names.iter().any(|name| name == "judge") {
+        if cx.effective.providers.allow.is_empty() {
+            cx.effective.providers.default.clone().into_iter().collect()
+        } else {
+            cx.effective.providers.allow.clone()
+        }
+    } else {
+        Vec::new()
+    };
     let brief = |fuller| AgentBrief {
         harness: &cx.pkg.manifest.name,
+        harness_version: &cx.pkg.manifest.version,
+        runtime_version: env!("CARGO_PKG_VERSION"),
+        utc_date: &utc_date,
+        model: &model,
+        os_name: std::env::consts::OS,
         prompt: prompt_id,
         allow: &allow.names,
         grants: &cx.effective.grants,
         rules: &cx.effective.approvals.rules,
         channel: &channel,
+        providers: &providers,
+        judge_calls: cx.effective.limits.max_judge_calls,
         steps: limits.max_steps,
         tokens: limits.max_tokens,
         timeout_ms: limits.timeout_ms,
         depth_left: cx.max_depth.saturating_sub(cx.depth),
         folders: &cx.effective.limits.folders,
         hosts: &cx.effective.limits.hosts,
+        harnesses: &harnesses,
         fuller,
     };
     let fuller_text = prompt::render_agent_brief(&brief(true));

@@ -1,38 +1,64 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use lazyhand_format::{
-    ApprovalRuleSpec, FolderLimitsSpec, GrantDuration, GrantSpec, RuleEffect, action_covers,
-    capability_doc, format_grant,
+    ActionKind, ApprovalRuleSpec, FolderLimitsSpec, GrantDuration, GrantSpec, HarnessPackage,
+    RuleEffect, Workspace, action_covers, capability_doc, format_grant,
 };
 
-use crate::capabilities::fault::{fault_kinds, fault_table_shape, raises_fault_table};
+use crate::capabilities::fault::{
+    KIND_CAPABILITY, KIND_CHILD, KIND_DENIED, KIND_LIMIT, KIND_TIMEOUT, fault_table_shape,
+    raises_fault_table,
+};
 
 pub(crate) struct AgentBrief<'a> {
     pub harness: &'a str,
+    pub harness_version: &'a str,
+    pub runtime_version: &'a str,
+    pub utc_date: &'a str,
+    pub model: &'a str,
+    pub os_name: &'a str,
     pub prompt: &'a str,
     pub allow: &'a [String],
     pub grants: &'a [GrantSpec],
     pub rules: &'a [ApprovalRuleSpec],
     pub channel: &'a str,
+    pub providers: &'a [String],
+    pub judge_calls: u32,
     pub steps: u32,
     pub tokens: u64,
     pub timeout_ms: u64,
     pub depth_left: u32,
     pub folders: &'a FolderLimitsSpec,
     pub hosts: &'a [String],
+    /// `(name, description)` for harnesses this call may run. Description may be empty.
+    pub harnesses: &'a [(String, String)],
     pub fuller: bool,
 }
 
 pub(crate) fn render_agent_brief(brief: &AgentBrief<'_>) -> String {
     let mut lines = Vec::new();
     lines.push(format!(
-        "Harness {}, prompt {}.",
-        brief.harness, brief.prompt
+        "Harness {} {}, prompt {}.",
+        brief.harness, brief.harness_version, brief.prompt
     ));
     lines.push(format!(
-        "Budgets: steps {}, tokens {}, timeout {}.",
+        "lazyhand {}, {} UTC.",
+        brief.runtime_version, brief.utc_date
+    ));
+    if !brief.model.is_empty() {
+        lines.push(format!("Model: {}.", brief.model));
+    }
+    let mut budgets = format!(
+        "Budgets: steps {}, tokens {}, timeout {}",
         brief.steps,
         brief.tokens,
         timeout_label(brief.timeout_ms)
-    ));
+    );
+    if brief.allow.iter().any(|name| name == "judge") {
+        budgets.push_str(&format!(", judge calls {}", brief.judge_calls));
+    }
+    budgets.push('.');
+    lines.push(budgets);
 
     if !brief.allow.is_empty() {
         lines.push("Tools:".into());
@@ -41,27 +67,36 @@ pub(crate) fn render_agent_brief(brief: &AgentBrief<'_>) -> String {
         }
     }
 
-    if allows_fs(brief.allow) {
-        lines.push(format!(
-            "Folders: read {} write {}.",
-            join_paths(&brief.folders.read),
-            join_paths(&brief.folders.write)
-        ));
+    if let Some(line) = folder_line(brief) {
+        lines.push(line);
     }
     if brief.allow.iter().any(|name| name == "http.request") {
         lines.push(format!("Hosts: {}.", join_paths(brief.hosts)));
+    }
+    if brief.allow.iter().any(|name| name == "shell.run") {
+        lines.push(format!("OS: {}.", brief.os_name));
+    }
+    if brief.allow.iter().any(|name| name == "judge") && !brief.providers.is_empty() {
+        lines.push(format!("Providers: {}.", brief.providers.join(", ")));
     }
     if let Some(line) = approval_line(brief) {
         lines.push(line);
     }
     if brief.allow.iter().any(|name| name == "harness.run") {
         lines.push(format!("Depth left: {}.", brief.depth_left));
-    }
-    if brief.allow.iter().any(|name| raises_fault_table(name)) {
-        let mut line = format!("Errors: {}.", fault_table_shape());
-        if brief.fuller {
-            line.push_str(&format!(" kind: {}.", fault_kinds().join(", ")));
+        lines.push("Harnesses:".into());
+        if brief.harnesses.is_empty() {
+            lines.push("- none".into());
         }
+        for (name, description) in brief.harnesses {
+            if brief.fuller && !description.is_empty() {
+                lines.push(format!("- {name}: {description}"));
+            } else {
+                lines.push(format!("- {name}"));
+            }
+        }
+    }
+    if let Some(line) = error_line(brief) {
         lines.push(line);
     }
 
@@ -149,8 +184,111 @@ fn approval_line(brief: &AgentBrief<'_>) -> Option<String> {
     ))
 }
 
-fn allows_fs(allow: &[String]) -> bool {
-    allow.iter().any(|name| name.starts_with("fs."))
+fn folder_line(brief: &AgentBrief<'_>) -> Option<String> {
+    let read = brief
+        .allow
+        .iter()
+        .any(|name| matches!(name.as_str(), "fs.read" | "fs.list" | "fs.exists"));
+    let write = brief.allow.iter().any(|name| name == "fs.write");
+    match (read, write) {
+        (false, false) => None,
+        (true, false) => Some(format!(
+            "Folders: read {}.",
+            quote_paths(&brief.folders.read)
+        )),
+        (false, true) => Some(format!(
+            "Folders: write {}.",
+            quote_paths(&brief.folders.write)
+        )),
+        (true, true) => Some(format!(
+            "Folders: read {} write {}.",
+            quote_paths(&brief.folders.read),
+            quote_paths(&brief.folders.write)
+        )),
+    }
+}
+
+fn error_line(brief: &AgentBrief<'_>) -> Option<String> {
+    if !brief.allow.iter().any(|name| raises_fault_table(name)) {
+        return None;
+    }
+    let mut kinds = vec![KIND_DENIED, KIND_CAPABILITY, KIND_TIMEOUT, KIND_LIMIT];
+    if brief.allow.iter().any(|name| name == "harness.run") {
+        kinds.push(KIND_CHILD);
+    }
+    let mut line = format!("Errors: {}.", fault_table_shape());
+    if brief.fuller {
+        line.push_str(" kind: ");
+        line.push_str(&kinds.join(", "));
+        line.push('.');
+    }
+    Some(line)
+}
+
+/// Other workspace members this call may `harness.run`. An open grant lists every member
+/// except this harness. A `when.target` list keeps only those names.
+pub(crate) fn callable_harnesses(
+    workspace: Option<&Workspace>,
+    self_name: &str,
+    grants: &[GrantSpec],
+) -> Vec<(String, String)> {
+    let Some(workspace) = workspace else {
+        return Vec::new();
+    };
+    let Ok(members) = workspace.members() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for member in members {
+        if member.name == self_name || !harness_target_allowed(grants, &member.name) {
+            continue;
+        }
+        let description = camino::Utf8Path::from_path(&member.dir)
+            .and_then(|path| HarnessPackage::load(path).ok())
+            .and_then(|pkg| pkg.manifest.description)
+            .unwrap_or_default();
+        out.push((member.name, description));
+    }
+    out
+}
+
+fn harness_target_allowed(grants: &[GrantSpec], name: &str) -> bool {
+    let run_grants: Vec<_> = grants
+        .iter()
+        .filter(|grant| grant.action == ActionKind::HarnessRun)
+        .collect();
+    if run_grants.is_empty() || run_grants.iter().any(|grant| grant.when.target.is_none()) {
+        return true;
+    }
+    run_grants.iter().any(|grant| {
+        grant.when.target.as_ref().is_some_and(|targets| {
+            targets
+                .iter()
+                .any(|target| target.trim().trim_start_matches("./") == name)
+        })
+    })
+}
+
+pub(crate) fn utc_date() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    utc_date_from_unix(secs)
+}
+
+fn utc_date_from_unix(secs: u64) -> String {
+    let z = (secs / 86_400) as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { y + 1 } else { y };
+    format!("{year:04}-{month:02}-{day:02}")
 }
 
 fn join_paths(paths: &[String]) -> String {
@@ -158,6 +296,18 @@ fn join_paths(paths: &[String]) -> String {
         "none".into()
     } else {
         paths.join(", ")
+    }
+}
+
+fn quote_paths(paths: &[String]) -> String {
+    if paths.is_empty() {
+        "none".into()
+    } else {
+        paths
+            .iter()
+            .map(|path| format!("\"{path}\""))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 
@@ -216,17 +366,25 @@ mod tests {
         fn brief(&self, fuller: bool) -> AgentBrief<'_> {
             AgentBrief {
                 harness: "demo",
+                harness_version: "0.1.0",
+                runtime_version: "0.1.0",
+                utc_date: "2026-12-14",
+                model: "",
+                os_name: "linux",
                 prompt: "worker",
                 allow: &self.allow,
                 grants: &self.grants,
                 rules: &self.rules,
                 channel: "terminal",
+                providers: &[],
+                judge_calls: 20,
                 steps: 4,
                 tokens: 1000,
                 timeout_ms: 30_000,
                 depth_left: 6,
                 folders: &self.folders,
                 hosts: &self.hosts,
+                harnesses: &[],
                 fuller,
             }
         }
@@ -247,8 +405,10 @@ mod tests {
         assert!(text.contains("manifest.yaml"));
         assert!(!text.contains("shell.run"));
         assert_eq!(text.matches("\n- ").count(), 2);
-        assert!(text.contains("Folders:"));
+        assert!(text.contains("Folders: read \"./\""));
+        assert!(!text.contains("write "));
         assert!(text.contains("Errors:"));
+        assert!(!text.contains("child_failed"));
         assert!(!text.contains("Depth left"));
         assert!(!text.contains("Hosts:"));
         assert!(!text.contains("Approvals:"));
@@ -257,7 +417,8 @@ mod tests {
     #[test]
     fn no_tools_is_identity_and_budgets_only() {
         let narrow = render_agent_brief(&Fixture::new(vec![], vec![], vec![]).brief(false));
-        assert!(narrow.starts_with("Harness demo, prompt worker."));
+        assert!(narrow.starts_with("Harness demo 0.1.0, prompt worker."));
+        assert!(narrow.contains("lazyhand 0.1.0, 2026-12-14 UTC."));
         assert!(narrow.contains("Budgets: steps 4, tokens 1000, timeout 30s."));
         assert!(!narrow.contains("Tools:"));
         assert!(!narrow.contains("Errors:"));
@@ -302,10 +463,18 @@ mod tests {
             render_agent_brief(&Fixture::new(allow.clone(), vec![], rules.clone()).brief(false));
         assert!(text.contains("Approvals: shell.run via terminal."));
         assert!(text.contains("Depth left: 6."));
+        assert!(text.contains("OS: linux."));
+        assert!(text.contains("Harnesses:\n- none"));
         let granted = render_agent_brief(
             &Fixture::new(allow, vec![grant(ActionKind::ShellRun, None)], rules).brief(false),
         );
         assert!(!granted.contains("Approvals:"));
+    }
+
+    #[test]
+    fn utc_date_is_days_since_epoch() {
+        assert_eq!(utc_date_from_unix(0), "1970-01-01");
+        assert_eq!(utc_date_from_unix(86_400), "1970-01-02");
     }
 
     #[test]

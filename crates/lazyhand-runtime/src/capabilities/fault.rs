@@ -11,14 +11,6 @@ pub(crate) const KIND_LIMIT: &str = "limit";
 pub(crate) const KIND_CAPABILITY: &str = "capability_error";
 pub(crate) const KIND_CHILD: &str = "child_failed";
 
-const FAULT_KINDS: &[&str] = &[
-    KIND_DENIED,
-    KIND_CAPABILITY,
-    KIND_CHILD,
-    KIND_TIMEOUT,
-    KIND_LIMIT,
-];
-
 const FAULT_FIELDS: &[(&str, bool)] = &[
     ("kind", true),
     ("message", true),
@@ -45,10 +37,6 @@ pub(crate) fn fault_table_shape() -> String {
         }
     }
     format!("{{{}}}", parts.join(", "))
-}
-
-pub(crate) fn fault_kinds() -> &'static [&'static str] {
-    FAULT_KINDS
 }
 
 pub(crate) fn raises_fault_table(name: &str) -> bool {

@@ -49,8 +49,9 @@ local function push_slugs(artifact, drafted)
   return added
 end
 
-local function evolve_job(task, mode, outcome, drift, run)
+local function evolve_job(task, outcome, drift, run)
   local drafted = {}
+  local parent = nil
   local artifact = nil
   while true do
     local context = { drafted = drafted }
@@ -58,7 +59,7 @@ local function evolve_job(task, mode, outcome, drift, run)
     if drift ~= nil then context.drift = drift end
     if run ~= nil then context.run = run end
     local evolved = agent.run("evolve", {
-      inputs = { task = task, mode = mode },
+      inputs = { task = task },
       context = context,
       allow = { "drafts.write", "fs.read", "introspect.spec" },
       max_steps = 10,
@@ -67,19 +68,21 @@ local function evolve_job(task, mode, outcome, drift, run)
     if evolved.stop_reason ~= "finished" or type(artifact) ~= "table" or not artifact.created then
       break
     end
+    if non_empty(artifact.parent) then
+      parent = artifact.parent
+    end
     if not push_slugs(artifact, drafted) then
       break
     end
   end
-  return drafted[#drafted], artifact
+  return parent, artifact
 end
 
 function harness.main(inputs)
-  local mode = inputs.mode or "auto"
   local drift = nil
 
-  if mode == "draft" or (mode == "auto" and is_draft_request(inputs.task)) then
-    local parent, artifact = evolve_job(inputs.task, "draft", nil, nil, nil)
+  if is_draft_request(inputs.task) then
+    local parent, artifact = evolve_job(inputs.task, nil, nil, nil)
     return {
       result = artifact,
       draft_created = parent,
@@ -149,7 +152,7 @@ function harness.main(inputs)
   end
 
   local trace = introspect.run()
-  local parent, _artifact = evolve_job(inputs.task, "evolve", explored.artifact, drift, {
+  local parent, _artifact = evolve_job(inputs.task, explored.artifact, drift, {
     run_id = trace.run_id,
     steps = trace.steps,
     usage = trace.usage,
@@ -160,6 +163,6 @@ function harness.main(inputs)
     draft_created = parent,
     next_step = parent
       and ("Review _drafts/" .. parent .. " and run `lazyhand harness promote " .. parent .. "`.")
-      or "Done. Pass mode=draft or ask to draft a harness to scaffold a reusable workflow.",
+      or "Done. Ask to draft a harness to scaffold a reusable workflow.",
   }
 end
