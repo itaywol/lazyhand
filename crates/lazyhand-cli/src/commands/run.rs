@@ -1,12 +1,13 @@
 use std::io::IsTerminal;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use camino::Utf8Path;
 use clap::Args;
-use lazyhand_format::{HarnessPackage, Workspace};
+use indexmap::IndexMap;
+use lazyhand_format::{ApprovalChannelSetting, HarnessPackage, Workspace};
 use lazyhand_runtime::{
     DEFAULT_DEBOUNCE_MS, DryRunStubs, GrantPersistCallback, RunMode, RunOptions, RunResult,
     RunStatus, Runtime, start_debounced_watcher,
@@ -16,9 +17,10 @@ use lazyhand_telemetry::{
     EventSink, EventsTarget, JsonlEventSink, OtelGuard, TraceTarget, TtyProgressSink,
     format_trace_tree, init_otlp_tracer, init_stdout_otel_tracer,
 };
+use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use crate::commands::{grants, resolve_harness_dir};
+use crate::commands::{grants, resolve_run_invocation};
 use crate::inputs::parse_cli_inputs;
 use crate::runtime_setup::{
     build_provider_registry, resolve_run_approval_channel, spawn_ctrl_c_token,
@@ -28,8 +30,15 @@ use crate::watch;
 
 #[derive(Args, Clone)]
 pub(crate) struct RunArgs {
-    /// Path to the harness folder (defaults to the current directory if it is a harness).
-    pub(crate) dir: Option<PathBuf>,
+    /// Harness path, workspace member, or task text.
+    /// An existing path or member name selects that harness. One other value is the `task`
+    /// input when the current harness declares `task` (`lazyhand run "check git status"`).
+    #[arg(value_name = "TARGET_OR_TASK")]
+    pub(crate) target: Option<String>,
+
+    /// Task text when TARGET_OR_TASK names a harness (`lazyhand run <target> <task>`).
+    #[arg(value_name = "TASK")]
+    pub(crate) task: Option<String>,
 
     /// Input key=value pairs (repeatable).
     #[arg(long = "input", short = 'i')]
@@ -43,8 +52,9 @@ pub(crate) struct RunArgs {
     #[arg(long)]
     pub(crate) stubs: Option<PathBuf>,
 
-    /// Override manifest approvals: deny, allow, terminal, or a script.yaml/json path.
-    /// When omitted, a terminal uses the manifest channels; a non-terminal fails closed to deny.
+    /// Override approvals: `deny`, `allow`, `terminal`, or a script path.
+    /// When omitted, `[approvals].channel` in `lazyhand.toml` is used. `terminal` prompts only
+    /// when stdin and stdout are TTYs; otherwise approvals are denied.
     #[arg(long)]
     pub(crate) approve: Option<String>,
 
@@ -105,7 +115,13 @@ struct EventRunConfig {
 }
 
 pub(crate) async fn execute(args: RunArgs) -> Result<ExitCode> {
-    let dir = resolve_harness_dir(args.dir.clone())?;
+    let invocation = resolve_run_invocation(
+        &std::env::current_dir()?,
+        args.target.as_deref(),
+        args.task.as_deref(),
+    )?;
+    let dir = invocation.dir;
+    let positional_task = invocation.positional_task;
     let events = event_run_config(&args)?;
     let trace_target = TraceTarget::parse(&args.trace)?;
     let _otel_guard: Option<OtelGuard> = match &trace_target {
@@ -123,6 +139,7 @@ pub(crate) async fn execute(args: RunArgs) -> Result<ExitCode> {
         let shutdown = spawn_ctrl_c_token();
         let args_arc = Arc::new(args.clone());
         let dir_arc = Arc::new(dir.clone());
+        let task_arc = Arc::new(positional_task.clone());
         let tt_arc = Arc::new(trace_target);
         let events = Arc::new(events);
         watch::run_hot_loop(
@@ -133,9 +150,10 @@ pub(crate) async fn execute(args: RunArgs) -> Result<ExitCode> {
             move |pkg, cancel| {
                 let a = Arc::clone(&args_arc);
                 let d = Arc::clone(&dir_arc);
+                let task = Arc::clone(&task_arc);
                 let tt = Arc::clone(&tt_arc);
                 let ev = Arc::clone(&events);
-                async move { execute_single_run(&a, &d, pkg, cancel, &tt, &ev).await }
+                async move { execute_single_run(&a, &d, task.as_deref(), pkg, cancel, &tt, &ev).await }
             },
             |_| {},
         )
@@ -147,7 +165,16 @@ pub(crate) async fn execute(args: RunArgs) -> Result<ExitCode> {
     let pkg = HarnessPackage::load(utf8)?;
     let cancel = spawn_ctrl_c_token();
 
-    let res = execute_single_run(&args, &dir, pkg, cancel, &trace_target, &events).await?;
+    let res = execute_single_run(
+        &args,
+        &dir,
+        positional_task.as_deref(),
+        pkg,
+        cancel,
+        &trace_target,
+        &events,
+    )
+    .await?;
     if res.status == RunStatus::Ok {
         Ok(ExitCode::SUCCESS)
     } else {
@@ -182,14 +209,22 @@ fn event_run_config(args: &RunArgs) -> Result<EventRunConfig> {
 async fn execute_single_run(
     args: &RunArgs,
     dir: &std::path::Path,
+    positional_task: Option<&str>,
     pkg: HarnessPackage,
     cancel: CancellationToken,
     trace_target: &TraceTarget,
     events: &EventRunConfig,
 ) -> Result<RunResult> {
-    let inputs = parse_cli_inputs(&args.inputs, &pkg)?;
-    let approval_channel =
-        resolve_run_approval_channel(args.approve.as_deref(), std::io::stdin().is_terminal())?;
+    let inputs = assemble_inputs(&args.inputs, positional_task, &pkg)?;
+    let resolved = resolve_run_approval_channel(
+        args.approve.as_deref(),
+        configured_approval_channel(dir)?,
+        std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
+    )?;
+    if let Some(note) = resolved.note {
+        eprintln!("{note}");
+    }
+    let prompt_grants = interactive_grant_prompt(resolved.channel.id(), events);
     let stubs = match &args.stubs {
         Some(p) => DryRunStubs::load(p).map_err(|e| anyhow::anyhow!(e))?,
         None => DryRunStubs::default(),
@@ -209,7 +244,6 @@ async fn execute_single_run(
     } else {
         RunMode::Normal
     };
-    let prompt_grants = interactive_grant_prompt(args, events);
     let on_pending_grants: Option<GrantPersistCallback> = if prompt_grants {
         Some(Arc::new(grants::choose_persisted))
     } else {
@@ -228,7 +262,7 @@ async fn execute_single_run(
                 step_mode: args.step,
                 step_lines: args.step_lines,
                 cancel,
-                approval_channel,
+                approval_channel: Some(resolved.channel),
                 test_mocks: None,
                 work_base_override: None,
                 event_sinks: events.sinks.clone(),
@@ -269,11 +303,53 @@ async fn execute_single_run(
     Ok(result)
 }
 
-fn interactive_grant_prompt(args: &RunArgs, events: &EventRunConfig) -> bool {
+fn interactive_grant_prompt(channel_id: &str, events: &EventRunConfig) -> bool {
     if events.jsonl_stdout || !std::io::stdin().is_terminal() {
         return false;
     }
-    matches!(args.approve.as_deref(), None | Some("terminal"))
+    channel_id == "terminal"
+}
+
+fn configured_approval_channel(dir: &Path) -> Result<Option<ApprovalChannelSetting>> {
+    let Some(workspace) = Workspace::discover(dir) else {
+        return Ok(None);
+    };
+    Ok(workspace.approvals().map_err(anyhow::Error::msg)?.channel)
+}
+
+fn assemble_inputs(
+    raw_inputs: &[String],
+    positional_task: Option<&str>,
+    pkg: &HarnessPackage,
+) -> Result<IndexMap<String, Value>> {
+    let Some(task) = positional_task else {
+        return parse_cli_inputs(raw_inputs, pkg);
+    };
+    if raw_inputs.iter().any(|item| cli_input_sets_task(item)) {
+        bail!("task was given both as a positional argument and as --input task=");
+    }
+    if !pkg.manifest.inputs.contains_key("task") {
+        bail!(
+            "harness `{}` has no `task` input; pass values with --input key=value",
+            pkg.manifest.name
+        );
+    }
+    let mut raw = raw_inputs.to_vec();
+    raw.push(format!("task={task}"));
+    parse_cli_inputs(&raw, pkg)
+}
+
+fn cli_input_sets_task(item: &str) -> bool {
+    let trimmed = item.trim();
+    if trimmed.starts_with('{') {
+        return serde_json::from_str::<Value>(trimmed)
+            .ok()
+            .and_then(|value| value.as_object().map(|map| map.contains_key("task")))
+            .unwrap_or(false);
+    }
+    trimmed
+        .split_once('=')
+        .is_some_and(|(key, _)| key.trim() == "task")
 }
 
 fn write_run_summary(result: &RunResult, to_stderr: bool) -> Result<()> {
@@ -296,4 +372,52 @@ fn write_run_summary(result: &RunResult, to_stderr: bool) -> Result<()> {
         print!("{lines}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn task_package(task: bool) -> (tempfile::TempDir, HarnessPackage) {
+        let tmp = tempfile::tempdir().unwrap();
+        let inputs = if task {
+            "inputs:\n  task: { type: string }\n  mode: { type: string }\n"
+        } else {
+            "inputs:\n  mode: { type: string }\n"
+        };
+        std::fs::write(
+            tmp.path().join("manifest.yaml"),
+            format!("schema: lazyhand/1\nname: root\nversion: 0.1.0\n{inputs}"),
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("harness.lua"),
+            "function harness.main() return {} end\n",
+        )
+        .unwrap();
+        let pkg = HarnessPackage::load(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
+        (tmp, pkg)
+    }
+
+    #[test]
+    fn positional_task_fills_task_and_rejects_a_second_source() {
+        let (_tmp, pkg) = task_package(true);
+        let inputs =
+            assemble_inputs(&["mode=auto".into()], Some("check git status"), &pkg).unwrap();
+        assert_eq!(inputs["task"], Value::String("check git status".into()));
+        assert_eq!(inputs["mode"], Value::String("auto".into()));
+
+        let flag = assemble_inputs(&["task=from-flag".into()], None, &pkg).unwrap();
+        assert_eq!(flag["task"], Value::String("from-flag".into()));
+
+        let conflict = assemble_inputs(&["task=from-flag".into()], Some("from-arg"), &pkg);
+        assert!(conflict.unwrap_err().to_string().contains("--input task="));
+        let json_conflict =
+            assemble_inputs(&[r#"{"task":"from-json"}"#.into()], Some("from-arg"), &pkg);
+        assert!(json_conflict.is_err());
+
+        let (_bare, bare) = task_package(false);
+        let missing = assemble_inputs(&[], Some("check git status"), &bare).unwrap_err();
+        assert!(missing.to_string().contains("no `task` input"), "{missing}");
+    }
 }
