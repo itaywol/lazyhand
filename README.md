@@ -6,7 +6,7 @@
   </picture>
 </p>
 
-**Composable evolving agentic workflows.** Write them in Lua; run them under explicit permissions, limits, and approvals.
+**Composable evolving agentic workflows.** Explore a new task with a model, then reuse that harness on a smaller or local one: deterministic Lua steps, and direct `mcp.call` without a model.
 
 ## Install
 
@@ -30,10 +30,9 @@ lazyhand run <name>
 
 ## How it works
 
-- A harness is a folder: `manifest.yaml`, `harness.lua`, `prompts/`, `tests/`.
-- Capabilities (shell, fs, http, MCP, sub-harnesses) are declared up front; anything beyond that needs approval at run time.
-- `judge()` makes typed model calls; secrets are referenced by name; runs emit OpenTelemetry traces.
-- The generated `root` harness drafts new harnesses into `_drafts/`; `harness promote` checks and tests a draft, shows its permissions diff, and moves it into the workspace.
+- `root` routes a known task with `judge` and `harness.run`. A new task goes through `agent.run` under a narrowed `allow`; `introspect.run` captures the run, and `evolve` writes `_drafts/<slug>/` via `drafts.write`. `harness promote` checks, tests, and moves it into the workspace.
+- Run that harness by name. Direct `mcp.call` does not call a model, so the rerun need not use a frontier model. Each provider in `lazyhand.toml` sets a `model`; `judge()` and `agent.run` take `provider`.
+- Breaking `mcp.drift` sends `root` back to explore, which can draft again. Capabilities are scoped; pass `--approve` when one is not granted.
 
 More: [CLI and workspace reference](docs/reference.md) · [examples/vuln-triage](examples/vuln-triage)
 
