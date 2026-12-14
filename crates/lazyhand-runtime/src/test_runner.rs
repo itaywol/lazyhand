@@ -498,7 +498,9 @@ fn register_run_bridge(
                 reg.register("mock", Arc::clone(&jm_clone) as _);
 
                 let script = app_clone.lock().unwrap().clone();
-                let channel = Arc::new(ScriptedChannel::from_script(script));
+                let channel = Arc::new(
+                    ScriptedChannel::from_script(script).map_err(mlua::Error::RuntimeError)?,
+                );
 
                 let rt = Runtime::new(reg, sec_clone);
                 let run_res = rt

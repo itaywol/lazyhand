@@ -229,11 +229,17 @@ pub struct ApprovalScript {
     pub rules: Vec<ScriptRule>,
 }
 
+struct CompiledScriptRule {
+    action: String,
+    target: Option<globset::GlobMatcher>,
+    outcome: ApprovalOutcome,
+}
+
 /// Scripted approval channel for tests and `--approve <script.yaml>`.
 pub struct ScriptedChannel {
     id: String,
     queue: Mutex<VecDeque<ApprovalOutcome>>,
-    rules: Vec<ScriptRule>,
+    rules: Vec<CompiledScriptRule>,
     default: ApprovalOutcome,
 }
 
@@ -247,13 +253,13 @@ impl ScriptedChannel {
         }
     }
 
-    pub fn from_script(script: ApprovalScript) -> Self {
-        Self {
+    pub fn from_script(script: ApprovalScript) -> Result<Self, String> {
+        Ok(Self {
             id: "scripted".into(),
             queue: Mutex::new(VecDeque::new()),
-            rules: script.rules,
+            rules: compile_script_rules(script.rules)?,
             default: script.default,
-        }
+        })
     }
 
     pub fn from_file(path: &Path) -> Result<Self, String> {
@@ -271,7 +277,51 @@ impl ScriptedChannel {
             )
             .map_err(|e| e.to_string())?
         };
-        Ok(Self::from_script(script))
+        Self::from_script(script)
+    }
+
+    pub(crate) fn with_id(mut self, id: impl Into<String>) -> Self {
+        self.id = id.into();
+        self
+    }
+}
+
+fn compile_script_rules(rules: Vec<ScriptRule>) -> Result<Vec<CompiledScriptRule>, String> {
+    let mut compiled = Vec::with_capacity(rules.len());
+    for rule in rules {
+        if rule.action.is_empty() {
+            return Err("approval script rule `action` must be non-empty".into());
+        }
+        let target = match rule.target_glob.as_deref() {
+            None => None,
+            Some("") => {
+                return Err("approval script `target_glob` must be non-empty when set".into());
+            }
+            Some(pat) => Some(
+                Glob::new(pat)
+                    .map_err(|e| format!("invalid approval script target_glob `{pat}`: {e}"))?
+                    .compile_matcher(),
+            ),
+        };
+        compiled.push(CompiledScriptRule {
+            action: rule.action,
+            target,
+            outcome: rule.outcome,
+        });
+    }
+    Ok(compiled)
+}
+
+fn script_rule_matches(rule: &CompiledScriptRule, action: &Action) -> bool {
+    if rule.action != "*" && rule.action != action.kind().to_string() {
+        return false;
+    }
+    match &rule.target {
+        None => true,
+        Some(matcher) => action
+            .glob_targets()
+            .iter()
+            .any(|target| matcher.is_match(target)),
     }
 }
 
@@ -286,20 +336,9 @@ impl ApprovalChannel for ScriptedChannel {
             return ApprovalDecision::once(next);
         }
         if let Some(action) = &req.action {
-            let kind_str = action.kind().to_string();
-            let target = action.target_summary();
             for rule in &self.rules {
-                if rule.action == "*" || rule.action == kind_str {
-                    let target_ok = match &rule.target_glob {
-                        None => true,
-                        Some(pat) => Glob::new(pat)
-                            .ok()
-                            .map(|g| g.compile_matcher().is_match(&target))
-                            .unwrap_or(false),
-                    };
-                    if target_ok {
-                        return ApprovalDecision::once(rule.outcome);
-                    }
+                if script_rule_matches(rule, action) {
+                    return ApprovalDecision::once(rule.outcome);
                 }
             }
         }

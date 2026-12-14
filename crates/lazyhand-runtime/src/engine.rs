@@ -261,7 +261,9 @@ impl Runtime {
             resolver,
             Arc::clone(&enforcer),
             opts.approval_channel.clone(),
-        );
+            pkg.root.as_std_path(),
+        )
+        .map_err(RuntimeError::ApprovalScript)?;
         engine.set_identity(
             &pkg.manifest.name,
             &opts.harness_dir,

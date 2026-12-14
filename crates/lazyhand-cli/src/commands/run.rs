@@ -53,8 +53,10 @@ pub(crate) struct RunArgs {
     pub(crate) stubs: Option<PathBuf>,
 
     /// Override approvals: `deny`, `allow`, `terminal`, or a script path.
-    /// When omitted, `[approvals].channel` in `lazyhand.toml` is used. `terminal` prompts only
-    /// when stdin and stdout are TTYs; otherwise approvals are denied.
+    /// When omitted, `[approvals].channel` in `lazyhand.toml` is used (`terminal`, `deny`, or a
+    /// script path). With neither, manifest channels apply. `terminal` prompts only when stdin
+    /// and stdout are TTYs; otherwise those approvals are denied. A missing or invalid script
+    /// is an error.
     #[arg(long)]
     pub(crate) approve: Option<String>,
 
@@ -218,15 +220,20 @@ async fn execute_single_run(
     events: &EventRunConfig,
 ) -> Result<RunResult> {
     let inputs = assemble_inputs(&args.inputs, positional_value, &pkg)?;
+    let (configured, script_base) = configured_approval_channel(dir)?;
     let resolved = resolve_run_approval_channel(
         args.approve.as_deref(),
-        configured_approval_channel(dir)?,
+        configured.as_ref(),
         std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
+        &script_base,
     )?;
     if let Some(note) = resolved.note {
         eprintln!("{note}");
     }
-    let prompt_grants = interactive_grant_prompt(resolved.channel.id(), events);
+    let prompt_grants = resolved
+        .channel
+        .as_ref()
+        .is_some_and(|channel| interactive_grant_prompt(channel.id(), events));
     let stubs = match &args.stubs {
         Some(p) => DryRunStubs::load(p).map_err(|e| anyhow::anyhow!(e))?,
         None => DryRunStubs::default(),
@@ -264,7 +271,7 @@ async fn execute_single_run(
                 step_mode: args.step,
                 step_lines: args.step_lines,
                 cancel,
-                approval_channel: Some(resolved.channel),
+                approval_channel: resolved.channel,
                 test_mocks: None,
                 work_base_override: None,
                 event_sinks: events.sinks.clone(),
@@ -312,11 +319,12 @@ fn interactive_grant_prompt(channel_id: &str, events: &EventRunConfig) -> bool {
     channel_id == "terminal"
 }
 
-fn configured_approval_channel(dir: &Path) -> Result<Option<ApprovalChannelSetting>> {
+fn configured_approval_channel(dir: &Path) -> Result<(Option<ApprovalChannelSetting>, PathBuf)> {
     let Some(workspace) = Workspace::discover(dir) else {
-        return Ok(None);
+        return Ok((None, dir.to_path_buf()));
     };
-    Ok(workspace.approvals().map_err(anyhow::Error::msg)?.channel)
+    let channel = workspace.approvals().map_err(anyhow::Error::msg)?.channel;
+    Ok((channel, workspace.root.as_std_path().to_path_buf()))
 }
 
 fn assemble_inputs(

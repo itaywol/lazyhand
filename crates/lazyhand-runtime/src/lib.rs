@@ -29,7 +29,39 @@ pub fn check_package(pkg: &lazyhand_format::HarnessPackage) -> Vec<lazyhand_form
     let mut diags = pkg.check();
     diags.extend(check_lua_syntax(pkg));
     diags.extend(mcp_lock_diagnostics(pkg));
+    diags.extend(scripted_approval_diagnostics(pkg));
     diags
+}
+
+fn scripted_approval_diagnostics(
+    pkg: &lazyhand_format::HarnessPackage,
+) -> Vec<lazyhand_format::Diagnostic> {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    use lazyhand_policy::{HostEnforcer, PathResolver, PolicyEngine};
+
+    let root = pkg.root.as_std_path();
+    let resolver = PathResolver::new(root, HashMap::new());
+    let enforcer = Arc::new(HostEnforcer::new(
+        &lazyhand_format::LimitsSpec::default(),
+        &resolver,
+    ));
+    match PolicyEngine::new(
+        &pkg.manifest.grants,
+        &pkg.manifest.approvals,
+        resolver,
+        enforcer,
+        None,
+        root,
+    ) {
+        Ok(_) => Vec::new(),
+        Err(err) => vec![lazyhand_format::Diagnostic::error(
+            lazyhand_format::SourceLocation::file(pkg.root.join("manifest.yaml")),
+            "approvals.script_invalid",
+            err,
+        )],
+    }
 }
 
 fn mcp_lock_diagnostics(pkg: &lazyhand_format::HarnessPackage) -> Vec<lazyhand_format::Diagnostic> {
@@ -2017,6 +2049,120 @@ end)
                 .iter()
                 .map(|case| case.error.clone())
                 .collect::<Vec<_>>()
+        );
+    }
+
+    #[tokio::test]
+    async fn scripted_manifest_approvals_are_traced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let manifest = r#"
+schema: lazyhand/1
+name: scripted-approvals
+version: 0.1.0
+outputs:
+  out: { type: string }
+  denied: { type: boolean }
+approvals:
+  default_channel: sim
+  channels:
+    sim:
+      type: scripted
+      script: approvals.yaml
+  rules:
+    - action: shell.run
+      channel: sim
+"#;
+        let lua = r#"
+function harness.main()
+  local sh = shell.run { program = "echo", args = { "hi" } }
+  local ok, err = pcall(function()
+    shell.run { program = "true", args = { "x" } }
+  end)
+  return { out = sh.stdout, denied = not ok, err = tostring(err or "") }
+end
+"#;
+        let script = r#"
+default: denied
+rules:
+  - action: shell.run
+    target_glob: echo
+    outcome: approved
+"#;
+        let pkg = write_harness(
+            tmp.path(),
+            manifest,
+            lua,
+            &[],
+            &[("approvals.yaml", script)],
+        );
+        assert!(check_package(&pkg).is_empty(), "{:?}", check_package(&pkg));
+
+        let rt = Runtime::new(ProviderRegistry::new(), Arc::new(MapSecretProvider::new()));
+        let res = rt.run(&pkg, RunOptions::default()).await.unwrap();
+        assert!(res.outputs["out"].as_str().unwrap().contains("hi"));
+        assert_eq!(res.outputs["denied"], json!(true));
+
+        let approvals: Vec<_> = res
+            .spans
+            .iter()
+            .filter(|span| span.name == "lazyhand.approval")
+            .collect();
+        assert_eq!(approvals.len(), 2, "{approvals:?}");
+        let approved = approvals.iter().find(|span| {
+            span.attributes
+                .get("approval.outcome")
+                .and_then(|v| v.as_str())
+                == Some("approved")
+        });
+        let denied = approvals.iter().find(|span| {
+            span.attributes
+                .get("approval.outcome")
+                .and_then(|v| v.as_str())
+                == Some("denied")
+        });
+        let approved = approved.expect("approved approval span");
+        let denied = denied.expect("denied approval span");
+        assert!(
+            approved
+                .attributes
+                .get("target")
+                .and_then(|v| v.as_str())
+                .is_some_and(|target| target.contains("echo")),
+            "{approved:?}"
+        );
+        assert!(
+            denied
+                .attributes
+                .get("target")
+                .and_then(|v| v.as_str())
+                .is_some_and(|target| target.contains("true")),
+            "{denied:?}"
+        );
+        assert_eq!(
+            approved
+                .attributes
+                .get("approval.channel")
+                .and_then(|v| v.as_str()),
+            Some("sim")
+        );
+
+        std::fs::write(tmp.path().join("approvals.yaml"), "default: [").unwrap();
+        let broken = HarnessPackage::load(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
+        let err = rt
+            .run(&broken, RunOptions::default())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("sim") && err.contains("approvals.yaml"),
+            "{err}"
+        );
+        assert!(
+            check_package(&broken)
+                .iter()
+                .any(|diag| diag.code == "approvals.script_invalid"),
+            "{:?}",
+            check_package(&broken)
         );
     }
 }
