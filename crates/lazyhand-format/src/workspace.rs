@@ -18,6 +18,20 @@ pub struct WorkspaceConfig {
     pub promote_to: Option<String>,
 }
 
+/// `[approvals].channel` in `lazyhand.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ApprovalChannelSetting {
+    Terminal,
+    Deny,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct ApprovalsConfig {
+    #[serde(default)]
+    pub channel: Option<ApprovalChannelSetting>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceMember {
     pub name: String,
@@ -29,6 +43,8 @@ pub struct WorkspaceMember {
 struct LazyhandToml {
     #[serde(default)]
     workspace: Option<WorkspaceConfig>,
+    #[serde(default)]
+    approvals: Option<ApprovalsConfig>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -76,15 +92,21 @@ impl Workspace {
     }
 
     pub fn config(&self) -> Result<WorkspaceConfig, String> {
+        Ok(self.read_toml()?.workspace.unwrap_or_default())
+    }
+
+    pub fn approvals(&self) -> Result<ApprovalsConfig, String> {
+        Ok(self.read_toml()?.approvals.unwrap_or_default())
+    }
+
+    fn read_toml(&self) -> Result<LazyhandToml, String> {
         let path = self.toml_path();
         if !path.is_file() {
-            return Ok(WorkspaceConfig::default());
+            return Ok(LazyhandToml::default());
         }
         let text = std::fs::read_to_string(&path)
             .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-        let parsed: LazyhandToml = toml::from_str(&text)
-            .map_err(|e| format!("invalid TOML in {}: {e}", path.display()))?;
-        Ok(parsed.workspace.unwrap_or_default())
+        toml::from_str(&text).map_err(|e| format!("invalid TOML in {}: {e}", path.display()))
     }
 
     pub fn member_patterns(&self) -> Result<Vec<String>, String> {
@@ -1008,5 +1030,47 @@ mod tests {
         assert!(updated.contains("[providers.ollama]"), "{updated}");
         assert!(ws.pattern_matches_rel("triage").unwrap());
         assert!(!ws.append_member_to_toml("triage").unwrap());
+    }
+
+    #[test]
+    fn approvals_channel_parses_terminal_or_deny() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).unwrap();
+        std::fs::write(
+            root.join("lazyhand.toml"),
+            "[workspace]\nharnesses = [\".\"]\n\n[approvals]\nchannel = \"terminal\"\n",
+        )
+        .unwrap();
+        let ws = Workspace::at(&root);
+        assert_eq!(
+            ws.approvals().unwrap().channel,
+            Some(ApprovalChannelSetting::Terminal)
+        );
+        assert_eq!(ws.config().unwrap().harnesses.unwrap(), vec!["."]);
+
+        std::fs::write(
+            root.join("lazyhand.toml"),
+            "[approvals]\nchannel = \"deny\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            ws.approvals().unwrap().channel,
+            Some(ApprovalChannelSetting::Deny)
+        );
+
+        std::fs::write(
+            root.join("lazyhand.toml"),
+            "[workspace]\nharnesses = [\".\"]\n",
+        )
+        .unwrap();
+        assert_eq!(ws.approvals().unwrap().channel, None);
+
+        std::fs::write(
+            root.join("lazyhand.toml"),
+            "[approvals]\nchannel = \"allow\"\n",
+        )
+        .unwrap();
+        let err = ws.approvals().unwrap_err();
+        assert!(err.contains("terminal") && err.contains("deny"), "{err}");
     }
 }

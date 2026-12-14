@@ -174,9 +174,7 @@ fn print_next_steps(dir: &Path, provider: StarterProvider) {
             dir.display()
         );
     }
-    println!(
-        "  2. lazyhand run --approve terminal --input task=\"draft a harness that checks git status\""
-    );
+    println!("  2. lazyhand run \"check git status\"");
     println!("  3. lazyhand harness promote <name>");
     println!("  4. lazyhand run <name>");
 }
@@ -206,7 +204,16 @@ mod tests {
                 lazyhand_providers::UserConfig::load_with_defaults(Some(tmp.path())).unwrap();
             assert!(cfg.providers.contains_key(provider.alias()));
             assert!(rendered_toml.contains("[workspace]"));
+            assert!(rendered_toml.contains("[approvals]"));
+            assert!(rendered_toml.contains("channel = \"terminal\""));
             assert!(rendered_toml.contains("# [mcp.github]"));
+            let ws = lazyhand_format::Workspace::at(
+                camino::Utf8Path::from_path(tmp.path()).expect("utf-8 temp path"),
+            );
+            assert_eq!(
+                ws.approvals().unwrap().channel,
+                Some(lazyhand_format::ApprovalChannelSetting::Terminal)
+            );
 
             let rendered_manifest = render_template("manifest.yaml", manifest_raw, provider);
             assert!(rendered_manifest.contains(&format!("default: {}", provider.alias())));

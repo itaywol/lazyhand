@@ -16,47 +16,133 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Result, bail};
-use lazyhand_format::{Workspace, generate_manifest_schema, is_harness_dir};
+use lazyhand_format::{HarnessPackage, Workspace, generate_manifest_schema, is_harness_dir};
 
 use crate::cli::Commands;
 
+#[derive(Debug)]
+pub(crate) struct RunInvocation {
+    pub(crate) dir: PathBuf,
+    pub(crate) positional_value: Option<String>,
+}
+
 pub(crate) fn resolve_harness_dir(target: Option<PathBuf>) -> Result<PathBuf> {
-    let cwd = std::env::current_dir()?;
+    resolve_harness_dir_from(&std::env::current_dir()?, target)
+}
+
+pub(crate) fn resolve_harness_dir_from(cwd: &Path, target: Option<PathBuf>) -> Result<PathBuf> {
     match target {
-        None => {
-            if let Some(dir) = find_enclosing_harness(&cwd) {
-                return Ok(dir);
-            }
-            bail!(
+        None => find_enclosing_harness(cwd).ok_or_else(|| {
+            anyhow::anyhow!(
                 "no harness found in `{}` (expected `manifest.yaml` and `harness.lua`); pass a harness path or run `lazyhand init`",
                 cwd.display()
             )
-        }
-        Some(raw) => {
-            if raw.exists() {
-                return Ok(raw);
+        }),
+        Some(raw) => resolve_named_harness(cwd, &raw),
+    }
+}
+
+/// `lazyhand run [target] [value]`.
+///
+/// The first positional is a harness when it is an existing path or a workspace member name.
+/// Otherwise it is a value for the harness in `cwd` when that directory is itself a harness.
+/// A second positional is a value for the target harness. The harness must declare exactly one
+/// input; that check happens when the value is applied.
+pub(crate) fn resolve_run_invocation(
+    cwd: &Path,
+    target: Option<&str>,
+    value: Option<&str>,
+) -> Result<RunInvocation> {
+    match (target, value) {
+        (None, None) => Ok(RunInvocation {
+            dir: resolve_harness_dir_from(cwd, None)?,
+            positional_value: None,
+        }),
+        (None, Some(_)) => bail!("pass a harness target before a positional value"),
+        (Some(first), Some(second)) => Ok(RunInvocation {
+            dir: resolve_named_harness(cwd, Path::new(first))?,
+            positional_value: Some(second.to_string()),
+        }),
+        (Some(first), None) => {
+            if let Some(dir) = try_resolve_harness_target(cwd, first)? {
+                return Ok(RunInvocation {
+                    dir,
+                    positional_value: None,
+                });
             }
-            let name = raw.to_string_lossy();
-            let trimmed = name.trim();
-            if let Some(workspace) = Workspace::discover(&cwd) {
-                let members = workspace.members().map_err(anyhow::Error::msg)?;
-                if let Some(member) = members.iter().find(|m| m.name == trimmed) {
-                    return Ok(member.dir.clone());
-                }
-                if members.is_empty() {
-                    bail!(
-                        "harness `{trimmed}` not found (no harnesses registered in workspace `{}`)",
-                        workspace.root
-                    );
-                }
-                let known: Vec<&str> = members.iter().map(|m| m.name.as_str()).collect();
+            if !is_harness_dir(cwd) {
                 bail!(
-                    "harness `{trimmed}` not found (known workspace harnesses: {})",
-                    known.join(", ")
+                    "`{}` is not a harness, so `{first}` is not an input (declared inputs: none). Pass a harness path or member, or `--input name=value` inside a harness that declares one input.",
+                    cwd.display()
                 );
             }
-            bail!("harness `{trimmed}` does not exist (and no workspace `lazyhand.toml` found)")
+            Ok(RunInvocation {
+                dir: cwd.to_path_buf(),
+                positional_value: Some(first.to_string()),
+            })
         }
+    }
+}
+
+pub(crate) fn require_sole_input(pkg: &HarnessPackage) -> Result<String> {
+    let names: Vec<&str> = pkg.manifest.inputs.keys().map(String::as_str).collect();
+    if names.len() == 1 {
+        return Ok(names[0].to_string());
+    }
+    let declared = if names.is_empty() {
+        "no inputs".to_string()
+    } else {
+        format!("inputs {}", names.join(", "))
+    };
+    bail!(
+        "harness `{}` declares {declared}; a positional value requires exactly one input. Pass values with `--input name=value`",
+        pkg.manifest.name
+    )
+}
+
+fn try_resolve_harness_target(cwd: &Path, raw: &str) -> Result<Option<PathBuf>> {
+    let candidate = candidate_path(cwd, Path::new(raw));
+    if candidate.exists() {
+        return Ok(Some(candidate));
+    }
+    let trimmed = raw.trim();
+    if let Some(workspace) = Workspace::discover(cwd) {
+        let members = workspace.members().map_err(anyhow::Error::msg)?;
+        if let Some(member) = members.iter().find(|m| m.name == trimmed) {
+            return Ok(Some(member.dir.clone()));
+        }
+    }
+    Ok(None)
+}
+
+fn resolve_named_harness(cwd: &Path, raw: &Path) -> Result<PathBuf> {
+    if let Some(found) = try_resolve_harness_target(cwd, &raw.to_string_lossy())? {
+        return Ok(found);
+    }
+    let name = raw.to_string_lossy();
+    let trimmed = name.trim();
+    if let Some(workspace) = Workspace::discover(cwd) {
+        let members = workspace.members().map_err(anyhow::Error::msg)?;
+        if members.is_empty() {
+            bail!(
+                "harness `{trimmed}` not found (no harnesses registered in workspace `{}`)",
+                workspace.root
+            );
+        }
+        let known: Vec<&str> = members.iter().map(|m| m.name.as_str()).collect();
+        bail!(
+            "harness `{trimmed}` not found (known workspace harnesses: {})",
+            known.join(", ")
+        );
+    }
+    bail!("harness `{trimmed}` does not exist (and no workspace `lazyhand.toml` found)")
+}
+
+fn candidate_path(cwd: &Path, raw: &Path) -> PathBuf {
+    if raw.as_os_str().is_empty() || raw.is_absolute() {
+        raw.to_path_buf()
+    } else {
+        cwd.join(raw)
     }
 }
 
@@ -96,5 +182,120 @@ pub(crate) async fn dispatch(command: Commands) -> Result<ExitCode> {
         Commands::Spec(args) => spec::execute(args),
         Commands::Harness(args) => harness::execute(args).await,
         Commands::Mcp(args) => mcp::execute(args).await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_harness(dir: &Path, name: &str, inputs: &[&str]) {
+        std::fs::create_dir_all(dir).unwrap();
+        let inputs_yaml = if inputs.is_empty() {
+            String::new()
+        } else {
+            let body: String = inputs
+                .iter()
+                .map(|name| format!("  {name}: {{ type: string }}\n"))
+                .collect();
+            format!("inputs:\n{body}")
+        };
+        std::fs::write(
+            dir.join("manifest.yaml"),
+            format!("schema: lazyhand/1\nname: {name}\nversion: 0.1.0\n{inputs_yaml}"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("harness.lua"),
+            "function harness.main() return {} end\n",
+        )
+        .unwrap();
+    }
+
+    fn same_dir(left: &Path, right: &Path) -> bool {
+        std::fs::canonicalize(left).unwrap() == std::fs::canonicalize(right).unwrap()
+    }
+
+    fn workspace() -> (tempfile::TempDir, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        std::fs::write(
+            root.join("lazyhand.toml"),
+            "[workspace]\nharnesses = [\".\", \"harnesses/*\"]\n",
+        )
+        .unwrap();
+        write_harness(&root, "root", &["note"]);
+        write_harness(&root.join("harnesses/demo"), "demo", &[]);
+        std::fs::create_dir_all(root.join("prompts")).unwrap();
+        (tmp, root)
+    }
+
+    #[test]
+    fn positional_value_fills_the_current_harness_only_when_it_is_not_a_target() {
+        let (_tmp, root) = workspace();
+        let demo = root.join("harnesses/demo");
+
+        let cwd_only = resolve_run_invocation(&root, None, None).unwrap();
+        assert!(same_dir(&cwd_only.dir, &root));
+        assert!(cwd_only.positional_value.is_none());
+
+        let by_name = resolve_run_invocation(&root, Some("demo"), None).unwrap();
+        assert!(same_dir(&by_name.dir, &demo));
+        assert!(by_name.positional_value.is_none());
+
+        let by_path = resolve_run_invocation(&root, Some("harnesses/demo"), None).unwrap();
+        assert!(same_dir(&by_path.dir, &demo));
+        assert!(by_path.positional_value.is_none());
+
+        let dotted = resolve_run_invocation(&root, Some("."), Some("check git status")).unwrap();
+        assert!(same_dir(&dotted.dir, &root));
+        assert_eq!(dotted.positional_value.as_deref(), Some("check git status"));
+
+        let value = resolve_run_invocation(&root, Some("check git status"), None).unwrap();
+        assert!(same_dir(&value.dir, &root));
+        assert_eq!(value.positional_value.as_deref(), Some("check git status"));
+
+        let missing_path = resolve_run_invocation(&root, Some("./missing"), None).unwrap();
+        assert!(same_dir(&missing_path.dir, &root));
+        assert_eq!(missing_path.positional_value.as_deref(), Some("./missing"));
+
+        let from_prompts =
+            resolve_run_invocation(&root.join("prompts"), Some("check git status"), None)
+                .unwrap_err();
+        assert!(
+            from_prompts.to_string().contains("not a harness"),
+            "{from_prompts}"
+        );
+        assert!(
+            from_prompts.to_string().contains("--input"),
+            "{from_prompts}"
+        );
+
+        let on_demo = resolve_run_invocation(&demo, Some("check git status"), None).unwrap();
+        assert!(same_dir(&on_demo.dir, &demo));
+        assert_eq!(
+            on_demo.positional_value.as_deref(),
+            Some("check git status")
+        );
+
+        let targeted =
+            resolve_run_invocation(&root, Some("demo"), Some("check git status")).unwrap();
+        assert!(same_dir(&targeted.dir, &demo));
+        assert_eq!(
+            targeted.positional_value.as_deref(),
+            Some("check git status")
+        );
+
+        std::fs::write(root.join("notes"), "x").unwrap();
+        let file = resolve_run_invocation(&root, Some("notes"), None).unwrap();
+        assert!(same_dir(&file.dir, &root.join("notes")));
+        assert!(file.positional_value.is_none());
+
+        let two_unknown =
+            resolve_run_invocation(&root, Some("check git status"), Some("extra")).unwrap_err();
+        assert!(
+            two_unknown.to_string().contains("check git status"),
+            "{two_unknown}"
+        );
     }
 }

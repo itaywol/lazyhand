@@ -566,11 +566,18 @@ fn cli_init_scaffolds_root_harness_and_passes_check_test_and_overwrite_guard() {
         .assert()
         .success()
         .stdout(predicate::str::contains("lazyhand check && lazyhand test"))
-        .stdout(predicate::str::contains("lazyhand run --approve"))
+        .stdout(predicate::str::contains(
+            "lazyhand run \"check git status\"",
+        ))
         .stdout(predicate::str::contains("lazyhand harness promote"))
         .stdout(predicate::str::contains("lazyhand run <name>"));
 
     assert!(ws.join("lazyhand.toml").is_file());
+    let init_toml = std::fs::read_to_string(ws.join("lazyhand.toml")).unwrap();
+    assert!(
+        init_toml.contains("[approvals]\nchannel = \"terminal\""),
+        "{init_toml}"
+    );
     assert!(ws.join("manifest.yaml").is_file());
     assert!(ws.join("harness.lua").is_file());
     assert!(ws.join("prompts/route.md").is_file());
@@ -830,4 +837,195 @@ fn cli_workspace_flat_layout_name_resolution_promote_append_and_duplicates() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("duplicate harness name `triage`"));
+}
+
+fn write_task_shell_harness(dir: &std::path::Path, name: &str) {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(
+        dir.join("manifest.yaml"),
+        format!(
+            "schema: lazyhand/1\nname: {name}\nversion: 0.1.0\ninputs:\n  task: {{ type: string, required: true }}\napprovals:\n  rules:\n    - action: shell.run\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("harness.lua"),
+        "function harness.main(inputs)\n  local sh = shell.run { program = \"echo\", args = { inputs.task } }\n  return { task = inputs.task, echoed = sh.stdout }\nend\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn fresh_init_run_without_a_tty_notes_and_does_not_prompt() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path().join("my-workflows");
+    AssertCommand::new(lazyhand_bin())
+        .args(["init", ws.to_str().unwrap()])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "lazyhand run \"check git status\"",
+        ));
+
+    let output = AssertCommand::new(lazyhand_bin())
+        .current_dir(&ws)
+        .env("LAZYHAND_PROVIDER_OLLAMA_URL", "http://127.0.0.1:1")
+        .args(["run", "check git status"])
+        .assert()
+        .failure()
+        .get_output()
+        .clone();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("approvals.channel is \"terminal\" but stdin/stdout is not a TTY"),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("[lazyhand approval]"),
+        "non-tty run prompted:\n{stderr}"
+    );
+}
+
+#[test]
+fn positional_task_and_config_approval_channel() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path().to_path_buf();
+    std::fs::write(
+        ws.join("lazyhand.toml"),
+        "[workspace]\nharnesses = [\".\", \"harnesses/*\"]\n\n[approvals]\nchannel = \"terminal\"\n",
+    )
+    .unwrap();
+    write_task_shell_harness(&ws, "root");
+    write_simple_harness(&ws.join("harnesses/demo"), "demo");
+
+    let denied = AssertCommand::new(lazyhand_bin())
+        .current_dir(&ws)
+        .args(["run", "check git status"])
+        .assert()
+        .failure()
+        .get_output()
+        .clone();
+    let denied_err = String::from_utf8(denied.stderr).unwrap();
+    assert!(
+        denied_err.contains("approvals.channel is \"terminal\" but stdin/stdout is not a TTY"),
+        "{denied_err}"
+    );
+    assert!(denied_err.contains("approval denied"), "{denied_err}");
+    assert!(denied_err.contains("auto-deny"), "{denied_err}");
+    assert!(!denied_err.contains("[lazyhand approval]"), "{denied_err}");
+
+    let cli_deny = AssertCommand::new(lazyhand_bin())
+        .current_dir(&ws)
+        .args(["run", "--approve", "deny", "check git status"])
+        .assert()
+        .failure()
+        .get_output()
+        .clone();
+    let cli_deny_err = String::from_utf8(cli_deny.stderr).unwrap();
+    assert!(cli_deny_err.contains("approval denied"), "{cli_deny_err}");
+    assert!(
+        !cli_deny_err.contains("not a TTY"),
+        "cli --approve should not log the config note:\n{cli_deny_err}"
+    );
+
+    AssertCommand::new(lazyhand_bin())
+        .current_dir(&ws)
+        .args(["run", "--approve", "allow", "check git status"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("check git status"));
+
+    AssertCommand::new(lazyhand_bin())
+        .current_dir(&ws)
+        .args(["run", "demo"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("demo"));
+
+    AssertCommand::new(lazyhand_bin())
+        .current_dir(&ws)
+        .args(["run", "demo", "check git status"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("declares no inputs"))
+        .stderr(predicate::str::contains("--input name=value"));
+
+    let (asked, transcript) = run_on_pty(&ws, &["run", "check git status"]);
+    assert!(asked, "expected a terminal approval prompt:\n{transcript}");
+    assert!(transcript.contains("[lazyhand approval]"), "{transcript}");
+    assert!(transcript.contains("[y]es once"), "{transcript}");
+    assert!(
+        !transcript.contains("not a TTY"),
+        "tty run should prompt, not deny up front:\n{transcript}"
+    );
+    assert!(
+        transcript.contains("approval denied") && transcript.contains("terminal"),
+        "{transcript}"
+    );
+}
+
+fn run_on_pty(dir: &std::path::Path, args: &[&str]) -> (bool, String) {
+    let script = r#"
+import os, pty, select, subprocess, sys, time
+master, slave = pty.openpty()
+proc = subprocess.Popen(
+    sys.argv[1:],
+    stdin=slave,
+    stdout=slave,
+    stderr=slave,
+    close_fds=True,
+)
+os.close(slave)
+buf = b""
+answered = False
+deadline = time.time() + 20
+while time.time() < deadline:
+    if proc.poll() is not None:
+        while select.select([master], [], [], 0)[0]:
+            try:
+                chunk = os.read(master, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            buf += chunk
+        break
+    ready, _, _ = select.select([master], [], [], 0.2)
+    if not ready:
+        continue
+    try:
+        chunk = os.read(master, 4096)
+    except OSError:
+        break
+    if not chunk:
+        break
+    buf += chunk
+    if (not answered) and b"[y]es once" in buf:
+        os.write(master, b"n\n")
+        answered = True
+try:
+    os.close(master)
+except OSError:
+    pass
+proc.wait(timeout=5)
+sys.stdout.buffer.write(buf)
+sys.exit(0 if answered else 3)
+"#;
+    let mut command = Command::new("python3");
+    command
+        .arg("-c")
+        .arg(script)
+        .arg(lazyhand_bin())
+        .current_dir(dir);
+    for arg in args {
+        command.arg(arg);
+    }
+    let output = command.output().expect("python pty");
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    if !output.stderr.is_empty() {
+        text.push_str("\npython stderr:\n");
+        text.push_str(&String::from_utf8_lossy(&output.stderr));
+    }
+    text.push_str(&format!("\npython status: {}", output.status));
+    (output.status.success(), text)
 }

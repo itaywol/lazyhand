@@ -4,9 +4,7 @@ version: 0.1.0
 description: Route to promoted harnesses, explore tasks, and draft reusable harnesses under _drafts/.
 
 inputs:
-  task:   { type: string, required: true, description: Task to run or harness to draft. }
-  mode:   { type: string, default: auto, description: "auto (route -> explore -> evolve) or draft (scaffold into _drafts/)." }
-  evolve: { type: boolean, default: true, description: Draft a specialized harness when an exploratory run looks repeatable. }
+  task: { type: string, required: true, description: Task to run or harness to draft. }
 
 outputs:
   result:        { type: any }

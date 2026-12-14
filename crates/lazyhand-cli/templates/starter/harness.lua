@@ -124,7 +124,7 @@ function harness.main(inputs)
   if explored.stop_reason ~= "finished" or inputs.evolve == false then
     return {
       result = explored.artifact,
-      next_step = "Re-run with --approve terminal to elevate capabilities, or run `lazyhand trace last`.",
+      next_step = "Approve extra capabilities in a terminal, or run `lazyhand trace last`.",
     }
   end
 

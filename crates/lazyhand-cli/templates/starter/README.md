@@ -9,7 +9,7 @@ The root harness lives right here at `.` next to `lazyhand.toml`. It routes task
 lazyhand check && lazyhand test
 
 # 2. Run a task or draft a specialized harness
-lazyhand run --approve terminal --input task="draft a harness that checks git status"
+lazyhand run "check git status"
 
 # 3. Verify, promote, and run the promoted harness by name
 lazyhand harness check <name>
@@ -33,6 +33,6 @@ promote_to = "harnesses"
 
 ## Growing your workspace
 
-- **Approvals & grants:** Run with `--approve terminal` to elevate capabilities on demand and persist grants into `overrides/` or `manifest.yaml`.
+- **Approvals & grants:** `[approvals] channel = "terminal"` asks in a terminal before elevating capabilities. Headless runs deny. `--approve` overrides the setting. Persist grants into `overrides/` or `manifest.yaml`.
 - **Inspect runs:** Run `lazyhand trace last` or `lazyhand graph` to inspect execution and control flow.
 - **MCP tools:** Uncomment `[mcp.<server>]` in `lazyhand.toml` and pin schemas with `lazyhand mcp lock`.

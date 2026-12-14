@@ -2,6 +2,9 @@
 harnesses = [".", "harnesses/*"]
 promote_to = "harnesses"
 
+[approvals]
+channel = "terminal"
+
 [providers.ollama]
 kind = "ollama"
 base_url = "http://127.0.0.1:11434"

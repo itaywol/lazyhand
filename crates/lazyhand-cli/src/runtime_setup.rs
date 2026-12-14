@@ -2,22 +2,46 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Result;
-use lazyhand_format::HarnessPackage;
+use lazyhand_format::{ApprovalChannelSetting, HarnessPackage};
 use lazyhand_policy::{ApprovalChannel, AutoChannel, ScriptedChannel, TerminalChannel};
 use lazyhand_providers::{ProviderRegistry, UserConfig};
 use lazyhand_secrets::EnvSecretProvider;
 use tokio_util::sync::CancellationToken;
 
-/// `--approve` installs an override channel. Omitting it on a TTY leaves the manifest's
-/// `approvals` in place; omitting it without a TTY fails closed to deny.
+pub(crate) const NON_TTY_TERMINAL_NOTE: &str =
+    "approvals.channel is \"terminal\" but stdin/stdout is not a TTY; denying approvals";
+
+pub(crate) struct ResolvedApprovalChannel {
+    pub(crate) channel: Arc<dyn ApprovalChannel>,
+    pub(crate) note: Option<&'static str>,
+}
+
+/// `--approve` wins. Otherwise `[approvals].channel = "terminal"` prompts when stdin and
+/// stdout are TTYs. Every other case denies, so CI and other headless runs stay closed.
 pub(crate) fn resolve_run_approval_channel(
-    spec: Option<&str>,
-    stdin_is_tty: bool,
-) -> Result<Option<Arc<dyn ApprovalChannel>>> {
-    match spec {
-        Some(mode) => Ok(Some(parse_approval_channel(mode)?)),
-        None if stdin_is_tty => Ok(None),
-        None => Ok(Some(Arc::new(AutoChannel::deny()))),
+    cli: Option<&str>,
+    configured: Option<ApprovalChannelSetting>,
+    stdio_is_tty: bool,
+) -> Result<ResolvedApprovalChannel> {
+    if let Some(mode) = cli {
+        return Ok(ResolvedApprovalChannel {
+            channel: parse_approval_channel(mode)?,
+            note: None,
+        });
+    }
+    match (configured, stdio_is_tty) {
+        (Some(ApprovalChannelSetting::Terminal), true) => Ok(ResolvedApprovalChannel {
+            channel: Arc::new(TerminalChannel::default()),
+            note: None,
+        }),
+        (Some(ApprovalChannelSetting::Terminal), false) => Ok(ResolvedApprovalChannel {
+            channel: Arc::new(AutoChannel::deny()),
+            note: Some(NON_TTY_TERMINAL_NOTE),
+        }),
+        (Some(ApprovalChannelSetting::Deny) | None, _) => Ok(ResolvedApprovalChannel {
+            channel: Arc::new(AutoChannel::deny()),
+            note: None,
+        }),
     }
 }
 
@@ -71,33 +95,50 @@ mod tests {
     use super::*;
 
     #[test]
-    fn omitted_approve_follows_the_tty_and_explicit_modes_still_override() {
-        let denied = resolve_run_approval_channel(None, false)
-            .unwrap()
-            .expect("non-tty must fail closed");
-        assert_eq!(denied.id(), "auto-deny");
-        assert!(resolve_run_approval_channel(None, true).unwrap().is_none());
+    fn approval_channel_prefers_cli_then_config_terminal_on_a_tty() {
+        let cli_allow = resolve_run_approval_channel(
+            Some("allow"),
+            Some(ApprovalChannelSetting::Terminal),
+            false,
+        )
+        .unwrap();
+        assert_eq!(cli_allow.channel.id(), "auto-allow");
+        assert!(cli_allow.note.is_none());
 
-        assert_eq!(
-            resolve_run_approval_channel(Some("deny"), true)
-                .unwrap()
-                .unwrap()
-                .id(),
-            "auto-deny"
-        );
-        assert_eq!(
-            resolve_run_approval_channel(Some("allow"), false)
-                .unwrap()
-                .unwrap()
-                .id(),
-            "auto-allow"
-        );
-        assert_eq!(
-            resolve_run_approval_channel(Some("terminal"), false)
-                .unwrap()
-                .unwrap()
-                .id(),
-            "terminal"
-        );
+        let cli_deny = resolve_run_approval_channel(
+            Some("deny"),
+            Some(ApprovalChannelSetting::Terminal),
+            true,
+        )
+        .unwrap();
+        assert_eq!(cli_deny.channel.id(), "auto-deny");
+        assert!(cli_deny.note.is_none());
+
+        let cli_terminal = resolve_run_approval_channel(Some("terminal"), None, false).unwrap();
+        assert_eq!(cli_terminal.channel.id(), "terminal");
+        assert!(cli_terminal.note.is_none());
+
+        let configured =
+            resolve_run_approval_channel(None, Some(ApprovalChannelSetting::Terminal), true)
+                .unwrap();
+        assert_eq!(configured.channel.id(), "terminal");
+        assert!(configured.note.is_none());
+
+        let headless =
+            resolve_run_approval_channel(None, Some(ApprovalChannelSetting::Terminal), false)
+                .unwrap();
+        assert_eq!(headless.channel.id(), "auto-deny");
+        assert_eq!(headless.note, Some(NON_TTY_TERMINAL_NOTE));
+
+        for (configured, tty) in [
+            (Some(ApprovalChannelSetting::Deny), true),
+            (Some(ApprovalChannelSetting::Deny), false),
+            (None, true),
+            (None, false),
+        ] {
+            let resolved = resolve_run_approval_channel(None, configured, tty).unwrap();
+            assert_eq!(resolved.channel.id(), "auto-deny");
+            assert!(resolved.note.is_none());
+        }
     }
 }

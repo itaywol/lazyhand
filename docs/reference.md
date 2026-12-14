@@ -32,6 +32,7 @@ lazyhand harness list
 # Target any harness by path, workspace member name, or omit when inside a harness directory
 lazyhand check [target]
 lazyhand test [target]
+lazyhand run [target] [value]
 lazyhand run [target] --input key=value
 lazyhand graph [target]
 lazyhand repl [target]
@@ -55,5 +56,36 @@ promote_to = "harnesses"         # destination for `lazyhand harness promote <na
 ```
 
 When `[workspace].harnesses` is omitted, workspaces default to `harnesses/*`. Promoting a draft outside the configured globs appends its path to `[workspace].harnesses`.
+
+## Approvals
+
+`lazyhand run` picks an approval channel in this order:
+
+1. `--approve deny|allow|terminal|<script>` wins, including when there is no TTY.
+2. Otherwise, if `lazyhand.toml` sets `[approvals] channel = "terminal"` and both stdin and stdout are terminals, the run prompts in the terminal.
+3. Otherwise approval requests are denied. A `terminal` setting with no TTY prints one line and denies, so CI and other headless runs stay closed.
+
+```toml
+[approvals]
+channel = "terminal" # or "deny"
+```
+
+`lazyhand init` writes `channel = "terminal"`. With no `[approvals]` table, runs deny. `--approve allow` and `--approve deny` still override the file.
+
+## Positional value
+
+```bash
+lazyhand run
+lazyhand run <target>
+lazyhand run "<value>"
+lazyhand run <target> "<value>"
+```
+
+- No positional uses the harness in the current directory (or a parent harness, stopping at the workspace root).
+- The first positional is a harness when that path exists or it is a workspace member name. `lazyhand run demo` runs the member `demo`.
+- Otherwise one positional is the value of the only input on the harness in the current directory. The directory must be a harness, and that harness must declare exactly one input, under any name. `lazyhand run "check git status"` fills that input.
+- If the current directory is not a harness, or the harness declares no inputs or more than one, the command fails, names the declared inputs, and tells you to use `--input name=value`.
+- `lazyhand run <target> <value>` requires that target harness to declare exactly one input.
+- A positional value together with `--input` for that same input is an error.
 
 See `examples/vuln-triage` for a complete runnable harness.
