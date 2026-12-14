@@ -5,9 +5,6 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
-  # GitHub only lists workflow_dispatch once this file is on the default branch.
-  # pull_request lets this branch prove the matrix before that. Publish stays tag-only.
-  pull_request:
 
 permissions:
   contents: read
