@@ -10,7 +10,7 @@
 
 A harness that writes itself.
 
-Usual agents rethink every job on a frontier model and burn tokens doing it again. Lazyhand is **workflow driven** and **self evolving**: it figures a job out once, then reruns it on a small or local model (**Ollama** included), or with no model at all. The first pass is **agentic**, and the workflow it saves is **customizable** **Lua** in a **workspace**, checked with **tests**, shaped as **drafts**, and able to call **MCP** tools without a model. **Permissions & grants**, **limits**, and named **secrets** keep each run in bounds, and **deep traceability** is what powers the next evolution.
+Usual agents rethink every job on a frontier model and burn tokens doing it again. Lazyhand is **workflow driven** and **self evolving**: it figures a job out once, then reruns it on a small or local model, or with no model at all. You write the harness that powers your work, with no black box and no harness voodoo: settled steps run as plain code, the **agentic** part steps in only where a choice is still open, and the **customizable** workflow stays fully under your control. **Permissions & grants** set what it may do, and **deep traceability** is what powers the next evolution.
 
 <p align="center">
   <picture>
