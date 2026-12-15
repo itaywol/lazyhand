@@ -105,6 +105,7 @@ async fn run_single_test_file(
 ) -> Result<Vec<LuaTestCaseResult>, RuntimeError> {
     let lua = Lua::new();
     apply_strict_mode(&lua, pkg.root.as_std_path(), None)?;
+    crate::capabilities::register_json(&lua)?;
     preload_test_module(&lua)?;
 
     let state = TestHarnessState::new();

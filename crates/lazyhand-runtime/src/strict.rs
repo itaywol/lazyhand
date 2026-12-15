@@ -288,7 +288,7 @@ fn check_single_lua_file(lua: &Lua, path: &Utf8Path, diags: &mut Vec<Diagnostic>
     }
 }
 
-fn parse_lua_error_line(msg: &str) -> Option<usize> {
+pub(crate) fn parse_lua_error_line(msg: &str) -> Option<usize> {
     msg.split(':').map(str::trim).find_map(|part| {
         (!part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
             .then(|| part.parse().ok())

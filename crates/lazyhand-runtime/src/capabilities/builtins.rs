@@ -8,29 +8,31 @@ use serde_json::{Value as JsonValue, json};
 
 use crate::capabilities::{Capability, CapabilityCx, CheckRecord, SecretHandle, SensitiveValue};
 
+pub(crate) fn register_json(lua: &Lua) -> mlua::Result<()> {
+    let tbl = lua.create_table()?;
+    tbl.set(
+        "encode",
+        lua.create_function(|lua, val: LuaValue| {
+            let json_val: JsonValue = lua.from_value(val)?;
+            serde_json::to_string(&json_val).map_err(|e| mlua::Error::RuntimeError(e.to_string()))
+        })?,
+    )?;
+    tbl.set(
+        "decode",
+        lua.create_function(|lua, text: String| {
+            let json_val: JsonValue = serde_json::from_str(&text)
+                .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
+            lua.to_value(&json_val)
+        })?,
+    )?;
+    lua.globals().set("json", tbl)
+}
+
 pub(super) struct JsonCapability;
 
 impl Capability for JsonCapability {
     fn register(&self, lua: &Lua, _cx: Arc<CapabilityCx>) -> mlua::Result<()> {
-        let tbl = lua.create_table()?;
-        tbl.set(
-            "encode",
-            lua.create_function(|lua, val: LuaValue| {
-                let json_val: JsonValue = lua.from_value(val)?;
-                serde_json::to_string(&json_val)
-                    .map_err(|e| mlua::Error::RuntimeError(e.to_string()))
-            })?,
-        )?;
-        tbl.set(
-            "decode",
-            lua.create_function(|lua, text: String| {
-                let json_val: JsonValue = serde_json::from_str(&text)
-                    .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
-                lua.to_value(&json_val)
-            })?,
-        )?;
-        lua.globals().set("json", tbl)?;
-        Ok(())
+        register_json(lua)
     }
 }
 
