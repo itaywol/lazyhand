@@ -92,7 +92,7 @@ pub fn compact_prompt_lines() -> Vec<String> {
 
 pub fn lazyhand_test_lines() -> Vec<String> {
     vec![
-        "local t = require(\"lazyhand.test\")".into(),
+        "local t = require(\"lazyhand.test\") (globals json.encode / json.decode are available in test files)".into(),
         "t.test(name, fn) — register a test case (do not use global test() or assert.equal)".into(),
         "t.run(inputs?) -> outputs — runs harness.main in sandboxed test mode and populates t.calls and t.trace".into(),
         "t.expect(actual):equals(v) | :not_equals(v) | :contains(s) | :is_true() | :is_false() | :is_nil() | :not_nil()".into(),

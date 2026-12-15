@@ -493,6 +493,69 @@ grants:
         assert!(err.contains("valid grant action"), "{err}");
     }
 
+    #[test]
+    fn prompt_missing_front_matter_includes_minimal_skeleton() {
+        let err = PromptTemplate::parse(Utf8Path::new("triage.md"), "Just a prompt body\n")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("prompt file must start with YAML front matter delimited by `---`")
+                && err.contains("name: triage")
+                && err.contains("inputs: { issue: { type: string } }")
+                && err.contains("questions:")
+                && err.contains("output:"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn prompt_unknown_description_field_suggests_instructions_or_body() {
+        let desc = PromptTemplate::parse(
+            Utf8Path::new("triage.md"),
+            "---\nname: triage\ndescription: classify issues\n---\nbody\n",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            desc.contains("unknown field `description`")
+                && desc.contains("`instructions:`")
+                && desc.contains("below the closing `---`"),
+            "{desc}"
+        );
+
+        let generic = PromptTemplate::parse(
+            Utf8Path::new("triage.md"),
+            "---\nname: triage\nauthor: test\n---\nbody\n",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(generic.contains("unknown field `author`"), "{generic}");
+        assert!(!generic.contains("put free text in"), "{generic}");
+    }
+
+    #[test]
+    fn prompt_scalar_input_under_inputs_suggests_mapping_shape() {
+        let err = PromptTemplate::parse(
+            Utf8Path::new("triage.md"),
+            "---\nname: triage\ninputs:\n  issue: string\n---\n{{ issue }}\n",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("each input is a mapping")
+                && err.contains("issue: { type: string, max_chars: 4000 }"),
+            "{err}"
+        );
+
+        let other = PromptTemplate::parse(
+            Utf8Path::new("triage.md"),
+            "---\nname: triage\nquestions:\n  close: noul\n---\nbody\n",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(!other.contains("each input is a mapping"), "{other}");
+    }
+
     proptest! {
         #[test]
         fn prop_merge_never_silently_loosens_limits(
