@@ -45,6 +45,10 @@ function M.mock.introspect(script)
   __lh_test_mock_introspect(script or {})
 end
 
+function M.mock.drafts(script)
+  __lh_test_mock_drafts(script or {})
+end
+
 function M.mock.mcp(script)
   __lh_test_mock_mcp(script or {})
 end

@@ -79,12 +79,21 @@ pub struct IntrospectMock {
     pub workspace: Option<JsonValue>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DraftsMock {
+    #[serde(default)]
+    pub check: Vec<JsonValue>,
+    #[serde(default)]
+    pub test: Vec<JsonValue>,
+}
+
 #[derive(Debug, Default)]
 pub struct TestMockState {
     pub shell_mocks: Mutex<Vec<ShellStub>>,
     pub http_mocks: Mutex<Vec<HttpStub>>,
     pub harness_mocks: Mutex<Vec<HarnessStub>>,
     pub introspect: Mutex<IntrospectMock>,
+    pub drafts: Mutex<DraftsMock>,
     pub(crate) mcp_tools: Mutex<Vec<mcp::McpToolFixture>>,
     pub(crate) mcp_calls: Mutex<Vec<mcp::McpCallFixture>>,
     pub calls: Mutex<CallCounts>,
@@ -97,6 +106,14 @@ impl TestMockState {
 
     pub fn introspect_mock(&self) -> IntrospectMock {
         self.introspect.lock().unwrap().clone()
+    }
+
+    pub fn next_drafts_check(&self) -> Option<JsonValue> {
+        pop_or_sticky(&mut self.drafts.lock().unwrap().check)
+    }
+
+    pub fn next_drafts_test(&self) -> Option<JsonValue> {
+        pop_or_sticky(&mut self.drafts.lock().unwrap().test)
     }
 
     pub fn match_shell(&self, program: &str, args: &[String]) -> Option<ShellStub> {
@@ -139,6 +156,14 @@ impl TestMockState {
             .rev()
             .find(|stub| stub.matches(method, url))
             .cloned()
+    }
+}
+
+fn pop_or_sticky(queue: &mut Vec<JsonValue>) -> Option<JsonValue> {
+    if queue.len() > 1 {
+        Some(queue.remove(0))
+    } else {
+        queue.first().cloned()
     }
 }
 

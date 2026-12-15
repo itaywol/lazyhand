@@ -75,6 +75,7 @@ impl TestHarnessState {
         self.mocks.mcp_tools.lock().unwrap().clear();
         self.mocks.mcp_calls.lock().unwrap().clear();
         *self.mocks.introspect.lock().unwrap() = crate::capabilities::IntrospectMock::default();
+        *self.mocks.drafts.lock().unwrap() = crate::capabilities::DraftsMock::default();
         self.judge_mock.clear_agent_scripts();
         self.mocks.reset_calls();
         *self.approval_script.lock().unwrap() = ApprovalScript::default();
@@ -121,12 +122,17 @@ async fn run_single_test_file(
     let get_tests: Function = test_mod.get("_get_tests")?;
     let tests_tbl: Table = get_tests.call(())?;
 
-    let mut results = Vec::new();
-    for entry in tests_tbl.sequence_values::<Table>() {
-        let entry = entry?;
-        let name: String = entry.get("name")?;
-        let func: Function = entry.get("fn")?;
+    let cases: Vec<(String, Function)> = {
+        let mut out = Vec::new();
+        for entry in tests_tbl.sequence_values::<Table>() {
+            let entry = entry?;
+            out.push((entry.get("name")?, entry.get("fn")?));
+        }
+        out
+    };
 
+    let mut results = Vec::new();
+    for (name, func) in cases {
         state.reset_case();
 
         let started = std::time::Instant::now();
@@ -277,6 +283,17 @@ fn register_mock_bridges(
                 spec,
                 workspace,
             };
+            Ok(())
+        })?,
+    )?;
+
+    let m = Arc::clone(&state.mocks);
+    lua.globals().set(
+        "__lh_test_mock_drafts",
+        lua.create_function(move |lua, script: Table| {
+            let check = optional_json_list(lua, &script, "check")?;
+            let test = optional_json_list(lua, &script, "test")?;
+            *m.drafts.lock().unwrap() = crate::capabilities::DraftsMock { check, test };
             Ok(())
         })?,
     )?;
@@ -543,6 +560,14 @@ fn optional_json(lua: &Lua, script: &Table, key: &str) -> mlua::Result<Option<Js
     match script.get::<LuaValue>(key)? {
         LuaValue::Nil => Ok(None),
         other => Ok(Some(lua.from_value(other)?)),
+    }
+}
+
+fn optional_json_list(lua: &Lua, script: &Table, key: &str) -> mlua::Result<Vec<JsonValue>> {
+    match optional_json(lua, script, key)? {
+        None => Ok(Vec::new()),
+        Some(JsonValue::Array(items)) => Ok(items),
+        Some(single) => Ok(vec![single]),
     }
 }
 

@@ -216,6 +216,21 @@ fn parse_requested_action(
                 .map_err(mlua::Error::RuntimeError)?;
             Action::DraftsWrite { name, rel, path }
         }
+        "drafts.check" | "drafts.test" => {
+            let name: String = opts.get("name")?;
+            let workspace = cx.workspace.as_ref().ok_or_else(|| {
+                mlua::Error::RuntimeError(format!(
+                    "{action_str} requires a workspace (lazyhand.toml)"
+                ))
+            })?;
+            lazyhand_format::validate_harness_name(&name).map_err(mlua::Error::RuntimeError)?;
+            let path = workspace.draft_dir(&name);
+            if action_str == "drafts.check" {
+                Action::DraftsCheck { name, path }
+            } else {
+                Action::DraftsTest { name, path }
+            }
+        }
         other => {
             let name: String = opts
                 .get::<Option<String>>("name")?

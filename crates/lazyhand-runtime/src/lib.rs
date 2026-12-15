@@ -2344,4 +2344,190 @@ rules:
             check_package(&broken)
         );
     }
+
+    #[tokio::test]
+    async fn drafts_check_and_test_validate_real_drafts_and_enforce_grants() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("lazyhand.toml"),
+            "[workspace]\nharnesses = [\".\"]\n",
+        )
+        .unwrap();
+        let manifest = r#"
+schema: lazyhand/1
+name: root
+version: 0.1.0
+grants:
+  - action: drafts.write
+  - action: drafts.check
+  - action: drafts.test
+"#;
+        let lua = r#"
+function harness.main()
+  drafts.write("demo", "manifest.yaml", "schema: lazyhand/1\nname: demo\nversion: 0.1.0\ngrants:\n  - action: http.request\n    when:\n      host: api.github.com\n")
+  drafts.write("demo", "harness.lua", "function harness.main() return { ok = true } end\n")
+  local bad = drafts.check("demo")
+
+  drafts.write("demo", "manifest.yaml", "schema: lazyhand/1\nname: demo\nversion: 0.1.0\n")
+  local good_check = drafts.check("demo")
+  local no_tests = drafts.test("demo")
+
+  drafts.write("demo", "tests/demo.test.lua", "local t = require(\"lazyhand.test\")\nt.test(\"works\", function()\n  local out = t.run({})\n  t.expect(out.ok):is_true()\nend)\n")
+  local good_test = drafts.test("demo")
+  return {
+    bad_ok = bad.ok,
+    bad_err = bad.errors[1],
+    good_check = good_check.ok,
+    no_tests_ok = no_tests.ok,
+    no_tests_err = no_tests.error,
+    good_test_ok = good_test.ok,
+    good_test_passed = good_test.passed,
+  }
+end
+"#;
+        let pkg = write_harness(root, manifest, lua, &[], &[]);
+        let rt = Runtime::new(ProviderRegistry::new(), Arc::new(MapSecretProvider::new()));
+        let ws = lazyhand_format::Workspace::at(Utf8Path::from_path(root).unwrap());
+        let res = rt
+            .run(
+                &pkg,
+                RunOptions {
+                    workspace: Some(ws.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status, RunStatus::Ok, "{:?}", res.error);
+        assert_eq!(res.outputs["bad_ok"], json!(false));
+        assert!(
+            res.outputs["bad_err"]
+                .as_str()
+                .unwrap()
+                .contains("list of strings"),
+            "{}",
+            res.outputs["bad_err"]
+        );
+        assert_eq!(res.outputs["good_check"], json!(true));
+        assert_eq!(res.outputs["no_tests_ok"], json!(false));
+        assert!(
+            res.outputs["no_tests_err"]
+                .as_str()
+                .unwrap()
+                .contains("tests/*.test.lua"),
+            "{}",
+            res.outputs["no_tests_err"]
+        );
+        assert_eq!(res.outputs["good_test_ok"], json!(true));
+        assert_eq!(res.outputs["good_test_passed"], json!(1));
+
+        let ungranted = write_harness(
+            root,
+            "schema: lazyhand/1\nname: root\nversion: 0.1.0\ngrants:\n  - action: drafts.write\n",
+            "function harness.main()\n  local ok = pcall(drafts.check, \"demo\")\n  local tok = pcall(drafts.test, \"demo\")\n  return { check_ok = ok, test_ok = tok }\nend\n",
+            &[],
+            &[],
+        );
+        let denied = rt
+            .run(
+                &ungranted,
+                RunOptions {
+                    workspace: Some(ws),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(denied.outputs["check_ok"], json!(false));
+        assert_eq!(denied.outputs["test_ok"], json!(false));
+    }
+
+    #[tokio::test]
+    async fn sectioned_introspect_spec_and_agent_prompt_size_attrs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let manifest = r#"
+schema: lazyhand/1
+name: spec-agent
+version: 0.1.0
+grants:
+  - action: introspect.spec
+providers:
+  default: mock
+  allow: [mock]
+"#;
+        let prompt = r#"---
+name: worker
+inputs:
+  task: { type: string }
+output:
+  type: object
+  required: [done]
+  properties:
+    done: { type: boolean }
+---
+## System
+Inspect spec sections on demand.
+
+## User
+{{ task }}
+"#;
+        let lua = r#"
+function harness.main()
+  local res = agent.run("worker", {
+    inputs = { task = "check spec" },
+    allow = { "introspect.spec" },
+  })
+  return {
+    done = res.artifact.done,
+    cap_name = res.steps[1].result.name,
+    field_name = res.steps[2].result.field,
+  }
+end
+"#;
+        let pkg = write_harness(tmp.path(), manifest, lua, &[("worker.md", prompt)], &[]);
+        let mock = Arc::new(MockProvider::new("mock"));
+        mock.set_agent_script(
+            "worker",
+            vec![
+                agent_tool(
+                    "introspect.spec",
+                    json!({ "section": "capability", "name": "http.request" }),
+                ),
+                agent_tool(
+                    "introspect.spec",
+                    json!({ "section": "manifest", "name": "grants" }),
+                ),
+                agent_stop(r#"{"done": true}"#),
+            ],
+        );
+        let mut providers = ProviderRegistry::new();
+        providers.register("mock", mock);
+        let rt = Runtime::new(providers, Arc::new(MapSecretProvider::new()));
+        let res = rt.run(&pkg, RunOptions::default()).await.unwrap();
+        assert_eq!(res.status, RunStatus::Ok, "{:?}", res.error);
+        assert_eq!(res.outputs["done"], json!(true));
+        assert_eq!(res.outputs["cap_name"], json!("http.request"));
+        assert_eq!(res.outputs["field_name"], json!("grants"));
+
+        let agent_span = res
+            .spans
+            .iter()
+            .find(|s| s.name == "lazyhand.agent")
+            .expect("agent span");
+        assert!(
+            agent_span
+                .attributes
+                .get("prompt.chars")
+                .and_then(|v| v.as_u64())
+                .is_some_and(|n| n > 0)
+        );
+        assert!(
+            agent_span
+                .attributes
+                .get("prompt.estimated_tokens")
+                .and_then(|v| v.as_u64())
+                .is_some_and(|n| n > 0)
+        );
+    }
 }

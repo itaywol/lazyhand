@@ -256,12 +256,15 @@ fn resolve_safe_lua_file(canon_root: &Path, raw_path: &str) -> mlua::Result<Path
     Ok(resolved)
 }
 
-/// Compile `harness.lua` and all statically required local `.lua` modules without executing them.
+/// Compile `harness.lua`, all statically required local `.lua` modules, and test files without executing them.
 pub fn check_lua_syntax(pkg: &HarnessPackage) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     let lua = Lua::new();
     for file in pkg.required_lua_files() {
         check_single_lua_file(&lua, &file, &mut diags);
+    }
+    for file in &pkg.test_files {
+        check_single_lua_file(&lua, file, &mut diags);
     }
     diags
 }
