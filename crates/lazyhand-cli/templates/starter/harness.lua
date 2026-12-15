@@ -1,4 +1,5 @@
 local MAX_REPAIR_ROUNDS = 2
+local MAX_TOTAL_REPAIRS = 3
 
 local function non_empty(value)
   return type(value) == "string" and value ~= ""
@@ -55,52 +56,70 @@ local function unique_slugs(list)
   return out
 end
 
+local function compact_failure(slug, chk, tst)
+  local item = { slug = slug }
+  if chk and not chk.ok and type(chk.errors) == "table" and #chk.errors > 0 then
+    item.check_errors = chk.errors
+  end
+  if tst and not tst.ok then
+    if non_empty(tst.error) then
+      item.test_error = tst.error
+    end
+    local failed_tests = {}
+    for _, case in ipairs(tst.cases or {}) do
+      if not case.passed then
+        failed_tests[#failed_tests + 1] = {
+          name = case.name,
+          error = case.error,
+        }
+      end
+    end
+    if #failed_tests > 0 then
+      item.failed_tests = failed_tests
+    end
+  end
+  return item
+end
+
 local function validate_drafts(slugs)
   local failures = {}
+  local any_tests_ran = false
   for _, slug in ipairs(slugs) do
     local chk = drafts.check(slug)
     local tst = nil
     local ok = false
-    if chk.ok then
+    if chk.loadable ~= false then
       tst = drafts.test(slug)
-      ok = tst.ok == true
+      any_tests_ran = true
+      ok = chk.ok == true and tst.ok == true
     end
     check.record("draft." .. slug, ok, {
       check_ok = chk.ok == true,
+      loadable = chk.loadable ~= false,
       test_ok = tst ~= nil and tst.ok == true,
       check_errors = chk.errors,
       test_error = tst and tst.error or nil,
       test_failed = tst and tst.failed or nil,
     })
     if not ok then
-      failures[#failures + 1] = {
-        slug = slug,
-        check = chk,
-        test = tst,
-      }
+      failures[#failures + 1] = compact_failure(slug, chk, tst)
     end
   end
-  return #failures == 0, failures
+  return #failures == 0, failures, any_tests_ran
 end
 
 local function format_validation_error(failures, repair_rounds)
   local parts = {}
   for _, item in ipairs(failures) do
     local detail = {}
-    if item.check and not item.check.ok then
-      for _, err in ipairs(item.check.errors or {}) do
-        detail[#detail + 1] = "check: " .. tostring(err)
-      end
+    for _, err in ipairs(item.check_errors or {}) do
+      detail[#detail + 1] = "check: " .. tostring(err)
     end
-    if item.test and not item.test.ok then
-      if non_empty(item.test.error) then
-        detail[#detail + 1] = "test: " .. item.test.error
-      end
-      for _, case in ipairs(item.test.cases or {}) do
-        if not case.passed then
-          detail[#detail + 1] = "test `" .. tostring(case.name) .. "`: " .. tostring(case.error)
-        end
-      end
+    if non_empty(item.test_error) then
+      detail[#detail + 1] = "test: " .. item.test_error
+    end
+    for _, case in ipairs(item.failed_tests or {}) do
+      detail[#detail + 1] = "test `" .. tostring(case.name) .. "`: " .. tostring(case.error)
     end
     parts[#parts + 1] = item.slug .. " (" .. table.concat(detail, "; ") .. ")"
   end
@@ -154,8 +173,9 @@ local function evolve_job(task, outcome, drift, run)
   end
 
   local repair_rounds = 0
+  local test_repair_rounds = 0
   while true do
-    local ok, failures = step("validate_drafts", function()
+    local ok, failures, any_tests_ran = step("validate_drafts", function()
       return validate_drafts(slugs)
     end)
     if ok then
@@ -163,23 +183,33 @@ local function evolve_job(task, outcome, drift, run)
         slugs = slugs,
         parent = parent,
         repair_rounds = repair_rounds,
+        test_repair_rounds = test_repair_rounds,
         valid = true,
       })
       return parent, artifact
     end
-    if repair_rounds >= MAX_REPAIR_ROUNDS then
+    local can_repair = repair_rounds < MAX_REPAIR_ROUNDS
+      or (repair_rounds < MAX_TOTAL_REPAIRS and test_repair_rounds == 0 and any_tests_ran)
+    if not can_repair then
       log.error("evolve.failed", {
         slugs = slugs,
         parent = parent,
         repair_rounds = repair_rounds,
+        test_repair_rounds = test_repair_rounds,
         failures = failures,
       })
       error(format_validation_error(failures, repair_rounds))
     end
     repair_rounds = repair_rounds + 1
+    if any_tests_ran then
+      test_repair_rounds = test_repair_rounds + 1
+    end
+    local effective_max = (test_repair_rounds == 0 and MAX_TOTAL_REPAIRS)
+      or math.max(MAX_REPAIR_ROUNDS, repair_rounds)
     log.warn("evolve.repair", {
       round = repair_rounds,
-      max_rounds = MAX_REPAIR_ROUNDS,
+      max_rounds = effective_max,
+      test_repair_rounds = test_repair_rounds,
       failures = failures,
     })
     local repaired = agent.run("evolve", {
@@ -189,7 +219,7 @@ local function evolve_job(task, outcome, drift, run)
         reference = reference,
         repair = {
           round = repair_rounds,
-          max_rounds = MAX_REPAIR_ROUNDS,
+          max_rounds = effective_max,
           failures = failures,
         },
       },

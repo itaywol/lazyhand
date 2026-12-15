@@ -334,6 +334,7 @@ function mcp.search(query) end
 
 ---@class DraftCheckResult
 ---@field ok boolean
+---@field loadable? boolean
 ---@field errors string[]
 ---@field warnings string[]
 
