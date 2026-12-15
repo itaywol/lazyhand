@@ -1455,6 +1455,34 @@ providers:
             .unwrap();
         assert_eq!(invalid.outputs["stop_reason"], json!("invalid_output"));
         assert!(invalid.outputs["artifact"].is_null());
+
+        for (limit, expected) in [
+            ("max_steps", "max_steps (1)"),
+            ("max_tokens", "max_tokens (1)"),
+        ] {
+            mock.clear_agent_scripts();
+            mock.set_agent_script(
+                "investigate",
+                vec![agent_tool("fs.read", json!({ "path": "./note.txt" }))],
+            );
+            let limited = rt
+                .run(
+                    &pkg,
+                    RunOptions {
+                        inputs: IndexMap::from([
+                            ("task".into(), json!("SECRET_TASK_VALUE")),
+                            ("allow".into(), json!(["fs.read"])),
+                            (limit.into(), json!(1)),
+                        ]),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(limited.status, RunStatus::Error, "{limit}");
+            let limited_err = limited.error.unwrap_or_default();
+            assert!(limited_err.contains(expected), "{limited_err}");
+        }
     }
 
     #[tokio::test]

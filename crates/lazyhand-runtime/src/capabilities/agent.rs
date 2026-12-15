@@ -16,6 +16,7 @@ use lazyhand_telemetry::SpanStatus;
 use mlua::{Function, Lua, LuaSerdeExt, Table, Value as LuaValue};
 use serde_json::{Value as JsonValue, json};
 
+use crate::capabilities::fault::{Fault, KIND_LIMIT};
 use crate::capabilities::mcp::{self, McpFail, McpScope};
 use crate::capabilities::prompt::{self, AgentBrief, estimate_text};
 use crate::capabilities::{CapabilityCx, SensitiveValue, elevate_with_events};
@@ -213,6 +214,7 @@ async fn run_agent(
     let mut stop_reason = "max_steps".to_string();
     let mut compacted = false;
     let mut repairs = 0u32;
+    let mut turn_cap_hit: Option<u64> = None;
     let deadline = Instant::now() + Duration::from_millis(limits.timeout_ms);
     let tools = tool_definitions(&allow.names);
 
@@ -289,6 +291,7 @@ async fn run_agent(
             }
             TurnFinish::Length => {
                 stop_reason = "max_tokens".into();
+                turn_cap_hit = Some(remaining);
                 break;
             }
             TurnFinish::Stop | TurnFinish::ToolCalls => {
@@ -315,8 +318,11 @@ async fn run_agent(
         }
     }
 
+    let limit_message = limit_stop_message(prompt_id, &stop_reason, &limits, &usage, turn_cap_hit);
     if stop_reason == "cancelled" {
         span.set_status(SpanStatus::Cancelled);
+    } else if limit_message.is_some() {
+        span.set_status(SpanStatus::Error);
     }
     span.set_attr("stop_reason", json!(stop_reason));
     span.set_attr("artifact", artifact.clone());
@@ -329,7 +335,18 @@ async fn run_agent(
         }),
     );
     span.set_attr("context.compacted", json!(compacted));
+    let span_id = span.span_id().to_string();
     span.finish();
+
+    if let Some(message) = limit_message {
+        return Err(cx.fail(Fault {
+            kind: KIND_LIMIT,
+            message,
+            target: Some(prompt_id.to_string()),
+            span_id: Some(span_id),
+            run_id: Some(cx.run_id.clone()),
+        }));
+    }
 
     let out = lua.create_table()?;
     out.set("artifact", lua.to_value(&artifact)?)?;
@@ -340,6 +357,31 @@ async fn run_agent(
     out.set("usage", usage_tbl)?;
     out.set("stop_reason", stop_reason)?;
     Ok(out)
+}
+
+fn limit_stop_message(
+    prompt_id: &str,
+    stop_reason: &str,
+    limits: &Limits,
+    usage: &Usage,
+    turn_cap_hit: Option<u64>,
+) -> Option<String> {
+    let used = token_total(usage);
+    match (stop_reason, turn_cap_hit) {
+        ("max_steps", _) => Some(format!(
+            "agent `{prompt_id}` hit max_steps ({}) after {used} tokens without a result; raise `max_steps` in agent.run or `limits.max_agent_steps` in manifest.yaml",
+            limits.max_steps
+        )),
+        ("max_tokens", Some(cap)) if cap >= limits.max_output_tokens => Some(format!(
+            "agent `{prompt_id}` hit the {cap}-token output cap for one turn (max_output_tokens {}, {used} of max_tokens {} used) without a result; raise `limits.max_output_tokens` in manifest.yaml or max_output_tokens in the provider config",
+            limits.max_output_tokens, limits.max_tokens
+        )),
+        ("max_tokens", _) => Some(format!(
+            "agent `{prompt_id}` hit max_tokens ({}) with {used} tokens used and no result; raise `max_tokens` in agent.run or `limits.max_agent_tokens` in manifest.yaml",
+            limits.max_tokens
+        )),
+        _ => None,
+    }
 }
 
 fn rendered_tokens(rendered: &RenderedPrompt, schema: &JsonValue) -> u64 {
@@ -1278,5 +1320,32 @@ mod tests {
         );
         assert_eq!(narrow_u64("max_tokens", 100, Some(40)).unwrap(), 40);
         assert!(narrow_u64("max_tokens", 100, Some(101)).is_err());
+    }
+
+    #[test]
+    fn limit_stops_name_the_limit_that_was_hit() {
+        let limits = Limits {
+            max_steps: 8,
+            max_tokens: 24_576,
+            max_output_tokens: 4_096,
+            max_context_tokens: 16_384,
+            timeout_ms: 300_000,
+        };
+        let usage = Usage {
+            input_tokens: Some(24_000),
+            output_tokens: Some(600),
+        };
+        let steps = limit_stop_message("explore", "max_steps", &limits, &usage, None).unwrap();
+        assert!(steps.contains("max_steps (8)"), "{steps}");
+        let tokens = limit_stop_message("explore", "max_tokens", &limits, &usage, None).unwrap();
+        assert!(tokens.contains("max_tokens (24576)"), "{tokens}");
+        let cap = limit_stop_message("evolve", "max_tokens", &limits, &usage, Some(4_096)).unwrap();
+        assert!(cap.contains("max_output_tokens 4096"), "{cap}");
+        let clamped =
+            limit_stop_message("evolve", "max_tokens", &limits, &usage, Some(175)).unwrap();
+        assert!(clamped.contains("max_tokens (24576)"), "{clamped}");
+        for reason in ["finished", "invalid_output", "timeout", "cancelled"] {
+            assert!(limit_stop_message("explore", reason, &limits, &usage, None).is_none());
+        }
     }
 }

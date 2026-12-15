@@ -131,6 +131,16 @@ pub enum ProviderError {
     #[error("provider `{provider}` secret error: {message}")]
     Secret { provider: String, message: String },
 
+    #[error(
+        "provider `{provider}` cannot send tools `{first}` and `{second}`: both map to wire name `{wire}`"
+    )]
+    ToolNameCollision {
+        provider: String,
+        first: String,
+        second: String,
+        wire: String,
+    },
+
     #[error("fixture error for prompt `{prompt}`: {message}")]
     Fixture { prompt: String, message: String },
 

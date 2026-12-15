@@ -7,6 +7,7 @@ mod ollama;
 mod openai_compat;
 mod registry;
 mod systemone;
+mod tool_names;
 mod types;
 
 pub use agent::{
@@ -39,7 +40,7 @@ mod tests {
     use lazyhand_format::{NoulCriteria, Question};
     use lazyhand_secrets::{MapSecretProvider, SecretName};
     use serde_json::json;
-    use wiremock::matchers::{header, method, path};
+    use wiremock::matchers::{body_partial_json, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
@@ -434,6 +435,59 @@ api_key = {{ secret = "OPENAI_KEY" }}
         );
         assert_eq!(turn.usage.output_tokens, Some(2));
         assert!(compat.as_agent().is_some());
+    }
+
+    #[tokio::test]
+    async fn openai_agent_sends_safe_tool_names_and_restores_them() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .and(body_partial_json(json!({
+                "tools": [{ "function": { "name": "fs_read" } }],
+                "messages": [{ "role": "tool", "name": "fs_read" }]
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "model": "gpt",
+                "choices": [{
+                    "finish_reason": "tool_calls",
+                    "message": {
+                        "role": "assistant",
+                        "content": null,
+                        "tool_calls": [{
+                            "id": "call_2",
+                            "type": "function",
+                            "function": { "name": "fs_read", "arguments": "{}" }
+                        }]
+                    }
+                }],
+                "usage": { "prompt_tokens": 1, "completion_tokens": 1 }
+            })))
+            .mount(&server)
+            .await;
+        let compat = OpenAiCompatProvider::new(
+            "compat",
+            format!("{}/v1", server.uri()),
+            "gpt",
+            None,
+            Arc::new(MapSecretProvider::new()),
+        );
+        let turn = AgentBackend::complete(
+            &compat,
+            AgentCompletion {
+                prompt_name: "p".into(),
+                messages: vec![AgentMessage::tool("call_1", "fs.read", "{}")],
+                tools: vec![ToolDefinition {
+                    name: "fs.read".into(),
+                    description: "read".into(),
+                    parameters: json!({ "type": "object" }),
+                }],
+                max_tokens: None,
+            },
+            &CallContext::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(turn.message.tool_calls[0].name, "fs.read");
     }
 
     #[test]

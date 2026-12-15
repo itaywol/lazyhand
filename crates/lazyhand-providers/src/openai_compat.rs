@@ -9,6 +9,7 @@ use crate::agent::{
     AgentBackend, AgentCompletion, messages_to_api, tools_to_api, turn_from_api_message,
 };
 use crate::chat_schema::{decide_chat_json, post_json};
+use crate::tool_names::WireNames;
 use crate::types::{
     CallContext, DecisionProvider, DecisionRequest, DecisionResponse, ProviderCaps, ProviderError,
     TokenLimits, Usage,
@@ -161,11 +162,12 @@ impl AgentBackend for OpenAiCompatProvider {
         req: AgentCompletion,
         cx: &CallContext,
     ) -> Result<crate::agent::AgentTurn, ProviderError> {
+        let names = WireNames::new(&self.id, &req.tools)?;
         let mut body = json!({
             "model": self.model,
             "temperature": 0.0,
-            "messages": messages_to_api(&req.messages),
-            "tools": tools_to_api(&req.tools),
+            "messages": messages_to_api(&names.messages(&req.messages)),
+            "tools": tools_to_api(&names.tools(&req.tools)),
         });
         if let Some(max_tokens) = req.max_tokens {
             body["max_tokens"] = json!(max_tokens);
@@ -188,6 +190,7 @@ impl AgentBackend for OpenAiCompatProvider {
             output_tokens: raw["usage"]["completion_tokens"].as_u64(),
         };
         let model = raw["model"].as_str().unwrap_or(&self.model).to_string();
-        turn_from_api_message(message, choice["finish_reason"].as_str(), usage, model)
+        let turn = turn_from_api_message(message, choice["finish_reason"].as_str(), usage, model)?;
+        Ok(names.restore(turn))
     }
 }
