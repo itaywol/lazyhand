@@ -39,7 +39,11 @@ pub use prompt::{
     Question, RenderedPrompt, SanitizedInput, neutralize_data_markers,
 };
 pub use registry::{CapabilityDoc, action_covers, capability_doc, capability_docs};
-pub use spec::{API_SPEC_VERSION, api_spec_json, api_spec_markdown, api_spec_value, spec_document};
+pub use spec::{
+    API_SPEC_VERSION, api_spec_json, api_spec_markdown, api_spec_section, api_spec_value,
+    compact_capability_index, compact_manifest_lines, compact_prompt_lines, lazyhand_test_lines,
+    spec_document,
+};
 pub use workspace::{
     ApprovalChannelSetting, ApprovalsConfig, DRAFTS_DIR, GrantDiff, HARNESSES_DIR, RUNS_DIR,
     Workspace, WorkspaceConfig, WorkspaceMember, blocks_promoted_source, format_grant,
@@ -403,6 +407,90 @@ end
                 "missing {expected} in {codes:?}"
             );
         }
+    }
+
+    #[test]
+    fn compact_spec_sections_are_small_and_accurate() {
+        let default_spec = api_spec_section(None, None).unwrap();
+        let default_json = serde_json::to_string(&default_spec).unwrap();
+        let full_json = serde_json::to_string(&api_spec_value()).unwrap();
+        assert!(default_spec.get("schemas").is_none());
+        assert!(
+            default_json.len() < full_json.len() / 2,
+            "default={} full={}",
+            default_json.len(),
+            full_json.len()
+        );
+
+        let cap = api_spec_section(Some("capability"), Some("http.request")).unwrap();
+        assert_eq!(cap["name"], "http.request");
+        assert!(cap["notes"].as_str().unwrap().contains("secrets.bearer"));
+
+        let judge_alias = api_spec_section(Some("capability"), Some("judge.call")).unwrap();
+        assert_eq!(judge_alias["name"], "judge");
+        assert!(
+            judge_alias["signature"]
+                .as_str()
+                .unwrap()
+                .contains("probability")
+        );
+
+        let grants = api_spec_section(Some("manifest"), Some("grants")).unwrap();
+        assert_eq!(grants["field"], "grants");
+        let summary = grants["summary"].as_str().unwrap();
+        assert!(summary.contains("drafts.check"), "{summary}");
+        assert!(summary.contains("host?: string[]"), "{summary}");
+
+        let prompt = api_spec_section(Some("prompt"), None).unwrap();
+        assert!(prompt["prompt"].as_array().unwrap().len() >= 4);
+
+        assert!(api_spec_section(Some("bogus"), None).is_err());
+        assert!(api_spec_section(Some("capability"), None).is_err());
+        assert!(api_spec_section(Some("manifest"), Some("bogus")).is_err());
+    }
+
+    #[test]
+    fn manifest_yaml_errors_state_concrete_fixes() {
+        let scalar_when = r#"
+schema: lazyhand/1
+name: demo
+version: 0.1.0
+grants:
+  - action: http.request
+    when:
+      host: api.github.com
+"#;
+        let err = yaml::parse_manifest_yaml(Utf8Path::new("manifest.yaml"), scalar_when)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("list of strings"), "{err}");
+        assert!(err.contains("[\"api.github.com\"]"), "{err}");
+
+        let list_when = r#"
+schema: lazyhand/1
+name: demo
+version: 0.1.0
+grants:
+  - action: http.request
+    when:
+      - host: api.github.com
+"#;
+        let err = yaml::parse_manifest_yaml(Utf8Path::new("manifest.yaml"), list_when)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("map of field"), "{err}");
+
+        let bad_action = r#"
+schema: lazyhand/1
+name: demo
+version: 0.1.0
+grants:
+  - action: http.get
+"#;
+        let err = yaml::parse_manifest_yaml(Utf8Path::new("manifest.yaml"), bad_action)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("valid grant action"), "{err}");
     }
 
     proptest! {

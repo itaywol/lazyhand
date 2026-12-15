@@ -290,7 +290,7 @@ impl PromptTemplate {
                 SourceLocation::file(self.path.clone()),
                 "prompt.no_output",
                 format!(
-                    "prompt `{}` declares neither questions nor an output schema",
+                    "prompt `{}` declares neither `questions` nor `output`; add `questions:` (for judge) or `output:` JSON Schema (for agent.run) in front matter",
                     self.meta.name
                 ),
             ));
@@ -302,14 +302,18 @@ impl PromptTemplate {
                     diags.push(Diagnostic::error(
                         SourceLocation::file(self.path.clone()),
                         "prompt.choice_too_few",
-                        format!("choice question `{qname}` must define at least 2 options"),
+                        format!(
+                            "choice question `{qname}` must define at least 2 options under `criteria:` (e.g. `criteria: {{ a: \"...\", b: \"...\" }}`)"
+                        ),
                     ));
                 }
                 Question::Score { criteria, .. } if criteria.len() < 2 => {
                     diags.push(Diagnostic::error(
                         SourceLocation::file(self.path.clone()),
                         "prompt.score_too_few",
-                        format!("score question `{qname}` must define at least 2 levels"),
+                        format!(
+                            "score question `{qname}` must define at least 2 levels in `criteria:` (e.g. `criteria: [\"low\", \"high\"]`)"
+                        ),
                     ));
                 }
                 _ => {}
@@ -334,8 +338,8 @@ impl PromptTemplate {
                     SourceLocation::with_pos(self.path.clone(), ph.line, ph.column),
                     "prompt.unknown_placeholder",
                     format!(
-                        "placeholder `{{{{ {} }}}}` is not declared in prompt inputs",
-                        ph.name
+                        "placeholder `{{{{ {} }}}}` is not declared in prompt inputs; declare `{}: {{ type: string }}` under `inputs:` in front matter",
+                        ph.name, ph.name
                     ),
                 ));
             } else {

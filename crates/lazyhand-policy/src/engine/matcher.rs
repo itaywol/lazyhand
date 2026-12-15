@@ -197,7 +197,9 @@ impl CompiledWhen {
                         || pattern == &format!("introspect.{method}")
                 })
             }),
-            Action::DraftsWrite { name, path, .. } => {
+            Action::DraftsWrite { name, path, .. }
+            | Action::DraftsCheck { name, path }
+            | Action::DraftsTest { name, path } => {
                 let name_ok = self.targets.as_ref().is_none_or(|patterns| {
                     patterns.iter().any(|pattern| target_matches(pattern, name))
                 });

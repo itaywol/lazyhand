@@ -197,17 +197,30 @@ async fn run_agent(
                 .map(|value| value.to_string())
                 .unwrap_or_default(),
         );
-    let block = if prompt::use_fuller_block(
+    let fuller = prompt::use_fuller_block(
         limits.max_context_tokens,
         used,
         limits.max_output_tokens,
         &fuller_text,
-    ) {
-        fuller_text
-    } else {
-        compact_text
-    };
+    );
+    let block = if fuller { fuller_text } else { compact_text };
     let mut messages = initial_messages(&rendered, &schema, context.as_ref(), &block);
+    let system_chars = messages
+        .first()
+        .map(|m| m.content.chars().count())
+        .unwrap_or(0);
+    let user_chars = messages
+        .get(1)
+        .map(|m| m.content.chars().count())
+        .unwrap_or(0);
+    span.set_attr("prompt.system_chars", json!(system_chars));
+    span.set_attr("prompt.user_chars", json!(user_chars));
+    span.set_attr("prompt.chars", json!(system_chars + user_chars));
+    span.set_attr(
+        "prompt.estimated_tokens",
+        json!(estimate_messages(&messages)),
+    );
+    span.set_attr("prompt.fuller", json!(fuller));
     let mut steps = Vec::new();
     let mut usage = Usage::default();
     let mut artifact = JsonValue::Null;
@@ -696,8 +709,21 @@ fn tool_parameters(name: &str) -> Option<JsonValue> {
         "drafts.write" => {
             json!({"type":"object","properties":{"name":{"type":"string"},"path":{"type":"string"},"content":{"type":"string"}},"required":["name","path","content"],"additionalProperties":false})
         }
-        "introspect.run" | "introspect.spec" | "introspect.workspace" => {
+        "introspect.run" | "introspect.workspace" => {
             json!({"type":"object","properties":{},"additionalProperties":false})
+        }
+        "introspect.spec" => {
+            json!({
+                "type": "object",
+                "properties": {
+                    "section": {
+                        "type": "string",
+                        "enum": ["capabilities", "capability", "manifest", "prompt", "test", "workspace", "full"]
+                    },
+                    "name": { "type": "string" }
+                },
+                "additionalProperties": false
+            })
         }
         "mcp.search" => {
             json!({"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false})
@@ -1056,10 +1082,24 @@ async fn invoke_lua(
             .await
             .map_err(|err| cx.trace.redactor().redact(&err.to_string()))?
         }
-        "introspect.run" | "introspect.spec" | "introspect.workspace" => {
+        "introspect.run" | "introspect.workspace" => {
             let method = name.trim_start_matches("introspect.");
             let func = lua_method(lua, "introspect", method)?;
             func.call_async::<LuaValue>(())
+                .await
+                .map_err(|err| cx.trace.redactor().redact(&err.to_string()))?
+        }
+        "introspect.spec" => {
+            let section = args
+                .get("section")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let item_name = args
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let func = lua_method(lua, "introspect", "spec")?;
+            func.call_async::<LuaValue>((section, item_name))
                 .await
                 .map_err(|err| cx.trace.redactor().redact(&err.to_string()))?
         }

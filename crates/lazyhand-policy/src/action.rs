@@ -42,6 +42,14 @@ pub enum Action {
         rel: String,
         path: PathBuf,
     },
+    DraftsCheck {
+        name: String,
+        path: PathBuf,
+    },
+    DraftsTest {
+        name: String,
+        path: PathBuf,
+    },
     Mcp {
         method: String,
         server: String,
@@ -71,6 +79,8 @@ impl Action {
                 _ => ActionKind::Introspect,
             },
             Action::DraftsWrite { .. } => ActionKind::DraftsWrite,
+            Action::DraftsCheck { .. } => ActionKind::DraftsCheck,
+            Action::DraftsTest { .. } => ActionKind::DraftsTest,
             Action::Mcp { method, .. } => match method.as_str() {
                 "list" => ActionKind::McpList,
                 "search" => ActionKind::McpSearch,
@@ -94,6 +104,9 @@ impl Action {
             Action::HarnessRun { target } => target.clone(),
             Action::Introspect { method } => format!("introspect.{method}"),
             Action::DraftsWrite { name, rel, .. } => format!("_drafts/{name}/{rel}"),
+            Action::DraftsCheck { name, .. } | Action::DraftsTest { name, .. } => {
+                format!("_drafts/{name}")
+            }
             Action::Mcp {
                 server,
                 tool,
@@ -158,6 +171,9 @@ impl Action {
             Action::DraftsWrite { name, rel, .. } => {
                 push_glob_key(&mut keys, Some(name.clone()));
                 push_glob_key(&mut keys, Some(rel.clone()));
+            }
+            Action::DraftsCheck { name, .. } | Action::DraftsTest { name, .. } => {
+                push_glob_key(&mut keys, Some(name.clone()));
             }
             Action::Mcp {
                 server,

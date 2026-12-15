@@ -1,9 +1,11 @@
-use serde_json::{Value, json};
+use std::collections::HashSet;
+
+use serde_json::{Map, Value, json};
 
 use crate::manifest::generate_manifest_schema;
 use crate::merge::ConfigOverride;
 use crate::prompt::PromptMeta;
-use crate::registry::capability_docs;
+use crate::registry::{CapabilityDoc, capability_doc, capability_docs};
 
 pub const API_SPEC_VERSION: u32 = 1;
 
@@ -17,11 +19,331 @@ pub fn api_spec_value() -> Value {
             "prompt": schema_value(schemars::schema_for!(PromptMeta)),
         },
         "capabilities": capability_signatures(),
-        "workspace": {
-            "harnesses": "harnesses/<name>/",
-            "drafts": "_drafts/<name>/",
-            "runs": "runs/<run_id>.jsonl",
-        },
+        "workspace": workspace_layout(),
+    })
+}
+
+pub fn api_spec_section(section: Option<&str>, name: Option<&str>) -> Result<Value, String> {
+    match (section.map(str::trim).filter(|s| !s.is_empty()), name.map(str::trim).filter(|s| !s.is_empty())) {
+        (None, None) => Ok(json!({
+            "spec_version": API_SPEC_VERSION,
+            "lazyhand_version": env!("CARGO_PKG_VERSION"),
+            "manifest": compact_manifest_lines(),
+            "capabilities": compact_capability_index(),
+            "test_api": lazyhand_test_lines(),
+            "workspace": workspace_layout(),
+            "sections": ["capabilities", "capability", "manifest", "prompt", "test", "workspace", "full"],
+        })),
+        (None, Some(name)) => Err(format!(
+            "`name` (`{name}`) requires a `section` (`capability` or `manifest`)"
+        )),
+        (Some("full"), None) => Ok(api_spec_value()),
+        (Some("capabilities"), None) => Ok(json!({
+            "capabilities": compact_capability_index(),
+            "test_api": lazyhand_test_lines(),
+        })),
+        (Some("capability"), Some(cap_name)) => capability_detail(cap_name),
+        (Some("capability"), None) => Err(
+            "section `capability` requires `name`, e.g. introspect.spec(\"capability\", \"http.request\")"
+                .into(),
+        ),
+        (Some("manifest"), None) => Ok(json!({
+            "manifest": compact_manifest_lines(),
+        })),
+        (Some("manifest"), Some(field)) => manifest_field_spec(field),
+        (Some("prompt"), None) => Ok(json!({
+            "prompt": compact_prompt_lines(),
+        })),
+        (Some("test"), None) => Ok(json!({
+            "test_api": lazyhand_test_lines(),
+        })),
+        (Some("workspace"), None) => Ok(workspace_layout()),
+        (Some(other), _) => Err(format!(
+            "unknown spec section `{other}`; expected one of: capabilities, capability, manifest, prompt, test, workspace, full"
+        )),
+    }
+}
+
+pub fn compact_capability_index() -> Vec<String> {
+    capability_docs()
+        .iter()
+        .map(format_capability_line)
+        .collect()
+}
+
+pub fn compact_manifest_lines() -> Vec<String> {
+    let schema = generate_manifest_schema();
+    render_object_fields(&schema, &schema, 2)
+}
+
+pub fn compact_prompt_lines() -> Vec<String> {
+    let schema = schema_value(schemars::schema_for!(PromptMeta));
+    let mut lines = render_object_fields(&schema, &schema, 3);
+    lines.push(
+        "output (optional): JSON Schema object for agent.run artifact (use `questions` for judge, `output` for agent.run)"
+            .into(),
+    );
+    lines.push(
+        "body placeholders: use `{{ input_name }}` matching `inputs` keys (never triple braces `{{{ ... }}}`)"
+            .into(),
+    );
+    lines
+}
+
+pub fn lazyhand_test_lines() -> Vec<String> {
+    vec![
+        "local t = require(\"lazyhand.test\")".into(),
+        "t.test(name, fn) — register a test case (do not use global test() or assert.equal)".into(),
+        "t.run(inputs?) -> outputs — runs harness.main in sandboxed test mode and populates t.calls and t.trace".into(),
+        "t.expect(actual):equals(v) | :not_equals(v) | :contains(s) | :is_true() | :is_false() | :is_nil() | :not_nil()".into(),
+        "t.mock.judge(prompt, { [question] = { value = ..., probability = ... } })".into(),
+        "t.mock.http({ method?, url? }, { status?, headers?, body? }) | t.mock.shell({ program, args? }, { exit_code?, stdout?, stderr? })".into(),
+        "t.mock.harness({ target? }, result) | t.mock.agent(prompt, { turns = { { content = ..., tool_calls? = ... } } }) | t.mock.introspect({ run?, spec?, workspace? }) | t.mock.mcp({ tools?, calls? }) | t.mock.drafts({ check?, test? }) | t.mock.approvals({ default = ..., [action] = ... })".into(),
+        "t.fixture(rel_path) -> string | t.fs.read(path) -> string | t.fs.exists(path) -> boolean".into(),
+    ]
+}
+
+fn format_capability_line(doc: &CapabilityDoc) -> String {
+    match doc.action {
+        Some(action) if action != doc.name => {
+            format!("{} [grant: {}] — {}", doc.signature, action, doc.notes)
+        }
+        _ => format!("{} — {}", doc.signature, doc.notes),
+    }
+}
+
+fn capability_detail(name: &str) -> Result<Value, String> {
+    let lookup = if name == "judge.call" { "judge" } else { name };
+    let Some(doc) = capability_doc(lookup) else {
+        let names: Vec<&str> = capability_docs().iter().map(|d| d.name).collect();
+        return Err(format!(
+            "unknown capability `{name}`; valid capabilities: {}",
+            names.join(", ")
+        ));
+    };
+    Ok(json!({
+        "name": doc.name,
+        "signature": doc.signature,
+        "notes": doc.notes,
+        "grant_action": doc.action,
+    }))
+}
+
+fn manifest_field_spec(field: &str) -> Result<Value, String> {
+    let schema = generate_manifest_schema();
+    let Some(props) = schema.get("properties").and_then(Value::as_object) else {
+        return Err("manifest schema has no properties".into());
+    };
+    let Some(prop_schema) = props.get(field) else {
+        let keys: Vec<&str> = props.keys().map(String::as_str).collect();
+        return Err(format!(
+            "unknown manifest field `{field}`; valid fields: {}",
+            keys.join(", ")
+        ));
+    };
+    let required = required_set(&schema).contains(field);
+    let summary = format!(
+        "{field} ({}): {}",
+        if required { "required" } else { "optional" },
+        render_type(prop_schema, &schema, 3)
+    );
+    let resolved = deref_schema(prop_schema, &schema);
+    let inner = match resolved.get("type") {
+        Some(Value::String(t)) if t == "array" => resolved
+            .get("items")
+            .map(|item| deref_schema(item, &schema))
+            .unwrap_or(resolved),
+        Some(Value::String(t)) if t == "object" && resolved.get("properties").is_none() => resolved
+            .get("additionalProperties")
+            .filter(|v| v.is_object())
+            .map(|v| deref_schema(v, &schema))
+            .unwrap_or(resolved),
+        _ => resolved,
+    };
+    let fields = render_object_fields(inner, &schema, 3);
+    Ok(json!({
+        "field": field,
+        "required": required,
+        "summary": summary,
+        "fields": fields,
+    }))
+}
+
+fn render_object_fields(obj: &Value, root: &Value, depth: usize) -> Vec<String> {
+    let resolved = deref_schema(obj, root);
+    let Some(props) = resolved.get("properties").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let req = required_set(resolved);
+    let mut lines = Vec::with_capacity(props.len());
+    for (name, prop) in props {
+        let req_label = if req.contains(name.as_str()) {
+            "required"
+        } else {
+            "optional"
+        };
+        let rendered = render_type(prop, root, depth);
+        let mut line = format!("{name} ({req_label}): {rendered}");
+        if let Some(desc) = prop.get("description").and_then(Value::as_str) {
+            let trimmed = desc.trim();
+            if !trimmed.is_empty() {
+                line.push_str(" — ");
+                line.push_str(trimmed);
+            }
+        }
+        lines.push(line);
+    }
+    lines
+}
+
+fn render_type(node: &Value, root: &Value, depth: usize) -> String {
+    let resolved = deref_schema(node, root);
+
+    if let Some(vals) = collect_string_literals(resolved) {
+        return vals
+            .into_iter()
+            .map(|v| format!("\"{v}\""))
+            .collect::<Vec<_>>()
+            .join("|");
+    }
+
+    if let Some(variants) = resolved
+        .get("oneOf")
+        .or_else(|| resolved.get("anyOf"))
+        .and_then(Value::as_array)
+    {
+        let parts: Vec<String> = variants
+            .iter()
+            .filter(|v| !is_null_schema(v))
+            .map(|v| render_type(v, root, depth))
+            .collect();
+        if !parts.is_empty() {
+            return parts.join("|");
+        }
+    }
+
+    if let Some(ty) = primary_type(resolved) {
+        return match ty {
+            "array" => {
+                let item = resolved
+                    .get("items")
+                    .map(|it| render_type(it, root, depth))
+                    .unwrap_or_else(|| "any".into());
+                if item.contains('{') || item.contains('|') {
+                    format!("list<{item}>")
+                } else {
+                    format!("{item}[]")
+                }
+            }
+            "object" => {
+                if let Some(props) = resolved.get("properties").and_then(Value::as_object) {
+                    if depth == 0 {
+                        return ref_name(node).unwrap_or_else(|| "object".into());
+                    }
+                    let req = required_set(resolved);
+                    let fields: Vec<String> = props
+                        .iter()
+                        .map(|(k, v)| {
+                            let opt = if req.contains(k.as_str()) { "" } else { "?" };
+                            format!("{k}{opt}: {}", render_type(v, root, depth - 1))
+                        })
+                        .collect();
+                    format!("{{ {} }}", fields.join(", "))
+                } else if let Some(addl) = resolved
+                    .get("additionalProperties")
+                    .filter(|v| v.is_object())
+                {
+                    format!("map<string, {}>", render_type(addl, root, depth))
+                } else {
+                    "object".into()
+                }
+            }
+            other => other.to_string(),
+        };
+    }
+
+    "any".into()
+}
+
+fn collect_string_literals(node: &Value) -> Option<Vec<String>> {
+    if let Some(c) = node.get("const").and_then(Value::as_str) {
+        return Some(vec![c.to_string()]);
+    }
+    if let Some(arr) = node.get("enum").and_then(Value::as_array) {
+        let strings: Option<Vec<String>> =
+            arr.iter().map(|v| v.as_str().map(str::to_string)).collect();
+        if let Some(s) = strings
+            && !s.is_empty()
+        {
+            return Some(s);
+        }
+    }
+    if let Some(variants) = node.get("oneOf").and_then(Value::as_array) {
+        let mut all = Vec::new();
+        for variant in variants {
+            let mut vals = collect_string_literals(variant)?;
+            all.append(&mut vals);
+        }
+        if !all.is_empty() {
+            return Some(all);
+        }
+    }
+    None
+}
+
+fn primary_type(node: &Value) -> Option<&str> {
+    match node.get("type") {
+        Some(Value::String(s)) => Some(s.as_str()),
+        Some(Value::Array(arr)) => arr.iter().filter_map(Value::as_str).find(|t| *t != "null"),
+        _ => None,
+    }
+}
+
+fn is_null_schema(node: &Value) -> bool {
+    node.get("type").and_then(Value::as_str) == Some("null")
+}
+
+fn ref_name(node: &Value) -> Option<String> {
+    node.get("$ref")
+        .and_then(Value::as_str)
+        .and_then(|r| r.strip_prefix("#/$defs/"))
+        .map(str::to_string)
+}
+
+fn deref_schema<'a>(node: &'a Value, root: &'a Value) -> &'a Value {
+    let mut cur = node;
+    for _ in 0..8 {
+        let Some(name) = cur
+            .get("$ref")
+            .and_then(Value::as_str)
+            .and_then(|r| r.strip_prefix("#/$defs/"))
+        else {
+            break;
+        };
+        let Some(target) = root
+            .get("$defs")
+            .and_then(Value::as_object)
+            .and_then(|defs: &Map<String, Value>| defs.get(name))
+        else {
+            break;
+        };
+        cur = target;
+    }
+    cur
+}
+
+fn required_set(obj: &Value) -> HashSet<&str> {
+    obj.get("required")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default()
+}
+
+fn workspace_layout() -> Value {
+    json!({
+        "harnesses": "harnesses/<name>/",
+        "drafts": "_drafts/<name>/",
+        "runs": "runs/<run_id>.jsonl",
     })
 }
 

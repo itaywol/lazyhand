@@ -70,7 +70,9 @@ pub fn action_to_grant(action: &Action, scope: ApprovalScope, base: &Path) -> Gr
             target: Some(vec![method.clone()]),
             ..Default::default()
         },
-        Action::DraftsWrite { name, .. } => WhenSpec {
+        Action::DraftsWrite { name, .. }
+        | Action::DraftsCheck { name, .. }
+        | Action::DraftsTest { name, .. } => WhenSpec {
             target: Some(vec![name.clone()]),
             ..Default::default()
         },

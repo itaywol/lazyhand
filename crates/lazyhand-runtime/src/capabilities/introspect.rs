@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
-use lazyhand_format::{HarnessPackage, WorkspaceMember, api_spec_value, build_workflow_graph};
+use lazyhand_format::{HarnessPackage, WorkspaceMember, api_spec_section, build_workflow_graph};
 use lazyhand_policy::Action;
-use lazyhand_telemetry::redact_json_value;
+use lazyhand_telemetry::{SpanStatus, redact_json_value};
 use mlua::{Lua, LuaSerdeExt};
 use serde_json::{Value as JsonValue, json};
 
@@ -15,7 +15,7 @@ impl Capability for IntrospectCapability {
     fn register(&self, lua: &Lua, cx: Arc<CapabilityCx>) -> mlua::Result<()> {
         let tbl = lua.create_table()?;
         install_method(lua, &tbl, Arc::clone(&cx), "run")?;
-        install_method(lua, &tbl, Arc::clone(&cx), "spec")?;
+        install_spec_method(lua, &tbl, Arc::clone(&cx))?;
         install_method(lua, &tbl, cx, "workspace")?;
         lua.globals().set("introspect", tbl)
     }
@@ -32,17 +32,49 @@ fn install_method(
         lua.create_async_function(move |lua, ()| {
             let cx = Arc::clone(&cx);
             async move {
-                let value = call_introspect(&cx, method).await?;
+                let value = call_introspect(&cx, method, None, None).await?;
                 lua.to_value(&value)
             }
         })?,
     )
 }
 
-async fn call_introspect(cx: &CapabilityCx, method: &str) -> mlua::Result<JsonValue> {
+fn install_spec_method(lua: &Lua, tbl: &mlua::Table, cx: Arc<CapabilityCx>) -> mlua::Result<()> {
+    tbl.set(
+        "spec",
+        lua.create_async_function(
+            move |lua, (section, name): (Option<String>, Option<String>)| {
+                let cx = Arc::clone(&cx);
+                async move {
+                    let value =
+                        call_introspect(&cx, "spec", section.as_deref(), name.as_deref()).await?;
+                    lua.to_value(&value)
+                }
+            },
+        )?,
+    )
+}
+
+async fn call_introspect(
+    cx: &CapabilityCx,
+    method: &str,
+    section: Option<&str>,
+    name: Option<&str>,
+) -> mlua::Result<JsonValue> {
     let action = Action::Introspect {
         method: method.to_string(),
     };
+    let mut attributes = BTreeMap::from([
+        ("capability".into(), json!("introspect")),
+        ("action.kind".into(), json!(format!("introspect.{method}"))),
+        ("target".into(), json!(method)),
+    ]);
+    if let Some(section) = section {
+        attributes.insert("spec.section".into(), json!(section));
+    }
+    if let Some(name) = name {
+        attributes.insert("spec.name".into(), json!(name));
+    }
     let mut opened = cx
         .open_capability(
             action,
@@ -51,11 +83,7 @@ async fn call_introspect(cx: &CapabilityCx, method: &str) -> mlua::Result<JsonVa
                 step_label: "introspect",
                 step_detail: format!("introspect.{method}"),
                 reason: format!("read introspect.{method}"),
-                attributes: BTreeMap::from([
-                    ("capability".into(), json!("introspect")),
-                    ("action.kind".into(), json!(format!("introspect.{method}"))),
-                    ("target".into(), json!(method)),
-                ]),
+                attributes,
             },
         )
         .await?;
@@ -66,15 +94,23 @@ async fn call_introspect(cx: &CapabilityCx, method: &str) -> mlua::Result<JsonVa
         .unwrap_or_default();
     let value = match method {
         "run" => mocked.run.unwrap_or_else(|| live_run(cx)),
-        "spec" => mocked.spec.unwrap_or_else(api_spec_value),
+        "spec" => match mocked.spec {
+            Some(value) => value,
+            None => match api_spec_section(section, name) {
+                Ok(value) => value,
+                Err(err) => {
+                    opened.span.set_status(SpanStatus::Error);
+                    opened.span.finish();
+                    return Err(mlua::Error::RuntimeError(err));
+                }
+            },
+        },
         "workspace" => match mocked.workspace {
             Some(value) => value,
             None => live_workspace(cx).map_err(mlua::Error::RuntimeError)?,
         },
         other => {
-            opened
-                .span
-                .set_status(lazyhand_telemetry::SpanStatus::Error);
+            opened.span.set_status(SpanStatus::Error);
             opened.span.finish();
             return Err(mlua::Error::RuntimeError(format!(
                 "unknown introspect method `{other}`"

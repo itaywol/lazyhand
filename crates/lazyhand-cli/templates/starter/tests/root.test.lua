@@ -10,6 +10,7 @@ t.test("routes to a matching promoted harness", function()
     },
   })
   t.mock.judge("route", {
+    intent = { value = "run", probability = 0.98 },
     matches = { value = true, probability = 0.95 },
   })
   t.mock.harness({ target = "vuln-triage" }, {
@@ -30,7 +31,11 @@ t.test("explores and drafts a reusable harness when no specialist matches", func
   t.mock.introspect({
     workspace = { harnesses = { { name = "root", path = ".", version = "0.1.0", graph = {} } } },
     run = { run_id = "run-1", steps = {}, usage = {}, grants = {} },
-    spec = { lazyhand_version = "0.1.0", workspace = {}, capabilities = {} },
+    spec = { lazyhand_version = "0.1.0", capabilities = {}, manifest = {} },
+  })
+  t.mock.judge("route", {
+    intent = { value = "run", probability = 0.92 },
+    matches = { value = false, probability = 0.99 },
   })
   t.mock.agent("explore", {
     turns = {
@@ -54,14 +59,13 @@ t.test("explores and drafts a reusable harness when no specialist matches", func
         },
       },
       {
-        content = {
-          created = false,
-          slugs = { "done" },
-          parent = "",
-          summary = "enough",
-        },
+        content = '{"created":false,"slugs":[],"parent":"","summary":"enough"}',
       },
     },
+  })
+  t.mock.drafts({
+    check = { ok = true, errors = {}, warnings = {} },
+    test = { ok = true, passed = 1, failed = 0, cases = {} },
   })
 
   local out = t.run({ task = "scan build logs for warnings" })
@@ -80,9 +84,10 @@ t.test("recovers from delegated mcp.drift via explore and evolve", function()
       },
     },
     run = { run_id = "run-2", steps = {}, usage = {}, grants = {} },
-    spec = { lazyhand_version = "0.1.0", workspace = {}, capabilities = {} },
+    spec = { lazyhand_version = "0.1.0", capabilities = {}, manifest = {} },
   })
   t.mock.judge("route", {
+    intent = { value = "run", probability = 0.95 },
     matches = { value = true, probability = 0.9 },
   })
   t.mock.harness({ target = "issues" }, {
@@ -113,14 +118,13 @@ t.test("recovers from delegated mcp.drift via explore and evolve", function()
         },
       },
       {
-        content = {
-          created = false,
-          slugs = { "done" },
-          parent = "",
-          summary = "enough",
-        },
+        content = '{"created":false,"slugs":[],"parent":"","summary":"enough"}',
       },
     },
+  })
+  t.mock.drafts({
+    check = { ok = true, errors = {}, warnings = {} },
+    test = { ok = true, passed = 1, failed = 0, cases = {} },
   })
 
   local out = t.run({ task = "list open github issues" })
@@ -130,9 +134,49 @@ t.test("recovers from delegated mcp.drift via explore and evolve", function()
   t.expect(out.next_step):contains("lazyhand harness promote issues")
 end)
 
-t.test("drafts a new harness directly", function()
+t.test("routes build intent directly to evolve without a keyword prefix", function()
   t.mock.introspect({
-    spec = { lazyhand_version = "0.1.0", workspace = {}, capabilities = {} },
+    workspace = { harnesses = { { name = "root", path = ".", version = "0.1.0", graph = {} } } },
+    spec = { lazyhand_version = "0.1.0", capabilities = {}, manifest = {} },
+  })
+  t.mock.judge("route", {
+    intent = { value = "build", probability = 0.97 },
+    matches = { value = false, probability = 0.99 },
+  })
+  t.mock.agent("evolve", {
+    turns = {
+      {
+        content = {
+          created = true,
+          slugs = { "issue-triage" },
+          parent = "issue-triage",
+          summary = "drafted _drafts/issue-triage",
+        },
+      },
+      {
+        content = '{"created":false,"slugs":[],"parent":"","summary":"enough"}',
+      },
+    },
+  })
+  t.mock.drafts({
+    check = { ok = true, errors = {}, warnings = {} },
+    test = { ok = true, passed = 2, failed = 0, cases = {} },
+  })
+
+  local out = t.run({ task = "we need a new workflow that triages incoming github issues" })
+  t.expect(t.calls.judge):equals(1)
+  t.expect(out.draft_created):equals("issue-triage")
+  t.expect(out.next_step):contains("lazyhand harness promote issue-triage")
+end)
+
+t.test("repairs a failing draft before succeeding", function()
+  t.mock.introspect({
+    workspace = { harnesses = { { name = "root", path = ".", version = "0.1.0", graph = {} } } },
+    spec = { lazyhand_version = "0.1.0", capabilities = {}, manifest = {} },
+  })
+  t.mock.judge("route", {
+    intent = { value = "build", probability = 0.95 },
+    matches = { value = false, probability = 0.99 },
   })
   t.mock.agent("evolve", {
     turns = {
@@ -141,22 +185,89 @@ t.test("drafts a new harness directly", function()
           created = true,
           slugs = { "pr-summary" },
           parent = "pr-summary",
-          summary = "drafted _drafts/pr-summary",
+          summary = "initial draft",
         },
       },
       {
+        content = '{"created":false,"slugs":[],"parent":"","summary":"done drafting"}',
+      },
+      {
         content = {
-          created = false,
-          slugs = { "done" },
-          parent = "",
-          summary = "enough",
+          created = true,
+          slugs = { "pr-summary" },
+          parent = "pr-summary",
+          summary = "repaired manifest grants",
         },
       },
     },
   })
+  t.mock.drafts({
+    check = {
+      { ok = false, errors = { "when.host must be a list of strings" }, warnings = {} },
+      { ok = true, errors = {}, warnings = {} },
+    },
+    test = {
+      { ok = true, passed = 1, failed = 0, cases = {} },
+    },
+  })
 
-  local out = t.run({ task = "draft a harness that summarizes pull requests" })
-  t.expect(t.calls.judge):equals(0)
+  local out = t.run({ task = "build a workflow that summarizes pull requests" })
   t.expect(out.draft_created):equals("pr-summary")
   t.expect(out.next_step):contains("lazyhand harness promote pr-summary")
+end)
+
+t.test("fails visibly when draft validation still fails after two repairs", function()
+  t.mock.introspect({
+    workspace = { harnesses = { { name = "root", path = ".", version = "0.1.0", graph = {} } } },
+    spec = { lazyhand_version = "0.1.0", capabilities = {}, manifest = {} },
+  })
+  t.mock.judge("route", {
+    intent = { value = "build", probability = 0.95 },
+    matches = { value = false, probability = 0.99 },
+  })
+  t.mock.agent("evolve", {
+    turns = {
+      {
+        content = {
+          created = true,
+          slugs = { "broken-flow" },
+          parent = "broken-flow",
+          summary = "initial draft",
+        },
+      },
+      {
+        content = '{"created":false,"slugs":[],"parent":"","summary":"done drafting"}',
+      },
+      {
+        content = {
+          created = true,
+          slugs = { "broken-flow" },
+          parent = "broken-flow",
+          summary = "repair 1",
+        },
+      },
+      {
+        content = {
+          created = true,
+          slugs = { "broken-flow" },
+          parent = "broken-flow",
+          summary = "repair 2",
+        },
+      },
+    },
+  })
+  t.mock.drafts({
+    check = { ok = true, errors = {}, warnings = {} },
+    test = {
+      ok = false,
+      passed = 0,
+      failed = 1,
+      cases = { { file = "tests/broken-flow.test.lua", name = "runs", passed = false, error = "assertion failed" } },
+    },
+  })
+
+  local ok, err = pcall(t.run, { task = "we need a workflow that checks releases" })
+  t.expect(ok):is_false()
+  t.expect(tostring(err)):contains("draft validation failed after 2 repair(s)")
+  t.expect(tostring(err)):contains("broken-flow")
 end)

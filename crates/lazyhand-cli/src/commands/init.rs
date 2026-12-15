@@ -52,7 +52,7 @@ base_url = "https://api.openai.com/v1"
 model = "gpt-4o-mini"
 api_key = { secret = "OPENAI_API_KEY" }
 max_context_tokens = 128000
-max_output_tokens = 4096
+max_output_tokens = 8192
 "#;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
@@ -151,7 +151,12 @@ fn render_template(rel: &str, raw: &str, provider: StarterProvider) -> String {
                 .unwrap_or("");
             format!("{head}{OPENAI_COMPAT_PROVIDER_BLOCK}{tail}")
         }
-        ("manifest.yaml", StarterProvider::OpenaiCompat) => raw.replace("ollama", provider.alias()),
+        ("manifest.yaml", StarterProvider::OpenaiCompat) => raw
+            .replace("ollama", provider.alias())
+            .replace("max_agent_steps: 12", "max_agent_steps: 16")
+            .replace("max_agent_tokens: 24576", "max_agent_tokens: 131072")
+            .replace("max_context_tokens: 16384", "max_context_tokens: 65536")
+            .replace("max_output_tokens: 4096", "max_output_tokens: 8192"),
         _ => raw.to_string(),
     }
 }
@@ -218,6 +223,26 @@ mod tests {
             let rendered_manifest = render_template("manifest.yaml", manifest_raw, provider);
             assert!(rendered_manifest.contains(&format!("default: {}", provider.alias())));
             assert!(rendered_manifest.contains(&format!("allow: [{}]", provider.alias())));
+            let parsed: lazyhand_format::Manifest = lazyhand_format::yaml::parse_yaml(
+                camino::Utf8Path::new("manifest.yaml"),
+                &rendered_manifest,
+                0,
+            )
+            .unwrap();
+            match provider {
+                StarterProvider::Ollama => {
+                    assert_eq!(parsed.limits.max_agent_steps, 12);
+                    assert_eq!(parsed.limits.max_agent_tokens, 24_576);
+                    assert_eq!(parsed.limits.max_context_tokens, 16_384);
+                    assert_eq!(parsed.limits.max_output_tokens, 4_096);
+                }
+                StarterProvider::OpenaiCompat => {
+                    assert_eq!(parsed.limits.max_agent_steps, 16);
+                    assert_eq!(parsed.limits.max_agent_tokens, 131_072);
+                    assert_eq!(parsed.limits.max_context_tokens, 65_536);
+                    assert_eq!(parsed.limits.max_output_tokens, 8_192);
+                }
+            }
         }
     }
 }

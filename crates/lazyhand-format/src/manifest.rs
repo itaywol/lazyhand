@@ -274,6 +274,10 @@ pub enum ActionKind {
     IntrospectWorkspace,
     #[serde(rename = "drafts.write")]
     DraftsWrite,
+    #[serde(rename = "drafts.check")]
+    DraftsCheck,
+    #[serde(rename = "drafts.test")]
+    DraftsTest,
     /// Any `mcp.*` method.
     #[serde(rename = "mcp")]
     Mcp,
@@ -303,6 +307,8 @@ impl std::fmt::Display for ActionKind {
             ActionKind::IntrospectSpec => "introspect.spec",
             ActionKind::IntrospectWorkspace => "introspect.workspace",
             ActionKind::DraftsWrite => "drafts.write",
+            ActionKind::DraftsCheck => "drafts.check",
+            ActionKind::DraftsTest => "drafts.test",
             ActionKind::Mcp => "mcp",
             ActionKind::McpCall => "mcp.call",
             ActionKind::McpList => "mcp.list",
