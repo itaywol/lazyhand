@@ -267,7 +267,7 @@ function step(name, fn) end
 ---@field artifact any
 ---@field steps AgentStep[]
 ---@field usage AgentUsage
----@field stop_reason "finished"|"max_steps"|"max_tokens"|"timeout"|"cancelled"|"invalid_output"
+---@field stop_reason "finished"|"timeout"|"cancelled"|"invalid_output"
 
 ---@class LazyhandAgent
 agent = {}
