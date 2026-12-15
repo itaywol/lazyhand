@@ -60,6 +60,22 @@ fn extract_table_arg(after: &str) -> Option<&str> {
     extract_balanced_braces(table_start)
 }
 
+/// Return whether the Lua source defines `harness.main` outside comments.
+pub(crate) fn defines_harness_main(src: &str) -> bool {
+    let clean = strip_lua_comments(src);
+    let mut idx = 0;
+    while let Some(pos) = clean[idx..].find("harness.main") {
+        let abs = idx + pos;
+        let after = &clean[abs + "harness.main".len()..];
+        let next = after.trim_start().chars().next();
+        if is_ident_boundary_before(&clean, abs, false) && matches!(next, Some('(' | '=')) {
+            return true;
+        }
+        idx = abs + "harness.main".len();
+    }
+    false
+}
+
 /// Scan literal `require("foo")` and `require 'foo'` calls.
 pub fn scan_require_calls(src: &str) -> Vec<(String, usize)> {
     let clean = strip_lua_comments(src);

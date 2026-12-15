@@ -11,7 +11,7 @@ use crate::manifest::{ActionKind, Manifest, WhenSpec};
 use crate::merge::sha256_hex_prefix;
 use crate::overlay::apply_overrides;
 use crate::prompt::PromptTemplate;
-use crate::yaml::parse_yaml;
+use crate::yaml::parse_manifest_yaml;
 
 pub use scanner::{ScannedJudgeCall, scan_judge_calls, scan_require_calls, scan_shell_programs};
 
@@ -56,7 +56,7 @@ impl HarnessPackage {
                 location: SourceLocation::file(manifest_path.clone()),
                 source,
             })?;
-        let mut manifest: Manifest = parse_yaml(&manifest_path, &manifest_text, 0)?;
+        let mut manifest: Manifest = parse_manifest_yaml(&manifest_path, &manifest_text)?;
         let overlay_paths = apply_overrides(&mut manifest, root)?;
 
         let lua_path = if root.join("harness.lua").exists() {
@@ -96,6 +96,14 @@ impl HarnessPackage {
             &mut files,
             &mut diags,
         );
+
+        if !scanner::defines_harness_main(&self.lua_source.text) {
+            diags.push(Diagnostic::error(
+                SourceLocation::file(self.lua_source.path.clone()),
+                "lua.missing_main",
+                "harness entrypoint missing; define `function harness.main(inputs) ... return { ... } end`",
+            ));
+        }
 
         for (file_path, src) in files {
             for call in scan_judge_calls(&src) {
@@ -153,7 +161,7 @@ impl HarnessPackage {
                 SourceLocation::file(manifest_path.clone()),
                 "manifest.default_provider_not_allowed",
                 format!(
-                    "providers.default `{default_provider}` is not in providers.allow {:?}",
+                    "providers.default `{default_provider}` is not in providers.allow {:?}; add `{default_provider}` to providers.allow or change providers.default",
                     self.manifest.providers.allow
                 ),
             ));
@@ -224,9 +232,11 @@ impl HarnessPackage {
                 SourceLocation::with_pos(file_path.to_path_buf(), call.line, 1),
                 "judge.unknown_prompt",
                 format!(
-                    "judge() references unknown prompt `{}` (available: {:?})",
+                    "judge() references unknown prompt `{}` (available: {:?}); create `prompts/{}.md` with `name: {}` in front matter",
                     call.prompt,
-                    self.prompts.keys().collect::<Vec<_>>()
+                    self.prompts.keys().collect::<Vec<_>>(),
+                    call.prompt,
+                    call.prompt
                 ),
             ));
             return;
@@ -242,8 +252,8 @@ impl HarnessPackage {
                     SourceLocation::with_pos(file_path.to_path_buf(), call.line, 1),
                     "judge.unknown_input",
                     format!(
-                        "judge() for prompt `{}` passes undeclared input `{k}`",
-                        call.prompt
+                        "judge() for prompt `{}` passes undeclared input `{k}`; declare `{k}` under `inputs:` in `prompts/{}.md` or remove it from the call",
+                        call.prompt, call.prompt
                     ),
                 ));
             }
@@ -254,8 +264,8 @@ impl HarnessPackage {
                     SourceLocation::with_pos(file_path.to_path_buf(), call.line, 1),
                     "judge.missing_input",
                     format!(
-                        "judge() for prompt `{}` is missing required input `{decl_name}`",
-                        call.prompt
+                        "judge() for prompt `{}` is missing required input `{decl_name}`; pass `{decl_name} = ...` in `inputs` or set a default in `prompts/{}.md`",
+                        call.prompt, call.prompt
                     ),
                 ));
             }

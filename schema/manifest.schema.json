@@ -328,6 +328,8 @@
             "introspect.spec",
             "introspect.workspace",
             "drafts.write",
+            "drafts.check",
+            "drafts.test",
             "mcp.call",
             "mcp.list",
             "mcp.search",
