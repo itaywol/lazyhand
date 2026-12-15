@@ -287,9 +287,11 @@ introspect = {}
 ---@return table
 function introspect.run() end
 
---- Version-locked manifest, overlay, prompt, and capability spec.
+--- Compact spec index, or one named section (`capabilities`, `capability`, `manifest`, `prompt`, `test`, `workspace`, `full`).
+---@param section? "capabilities"|"capability"|"manifest"|"prompt"|"test"|"workspace"|"full"
+---@param name? string
 ---@return table
-function introspect.spec() end
+function introspect.spec(section, name) end
 
 --- Promoted harnesses and static graph summaries.
 ---@return table
@@ -330,6 +332,25 @@ function mcp.list(server) end
 ---@return McpToolInfo[]
 function mcp.search(query) end
 
+---@class DraftCheckResult
+---@field ok boolean
+---@field errors string[]
+---@field warnings string[]
+
+---@class DraftTestCaseResult
+---@field file string
+---@field name string
+---@field passed boolean
+---@field error? string
+---@field duration_ms integer
+
+---@class DraftTestResult
+---@field ok boolean
+---@field passed integer
+---@field failed integer
+---@field error? string
+---@field cases DraftTestCaseResult[]
+
 ---@class LazyhandDrafts
 drafts = {}
 
@@ -339,3 +360,13 @@ drafts = {}
 ---@param content string
 ---@return boolean
 function drafts.write(name, path, content) end
+
+--- Run static checks on `_drafts/<name>/`.
+---@param name string
+---@return DraftCheckResult
+function drafts.check(name) end
+
+--- Run the sandboxed Lua test suite of `_drafts/<name>/`.
+---@param name string
+---@return DraftTestResult
+function drafts.test(name) end

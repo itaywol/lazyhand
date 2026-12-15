@@ -143,3 +143,11 @@ Inside a harness, `pcall` around `fs`, `shell`, `http`, `judge`, `agent.run`, an
 `tostring` on that table is `message`. A child that fails while running raises `kind = "child_failed"` with that child's `run_id`; the parent trace still contains the child run span with status `error`. Denials before the child starts, such as `_drafts/` or `max_depth`, still return a result table.
 
 `agent.run` raises `kind = "limit"` when the agent stops on `max_steps` or `max_tokens` without a result. This includes a model turn cut off at the per-turn output cap. The message names the limit and its value, and an uncaught raise ends the run with status `error` and a non-zero exit. `invalid_output`, `timeout` and `cancelled` stops still return `stop_reason`.
+
+## Draft validation and sectioned spec
+
+- `drafts.check(name)` (grant `drafts.check`) runs manifest, prompt, Lua syntax, and static checks on `_drafts/<name>/`, returning `{ ok, errors, warnings }`.
+- `drafts.test(name)` (grant `drafts.test`) runs `_drafts/<name>/tests/*.test.lua` in sandboxed `RunMode::Test` with no host secrets, returning `{ ok, passed, failed, error?, cases }`. Drafts with no test files or zero test cases fail validation.
+- `introspect.spec(section?, name?)` returns a compact runtime-generated index by default (capabilities, compact manifest schema, prompt format, and `lazyhand.test` API). Pass a section (`capabilities`, `capability`, `manifest`, `prompt`, `test`, `workspace`, `full`) and optional item name (for example `introspect.spec("capability", "http.request")` or `introspect.spec("manifest", "grants")`) to pull details on demand.
+- `lazyhand.agent` spans record `prompt.system_chars`, `prompt.user_chars`, `prompt.chars`, `prompt.estimated_tokens`, and `prompt.fuller`. The starter `evolve` loop validates drafted harnesses with `drafts.check` and `drafts.test` as a static step, retries up to 2 repair rounds, logs `repair_rounds`, and fails the run if validation still fails.
+- `lazyhand init --provider openai-compat` configures higher default agent token and step budgets (`max_agent_steps: 16`, `max_agent_tokens: 131072`, `max_context_tokens: 65536`, `max_output_tokens: 8192`) while keeping `ollama` defaults sized for local models.

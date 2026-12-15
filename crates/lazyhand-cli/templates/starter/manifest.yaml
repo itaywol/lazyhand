@@ -28,6 +28,8 @@ limits:
 grants:
   - action: introspect
   - action: drafts.write
+  - action: drafts.check
+  - action: drafts.test
   - action: harness.run
   - action: fs.read
     when: { path_within: ["./"] }
