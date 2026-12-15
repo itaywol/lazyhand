@@ -281,9 +281,7 @@ fn collect_string_literals(node: &Value) -> Option<Vec<String>> {
     if let Some(variants) = node.get("oneOf").and_then(Value::as_array) {
         let mut all = Vec::new();
         for variant in variants {
-            let Some(mut vals) = collect_string_literals(variant) else {
-                return None;
-            };
+            let mut vals = collect_string_literals(variant)?;
             all.append(&mut vals);
         }
         if !all.is_empty() {
