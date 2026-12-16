@@ -46,6 +46,17 @@ t.test("routes to a matching promoted harness", function()
   t.expect(t.calls.judge):equals(1)
 end)
 
+t.test("skips planning and review for a one-off exploration", function()
+  t.mock.introspect({ workspace = { harnesses = {} } })
+  t.mock.judge("route", { intent = { value = "run" }, matches = { value = false } })
+  t.mock.agent("explore", { turns = { { content = {
+    summary = "No errors", findings = json.array(), repeatable = false,
+  } } } })
+  local out = t.run({ task = "explain this log entry" })
+  t.expect(out.result.summary):equals("No errors")
+  t.expect(out.draft_created):is_nil()
+end)
+
 t.test("explores and drafts a reusable harness when no specialist matches", function()
   t.mock.introspect({
     workspace = { harnesses = { { name = "root", path = ".", version = "0.1.0", graph = {} } } },
@@ -422,6 +433,9 @@ t.test("repairs a semantic failure against the original criteria and reviews new
       local name = span.attributes["prompt.name"]
       local context = span.attributes.context
       order[#order + 1] = name
+      if name ~= "evolve" then
+        t.expect(#span.attributes.allow):equals(0)
+      end
       if name ~= "criteria" then
         t.expect(context.criteria.edge):equals("Do not invent missing facts")
       end
@@ -430,6 +444,7 @@ t.test("repairs a semantic failure against the original criteria and reviews new
         t.expect(context.files.report["harness.lua"]):equals("-- revision " .. reviews)
       elseif name == "evolve" and context.repair then
         t.expect(context.repair.failures[1].acceptance.evidence):equals("Invents missing ratings")
+        t.expect(context.repair.files["_drafts/report/harness.lua"]):equals("-- revision 1")
       end
     end
   end

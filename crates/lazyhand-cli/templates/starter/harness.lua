@@ -136,13 +136,18 @@ end
 local function repair_files(state, failures)
   local files = {}
   local remaining = REPAIR_FILE_BYTES
-  for _, failure in ipairs(failures) do
-    for path, content in pairs(state.files[failure.slug]) do
+  local function include(slug)
+    for path, content in pairs(state.files[slug]) do
       if #content <= remaining then
-        files["_drafts/" .. failure.slug .. "/" .. path] = content
+        files["_drafts/" .. slug .. "/" .. path] = content
         remaining = remaining - #content
       end
     end
+  end
+  if failures[1].acceptance then
+    for _, slug in ipairs(state.slugs) do include(slug) end
+  else
+    for _, failure in ipairs(failures) do include(failure.slug) end
   end
   return files
 end
@@ -227,6 +232,11 @@ local function evolve_job(task, outcome, drift, run)
   local reference = introspect.spec()
   reference.prompt = introspect.spec("prompt").prompt
   reference.provider = "ollama"
+  for i, line in ipairs(reference.prompt or {}) do
+    if line:match("^schema: lazyhand/") then
+      reference.prompt[i] = line:gsub("ollama", reference.provider)
+    end
+  end
   local state = { slugs = {}, files = {}, criteria = assess("criteria", task) }
   local context = {
     drafted = state.slugs,
@@ -249,6 +259,7 @@ local function evolve_job(task, outcome, drift, run)
 
   local repair_rounds = 0
   local test_repair_rounds = 0
+  local acceptance_repair_rounds = 0
   while true do
     local ok, failures, any_tests_ran = step("validate_drafts", function()
       return validate_drafts(slugs)
@@ -265,6 +276,7 @@ local function evolve_job(task, outcome, drift, run)
           parent = parent,
           repair_rounds = repair_rounds,
           test_repair_rounds = test_repair_rounds,
+          acceptance_repair_rounds = acceptance_repair_rounds,
           valid = true,
         })
         return parent, state.artifact or {
@@ -274,28 +286,33 @@ local function evolve_job(task, outcome, drift, run)
       end
       failures = { failure }
     end
+    local checks_only = test_repair_rounds == 0 and acceptance_repair_rounds == 0
     local can_repair = repair_rounds < MAX_REPAIR_ROUNDS
-      or (repair_rounds < MAX_TOTAL_REPAIRS and test_repair_rounds == 0 and any_tests_ran)
+      or (repair_rounds < MAX_TOTAL_REPAIRS and checks_only and any_tests_ran)
     if not can_repair then
       log.error("evolve.failed", {
         slugs = slugs,
         parent = state.parent,
         repair_rounds = repair_rounds,
         test_repair_rounds = test_repair_rounds,
+        acceptance_repair_rounds = acceptance_repair_rounds,
         failures = failures,
       })
       error(format_validation_error(failures, repair_rounds))
     end
     repair_rounds = repair_rounds + 1
-    if any_tests_ran then
+    if failures[1].acceptance then
+      acceptance_repair_rounds = acceptance_repair_rounds + 1
+    elseif any_tests_ran then
       test_repair_rounds = test_repair_rounds + 1
     end
-    local effective_max = (test_repair_rounds == 0 and MAX_TOTAL_REPAIRS)
+    local effective_max = (checks_only and not any_tests_ran and MAX_TOTAL_REPAIRS)
       or math.max(MAX_REPAIR_ROUNDS, repair_rounds)
     log.warn("evolve.repair", {
       round = repair_rounds,
       max_rounds = effective_max,
       test_repair_rounds = test_repair_rounds,
+      acceptance_repair_rounds = acceptance_repair_rounds,
       failures = failures,
     })
     draft_pass(state, task, {
