@@ -2495,6 +2495,8 @@ function harness.main()
     done = res.artifact.done,
     cap_name = res.steps[1].result.name,
     field_name = res.steps[2].result.field,
+    full_ok = res.steps[3].ok,
+    full_err = res.steps[3].result,
   }
 end
 "#;
@@ -2511,6 +2513,7 @@ end
                     "introspect.spec",
                     json!({ "section": "manifest", "name": "grants" }),
                 ),
+                agent_tool("introspect.spec", json!({ "section": "full" })),
                 agent_stop(r#"{"done": true}"#),
             ],
         );
@@ -2522,6 +2525,15 @@ end
         assert_eq!(res.outputs["done"], json!(true));
         assert_eq!(res.outputs["cap_name"], json!("http.request"));
         assert_eq!(res.outputs["field_name"], json!("grants"));
+        assert_eq!(res.outputs["full_ok"], json!(false));
+        assert!(
+            res.outputs["full_err"]["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("disabled for agents"),
+            "{}",
+            res.outputs["full_err"]
+        );
 
         let agent_span = res
             .spans
@@ -2591,5 +2603,38 @@ end)
             .unwrap();
         assert!(suite.all_passed(), "{:?}", suite.cases);
         assert_eq!(suite.passed_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn noul_judge_mock_rejects_string_value() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = write_harness(
+            tmp.path(),
+            "schema: lazyhand/1\nname: noul-mock\nversion: 0.1.0\ngrants:\n  - action: judge.call\n    when: { provider: [\"mock\"] }\nproviders:\n  default: mock\n  allow: [mock]\n",
+            "function harness.main()\n  local v = judge { prompt = \"close\", inputs = { body = \"hi\" } }\n  return { close = v.should_close.value }\nend\n",
+            &[(
+                "close.md",
+                "---\nname: close\ninputs:\n  body: { type: string }\nquestions:\n  should_close:\n    type: noul\n    instructions: Should close?\n---\n{{ body }}\n",
+            )],
+            &[(
+                "tests/close.test.lua",
+                r#"
+local t = require("lazyhand.test")
+t.test("rejects string noul mock", function()
+  t.mock.judge("close", { should_close = { value = "yes", probability = 0.9 } })
+  t.run({})
+end)
+"#,
+            )],
+        );
+        let suite = run_lua_tests(&pkg, Arc::new(MapSecretProvider::new()))
+            .await
+            .unwrap();
+        assert_eq!(suite.failed_count(), 1);
+        let err = suite.cases[0].error.as_deref().unwrap_or("");
+        assert!(
+            err.contains("should_close") && err.contains("true") && err.contains("false"),
+            "{err}"
+        );
     }
 }

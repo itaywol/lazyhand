@@ -32,7 +32,7 @@ pub fn api_spec_section(section: Option<&str>, name: Option<&str>) -> Result<Val
             "capabilities": compact_capability_index(),
             "test_api": lazyhand_test_lines(),
             "workspace": workspace_layout(),
-            "sections": ["capabilities", "capability", "manifest", "prompt", "test", "workspace", "full"],
+            "sections": ["capabilities", "capability", "manifest", "prompt", "test", "workspace"],
         })),
         (None, Some(name)) => Err(format!(
             "`name` (`{name}`) requires a `section` (`capability` or `manifest`)"
@@ -96,7 +96,7 @@ pub fn lazyhand_test_lines() -> Vec<String> {
         "t.test(name, fn) — register a test case (do not use global test() or assert.equal)".into(),
         "t.run(inputs?) -> outputs — runs harness.main in sandboxed test mode and populates t.calls and t.trace".into(),
         "t.expect(actual):equals(v) | :not_equals(v) | :contains(s) | :is_true() | :is_false() | :is_nil() | :not_nil()".into(),
-        "t.mock.judge(prompt, { [question] = { value = ..., probability = ... } })".into(),
+        "t.mock.judge(prompt, { [question] = { value = ..., probability = ... } }) — noul value must be boolean true/false (not \"yes\"/\"no\")".into(),
         "t.mock.http({ method?, url? }, { status?, headers?, body? }) | t.mock.shell({ program, args? }, { exit_code?, stdout?, stderr? })".into(),
         "t.mock.harness({ target? }, result) | t.mock.agent(prompt, { turns = { { content = ..., tool_calls? = ... } } }) | t.mock.introspect({ run?, spec?, workspace? }) | t.mock.mcp({ tools?, calls? }) | t.mock.drafts({ check?, test? }) | t.mock.approvals({ default = ..., [action] = ... })".into(),
         "t.fixture(rel_path) -> string | t.fs.read(path) -> string | t.fs.exists(path) -> boolean".into(),

@@ -234,10 +234,16 @@ fn register_mock_bridges(
 
                 let q_type = tpl.and_then(|t| t.meta.questions.get(&qname));
                 let ans = match (q_type, &val) {
-                    (Some(Question::Noul { .. }), _) | (None, JsonValue::Bool(_)) => Answer::Noul {
-                        value: val.as_bool().unwrap_or(false),
+                    (Some(Question::Noul { .. }), JsonValue::Bool(b))
+                    | (None, JsonValue::Bool(b)) => Answer::Noul {
+                        value: *b,
                         probability: prob,
                     },
+                    (Some(Question::Noul { .. }), other) => {
+                        return Err(mlua::Error::RuntimeError(format!(
+                            "t.mock.judge(`{prompt_name}`): noul question `{qname}` requires a boolean `value` (use `true` or `false`, got {other})"
+                        )));
+                    }
                     (Some(Question::Score { .. }), _) | (None, JsonValue::Number(_)) => {
                         let probs: Option<Vec<f64>> = match probs_val {
                             LuaValue::Nil => None,

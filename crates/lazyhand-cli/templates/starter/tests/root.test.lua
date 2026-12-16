@@ -58,9 +58,6 @@ t.test("explores and drafts a reusable harness when no specialist matches", func
           summary = "drafted _drafts/log-scan",
         },
       },
-      {
-        content = '{"created":false,"slugs":[],"parent":"","summary":"enough"}',
-      },
     },
   })
   t.mock.drafts({
@@ -117,9 +114,6 @@ t.test("recovers from delegated mcp.drift via explore and evolve", function()
           summary = "updated issues draft for new schema",
         },
       },
-      {
-        content = '{"created":false,"slugs":[],"parent":"","summary":"enough"}',
-      },
     },
   })
   t.mock.drafts({
@@ -153,9 +147,6 @@ t.test("routes build intent directly to evolve without a keyword prefix", functi
           summary = "drafted _drafts/issue-triage",
         },
       },
-      {
-        content = '{"created":false,"slugs":[],"parent":"","summary":"enough"}',
-      },
     },
   })
   t.mock.drafts({
@@ -187,9 +178,6 @@ t.test("repairs a failing draft before succeeding", function()
           parent = "pr-summary",
           summary = "initial draft",
         },
-      },
-      {
-        content = '{"created":false,"slugs":[],"parent":"","summary":"done drafting"}',
       },
       {
         content = {
@@ -234,9 +222,6 @@ t.test("fails visibly when draft validation still fails after two repairs", func
           parent = "broken-flow",
           summary = "initial draft",
         },
-      },
-      {
-        content = '{"created":false,"slugs":[],"parent":"","summary":"done drafting"}',
       },
       {
         content = {
@@ -292,9 +277,6 @@ t.test("runs tests alongside loadable check errors so one repair fixes both", fu
         },
       },
       {
-        content = '{"created":false,"slugs":[],"parent":"","summary":"done drafting"}',
-      },
-      {
         content = {
           created = true,
           slugs = { "triage" },
@@ -342,9 +324,6 @@ t.test("grants one test-repair round after two unloadable check repairs", functi
           parent = "triage",
           summary = "initial draft",
         },
-      },
-      {
-        content = '{"created":false,"slugs":[],"parent":"","summary":"done drafting"}',
       },
       {
         content = {

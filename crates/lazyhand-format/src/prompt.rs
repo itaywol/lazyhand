@@ -208,7 +208,7 @@ impl PromptTemplate {
         let Some(end_idx) = end_idx else {
             return Err(FormatError::PromptFrontMatter {
                 location: SourceLocation::with_pos(path.to_path_buf(), 1, 1),
-                message: "unterminated YAML front matter (missing closing `---`)".into(),
+                message: "unterminated YAML front matter (missing closing `---`); add a line containing only `---` after the front matter fields and before the prompt body".into(),
             });
         };
 
@@ -349,10 +349,12 @@ impl PromptTemplate {
 
         for name in self.meta.inputs.keys() {
             if !used_inputs.contains(name) {
-                diags.push(Diagnostic::warning(
+                diags.push(Diagnostic::error(
                     SourceLocation::file(self.path.clone()),
                     "prompt.unused_input",
-                    format!("declared input `{name}` is not referenced in prompt body"),
+                    format!(
+                        "declared input `{name}` is not referenced in prompt body; use `{{{{ {name} }}}}` in the body or remove `{name}` from `inputs:`"
+                    ),
                 ));
             }
         }

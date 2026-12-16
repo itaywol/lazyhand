@@ -48,7 +48,7 @@ const DOCS: &[CapabilityDoc] = &[
     doc(
         "judge",
         "judge({ prompt, inputs?, provider? }) -> { [question]: { value, probability?, probabilities? } }",
-        "typed model call; prompts/<name>.md declares questions (noul/choice/score); grant action is judge.call",
+        "typed model call; prompts/<name>.md declares questions (noul->boolean, choice->string, score->number); grant action is judge.call",
         Some("judge.call"),
     ),
     doc(
