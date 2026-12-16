@@ -11,7 +11,9 @@ Guidance for coding agents working in this repo. Humans: see [CONTRIBUTING.md](C
 - `crates/lazyhand-providers` — model providers
 - `crates/lazyhand-mcp` — MCP client, lockfile, drift checks
 - `crates/lazyhand-secrets`, `-telemetry`, `-testkit` — secrets, OpenTelemetry traces, test helpers
-- `examples/vuln-triage` — complete runnable harness; `lua/`, `schema/` — editor typings and manifest schema
+- `examples/vuln-triage` — complete runnable vulnerability-triage harness
+- `examples/ci-issue-triage` — Lazyhand-evolved recommendation-only GitHub issue triage harness running in CI
+- `lua/`, `schema/` — editor typings and manifest schema
 - `docs/reference.md` — CLI and workspace reference
 
 ## Check before you push

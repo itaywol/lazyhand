@@ -164,7 +164,6 @@ impl MockProvider {
             return Ok(Some(rec.into_response()));
         }
 
-        // Scan directory for stale fixtures matching prompt_name so we report staleness clearly.
         let mut stale_files = Vec::new();
         if let Ok(entries) = std::fs::read_dir(dir) {
             for entry in entries.flatten() {

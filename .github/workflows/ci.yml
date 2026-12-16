@@ -20,10 +20,13 @@ jobs:
       matrix:
         lua: [lua55, lua54]
     steps:
-      - uses: actions/checkout@v7
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
           components: rustfmt, clippy
       - name: Check formatting
         if: matrix.lua == 'lua55'
@@ -48,3 +51,13 @@ jobs:
           cargo run -p lazyhand-cli -- test examples/ci-issue-triage
           cargo run -p lazyhand-cli -- check crates/lazyhand-cli/templates/starter
           cargo run -p lazyhand-cli -- test crates/lazyhand-cli/templates/starter
+
+  deny:
+    name: cargo-deny
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run cargo-deny
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5

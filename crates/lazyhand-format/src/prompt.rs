@@ -220,7 +220,6 @@ impl PromptTemplate {
         };
         let body = rest[body_start..].to_string();
         let fm_lines = fm_str.lines().count();
-        // Front matter starts on line 2 (after opening `---`).
         let meta: PromptMeta = parse_prompt_meta(path, fm_str)?;
         let body_line_offset = 1 + fm_lines + 1;
 

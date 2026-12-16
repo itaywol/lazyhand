@@ -148,7 +148,6 @@ impl DecisionProvider for OpenAiCompatProvider {
                 match self.call_completions(&messages, &schema, rf, cx).await {
                     Ok(v) => Ok(v),
                     Err(ProviderError::ApiStatus { status: 400, .. }) if rf => {
-                        // Fallback when a provider does not support `response_format: json_schema`.
                         use_rf.store(false, Ordering::Relaxed);
                         self.call_completions(&messages, &schema, false, cx).await
                     }

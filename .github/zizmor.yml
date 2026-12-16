@@ -1,0 +1,13 @@
+# Temporary suppressions only for pre-existing findings in workflows currently
+# being modified by in-flight PRs (remove once those workflows are hardened).
+rules:
+  artipacked:
+    ignore:
+      - issue-triage.yml:33
+      - release.yml:37
+      - release.yml:109
+  unpinned-uses:
+    ignore:
+      - issue-triage.yml:33
+      - issue-triage.yml:38
+      - issue-triage.yml:42

@@ -59,7 +59,7 @@ lazyhand run "check git status"
 
 `check`, `test`, and `harness promote` are in the [reference](docs/reference.md). `init` writes `[approvals] channel = "terminal"` and defaults to a local Ollama model (`gpt-oss:20b`). Use `lazyhand init --provider openai-compat` and set `OPENAI_API_KEY` for an OpenAI-compatible API.
 
-More: [CLI and workspace reference](docs/reference.md) · [examples/vuln-triage](examples/vuln-triage)
+More: [CLI and workspace reference](docs/reference.md) · [examples/vuln-triage](examples/vuln-triage) · [examples/ci-issue-triage](examples/ci-issue-triage) (a Lazyhand-evolved GitHub issue triage harness running in CI, returning label and close recommendations only)
 
 ## FYI
 
@@ -83,4 +83,4 @@ We work with agents and we write harnesses, and both are always processes. So wh
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md). Licensed under [Apache-2.0](LICENSE); attribution is in [NOTICE](NOTICE).
+See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md). Licensed under [Apache-2.0](LICENSE); attribution is in [NOTICE](NOTICE).
