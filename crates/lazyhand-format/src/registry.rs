@@ -59,7 +59,7 @@ const DOCS: &[CapabilityDoc] = &[
     ),
     doc(
         "agent.run",
-        "agent.run(prompt_id, { inputs?, context?, allow?, max_steps?, max_tokens? }) -> { artifact, steps, usage, stop_reason }",
+        "agent.run(prompt_id, { inputs?, context?, allow?, max_steps?, max_tokens? }) -> { artifact, steps, turns_used, usage, stop_reason }",
         "not a grant; grant tools separately, opts.allow only narrows access; mcp.* exposes mcp.search and mcp.call; raises limit fault on max_steps/max_tokens",
         None,
     ),

@@ -266,17 +266,20 @@ function step(name, fn) end
 ---@class AgentUsage
 ---@field input_tokens integer
 ---@field output_tokens integer
+---@field reasoning_tokens? integer Included in output_tokens.
+---@field cost? number Provider-reported cost when available for every reply.
 
 ---@class AgentRunResult
 ---@field artifact any
 ---@field steps AgentStep[]
+---@field turns_used integer Model replies, not tool calls.
 ---@field usage AgentUsage
 ---@field stop_reason "finished"|"timeout"|"cancelled"|"invalid_output"
 
 ---@class LazyhandAgent
 agent = {}
 
---- Run a tool-calling agent over `prompts/<prompt_id>.md`.
+--- Run a tool-calling agent over `prompts/<prompt_id>.md`. Grant the tools, not `agent.run`.
 --- `allow` is a narrow subset of the parent policy (`fs.*`, `fs.read`, `fs.write`, `fs.list`, `fs.exists`, `shell.run`, `http.request`, `judge`, `harness.run`, `drafts.write`, `introspect.*`, `introspect.run`, `introspect.spec`, `introspect.workspace`, `mcp.*`, `mcp.<server>`, `mcp.<server>.<tool>`).
 --- `mcp.*` exposes only `mcp.search` and `mcp.call`, not every MCP schema.
 ---@param prompt_id string
@@ -293,7 +296,7 @@ function introspect.run() end
 
 --- Compact spec index, or one named section (`capabilities`, `capability`, `manifest`, `prompt`, `test`, `workspace`, `full`).
 ---@param section? "capabilities"|"capability"|"manifest"|"prompt"|"test"|"workspace"|"full"
----@param name? string
+---@param name? string Required for capability, optional for manifest, otherwise omitted.
 ---@return table
 function introspect.spec(section, name) end
 
