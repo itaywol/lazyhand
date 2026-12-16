@@ -5,6 +5,48 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.1.0-beta.1 (2026-12-16)
+
+
+### Features
+
+* **ci-issue-triage:** enforce duplicate/spam close rules, security policy, and zero grants ([f0dd5fd](https://github.com/itaywol/lazyhand/commit/f0dd5fda35044487765b390385da0cf21f8f04eb0b395f62742c7b069cbc2208))
+* **ci:** harden and automate issue-triage workflow with recommend/apply split ([f762090](https://github.com/itaywol/lazyhand/commit/f762090dd87ac2d82c399f4b06594314880f6191ab2770492f20af535131c668))
+* **cli,starter:** raise openai-compat output cap and tighten evolve prompt ([f9424c7](https://github.com/itaywol/lazyhand/commit/f9424c79184c1939b567a712552d88488793b5ff57c4ecdbb5ac35f3b982c273))
+* **format:** add actionable prompt front-matter error hints and note json in test spec ([9b6c1a5](https://github.com/itaywol/lazyhand/commit/9b6c1a5c566751dc7249f0538140f86e420ab228a9a10ae5d819e5624ee767c2))
+* **format:** add compact sectioned spec, enriched capability docs, and actionable check errors ([da1ef49](https://github.com/itaywol/lazyhand/commit/da1ef49d0d9a64de0c03e4adfcb0d1f42e6fab4be4a55b7107589154f382d633))
+* **format:** make unused prompt inputs an error, hint unterminated front matter, and clarify noul mocks ([f200fa3](https://github.com/itaywol/lazyhand/commit/f200fa382ca01bd05a405cf7a53ef7966fb1090a1ada4d74eb0aa26b18864fcd))
+* generate agent prompts from the harness ([b5cdc06](https://github.com/itaywol/lazyhand/commit/b5cdc062cfc1684cccdf6d9a909e96bdf0d2a9028d06c7439412432a2d64263c))
+* promote Lazyhand-evolved CI issue triage example ([e6824f1](https://github.com/itaywol/lazyhand/commit/e6824f12fbda9ae11acaef458820bb45e239b190d268dca1790770a49dd19edc))
+* prompt from config and accept a positional task ([f6098e4](https://github.com/itaywol/lazyhand/commit/f6098e494012f4aa38e4cfe248e6ce1554b49f113dd0e8fcbfb3d381b68859f2))
+* publish prebuilt binaries on GitHub Releases ([c5b375a](https://github.com/itaywol/lazyhand/commit/c5b375a304e9085c469e3ee14e39a5106b846451990b59ce56d45fcd4d8162d2))
+* **runtime,providers,format:** add json.array() and explain empty-table array schema errors ([12a0177](https://github.com/itaywol/lazyhand/commit/12a01770e9e2630fbdcfed521645c8df78bf171273ce2fd05fd92a9b9cf49cf3))
+* **runtime,providers,telemetry:** record redacted truncated turn excerpts on TurnFinish::Length ([8379e5c](https://github.com/itaywol/lazyhand/commit/8379e5cf41ca3677a6da89e4f27ebb6df6ffc2e539200ff2a44ab6a272e94da2))
+* **runtime:** add agent harness opener, disable full spec for agents, and enforce boolean noul mocks ([73ab932](https://github.com/itaywol/lazyhand/commit/73ab932b5e70e56ac184cc3d084d0d72bcfdbba1137965cdfbb3662111dc112c))
+* **runtime:** add drafts.check/test, sectioned introspect.spec, and prompt size telemetry ([ed66e5e](https://github.com/itaywol/lazyhand/commit/ed66e5e843db1a56fab36fdbb58613316e892a8dd3385843130e389d25fa574e))
+* **runtime:** verify harness.main by loading chunk, expose json in tests, and report draft loadability ([26d3a6c](https://github.com/itaywol/lazyhand/commit/26d3a6c5a62777e4aa92010fae7d2e8c5efb621f4a6c86539189712c19cd8815))
+* **starter:** frame evolve sandbox, run single draft pass, and bound evolve/repair budgets ([8884b6f](https://github.com/itaywol/lazyhand/commit/8884b6fe1447898456b255c4ff18eae56cea352e97e2ae0c1fbd69055161d8c8))
+* **starter:** gate drafts on independent acceptance criteria and bounded semantic repair ([c3a5547](https://github.com/itaywol/lazyhand/commit/c3a55471e106e94f2a5949c5a8cc8d87d0a7e39fb8892a24819ec7033b349510))
+* **starter:** run tests alongside loadable check errors and guarantee a test-repair round ([8267a99](https://github.com/itaywol/lazyhand/commit/8267a999a6d2d9fd11da48957dfb80b00946c1fda4de1a50c809515b8c4d7787))
+* **starter:** self-validating evolve, sectioned spec, intent routing, and adjustable limits ([170ee93](https://github.com/itaywol/lazyhand/commit/170ee936ea9592bb3dffc874c5a73a1427f66b528d915cd96a37b00465af01e2))
+* **starter:** validate drafts with repairs, intent routing, and adjustable budgets ([4f648ea](https://github.com/itaywol/lazyhand/commit/4f648ea4fb46dca5e6b3ee07743ef554e1d290568810d6af986e296c7adcc371))
+
+
+### Bug Fixes
+
+* fail on agent limit stops; provider-safe tool names ([315ec93](https://github.com/itaywol/lazyhand/commit/315ec93292cd52b0b1d66568477af839b656e2cf5071957aa385cdac28b86449))
+* fail the run when an agent stops on max_steps or max_tokens ([719def4](https://github.com/itaywol/lazyhand/commit/719def4427db91beacf939e09e524ce17f88ff58fb50f980848edfafe8ff0977))
+* fill the only harness input from a positional value ([01eda83](https://github.com/itaywol/lazyhand/commit/01eda83580c3c647653b7c95bef116157b9306b31b6a7ba003ff3954cea4d526))
+* keep traces when Lua and capability calls fail ([a2e17ba](https://github.com/itaywol/lazyhand/commit/a2e17ba90493b0229387e6e1e7889a6ca8e3c73066090597f81f041d2da669bf))
+* load scripted approval channels instead of denying ([375f71f](https://github.com/itaywol/lazyhand/commit/375f71f1bbb8304280702fb2c1935a7f62c8eb000150c01307213af827be7743))
+* make starter evolution recoverable and expose model effort and usage ([#24](https://github.com/itaywol/lazyhand/issues/24)) ([89fc8ea](https://github.com/itaywol/lazyhand/commit/89fc8ea4aecddb61af9aa4121ab12f011357347d25b9bd75d5bb5aeadc9c6737))
+* **runtime:** count omitted usage estimates separately from provider totals ([8d15b92](https://github.com/itaywol/lazyhand/commit/8d15b92b585e278c8f9f79dd3d02eebe59eb7bc51f45f47b1593cbacc5a9eedf))
+* **runtime:** reserve estimated message and tool input before each agent turn ([86d8b31](https://github.com/itaywol/lazyhand/commit/86d8b314b16eb14ff1255410172da87a5ada8a253662f745ea06e7ba74b0d188))
+* send provider-safe tool names from the openai-compat provider ([e143724](https://github.com/itaywol/lazyhand/commit/e143724276914cba212f818215ce007b7a97fa314c1865f3bd0620afa7c81f85))
+* slim agent briefs and name the evolve parent ([6b98ca3](https://github.com/itaywol/lazyhand/commit/6b98ca3e84d43a08383063cc9a438dafa9c2712720d4ff99e5ab007d71e50539))
+* **starter:** ground generated decisions and revalidate writes after malformed summaries ([59a2232](https://github.com/itaywol/lazyhand/commit/59a223284ecc71ae3029a161695c67cfcf442ef4f87636dbbe3f984cb3343f40))
+* **starter:** track acceptance repairs and include related drafts in joint review feedback ([03a84d7](https://github.com/itaywol/lazyhand/commit/03a84d716b36a3b5c5e957c88b5629462a60a5c1b0efb392658b75fbb43dc5c6))
+
 ## [0.1.0-beta.1] - Unreleased
 
 ### Added
