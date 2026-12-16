@@ -1577,8 +1577,10 @@ providers:
                     usage: lazyhand_providers::Usage {
                         input_tokens: Some(1),
                         output_tokens: Some(1),
+                        reasoning_tokens: None,
                     },
                     model: "mock-agent".into(),
+                    reasoning: None,
                 },
                 agent_stop("{\"summary\":\"elevated\"}"),
             ],
@@ -1796,8 +1798,10 @@ end)
             usage: lazyhand_providers::Usage {
                 input_tokens: Some(2),
                 output_tokens: Some(2),
+                reasoning_tokens: None,
             },
             model: "mock-agent".into(),
+            reasoning: None,
         }
     }
 
@@ -1814,8 +1818,10 @@ end)
             usage: lazyhand_providers::Usage {
                 input_tokens: Some(2),
                 output_tokens: Some(2),
+                reasoning_tokens: None,
             },
             model: "mock-agent".into(),
+            reasoning: None,
         }
     }
 
@@ -2636,5 +2642,107 @@ end)
             err.contains("should_close") && err.contains("true") && err.contains("false"),
             "{err}"
         );
+    }
+
+    #[tokio::test]
+    async fn agent_length_truncation_records_bounded_redacted_excerpt_on_span() {
+        let tmp = tempfile::tempdir().unwrap();
+        let manifest = r#"
+schema: lazyhand/1
+name: trunc-demo
+version: 0.1.0
+inputs:
+  secret_note: { type: string, sensitive: true }
+limits:
+  max_agent_steps: 4
+  max_agent_tokens: 16384
+  max_output_tokens: 8192
+providers:
+  default: mock
+  allow: [mock]
+"#;
+        let prompt = r#"---
+name: worker
+inputs:
+  secret_note: { type: string }
+output:
+  type: object
+  required: [done]
+  properties:
+    done: { type: boolean }
+---
+## System
+Work.
+## User
+{{ secret_note }}
+"#;
+        let lua = r#"
+function harness.main(inputs)
+  return agent.run("worker", { inputs = { secret_note = inputs.secret_note } })
+end
+"#;
+        let pkg = write_harness(tmp.path(), manifest, lua, &[("worker.md", prompt)], &[]);
+        let mock = Arc::new(MockProvider::new("mock"));
+        let long_text = format!("{}top-secret-token-xyz-tail", "a".repeat(3000));
+        mock.set_agent_script(
+            "worker",
+            vec![lazyhand_providers::AgentTurn {
+                message: lazyhand_providers::AgentMessage {
+                    role: lazyhand_providers::AgentRole::Assistant,
+                    content: long_text,
+                    name: None,
+                    tool_call_id: None,
+                    tool_calls: vec![lazyhand_providers::AgentToolCall {
+                        id: "call_1".into(),
+                        name: "drafts.write".into(),
+                        arguments: json!("{\"name\":\"x\",\"content\":\"partial"),
+                    }],
+                },
+                finish: lazyhand_providers::TurnFinish::Length,
+                usage: lazyhand_providers::Usage {
+                    input_tokens: Some(400),
+                    output_tokens: Some(8192),
+                    reasoning_tokens: Some(7500),
+                },
+                model: "mock-agent".into(),
+                reasoning: Some("thinking about top-secret-token-xyz".into()),
+            }],
+        );
+        let mut reg = ProviderRegistry::new();
+        reg.register("mock", mock);
+        let rt = Runtime::new(reg, Arc::new(MapSecretProvider::new()));
+        let res = rt
+            .run(
+                &pkg,
+                RunOptions {
+                    inputs: IndexMap::from([(
+                        "secret_note".into(),
+                        json!("top-secret-token-xyz"),
+                    )]),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status, RunStatus::Error);
+        let agent_span = res
+            .spans
+            .iter()
+            .find(|s| s.name == "lazyhand.agent")
+            .expect("agent span");
+        let trunc = &agent_span.attributes["truncated_turn"];
+        assert_eq!(trunc["cap"], json!(8192));
+        assert_eq!(trunc["reasoning_tokens"], json!(7500));
+        assert_eq!(trunc["output_tokens"], json!(8192));
+        assert_eq!(trunc["tool_calls"][0]["name"], json!("drafts.write"));
+        assert_eq!(trunc["tool_calls"][0]["arguments_chars"], json!(30));
+        let tail = trunc["content_tail"].as_str().expect("content_tail");
+        assert!(tail.starts_with("..."), "{tail}");
+        assert!(tail.chars().count() <= 2003, "len={}", tail.chars().count());
+        assert!(!tail.contains("top-secret-token-xyz"), "{tail}");
+        assert!(tail.contains("[sensitive]"), "{tail}");
+        let reasoning_tail = trunc["reasoning_tail"].as_str().expect("reasoning_tail");
+        assert!(!reasoning_tail.contains("top-secret-token-xyz"), "{reasoning_tail}");
+        assert!(reasoning_tail.contains("[sensitive]"), "{reasoning_tail}");
     }
 }

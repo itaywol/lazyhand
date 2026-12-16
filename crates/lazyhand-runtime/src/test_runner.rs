@@ -640,8 +640,10 @@ fn parse_agent_turns(lua: &Lua, script: &Table) -> mlua::Result<Vec<AgentTurn>> 
             usage: Usage {
                 input_tokens: Some(input_tokens),
                 output_tokens: Some(output_tokens),
+                reasoning_tokens: None,
             },
             model: "mock-agent".into(),
+            reasoning: None,
         });
     }
     Ok(turns)

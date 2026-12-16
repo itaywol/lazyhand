@@ -105,6 +105,8 @@ pub struct AgentTurn {
     pub finish: TurnFinish,
     pub usage: Usage,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
 }
 
 /// A single tool-calling completion request.
@@ -242,13 +244,17 @@ pub(crate) fn turn_from_api_message(
             });
         }
     }
-    let finish = if !tool_calls.is_empty() {
-        TurnFinish::ToolCalls
-    } else if finish_reason == Some("length") {
+    let finish = if finish_reason == Some("length") {
         TurnFinish::Length
+    } else if !tool_calls.is_empty() {
+        TurnFinish::ToolCalls
     } else {
         TurnFinish::Stop
     };
+    let reasoning = ["reasoning", "reasoning_content", "thinking"]
+        .into_iter()
+        .find_map(|key| message[key].as_str().filter(|text| !text.is_empty()))
+        .map(str::to_string);
     Ok(AgentTurn {
         message: AgentMessage {
             role: AgentRole::Assistant,
@@ -260,6 +266,7 @@ pub(crate) fn turn_from_api_message(
         finish,
         usage,
         model,
+        reasoning,
     })
 }
 

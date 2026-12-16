@@ -98,6 +98,7 @@ impl OpenAiCompatProvider {
         let usage = Usage {
             input_tokens: raw["usage"]["prompt_tokens"].as_u64(),
             output_tokens: raw["usage"]["completion_tokens"].as_u64(),
+            reasoning_tokens: extract_reasoning_tokens(&raw["usage"]),
         };
         let model = raw["model"].as_str().unwrap_or(&self.model).to_string();
         Ok((content, usage, model, raw))
@@ -188,9 +189,16 @@ impl AgentBackend for OpenAiCompatProvider {
         let usage = Usage {
             input_tokens: raw["usage"]["prompt_tokens"].as_u64(),
             output_tokens: raw["usage"]["completion_tokens"].as_u64(),
+            reasoning_tokens: extract_reasoning_tokens(&raw["usage"]),
         };
         let model = raw["model"].as_str().unwrap_or(&self.model).to_string();
         let turn = turn_from_api_message(message, choice["finish_reason"].as_str(), usage, model)?;
         Ok(names.restore(turn))
     }
+}
+
+fn extract_reasoning_tokens(usage: &Value) -> Option<u64> {
+    usage["completion_tokens_details"]["reasoning_tokens"]
+        .as_u64()
+        .or_else(|| usage["reasoning_tokens"].as_u64())
 }

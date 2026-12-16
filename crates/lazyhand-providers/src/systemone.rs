@@ -154,6 +154,7 @@ impl SystemOneProvider {
                 .get("output_tokens")
                 .or_else(|| raw["usage"].get("completion_tokens"))
                 .and_then(Value::as_u64),
+            reasoning_tokens: None,
         };
         let model = raw["model"].as_str().unwrap_or(&self.model).to_string();
 
