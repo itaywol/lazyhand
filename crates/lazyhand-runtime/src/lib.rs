@@ -2715,10 +2715,7 @@ end
             .run(
                 &pkg,
                 RunOptions {
-                    inputs: IndexMap::from([(
-                        "secret_note".into(),
-                        json!("top-secret-token-xyz"),
-                    )]),
+                    inputs: IndexMap::from([("secret_note".into(), json!("top-secret-token-xyz"))]),
                     ..Default::default()
                 },
             )
@@ -2742,7 +2739,10 @@ end
         assert!(!tail.contains("top-secret-token-xyz"), "{tail}");
         assert!(tail.contains("[sensitive]"), "{tail}");
         let reasoning_tail = trunc["reasoning_tail"].as_str().expect("reasoning_tail");
-        assert!(!reasoning_tail.contains("top-secret-token-xyz"), "{reasoning_tail}");
+        assert!(
+            !reasoning_tail.contains("top-secret-token-xyz"),
+            "{reasoning_tail}"
+        );
         assert!(reasoning_tail.contains("[sensitive]"), "{reasoning_tail}");
     }
 
