@@ -1,17 +1,48 @@
 # Releasing
 
-Releases are Git tags. The first release is `v0.1.0`, matching `version` under `[workspace.package]` in `Cargo.toml`.
+Releases are automated with [`release-please`](https://github.com/googleapis/release-please) via [`.github/workflows/release.yml`](../.github/workflows/release.yml), configured by [`release-please-config.json`](../release-please-config.json) and [`.release-please-manifest.json`](../.release-please-manifest.json).
 
-1. Bump that version to `X.Y.Z` and commit.
-2. Tag the commit and push the tag:
+## Release flow
+
+1. Merge PRs into `main` with Conventional Commit titles (enforced by [`.github/workflows/pr-title.yml`](../.github/workflows/pr-title.yml)).
+2. On every push to `main`, the `release-please` job opens or updates a release PR that bumps `[workspace.package].version` in `Cargo.toml`, updates the workspace entries in `Cargo.lock`, updates `.release-please-manifest.json`, and updates `CHANGELOG.md`.
+3. **Merging the release PR cuts the release.** Review the proposed version and changelog, then merge the PR to confirm.
+4. Merging pushes the release commit to `main`, triggering `release.yml` again:
+   - `release-please` creates the `vX.Y.Z` (or `vX.Y.Z-beta.N`) Git tag and GitHub Release.
+   - In the same workflow run, the build matrix compiles `lazyhand` for Linux (musl x86_64/aarch64), macOS (Intel/Apple Silicon), and Windows (x86_64), verifies the tag matches `v` plus `[workspace.package].version` in `Cargo.toml`, writes `SHA256SUMS`, and uploads all archives and `SHA256SUMS` to that GitHub Release (`gh release upload --clobber`).
+
+## Prereleases
+
+The workspace starts in beta prerelease mode (`"versioning": "prerelease"`, `"prerelease": true`, `"prerelease-type": "beta"`, `"make-latest": false`, `"initial-version": "0.1.0-beta.1"`):
+
+- The first release PR proposes `0.1.0-beta.1`, followed by `0.1.0-beta.2`, `0.1.0-beta.3`, and so on.
+- Hyphenated tags are marked as GitHub prereleases (`--prerelease --latest=false`), so `/releases/latest` skips them.
+
+Install a prerelease by setting `LAZYHAND_VERSION`:
 
 ```bash
-git tag vX.Y.Z
-git push origin vX.Y.Z
+curl -fsSL https://raw.githubusercontent.com/itaywol/lazyhand/main/install.sh | LAZYHAND_VERSION=v0.1.0-beta.1 sh
 ```
 
-Pushing `vX.Y.Z` runs [`.github/workflows/release.yml`](../.github/workflows/release.yml). The tag must be exactly `v` plus the workspace version. The workflow builds `lazyhand` for Linux (musl), macOS, and Windows, attaches `lazyhand-<tag>-<target>.tar.gz` (`.zip` on Windows), `LICENSE`, `NOTICE`, `README.md`, and `SHA256SUMS`, and publishes a GitHub Release with generated notes.
+On Windows PowerShell:
 
-`workflow_dispatch` on the same workflow builds those targets and uploads artifacts. It does not publish a release.
+```powershell
+$env:LAZYHAND_VERSION = 'v0.1.0-beta.1'
+irm https://raw.githubusercontent.com/itaywol/lazyhand/main/install.ps1 | iex
+```
+
+## Cutting stable `0.1.0`
+
+When ready to graduate from `0.1.0-beta.N` to stable `0.1.0`:
+
+1. Update [`release-please-config.json`](../release-please-config.json): set `"prerelease": false` and `"make-latest": true` (or remove `"make-latest"`), and merge that PR into `main`.
+2. On the next push to `main`, `release-please` updates the release PR to propose `0.1.0` (dropping `-beta.N`).
+3. Review and merge that release PR to tag `v0.1.0`, mark it as the latest release, and upload the release binaries.
+
+Once `v0.1.0` is published, switch `"versioning"` to `"default"` if you no longer need prerelease numbering.
+
+## Manual rebuild of an existing tag
+
+Trigger [`.github/workflows/release.yml`](../.github/workflows/release.yml) via `workflow_dispatch` with the existing `tag` (for example `v0.1.0-beta.1`). The workflow checks out that tag, rebuilds all 5 targets, verifies `tag == v<Cargo.toml version>`, regenerates `SHA256SUMS`, and re-uploads assets to that existing GitHub Release with `--clobber`.
 
 While the repository is private, release assets and `https://raw.githubusercontent.com/itaywol/lazyhand/main/install.sh` require authentication. They are anonymous once the repository is public. `install.sh` and `install.ps1` accept `GITHUB_TOKEN` and `LAZYHAND_VERSION` for that case.

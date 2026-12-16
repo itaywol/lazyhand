@@ -412,7 +412,9 @@ pub fn api_spec_json() -> String {
 
 pub fn api_spec_markdown() -> String {
     let spec = api_spec_value();
-    let version = spec["lazyhand_version"].as_str().unwrap_or("0.1.0");
+    let version = spec["lazyhand_version"]
+        .as_str()
+        .unwrap_or(env!("CARGO_PKG_VERSION"));
     let mut out = String::new();
     out.push_str("# Lazyhand API spec\n\n");
     out.push_str("Version-locked to lazyhand `");

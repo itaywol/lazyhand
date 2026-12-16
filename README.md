@@ -32,6 +32,24 @@ Prebuilt binaries are also on the [Releases](https://github.com/itaywol/lazyhand
 cargo install --path crates/lazyhand-cli
 ```
 
+<details>
+<summary>Installing a prerelease (beta)</summary>
+
+Prereleases (such as `v0.1.0-beta.1`) are not served by `/releases/latest`; pass `LAZYHAND_VERSION`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/itaywol/lazyhand/main/install.sh | LAZYHAND_VERSION=v0.1.0-beta.1 sh
+```
+
+On Windows PowerShell:
+
+```powershell
+$env:LAZYHAND_VERSION = 'v0.1.0-beta.1'
+irm https://raw.githubusercontent.com/itaywol/lazyhand/main/install.ps1 | iex
+```
+
+</details>
+
 ## Quickstart
 
 ```bash

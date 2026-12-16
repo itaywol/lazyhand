@@ -41,7 +41,8 @@ CI runs formatting, clippy, the workspace tests, the lua54 feature tests, and th
 
 ## Commits and PRs
 
-- [Conventional Commits](https://www.conventionalcommits.org/): `feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`.
+- PR titles must follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`), enforced by [`.github/workflows/pr-title.yml`](.github/workflows/pr-title.yml).
+- PRs are squash-merged into `main` using the PR title as the commit subject, so `release-please` derives version bumps and `CHANGELOG.md` entries directly from PR titles (`feat:` for features, `fix:` for bug fixes, `!` or `BREAKING CHANGE:` for breaking changes).
 - One focused change per PR. Link the issue with `Closes #123`.
 - Update docs when behavior changes; add a test when behavior changes.
 
