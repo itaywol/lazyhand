@@ -2745,4 +2745,88 @@ end
         assert!(!reasoning_tail.contains("top-secret-token-xyz"), "{reasoning_tail}");
         assert!(reasoning_tail.contains("[sensitive]"), "{reasoning_tail}");
     }
+
+    #[tokio::test]
+    async fn json_array_encodes_empty_arrays_in_tests_and_config_and_explains_empty_table_errors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let manifest = r#"
+schema: lazyhand/1
+name: array-demo
+version: 0.1.0
+inputs:
+  existing_labels: { type: array }
+outputs:
+  labels: { type: array }
+  encoded: { type: string }
+limits:
+  hosts: ["example.com"]
+providers:
+  default: mock
+  allow: [mock]
+"#;
+        let prompt = r#"---
+name: triage
+inputs:
+  existing_labels: { type: array }
+output:
+  type: object
+  required: [labels]
+  properties:
+    labels:
+      type: array
+      items: { type: string }
+---
+## System
+Triage.
+## User
+{{ existing_labels }}
+"#;
+        let lua = r#"
+harness.config { limits = { hosts = json.array() } }
+function harness.main(inputs)
+  local res = agent.run("triage", { inputs = { existing_labels = inputs.existing_labels } })
+  return {
+    labels = res.artifact.labels,
+    encoded = json.encode({ empty = json.array(), items = json.array({ "a" }) }),
+  }
+end
+"#;
+        let test_src = r#"
+local t = require("lazyhand.test")
+
+t.test("json.array produces [] in mocks, inputs, and json.encode", function()
+  t.mock.agent("triage", {
+    turns = { { content = { labels = json.array() } } },
+  })
+  local out = t.run({ existing_labels = json.array() })
+  t.expect(out.labels):equals({})
+  t.expect(out.encoded):contains('"empty":[]')
+  t.expect(out.encoded):contains('"items":["a"]')
+end)
+
+t.test("empty lua table for array schema reports clear json.array fix", function()
+  t.mock.agent("triage", {
+    turns = { { content = { labels = {} } } },
+  })
+  t.run({ existing_labels = json.array() })
+end)
+"#;
+        let pkg = write_harness(
+            tmp.path(),
+            manifest,
+            lua,
+            &[("triage.md", prompt)],
+            &[("tests/array.test.lua", test_src)],
+        );
+        let suite = run_lua_tests(&pkg, Arc::new(MapSecretProvider::new()))
+            .await
+            .unwrap();
+        assert_eq!(suite.cases.len(), 2);
+        assert!(suite.cases[0].passed, "{:?}", suite.cases[0].error);
+        assert!(!suite.cases[1].passed);
+        let err = suite.cases[1].error.as_deref().unwrap_or("");
+        assert!(err.contains("/labels"), "{err}");
+        assert!(err.contains("empty Lua table"), "{err}");
+        assert!(err.contains("json.array()"), "{err}");
+    }
 }

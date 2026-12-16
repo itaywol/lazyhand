@@ -157,7 +157,9 @@ pub fn parse_validated_json(raw: &str, schema: &Value) -> Result<Value, Provider
     let validator = jsonschema::validator_for(schema)
         .map_err(|err| invalid(format!("failed to compile output schema: {err}")))?;
     if let Err(err) = validator.validate(&parsed) {
-        return Err(invalid(format!("JSON schema validation failed: {err}")));
+        return Err(invalid(crate::chat_schema::format_schema_validation_error(
+            &err,
+        )));
     }
     Ok(parsed)
 }

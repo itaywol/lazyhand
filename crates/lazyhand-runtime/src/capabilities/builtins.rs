@@ -25,6 +25,17 @@ pub(crate) fn register_json(lua: &Lua) -> mlua::Result<()> {
             lua.to_value(&json_val)
         })?,
     )?;
+    tbl.set(
+        "array",
+        lua.create_function(|lua, value: Option<Table>| {
+            let arr = match value {
+                Some(t) => t,
+                None => lua.create_table()?,
+            };
+            arr.set_metatable(Some(lua.array_metatable()))?;
+            Ok(arr)
+        })?,
+    )?;
     lua.globals().set("json", tbl)
 }
 

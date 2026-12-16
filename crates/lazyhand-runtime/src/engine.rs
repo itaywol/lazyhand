@@ -692,6 +692,12 @@ fn validate_inputs(
         };
 
         if !spec.matches_value(&val) {
+            if spec.param_type == ParamType::Array && val.as_object().is_some_and(|m| m.is_empty())
+            {
+                return Err(RuntimeError::InputValidation(format!(
+                    "input `{name}` expects an array, got empty object `{{}}` (an empty Lua table `{{}}` encodes as `{{}}`, not `[]`; use `json.array()` for an empty array)"
+                )));
+            }
             return Err(RuntimeError::InputValidation(format!(
                 "input `{name}` does not match declared type {:?}",
                 spec.param_type

@@ -223,7 +223,7 @@ pub fn parse_chat_structured_answers(
     let validator = jsonschema::validator_for(schema)
         .map_err(|e| invalid(format!("failed to compile question schema: {e}")))?;
     if let Err(err) = validator.validate(&parsed) {
-        return Err(invalid(format!("JSON schema validation failed: {err}")));
+        return Err(invalid(format_schema_validation_error(&err)));
     }
 
     let obj = parsed
@@ -260,6 +260,30 @@ pub fn parse_chat_structured_answers(
     }
 
     Ok((answers, parsed))
+}
+
+pub(crate) fn format_schema_validation_error(err: &jsonschema::ValidationError<'_>) -> String {
+    let expects_array = match err.kind() {
+        jsonschema::error::ValidationErrorKind::Type {
+            kind: jsonschema::error::TypeKind::Single(ty),
+        } => *ty == jsonschema::JsonType::Array,
+        jsonschema::error::ValidationErrorKind::Type {
+            kind: jsonschema::error::TypeKind::Multiple(types),
+        } => types.contains(jsonschema::JsonType::Array),
+        _ => false,
+    };
+    if expects_array && err.instance().as_object().is_some_and(|m| m.is_empty()) {
+        let path = err.instance_path().as_str();
+        let loc = if path.is_empty() {
+            String::new()
+        } else {
+            format!(" at `{path}`")
+        };
+        return format!(
+            "JSON schema validation failed{loc}: {err} (an empty Lua table `{{}}` encodes as JSON object `{{}}`, not `[]`; use `json.array()` for an empty array)"
+        );
+    }
+    format!("JSON schema validation failed: {err}")
 }
 
 pub(crate) fn strip_code_fences(s: &str) -> &str {

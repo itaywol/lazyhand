@@ -616,4 +616,21 @@ max_output_tokens = 256
         assert_eq!(turn.message.tool_calls.len(), 1);
         assert_eq!(turn.message.tool_calls[0].name, "drafts.write");
     }
+
+    #[test]
+    fn schema_validation_explains_empty_object_where_array_expected() {
+        let schema = json!({
+            "type": "object",
+            "required": ["labels"],
+            "properties": {
+                "labels": { "type": "array", "items": { "type": "string" } }
+            }
+        });
+        let err = parse_validated_json(r#"{"labels":{}}"#, &schema)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("/labels"), "{err}");
+        assert!(err.contains("empty Lua table"), "{err}");
+        assert!(err.contains("json.array()"), "{err}");
+    }
 }

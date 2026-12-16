@@ -230,6 +230,7 @@ async fn run_agent(
     let mut stop_reason = "max_steps".to_string();
     let mut compacted = false;
     let mut repairs = 0u32;
+    let mut last_validation_err: Option<String> = None;
     let mut turn_cap_hit: Option<u64> = None;
     let mut truncated_turn: Option<JsonValue> = None;
     let deadline = Instant::now() + Duration::from_millis(limits.timeout_ms);
@@ -272,11 +273,23 @@ async fn run_agent(
             )
             .await
         {
-            Ok(turn) => turn,
+            Ok(turn) => {
+                last_validation_err = None;
+                turn
+            }
             Err(err) => {
+                let redacted = cx.trace.redactor().redact(&err.to_string());
+                if let Some(val_err) = last_validation_err {
+                    span.set_attr("validation_error", json!(val_err));
+                    span.set_status(SpanStatus::Error);
+                    span.finish();
+                    return Err(runtime(format!(
+                        "{val_err} (repair turn failed: {redacted})"
+                    )));
+                }
                 span.set_status(SpanStatus::Error);
                 span.finish();
-                return Err(runtime(cx.trace.redactor().redact(&err.to_string())));
+                return Err(runtime(redacted));
             }
         };
         add_usage(&mut usage, &turn.usage);
@@ -327,11 +340,13 @@ async fn run_agent(
                         repairs += 1;
                         messages.push(turn.message);
                         messages.push(AgentMessage::user(format!(
-                        "The output failed schema validation: {err}. Reply with only a JSON object that matches the schema."
-                    )));
+                            "The output failed schema validation: {err}. Reply with only a JSON object that matches the schema."
+                        )));
+                        last_validation_err = Some(err);
                     }
-                    Err(_) => {
+                    Err(err) => {
                         stop_reason = "invalid_output".into();
+                        span.set_attr("validation_error", json!(err));
                         span.set_status(SpanStatus::Error);
                         break;
                     }
