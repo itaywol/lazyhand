@@ -11,11 +11,18 @@ lazyhand check && lazyhand test
 # 2. Run a task or draft a specialized harness
 lazyhand run "check git status"
 
-# 3. Verify, promote, and run the promoted harness by name
-lazyhand harness check <name>
+# 3. Inspect the proposed files and try independent inputs before promotion
+lazyhand harness check _drafts/<name>
+lazyhand test _drafts/<name>
 lazyhand harness promote <name>
 lazyhand run <name>
 ```
+
+## How drafts are reviewed
+
+The starter sets acceptance criteria before writing files. After static checks and mocked tests pass, a separate model call reviews the generated code, prompts and tests against the original contract and two examples. A failed review feeds the same bounded repair loop. Inspect `draft.acceptance` in the trace for the verdict and evidence.
+
+Planning and review use the configured model without tools. They do not run the generated workflow live or promote it. Check actual responses on representative inputs before relying on a draft.
 
 ## Workspace layout
 
