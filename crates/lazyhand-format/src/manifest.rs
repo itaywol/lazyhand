@@ -169,7 +169,7 @@ fn default_timeout() -> DurationSpec {
 }
 
 fn default_max_output_bytes() -> u64 {
-    10 * 1024 * 1024 // 10 MiB
+    ByteSize::mib(10).as_u64()
 }
 
 fn default_max_judge_calls() -> u32 {
