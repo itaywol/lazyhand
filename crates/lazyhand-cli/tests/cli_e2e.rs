@@ -557,6 +557,71 @@ fn write_simple_harness(dir: &std::path::Path, name: &str) {
 }
 
 #[test]
+fn starter_recovers_only_the_interrupted_pass_writes() {
+    let tmp = tempfile::tempdir().unwrap();
+    AssertCommand::new(lazyhand_bin())
+        .arg("init")
+        .arg(tmp.path())
+        .assert()
+        .success();
+    std::fs::write(
+        tmp.path().join("tests/recovery.test.lua"),
+        r#"
+local t = require("lazyhand.test")
+local function setup(last_call)
+  t.mock.judge("route", { intent = { value = "build" }, matches = { value = false } })
+  local function interrupted(call)
+    return { tool_calls = { call }, usage = { input_tokens = 65536 } }
+  end
+  t.mock.agent("evolve", { turns = {
+    interrupted({ name = "drafts.write", arguments = {
+      name = "report", path = "manifest.yaml", content = "broken",
+    } }),
+    interrupted(last_call),
+  } })
+  t.mock.drafts({
+    check = {
+      { ok = false, loadable = false, errors = { "bad manifest" } },
+      { ok = true, loadable = true },
+    },
+    test = { ok = true, passed = 1, failed = 0 },
+  })
+end
+
+t.test("validates writes after both initial and repair limits", function()
+  setup({ name = "drafts.write", arguments = {
+    name = "report", path = "manifest.yaml", content = "fixed",
+  } })
+  local out = t.run({ task = "build a report workflow" })
+  t.expect(out.draft_created):equals("report")
+  t.expect(out.result.summary):contains("max_tokens")
+  local repair
+  for _, span in ipairs(t.trace) do
+    if span.name == "lazyhand.agent" then repair = span.attributes.context.repair end
+  end
+  t.expect(repair.files["_drafts/report/manifest.yaml"]):equals("broken")
+  t.expect(repair.failures[1].check_errors[1]):equals("bad manifest")
+end)
+
+t.test("does not reuse earlier writes when a repair hits a limit", function()
+  setup({ name = "introspect.spec", arguments = { section = "test" } })
+  local ok, err = pcall(t.run, { task = "build a report workflow" })
+  t.expect(ok):is_false()
+  t.expect(tostring(err)):contains("max_tokens")
+end)
+"#,
+    )
+    .unwrap();
+    AssertCommand::new(lazyhand_bin())
+        .current_dir(tmp.path())
+        .arg("test")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("PASS validates writes"))
+        .stdout(predicate::str::contains("PASS does not reuse"));
+}
+
+#[test]
 fn cli_init_scaffolds_root_harness_and_passes_check_test_and_overwrite_guard() {
     let tmp = tempfile::tempdir().unwrap();
     let ws = tmp.path().join("workspace");

@@ -159,6 +159,10 @@ fn render_template(rel: &str, raw: &str, provider: StarterProvider) -> String {
             .replace("max_output_tokens: 4096", "max_output_tokens: 16384"),
         ("harness.lua", StarterProvider::OpenaiCompat) => raw
             .replace(
+                "reference.provider = \"ollama\"",
+                "reference.provider = \"openai-compat\"",
+            )
+            .replace(
                 "local EVOLVE_MAX_TOKENS = 20480",
                 "local EVOLVE_MAX_TOKENS = 65536",
             )
@@ -244,6 +248,10 @@ mod tests {
             )
             .unwrap();
             let rendered_harness = render_template("harness.lua", harness_raw, provider);
+            assert!(
+                rendered_harness
+                    .contains(&format!("reference.provider = \"{}\"", provider.alias()))
+            );
             match provider {
                 StarterProvider::Ollama => {
                     assert_eq!(parsed.limits.max_agent_steps, 12);
