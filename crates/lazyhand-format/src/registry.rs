@@ -60,8 +60,8 @@ const DOCS: &[CapabilityDoc] = &[
     doc(
         "agent.run",
         "agent.run(prompt_id, { inputs?, context?, allow?, max_steps?, max_tokens? }) -> { artifact, steps, usage, stop_reason }",
-        "opts.allow is narrow-only; mcp.* exposes mcp.search and mcp.call; raises limit fault on max_steps/max_tokens",
-        Some("agent.run"),
+        "not a grant; grant tools separately, opts.allow only narrows access; mcp.* exposes mcp.search and mcp.call; raises limit fault on max_steps/max_tokens",
+        None,
     ),
     doc(
         "mcp.call",
@@ -119,9 +119,9 @@ const DOCS: &[CapabilityDoc] = &[
     ),
     doc(
         "permissions.request",
-        "permissions.request(action, opts) -> { status }",
-        "ask for a grant",
-        Some("permissions.request"),
+        "permissions.request({ action, ... }) -> { status }",
+        "request approval for the specified action; not itself a grant",
+        None,
     ),
     doc(
         "secrets.ref",

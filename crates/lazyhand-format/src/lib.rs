@@ -416,6 +416,20 @@ end
     }
 
     #[test]
+    fn registry_only_advertises_valid_grant_actions() {
+        for doc in capability_docs() {
+            if let Some(action) = doc.action {
+                serde_json::from_value::<GrantSpec>(json!({ "action": action }))
+                    .unwrap_or_else(|err| panic!("{}: {err}", doc.name));
+            }
+        }
+        for name in ["agent.run", "permissions.request"] {
+            let cap = api_spec_section(Some("capability"), Some(name)).unwrap();
+            assert_eq!(cap.get("grant_action"), Some(&json!(null)), "{name}");
+        }
+    }
+
+    #[test]
     fn compact_spec_sections_are_small_and_accurate() {
         let default_spec = api_spec_section(None, None).unwrap();
         let default_json = serde_json::to_string(&default_spec).unwrap();
