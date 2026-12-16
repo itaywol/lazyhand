@@ -139,9 +139,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          gh release create "$GITHUB_REF_NAME" dist/lazyhand-* dist/SHA256SUMS \
-            --title "$GITHUB_REF_NAME" \
-            --generate-notes
+          flags=(--title "$GITHUB_REF_NAME" --generate-notes)
+          case "$GITHUB_REF_NAME" in
+            *-*) flags+=(--prerelease --latest=false) ;;
+          esac
+          gh release create "$GITHUB_REF_NAME" dist/lazyhand-* dist/SHA256SUMS "${flags[@]}"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ github.event_name != 'push' || !startsWith(github.ref, 'refs/tags/v') }}
