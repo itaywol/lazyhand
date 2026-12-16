@@ -33,6 +33,7 @@ use crate::engine::RunMode;
 use crate::step::{StepAction, StepController};
 use crate::stubs::{DryRunStubs, HttpStub, ShellStub};
 
+pub(crate) use builtins::register_json;
 use builtins::{CheckCapability, JsonCapability, LogCapability, SecretsCapability, StepCapability};
 
 use drafts::DraftsCapability;

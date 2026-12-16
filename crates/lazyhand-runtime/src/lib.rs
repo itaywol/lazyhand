@@ -24,10 +24,19 @@ pub use watcher::{DEFAULT_DEBOUNCE_MS, WatcherHandle, is_watched_path, start_deb
 
 pub const LAZYHAND_D_LUA: &str = include_str!("../../../lua/lazyhand.d.lua");
 
-/// Run static checks on a harness package: manifest, prompts, module graph, and Lua syntax.
+/// Run static checks on a harness package: manifest, prompts, module graph, Lua syntax, and entrypoint load.
 pub fn check_package(pkg: &lazyhand_format::HarnessPackage) -> Vec<lazyhand_format::Diagnostic> {
     let mut diags = pkg.check();
     diags.extend(check_lua_syntax(pkg));
+    let has_lua_blocker = diags.iter().any(|d| {
+        matches!(
+            d.code.as_str(),
+            "lua.syntax_error" | "lua.module_not_found" | "lua.invalid_require"
+        )
+    });
+    if !has_lua_blocker {
+        diags.extend(engine::check_harness_entrypoint(pkg));
+    }
     diags.extend(mcp_lock_diagnostics(pkg));
     diags.extend(scripted_approval_diagnostics(pkg));
     diags
@@ -2377,8 +2386,10 @@ function harness.main()
   local good_test = drafts.test("demo")
   return {
     bad_ok = bad.ok,
+    bad_loadable = bad.loadable,
     bad_err = bad.errors[1],
     good_check = good_check.ok,
+    good_loadable = good_check.loadable,
     no_tests_ok = no_tests.ok,
     no_tests_err = no_tests.error,
     good_test_ok = good_test.ok,
@@ -2401,6 +2412,7 @@ end
             .unwrap();
         assert_eq!(res.status, RunStatus::Ok, "{:?}", res.error);
         assert_eq!(res.outputs["bad_ok"], json!(false));
+        assert_eq!(res.outputs["bad_loadable"], json!(false));
         assert!(
             res.outputs["bad_err"]
                 .as_str()
@@ -2410,6 +2422,7 @@ end
             res.outputs["bad_err"]
         );
         assert_eq!(res.outputs["good_check"], json!(true));
+        assert_eq!(res.outputs["good_loadable"], json!(true));
         assert_eq!(res.outputs["no_tests_ok"], json!(false));
         assert!(
             res.outputs["no_tests_err"]
@@ -2529,5 +2542,54 @@ end
                 .and_then(|v| v.as_u64())
                 .is_some_and(|n| n > 0)
         );
+    }
+
+    #[test]
+    fn check_package_catches_shadowed_local_harness_table() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = write_harness(
+            tmp.path(),
+            "schema: lazyhand/1\nname: shadowed\nversion: 0.1.0\n",
+            "local harness = {}\nfunction harness.main(inputs)\n  return { ok = true }\nend\n",
+            &[],
+            &[],
+        );
+        let diags = check_package(&pkg);
+        let missing = diags
+            .iter()
+            .find(|d| d.code == "lua.missing_main")
+            .unwrap_or_else(|| panic!("expected lua.missing_main in {diags:?}"));
+        assert!(
+            missing.message.contains("local harness = {}"),
+            "{}",
+            missing.message
+        );
+    }
+
+    #[tokio::test]
+    async fn lua_test_files_have_json_global() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = write_harness(
+            tmp.path(),
+            "schema: lazyhand/1\nname: json-test\nversion: 0.1.0\ninputs:\n  label: { type: string }\n",
+            "function harness.main(inputs)\n  return { payload = json.encode({ label = inputs.label }) }\nend\n",
+            &[],
+            &[(
+                "tests/json.test.lua",
+                r#"
+local t = require("lazyhand.test")
+t.test("decodes json output", function()
+  local out = t.run({ label = "bug" })
+  local parsed = json.decode(out.payload)
+  t.expect(parsed.label):equals("bug")
+end)
+"#,
+            )],
+        );
+        let suite = run_lua_tests(&pkg, Arc::new(MapSecretProvider::new()))
+            .await
+            .unwrap();
+        assert!(suite.all_passed(), "{:?}", suite.cases);
+        assert_eq!(suite.passed_count(), 1);
     }
 }

@@ -181,7 +181,7 @@ async fn check_draft(cx: &CapabilityCx, name: &str) -> mlua::Result<JsonValue> {
     if cx.mode == RunMode::DryRun {
         span.set_attr("dry_run", json!(true));
         span.finish();
-        return Ok(json!({ "ok": true, "errors": [], "warnings": [] }));
+        return Ok(json!({ "ok": true, "loadable": true, "errors": [], "warnings": [] }));
     }
 
     let value = run_draft_check(name, &draft_dir);
@@ -198,6 +198,7 @@ fn run_draft_check(name: &str, draft_dir: &std::path::Path) -> JsonValue {
     let Some(utf8) = Utf8Path::from_path(draft_dir) else {
         return json!({
             "ok": false,
+            "loadable": false,
             "errors": [format!("draft path `{}` is not valid UTF-8", draft_dir.display())],
             "warnings": [],
         });
@@ -208,6 +209,7 @@ fn run_draft_check(name: &str, draft_dir: &std::path::Path) -> JsonValue {
         Err(err) => {
             return json!({
                 "ok": false,
+                "loadable": false,
                 "errors": [err.to_string()],
                 "warnings": [],
             });
@@ -216,6 +218,7 @@ fn run_draft_check(name: &str, draft_dir: &std::path::Path) -> JsonValue {
 
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
+    let mut has_syntax_error = false;
     if pkg.manifest.name != name {
         errors.push(format!(
             "manifest `name` (`{}`) does not match draft slug (`{name}`); set `name: {name}` in manifest.yaml",
@@ -223,6 +226,9 @@ fn run_draft_check(name: &str, draft_dir: &std::path::Path) -> JsonValue {
         ));
     }
     for diag in crate::check_package(&pkg) {
+        if diag.code == "lua.syntax_error" {
+            has_syntax_error = true;
+        }
         match diag.level {
             DiagnosticLevel::Error => errors.push(diag.to_string()),
             DiagnosticLevel::Warning => warnings.push(diag.to_string()),
@@ -231,6 +237,7 @@ fn run_draft_check(name: &str, draft_dir: &std::path::Path) -> JsonValue {
 
     json!({
         "ok": errors.is_empty(),
+        "loadable": !has_syntax_error,
         "errors": errors,
         "warnings": warnings,
     })

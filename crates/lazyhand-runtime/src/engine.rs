@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use indexmap::IndexMap;
@@ -16,7 +16,7 @@ use lazyhand_providers::ProviderRegistry;
 use lazyhand_secrets::{Redactor, SecretProvider};
 use lazyhand_telemetry::{EventSink, MemoryEventSink, SpanRecord, SpanStatus, TraceRecorder};
 use mlua::chunk::ChunkMode;
-use mlua::{Function, Lua, LuaSerdeExt, Table, Value as LuaValue};
+use mlua::{Function, HookTriggers, Lua, LuaSerdeExt, Table, Value as LuaValue, VmState};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
 use tokio_util::sync::CancellationToken;
@@ -151,32 +151,7 @@ impl Runtime {
 
     /// Execute the pre-`main` config phase in an isolated strict Lua VM without capabilities.
     pub fn run_config_phase(&self, pkg: &HarnessPackage) -> Result<ConfigOverride, RuntimeError> {
-        let lua = Lua::new();
-        apply_strict_mode(&lua, pkg.root.as_std_path(), None)?;
-
-        let captured: Arc<Mutex<Option<ConfigOverride>>> = Arc::new(Mutex::new(None));
-        let cap_clone = Arc::clone(&captured);
-
-        let harness_tbl = lua.create_table()?;
-        let config_fn = lua.create_function(move |lua, val: LuaValue| {
-            let ov: ConfigOverride = lua.from_value(val).map_err(|e| {
-                mlua::Error::RuntimeError(format!("invalid harness.config{{}} table: {e}"))
-            })?;
-            *cap_clone.lock().unwrap() = Some(ov);
-            Ok(())
-        })?;
-        harness_tbl.set("config", config_fn)?;
-        lua.globals().set("harness", harness_tbl)?;
-
-        install_config_phase_guards(&lua)?;
-
-        lua.load(&pkg.lua_source.text)
-            .set_name(pkg.lua_chunk_name())
-            .set_mode(ChunkMode::Text)
-            .exec()?;
-
-        let ov = captured.lock().unwrap().take().unwrap_or_default();
-        Ok(ov)
+        load_config_phase_vm(pkg, None).map(|(_, ov)| ov)
     }
 
     /// Resolve effective configuration before `main`, rejecting any Lua loosening override.
@@ -416,7 +391,10 @@ impl Runtime {
 
         let harness_tbl: Table = lua.globals().get("harness")?;
         let main_fn: Function = harness_tbl.get("main").map_err(|_| {
-            RuntimeError::Lua("harness.lua must define `function harness.main(inputs)`".into())
+            RuntimeError::Lua(
+                "harness.lua must define global `function harness.main(inputs)` (use the pre-registered global `harness`, do not redeclare `local harness = {}`)"
+                    .into(),
+            )
         })?;
 
         let lua_inputs = lua.to_value(&validated.resolved)?;
@@ -562,8 +540,103 @@ fn promote_grants(
     recorded
 }
 
+pub(crate) fn load_config_phase_vm(
+    pkg: &HarnessPackage,
+    instruction_limit: Option<u64>,
+) -> Result<(Lua, ConfigOverride), RuntimeError> {
+    let lua = Lua::new();
+    apply_strict_mode(&lua, pkg.root.as_std_path(), None)?;
+    crate::capabilities::register_json(&lua)?;
+
+    let captured: Arc<Mutex<Option<ConfigOverride>>> = Arc::new(Mutex::new(None));
+    let cap_clone = Arc::clone(&captured);
+
+    let harness_tbl = lua.create_table()?;
+    let config_fn = lua.create_function(move |lua, val: LuaValue| {
+        let ov: ConfigOverride = lua.from_value(val).map_err(|e| {
+            mlua::Error::RuntimeError(format!("invalid harness.config{{}} table: {e}"))
+        })?;
+        *cap_clone.lock().unwrap() = Some(ov);
+        Ok(())
+    })?;
+    harness_tbl.set("config", config_fn)?;
+    lua.globals().set("harness", harness_tbl)?;
+
+    install_config_phase_guards(&lua)?;
+
+    if let Some(max_instructions) = instruction_limit {
+        let count = Arc::new(AtomicU64::new(0));
+        lua.set_global_hook(
+            HookTriggers::new().every_nth_instruction(10_000),
+            move |_lua, _debug| {
+                if count.fetch_add(10_000, Ordering::Relaxed) >= max_instructions {
+                    return Err(mlua::Error::RuntimeError(
+                        "top-level harness.lua load exceeded instruction budget; keep work inside harness.main".into(),
+                    ));
+                }
+                Ok(VmState::Continue)
+            },
+        )?;
+    }
+
+    lua.load(&pkg.lua_source.text)
+        .set_name(pkg.lua_chunk_name())
+        .set_mode(ChunkMode::Text)
+        .exec()?;
+
+    let ov = captured.lock().unwrap().take().unwrap_or_default();
+    Ok((lua, ov))
+}
+
+pub(crate) fn check_harness_entrypoint(pkg: &HarnessPackage) -> Vec<lazyhand_format::Diagnostic> {
+    let lua = match load_config_phase_vm(pkg, Some(1_000_000)) {
+        Ok((lua, _)) => lua,
+        Err(err) => {
+            let msg = err.to_string();
+            let loc = match crate::strict::parse_lua_error_line(&msg) {
+                Some(line) => {
+                    lazyhand_format::SourceLocation::with_pos(pkg.lua_source.path.clone(), line, 1)
+                }
+                None => lazyhand_format::SourceLocation::file(pkg.lua_source.path.clone()),
+            };
+            return vec![lazyhand_format::Diagnostic::error(
+                loc,
+                "lua.load_error",
+                msg,
+            )];
+        }
+    };
+
+    match lua.globals().get::<LuaValue>("harness") {
+        Ok(LuaValue::Table(tbl)) => match tbl.get::<LuaValue>("main") {
+            Ok(LuaValue::Function(_)) => Vec::new(),
+            _ => vec![lazyhand_format::Diagnostic::error(
+                lazyhand_format::SourceLocation::file(pkg.lua_source.path.clone()),
+                "lua.missing_main",
+                "harness.lua must define global `function harness.main(inputs) ... end`; use the pre-registered global `harness` table directly and do not redeclare `local harness = {}`",
+            )],
+        },
+        _ => vec![lazyhand_format::Diagnostic::error(
+            lazyhand_format::SourceLocation::file(pkg.lua_source.path.clone()),
+            "lua.missing_main",
+            "global `harness` was overwritten; keep the pre-registered global `harness` table and define `function harness.main(inputs) ... end`",
+        )],
+    }
+}
+
 fn install_config_phase_guards(lua: &Lua) -> mlua::Result<()> {
-    for cap_name in ["fs", "shell", "http", "judge", "permissions", "secrets"] {
+    for cap_name in [
+        "fs",
+        "shell",
+        "http",
+        "judge",
+        "permissions",
+        "secrets",
+        "agent",
+        "drafts",
+        "introspect",
+        "mcp",
+    ] {
         let msg = format!(
             "capability `{cap_name}` cannot be used during the config phase (call it inside harness.main)"
         );

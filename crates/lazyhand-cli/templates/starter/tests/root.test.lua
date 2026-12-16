@@ -271,3 +271,125 @@ t.test("fails visibly when draft validation still fails after two repairs", func
   t.expect(tostring(err)):contains("draft validation failed after 2 repair(s)")
   t.expect(tostring(err)):contains("broken-flow")
 end)
+
+t.test("runs tests alongside loadable check errors so one repair fixes both", function()
+  t.mock.introspect({
+    workspace = { harnesses = { { name = "root", path = ".", version = "0.1.0", graph = {} } } },
+    spec = { lazyhand_version = "0.1.0", capabilities = {}, manifest = {} },
+  })
+  t.mock.judge("route", {
+    intent = { value = "build", probability = 0.96 },
+    matches = { value = false, probability = 0.99 },
+  })
+  t.mock.agent("evolve", {
+    turns = {
+      {
+        content = {
+          created = true,
+          slugs = { "triage" },
+          parent = "triage",
+          summary = "initial draft",
+        },
+      },
+      {
+        content = '{"created":false,"slugs":[],"parent":"","summary":"done drafting"}',
+      },
+      {
+        content = {
+          created = true,
+          slugs = { "triage" },
+          parent = "triage",
+          summary = "fixed both check and test",
+        },
+      },
+    },
+  })
+  t.mock.drafts({
+    check = {
+      { ok = false, loadable = true, errors = { "prompt.no_output" }, warnings = {} },
+      { ok = true, loadable = true, errors = {}, warnings = {} },
+    },
+    test = {
+      {
+        ok = false,
+        passed = 0,
+        failed = 1,
+        cases = { { file = "tests/triage.test.lua", name = "runs", passed = false, error = "wrong label" } },
+      },
+      { ok = true, passed = 1, failed = 0, cases = {} },
+    },
+  })
+
+  local out = t.run({ task = "build a workflow that triages issues" })
+  t.expect(out.draft_created):equals("triage")
+end)
+
+t.test("grants one test-repair round after two unloadable check repairs", function()
+  t.mock.introspect({
+    workspace = { harnesses = { { name = "root", path = ".", version = "0.1.0", graph = {} } } },
+    spec = { lazyhand_version = "0.1.0", capabilities = {}, manifest = {} },
+  })
+  t.mock.judge("route", {
+    intent = { value = "build", probability = 0.96 },
+    matches = { value = false, probability = 0.99 },
+  })
+  t.mock.agent("evolve", {
+    turns = {
+      {
+        content = {
+          created = true,
+          slugs = { "triage" },
+          parent = "triage",
+          summary = "initial draft",
+        },
+      },
+      {
+        content = '{"created":false,"slugs":[],"parent":"","summary":"done drafting"}',
+      },
+      {
+        content = {
+          created = true,
+          slugs = { "triage" },
+          parent = "triage",
+          summary = "check repair 1",
+        },
+      },
+      {
+        content = {
+          created = true,
+          slugs = { "triage" },
+          parent = "triage",
+          summary = "check repair 2",
+        },
+      },
+      {
+        content = {
+          created = true,
+          slugs = { "triage" },
+          parent = "triage",
+          summary = "test repair",
+        },
+      },
+    },
+  })
+  t.mock.drafts({
+    check = {
+      { ok = false, loadable = false, errors = { "front matter missing" }, warnings = {} },
+      { ok = false, loadable = false, errors = { "bad inputs mapping" }, warnings = {} },
+      { ok = true, loadable = true, errors = {}, warnings = {} },
+      { ok = true, loadable = true, errors = {}, warnings = {} },
+    },
+    test = {
+      {
+        ok = false,
+        passed = 0,
+        failed = 1,
+        cases = { { file = "tests/triage.test.lua", name = "runs", passed = false, error = "expected true" } },
+      },
+      { ok = true, passed = 1, failed = 0, cases = {} },
+    },
+  })
+
+  local out = t.run({ task = "we need a new workflow that triages issues" })
+  t.expect(out.draft_created):equals("triage")
+end)

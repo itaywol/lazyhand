@@ -97,14 +97,6 @@ impl HarnessPackage {
             &mut diags,
         );
 
-        if !scanner::defines_harness_main(&self.lua_source.text) {
-            diags.push(Diagnostic::error(
-                SourceLocation::file(self.lua_source.path.clone()),
-                "lua.missing_main",
-                "harness entrypoint missing; define `function harness.main(inputs) ... return { ... } end`",
-            ));
-        }
-
         for (file_path, src) in files {
             for call in scan_judge_calls(&src) {
                 self.check_judge_call(&file_path, &call, &mut diags);

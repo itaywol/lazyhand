@@ -619,7 +619,7 @@ fn cli_init_scaffolds_root_harness_and_passes_check_test_and_overwrite_guard() {
         .args(["test"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("6 passed, 0 failed"));
+        .stdout(predicate::str::contains("8 passed, 0 failed"));
 
     AssertCommand::new(lazyhand_bin())
         .args(["init", ws.to_str().unwrap()])
@@ -661,7 +661,7 @@ fn cli_init_scaffolds_root_harness_and_passes_check_test_and_overwrite_guard() {
         .args(["test"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("6 passed, 0 failed"));
+        .stdout(predicate::str::contains("8 passed, 0 failed"));
 
     let no_lsp = tmp.path().join("no-lsp");
     std::fs::create_dir_all(&no_lsp).unwrap();

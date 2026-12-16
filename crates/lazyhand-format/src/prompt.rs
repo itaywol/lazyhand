@@ -197,7 +197,7 @@ impl PromptTemplate {
                 .strip_prefix("---\n")
                 .ok_or_else(|| FormatError::PromptFrontMatter {
                     location: SourceLocation::with_pos(path.to_path_buf(), 1, 1),
-                    message: "prompt file must start with YAML front matter delimited by `---`"
+                    message: "prompt file must start with YAML front matter delimited by `---`; start the file with: `---` / `name: triage` / `inputs: { issue: { type: string } }` / `questions:` (judge) or `output:` (agent) / `---`, then the prompt body"
                         .into(),
                 })?;
 
@@ -221,7 +221,7 @@ impl PromptTemplate {
         let body = rest[body_start..].to_string();
         let fm_lines = fm_str.lines().count();
         // Front matter starts on line 2 (after opening `---`).
-        let meta: PromptMeta = parse_yaml(path, fm_str, 1)?;
+        let meta: PromptMeta = parse_prompt_meta(path, fm_str)?;
         let body_line_offset = 1 + fm_lines + 1;
 
         Ok(Self {
@@ -499,6 +499,63 @@ pub fn split_prompt_sections(body: &str) -> Option<PromptSections> {
         target.push_str(line);
     }
     Some(PromptSections { system, user })
+}
+
+fn parse_prompt_meta(path: &Utf8Path, fm_str: &str) -> Result<PromptMeta, FormatError> {
+    parse_yaml::<PromptMeta>(path, fm_str, 1).map_err(|err| match err {
+        FormatError::Yaml { location, message } => {
+            let hint = prompt_yaml_hint(&message, fm_str, location.line);
+            FormatError::Yaml {
+                location,
+                message: match hint {
+                    Some(h) => format!("{message} — {h}"),
+                    None => message,
+                },
+            }
+        }
+        other => other,
+    })
+}
+
+fn prompt_yaml_hint(message: &str, fm_str: &str, file_line: Option<usize>) -> Option<&'static str> {
+    if message.contains("unknown field `description`") {
+        return Some(
+            "fix: put free text in `instructions:` or in the body below the closing `---`",
+        );
+    }
+
+    let lower = message.to_ascii_lowercase();
+    let expects_mapping = lower.contains("expected mapping")
+        || lower.contains("expected a map")
+        || lower.contains("expected struct paramspec");
+    if expects_mapping
+        && let Some(line) = file_line
+        && enclosing_top_level_key(fm_str, line.saturating_sub(1)) == Some("inputs")
+    {
+        return Some(
+            "fix: each input is a mapping, e.g. `issue: { type: string, max_chars: 4000 }`, not `issue: string`",
+        );
+    }
+
+    None
+}
+
+fn enclosing_top_level_key(yaml: &str, one_based_line: usize) -> Option<&str> {
+    let lines: Vec<&str> = yaml.lines().collect();
+    if lines.is_empty() {
+        return None;
+    }
+    let idx = one_based_line.saturating_sub(1).min(lines.len() - 1);
+    for line in lines[..=idx].iter().rev() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if !line.starts_with(' ') && !line.starts_with('\t') {
+            return line.split(':').next().map(str::trim);
+        }
+    }
+    None
 }
 
 fn substitute(body: &str, values: &IndexMap<String, String>) -> String {
