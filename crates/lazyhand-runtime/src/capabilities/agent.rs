@@ -22,6 +22,8 @@ use crate::capabilities::prompt::{self, AgentBrief, estimate_text};
 use crate::capabilities::{CapabilityCx, SensitiveValue, elevate_with_events};
 use crate::engine::RunMode;
 
+const AGENT_SYSTEM_OPENER: &str = "You are an agent running inside a Lazyhand harness. You can act only through the tools listed below, within the grants and budgets shown; there is no other network, file, or shell access.";
+
 #[derive(Debug, PartialEq, Eq)]
 struct AllowSet {
     names: Vec<String>,
@@ -408,7 +410,7 @@ fn rendered_tokens(rendered: &RenderedPrompt, schema: &JsonValue) -> u64 {
         rendered.text.clone()
     };
     let schema = serde_json::to_string(schema).unwrap_or_default();
-    estimate_text(&body) + estimate_text(&schema)
+    estimate_text(AGENT_SYSTEM_OPENER) + estimate_text(&body) + estimate_text(&schema)
 }
 
 fn initial_messages(
@@ -417,15 +419,18 @@ fn initial_messages(
     context: Option<&JsonValue>,
     block: &str,
 ) -> Vec<AgentMessage> {
-    let mut system = if rendered.system.is_some() || rendered.user.is_some() {
+    let mut system = String::from(AGENT_SYSTEM_OPENER);
+    let prompt_system = if rendered.system.is_some() || rendered.user.is_some() {
         rendered.system.clone().unwrap_or_default()
     } else {
         rendered.text.clone()
     };
+    if !prompt_system.is_empty() {
+        system.push_str("\n\n");
+        system.push_str(&prompt_system);
+    }
     if !block.is_empty() {
-        if !system.is_empty() {
-            system.push_str("\n\n");
-        }
+        system.push_str("\n\n");
         system.push_str(block);
     }
     system.push_str(
@@ -718,7 +723,7 @@ fn tool_parameters(name: &str) -> Option<JsonValue> {
                 "properties": {
                     "section": {
                         "type": "string",
-                        "enum": ["capabilities", "capability", "manifest", "prompt", "test", "workspace", "full"]
+                        "enum": ["capabilities", "capability", "manifest", "prompt", "test", "workspace"]
                     },
                     "name": { "type": "string" }
                 },
@@ -1094,6 +1099,12 @@ async fn invoke_lua(
                 .get("section")
                 .and_then(|v| v.as_str())
                 .map(str::to_string);
+            if section.as_deref().map(str::trim) == Some("full") {
+                return Err(
+                    "introspect.spec(\"full\") is disabled for agents; request one section/name instead (e.g. section: \"capability\", name: \"http.request\" or section: \"manifest\", name: \"grants\")"
+                        .into(),
+                );
+            }
             let item_name = args
                 .get("name")
                 .and_then(|v| v.as_str())
@@ -1387,5 +1398,31 @@ mod tests {
         for reason in ["finished", "invalid_output", "timeout", "cancelled"] {
             assert!(limit_stop_message("explore", reason, &limits, &usage, None).is_none());
         }
+    }
+
+    #[test]
+    fn initial_messages_prepends_harness_opener_before_prompt_system() {
+        let rendered = RenderedPrompt {
+            prompt_name: "p".into(),
+            prompt_hash: "h".into(),
+            text: "body".into(),
+            system: Some("Prompt system instructions.".into()),
+            user: Some("Do the thing.".into()),
+            fixture_key_hash: "f".into(),
+            sensitive_values: Vec::new(),
+            sanitized_inputs: IndexMap::new(),
+        };
+        let messages = initial_messages(
+            &rendered,
+            &json!({"type":"object"}),
+            None,
+            "Tools:\n- fs.read",
+        );
+        let sys = &messages[0].content;
+        let opener_pos = sys.find(AGENT_SYSTEM_OPENER).expect("opener");
+        let prompt_pos = sys.find("Prompt system instructions.").expect("prompt");
+        let brief_pos = sys.find("Tools:\n- fs.read").expect("brief");
+        assert_eq!(opener_pos, 0);
+        assert!(opener_pos < prompt_pos && prompt_pos < brief_pos);
     }
 }
