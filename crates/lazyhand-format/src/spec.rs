@@ -58,6 +58,9 @@ pub fn api_spec_section(section: Option<&str>, name: Option<&str>) -> Result<Val
             "test_api": lazyhand_test_lines(),
         })),
         (Some("workspace"), None) => Ok(workspace_layout()),
+        (Some(section @ ("capabilities" | "prompt" | "test" | "workspace" | "full")), Some(_)) => Err(format!(
+            "section `{section}` does not accept `name`; use introspect.spec(\"{section}\")"
+        )),
         (Some(other), _) => Err(format!(
             "unknown spec section `{other}`; expected one of: capabilities, capability, manifest, prompt, test, workspace, full"
         )),
@@ -79,14 +82,30 @@ pub fn compact_manifest_lines() -> Vec<String> {
 pub fn compact_prompt_lines() -> Vec<String> {
     let schema = schema_value(schemars::schema_for!(PromptMeta));
     let mut lines = render_object_fields(&schema, &schema, 3);
-    lines.push(
-        "output (optional): JSON Schema object for agent.run artifact (use `questions` for judge, `output` for agent.run)"
+    lines.extend([
+        "Use `questions` for judge or `output` (artifact JSON Schema) for agent.run.".into(),
+        "Put `{{ input_name }}` for each input in the body, never triple braces.".into(),
+        "prompts/<name>.md: YAML between `---` lines, then body. Examples (judge, agent.run):"
             .into(),
-    );
-    lines.push(
-        "body placeholders: use `{{ input_name }}` matching `inputs` keys (never triple braces `{{{ ... }}}`)"
+        r#"---
+name: review
+inputs: { text: { type: string } }
+questions:
+  clear: { type: noul, instructions: "Is the text clear?" }
+---
+Review: {{ text }}"#
             .into(),
-    );
+        r#"---
+name: summarize
+inputs: { text: { type: string } }
+output:
+  type: object
+  required: [summary]
+  properties: { summary: { type: string } }
+---
+Summarize: {{ text }}"#
+            .into(),
+    ]);
     lines
 }
 

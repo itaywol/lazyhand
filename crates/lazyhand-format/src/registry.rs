@@ -90,7 +90,7 @@ const DOCS: &[CapabilityDoc] = &[
     doc(
         "introspect.spec",
         "introspect.spec(section?, name?) -> spec",
-        "compact API spec; sections: capabilities, capability, manifest, prompt, test, workspace",
+        "sections: capabilities, capability (name required), manifest (name optional), prompt, test, workspace; introspect.spec(\"prompt\") gives exact prompt file examples",
         Some("introspect.spec"),
     ),
     doc(
