@@ -71,10 +71,14 @@ local function draft_pass(state, task, context)
       wrote = true
     end
   end
-  if not ok then
-    if not wrote then error(result) end
-    log.warn("evolve.interrupted", { error = result.message, span_id = result.span_id })
-    state.interruption = result.message
+  if not ok or result.stop_reason == "invalid_output" then
+    if not wrote then
+      if not ok then error(result) end
+      error("evolve stopped without a result: invalid_output")
+    end
+    state.interruption = ok and result.stop_reason or result.message
+    state.artifact = nil
+    log.warn("evolve.interrupted", { error = state.interruption, span_id = result.span_id })
     return
   end
   if result.stop_reason ~= "finished" then

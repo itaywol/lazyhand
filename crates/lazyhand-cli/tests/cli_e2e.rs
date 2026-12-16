@@ -609,6 +609,39 @@ t.test("does not reuse earlier writes when a repair hits a limit", function()
   t.expect(ok):is_false()
   t.expect(tostring(err)):contains("max_tokens")
 end)
+
+local function invalid_summary(write)
+  t.mock.judge("route", { intent = { value = "build" }, matches = { value = false } })
+  local invalid = { content = { type = "unexpected" } }
+  local turns = {
+    { content = { created = true, slugs = { "report" }, parent = "report", summary = "stale" } },
+  }
+  if write then
+    table.insert(turns, { tool_calls = { { name = "drafts.write", arguments = {
+      name = "report", path = "harness.lua", content = "function harness.main() return {} end",
+    } } } })
+  end
+  table.insert(turns, invalid)
+  table.insert(turns, invalid)
+  t.mock.agent("evolve", { turns = turns })
+  t.mock.drafts({
+    check = { { ok = false, loadable = false, errors = { "missing harness" } }, { ok = true } },
+    test = { ok = true, passed = 1, failed = 0 },
+  })
+  return t.run({ task = "build a report workflow" })
+end
+
+t.test("recovers writes from a repair with invalid metadata", function()
+  local out = invalid_summary(true)
+  t.expect(out.draft_created):equals("report")
+  t.expect(out.result.summary):contains("invalid_output")
+end)
+
+t.test("rejects invalid metadata without fresh writes", function()
+  local ok, err = pcall(invalid_summary, false)
+  t.expect(ok):is_false()
+  t.expect(tostring(err)):contains("invalid_output")
+end)
 "#,
     )
     .unwrap();
