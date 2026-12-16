@@ -79,6 +79,7 @@ struct TurnBudget {
     remaining: u64,
     estimated_input: u64,
     completion_cap: u64,
+    estimated_unreported: u64,
     overrun: u64,
 }
 
@@ -269,7 +270,10 @@ async fn run_agent(
         if compact_messages(&mut messages, limits.max_context_tokens) {
             compacted = true;
         }
-        budget.remaining = limits.max_tokens.saturating_sub(token_total(&usage));
+        budget.remaining = limits
+            .max_tokens
+            .saturating_sub(token_total(&usage))
+            .saturating_sub(budget.estimated_unreported);
         budget.estimated_input = estimate_messages(&messages).saturating_add(tool_tokens);
         budget.completion_cap = limits
             .max_output_tokens
@@ -307,6 +311,21 @@ async fn run_agent(
         }
         let turn = match reply {
             Ok(turn) => {
+                if turn.usage.input_tokens.is_none() {
+                    budget.estimated_unreported = budget
+                        .estimated_unreported
+                        .saturating_add(budget.estimated_input);
+                }
+                if turn.usage.output_tokens.is_none() {
+                    let reasoning = turn
+                        .usage
+                        .reasoning_tokens
+                        .unwrap_or_else(|| turn.reasoning.as_deref().map_or(0, estimate_text));
+                    budget.estimated_unreported = budget
+                        .estimated_unreported
+                        .saturating_add(message_tokens(&turn.message))
+                        .saturating_add(reasoning);
+                }
                 last_validation_err = None;
                 turn
             }

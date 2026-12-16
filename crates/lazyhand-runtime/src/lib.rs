@@ -1591,6 +1591,29 @@ providers:
                 assert_eq!(res.outputs["stop_reason"], "finished");
             }
         }
+
+        mock.clear_agent_scripts();
+        let mut missing = agent_stop("invalid");
+        missing.usage = lazyhand_providers::Usage::default();
+        mock.set_agent_script("worker", vec![missing, agent_stop("{}")]);
+        let res = rt.run(&pkg, RunOptions::default()).await.unwrap();
+        let requests = mock.agent_requests();
+        assert_eq!(requests.len(), 2);
+        let estimated = capabilities::agent::estimate_messages(&requests[0].messages) + 2;
+        let span = res
+            .spans
+            .iter()
+            .find(|s| s.name == "lazyhand.agent")
+            .unwrap();
+        assert_eq!(
+            span.attributes["token_budget"]["estimated_unreported"],
+            estimated
+        );
+        assert_eq!(
+            span.attributes["token_budget"]["remaining"],
+            1024 - estimated
+        );
+        assert_eq!(res.outputs["usage"]["output_tokens"], 2);
     }
 
     #[tokio::test]
