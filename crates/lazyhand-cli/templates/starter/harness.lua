@@ -1,5 +1,9 @@
 local MAX_REPAIR_ROUNDS = 2
 local MAX_TOTAL_REPAIRS = 3
+local EVOLVE_MAX_STEPS = 10
+local EVOLVE_MAX_TOKENS = 20480
+local REPAIR_MAX_STEPS = 8
+local REPAIR_MAX_TOKENS = 16384
 
 local function non_empty(value)
   return type(value) == "string" and value ~= ""
@@ -133,30 +137,26 @@ local function evolve_job(task, outcome, drift, run)
   local reference = introspect.spec()
   local drafted = {}
   local parent = nil
-  local artifact = nil
-  while true do
-    local context = {
-      drafted = drafted,
-      reference = reference,
-    }
-    if outcome ~= nil then context.outcome = outcome end
-    if drift ~= nil then context.drift = drift end
-    if run ~= nil then context.run = run end
-    local evolved = agent.run("evolve", {
-      inputs = { task = task },
-      context = context,
-      allow = { "drafts.write", "fs.read", "introspect.spec" },
-    })
-    artifact = evolved.artifact
-    if evolved.stop_reason ~= "finished" or type(artifact) ~= "table" or not artifact.created then
-      break
-    end
+  local context = {
+    drafted = drafted,
+    reference = reference,
+  }
+  if outcome ~= nil then context.outcome = outcome end
+  if drift ~= nil then context.drift = drift end
+  if run ~= nil then context.run = run end
+  local evolved = agent.run("evolve", {
+    inputs = { task = task },
+    context = context,
+    allow = { "drafts.write", "fs.read", "introspect.spec" },
+    max_steps = EVOLVE_MAX_STEPS,
+    max_tokens = EVOLVE_MAX_TOKENS,
+  })
+  local artifact = evolved.artifact
+  if evolved.stop_reason == "finished" and type(artifact) == "table" and artifact.created then
     if non_empty(artifact.parent) then
       parent = artifact.parent
     end
-    if not push_slugs(artifact, drafted) then
-      break
-    end
+    push_slugs(artifact, drafted)
   end
 
   if non_empty(parent) then
@@ -224,6 +224,8 @@ local function evolve_job(task, outcome, drift, run)
         },
       },
       allow = { "drafts.write", "fs.read", "introspect.spec" },
+      max_steps = REPAIR_MAX_STEPS,
+      max_tokens = REPAIR_MAX_TOKENS,
     })
     artifact = repaired.artifact
     if type(artifact) == "table" then
