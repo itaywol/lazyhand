@@ -1,0 +1,131 @@
+name: Issue triage
+
+on:
+  issues:
+    types: [opened, edited, reopened]
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: issue-triage-${{ github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  recommend:
+    name: Recommend triage
+    runs-on: ubuntu-latest
+    if: ${{ !github.event.issue.pull_request }}
+    steps:
+      - name: Skip when OpenRouter secret is missing
+        id: gate
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          if [ -z "${OPENROUTER_API_KEY}" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "OPENROUTER_API_KEY is not configured; skipping triage."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v7
+        if: steps.gate.outputs.skip == 'false'
+
+      - name: Install Rust stable
+        if: steps.gate.outputs.skip == 'false'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        if: steps.gate.outputs.skip == 'false'
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: issue-triage
+          cache-targets: true
+
+      - name: Build lazyhand
+        if: steps.gate.outputs.skip == 'false'
+        run: cargo build -p lazyhand-cli --release
+
+      - name: Collect issue payload and run Lazyhand
+        if: steps.gate.outputs.skip == 'false'
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          title=$(gh api "repos/${REPO}/issues/${ISSUE_NUMBER}" --jq .title)
+          body=$(gh api "repos/${REPO}/issues/${ISSUE_NUMBER}" --jq '.body // ""')
+          labels=$(gh api "repos/${REPO}/labels" --paginate --jq '[.[].name]')
+          issue_content=$(printf '%s\n\n%s' "$title" "$body")
+          jq -n \
+            --arg issue_content "$issue_content" \
+            --argjson labels "$labels" \
+            '{issue_content:$issue_content, labels:$labels}' > /tmp/triage-input.json
+
+          set +e
+          ./target/release/lazyhand run examples/ci-issue-triage --approve deny \
+            --input "$(cat /tmp/triage-input.json)" \
+            > /tmp/triage-stdout.txt 2> /tmp/triage-stderr.txt
+          status=$?
+          set -e
+          if [ "$status" -ne 0 ]; then
+            echo "Lazyhand triage failed (exit $status)"
+            cat /tmp/triage-stderr.txt
+            cat /tmp/triage-stdout.txt
+            exit "$status"
+          fi
+
+          python3 -c '
+          import json, re, pathlib
+          text = pathlib.Path("/tmp/triage-stdout.txt").read_text()
+          matches = list(re.finditer(r"\{[\s\S]*\}", text))
+          if not matches:
+              raise SystemExit("no JSON object in lazyhand stdout")
+          obj = json.loads(matches[-1].group(0))
+          for key in ("close", "labels", "comment"):
+              if key not in obj:
+                  raise SystemExit(f"missing key {key}")
+          pathlib.Path("/tmp/triage-recommendation.json").write_text(json.dumps(obj, indent=2) + "\n")
+          '
+
+      - name: Post recommendation comment
+        if: steps.gate.outputs.skip == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          python3 -c '
+          import json, pathlib
+          data = json.loads(pathlib.Path("/tmp/triage-recommendation.json").read_text())
+          labels = data.get("labels") or []
+          label_line = ", ".join(f"`{name}`" for name in labels) if labels else "_(none)_"
+          close = data.get("close")
+          comment = (data.get("comment") or "").strip()
+          raw = json.dumps(data, indent=2)
+          body = "\n".join([
+              "## Lazyhand triage recommendation",
+              "",
+              f"**Close:** `{close}`",
+              f"**Labels:** {label_line}",
+              "",
+              comment,
+              "",
+              "<details><summary>Raw recommendation</summary>",
+              "",
+              "```json",
+              raw,
+              "```",
+              "",
+              "</details>",
+              "",
+              "_Recommendation only — labels were not applied and the issue was not closed._",
+              "",
+          ])
+          pathlib.Path("/tmp/triage-comment.md").write_text(body)
+          '
+          gh issue comment "$ISSUE_NUMBER" --body-file /tmp/triage-comment.md
