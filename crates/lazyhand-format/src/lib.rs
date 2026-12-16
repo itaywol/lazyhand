@@ -416,11 +416,26 @@ end
     }
 
     #[test]
+    fn registry_only_advertises_valid_grant_actions() {
+        for doc in capability_docs() {
+            if let Some(action) = doc.action {
+                serde_json::from_value::<GrantSpec>(json!({ "action": action }))
+                    .unwrap_or_else(|err| panic!("{}: {err}", doc.name));
+            }
+        }
+        for name in ["agent.run", "permissions.request"] {
+            let cap = api_spec_section(Some("capability"), Some(name)).unwrap();
+            assert_eq!(cap.get("grant_action"), Some(&json!(null)), "{name}");
+        }
+    }
+
+    #[test]
     fn compact_spec_sections_are_small_and_accurate() {
         let default_spec = api_spec_section(None, None).unwrap();
         let default_json = serde_json::to_string(&default_spec).unwrap();
         let full_json = serde_json::to_string(&api_spec_value()).unwrap();
         assert!(default_spec.get("schemas").is_none());
+        assert!(default_spec.get("prompt").is_none());
         assert!(
             default_json.len() < full_json.len() / 2,
             "default={} full={}",
@@ -447,12 +462,44 @@ end
         assert!(summary.contains("drafts.check"), "{summary}");
         assert!(summary.contains("host?: string[]"), "{summary}");
 
-        let prompt = api_spec_section(Some("prompt"), None).unwrap();
-        assert!(prompt["prompt"].as_array().unwrap().len() >= 4);
-
-        assert!(api_spec_section(Some("bogus"), None).is_err());
+        let unknown = api_spec_section(Some("bogus"), Some("test")).unwrap_err();
+        assert!(
+            unknown.contains("unknown spec section `bogus`"),
+            "{unknown}"
+        );
         assert!(api_spec_section(Some("capability"), None).is_err());
         assert!(api_spec_section(Some("manifest"), Some("bogus")).is_err());
+        for section in ["test", "prompt", "workspace", "capabilities", "full"] {
+            let err = api_spec_section(Some(section), Some(section)).unwrap_err();
+            assert!(err.contains("does not accept `name`"), "{err}");
+            assert!(
+                err.contains(&format!("introspect.spec(\"{section}\")")),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn compact_prompt_examples_parse_and_validate() {
+        let spec = api_spec_section(Some("prompt"), None).unwrap();
+        let examples: Vec<_> = spec["prompt"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|line| line.as_str())
+            .filter(|text| text.starts_with("---\n"))
+            .map(|text| {
+                let prompt =
+                    PromptTemplate::parse(Utf8Path::new("prompts/example.md"), text).unwrap();
+                assert!(!prompt.scan_placeholders().is_empty());
+                let diagnostics = prompt.validate();
+                assert!(diagnostics.is_empty(), "{diagnostics:?}");
+                prompt.meta
+            })
+            .collect();
+        assert_eq!(examples.len(), 2);
+        assert!(!examples[0].questions.is_empty() && examples[0].output.is_none());
+        assert!(examples[1].questions.is_empty() && examples[1].output.is_some());
     }
 
     #[test]

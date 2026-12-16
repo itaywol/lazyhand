@@ -4,6 +4,7 @@ local EVOLVE_MAX_STEPS = 10
 local EVOLVE_MAX_TOKENS = 20480
 local REPAIR_MAX_STEPS = 8
 local REPAIR_MAX_TOKENS = 16384
+local REPAIR_FILE_BYTES = 12288
 
 local function non_empty(value)
   return type(value) == "string" and value ~= ""
@@ -34,30 +35,74 @@ local function promoted_candidates(workspace)
   return out
 end
 
-local function push_slugs(artifact, drafted)
-  if type(artifact) ~= "table" or type(artifact.slugs) ~= "table" then
-    return false
+local function add_slug(state, slug)
+  if non_empty(slug) and not state.files[slug] then
+    state.slugs[#state.slugs + 1] = slug
+    state.files[slug] = {}
   end
-  local added = false
-  for _, slug in ipairs(artifact.slugs) do
-    if non_empty(slug) then
-      drafted[#drafted + 1] = slug
-      added = true
-    end
-  end
-  return added
 end
 
-local function unique_slugs(list)
-  local seen = {}
-  local out = {}
-  for _, slug in ipairs(list) do
-    if non_empty(slug) and not seen[slug] then
-      seen[slug] = true
-      out[#out + 1] = slug
+local function interrupted_steps(fault)
+  if type(fault) == "table" and fault.kind == "limit" and fault.span_id then
+    for _, event in ipairs(introspect.run().events or {}) do
+      if event.event == "agent.end" and event.span_id == fault.span_id then
+        return event.data.steps
+      end
     end
   end
-  return out
+  error(fault)
+end
+
+local function draft_pass(state, task, context)
+  local ok, result = pcall(agent.run, "evolve", {
+    inputs = { task = task },
+    context = context,
+    allow = { "drafts.write", "fs.read", "introspect.spec" },
+    max_steps = context.repair and REPAIR_MAX_STEPS or EVOLVE_MAX_STEPS,
+    max_tokens = context.repair and REPAIR_MAX_TOKENS or EVOLVE_MAX_TOKENS,
+  })
+  local steps = ok and result.steps or interrupted_steps(result)
+  local wrote = false
+  for _, call in ipairs(steps or {}) do
+    if call.tool == "drafts.write" and call.ok then
+      local args = call.arguments
+      add_slug(state, args.name)
+      state.files[args.name][args.path] = args.content
+      wrote = true
+    end
+  end
+  if not ok then
+    if not wrote then error(result) end
+    log.warn("evolve.interrupted", { error = result.message, span_id = result.span_id })
+    state.interruption = result.message
+    return
+  end
+  if result.stop_reason ~= "finished" then
+    error("evolve stopped without a result: " .. tostring(result.stop_reason))
+  end
+  local artifact = result.artifact
+  if artifact.created then
+    for _, slug in ipairs(artifact.slugs) do add_slug(state, slug) end
+    add_slug(state, artifact.parent)
+    if non_empty(artifact.parent) then state.parent = artifact.parent end
+  elseif wrote or context.repair then
+    error("evolve reported no draft after writing or repairing files")
+  end
+  state.artifact = artifact
+end
+
+local function repair_files(state, failures)
+  local files = {}
+  local remaining = REPAIR_FILE_BYTES
+  for _, failure in ipairs(failures) do
+    for path, content in pairs(state.files[failure.slug]) do
+      if #content <= remaining then
+        files["_drafts/" .. failure.slug .. "/" .. path] = content
+        remaining = remaining - #content
+      end
+    end
+  end
+  return files
 end
 
 local function compact_failure(slug, chk, tst)
@@ -135,41 +180,26 @@ end
 
 local function evolve_job(task, outcome, drift, run)
   local reference = introspect.spec()
-  local drafted = {}
-  local parent = nil
+  reference.prompt = introspect.spec("prompt").prompt
+  reference.provider = "ollama"
+  local state = { slugs = {}, files = {} }
   local context = {
-    drafted = drafted,
+    drafted = state.slugs,
     reference = reference,
   }
   if outcome ~= nil then context.outcome = outcome end
   if drift ~= nil then context.drift = drift end
   if run ~= nil then context.run = run end
-  local evolved = agent.run("evolve", {
-    inputs = { task = task },
-    context = context,
-    allow = { "drafts.write", "fs.read", "introspect.spec" },
-    max_steps = EVOLVE_MAX_STEPS,
-    max_tokens = EVOLVE_MAX_TOKENS,
-  })
-  local artifact = evolved.artifact
-  if evolved.stop_reason == "finished" and type(artifact) == "table" and artifact.created then
-    if non_empty(artifact.parent) then
-      parent = artifact.parent
-    end
-    push_slugs(artifact, drafted)
-  end
-
-  if non_empty(parent) then
-    drafted[#drafted + 1] = parent
-  end
-  local slugs = unique_slugs(drafted)
+  draft_pass(state, task, context)
+  local slugs = state.slugs
   if #slugs == 0 then
+    if state.artifact.created then error("evolve did not identify its draft") end
     log.info("evolve.complete", {
       drafted = 0,
       repair_rounds = 0,
       valid = true,
     })
-    return parent, artifact
+    return nil, state.artifact
   end
 
   local repair_rounds = 0
@@ -179,6 +209,8 @@ local function evolve_job(task, outcome, drift, run)
       return validate_drafts(slugs)
     end)
     if ok then
+      local parent = state.parent or (#slugs == 1 and slugs[1])
+      if not parent then error("validated multiple drafts but evolve did not identify a parent") end
       log.info("evolve.complete", {
         slugs = slugs,
         parent = parent,
@@ -186,14 +218,17 @@ local function evolve_job(task, outcome, drift, run)
         test_repair_rounds = test_repair_rounds,
         valid = true,
       })
-      return parent, artifact
+      return parent, state.artifact or {
+        created = true, slugs = slugs, parent = parent,
+        summary = "Validated files recovered after: " .. state.interruption,
+      }
     end
     local can_repair = repair_rounds < MAX_REPAIR_ROUNDS
       or (repair_rounds < MAX_TOTAL_REPAIRS and test_repair_rounds == 0 and any_tests_ran)
     if not can_repair then
       log.error("evolve.failed", {
         slugs = slugs,
-        parent = parent,
+        parent = state.parent,
         repair_rounds = repair_rounds,
         test_repair_rounds = test_repair_rounds,
         failures = failures,
@@ -212,29 +247,16 @@ local function evolve_job(task, outcome, drift, run)
       test_repair_rounds = test_repair_rounds,
       failures = failures,
     })
-    local repaired = agent.run("evolve", {
-      inputs = { task = task },
-      context = {
-        drafted = slugs,
-        reference = reference,
-        repair = {
-          round = repair_rounds,
-          max_rounds = effective_max,
-          failures = failures,
-        },
+    draft_pass(state, task, {
+      drafted = slugs,
+      reference = reference,
+      repair = {
+        round = repair_rounds,
+        max_rounds = effective_max,
+        failures = failures,
+        files = repair_files(state, failures),
       },
-      allow = { "drafts.write", "fs.read", "introspect.spec" },
-      max_steps = REPAIR_MAX_STEPS,
-      max_tokens = REPAIR_MAX_TOKENS,
     })
-    artifact = repaired.artifact
-    if type(artifact) == "table" then
-      if non_empty(artifact.parent) then
-        parent = artifact.parent
-      end
-      push_slugs(artifact, slugs)
-      slugs = unique_slugs(slugs)
-    end
   end
 end
 

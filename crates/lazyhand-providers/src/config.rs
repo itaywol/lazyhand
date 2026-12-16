@@ -29,6 +29,9 @@ pub struct ProviderDef {
     pub model: Option<String>,
     #[serde(default)]
     pub api_key: Option<ApiKeyConfig>,
+    /// Forwarded as-is to OpenAI-compatible models that support effort selection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
     /// Model context window. Unset Ollama providers discover this from `/api/show`.
     #[serde(default)]
     pub max_context_tokens: Option<u64>,
@@ -90,6 +93,7 @@ impl UserConfig {
                     ),
                     model: Some(DEFAULT_OLLAMA_MODEL.into()),
                     api_key: None,
+                    reasoning_effort: None,
                     max_context_tokens: None,
                     max_output_tokens: None,
                 },

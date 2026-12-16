@@ -24,6 +24,7 @@ pub struct OpenAiCompatProvider {
     secrets: Arc<dyn SecretProvider>,
     client: reqwest::Client,
     limits: TokenLimits,
+    reasoning_effort: Option<String>,
 }
 
 impl OpenAiCompatProvider {
@@ -42,11 +43,17 @@ impl OpenAiCompatProvider {
             secrets,
             client: reqwest::Client::new(),
             limits: TokenLimits::default(),
+            reasoning_effort: None,
         }
     }
 
     pub fn with_token_limits(mut self, limits: TokenLimits) -> Self {
         self.limits = limits;
+        self
+    }
+
+    pub fn with_reasoning_effort(mut self, effort: Option<String>) -> Self {
+        self.reasoning_effort = effort;
         self
     }
 
@@ -56,6 +63,21 @@ impl OpenAiCompatProvider {
         } else {
             format!("{}/chat/completions", self.base_url)
         }
+    }
+
+    async fn post_completion(
+        &self,
+        mut body: Value,
+        cx: &CallContext,
+    ) -> Result<Value, ProviderError> {
+        if let Some(effort) = &self.reasoning_effort {
+            body["reasoning_effort"] = json!(effort);
+        }
+        let api_key = self
+            .api_key_secret
+            .as_ref()
+            .map(|name| (name, self.secrets.as_ref()));
+        post_json(&self.client, &self.id, &self.endpoint(), &body, api_key, cx).await
     }
 
     async fn call_completions(
@@ -81,27 +103,17 @@ impl OpenAiCompatProvider {
             });
         }
 
-        let api_key = self
-            .api_key_secret
-            .as_ref()
-            .map(|name| (name, self.secrets.as_ref()));
-        let raw = post_json(&self.client, &self.id, &self.endpoint(), &body, api_key, cx).await?;
-
-        let content = raw["choices"][0]["message"]["content"]
-            .as_str()
-            .ok_or_else(|| ProviderError::InvalidOutput {
+        let raw = self.post_completion(body, cx).await?;
+        let usage = extract_usage(&raw["usage"]);
+        let Some(content) = raw["choices"][0]["message"]["content"].as_str() else {
+            return Err(ProviderError::InvalidOutput {
                 provider: self.id.clone(),
                 message: "response missing `choices[0].message.content`".into(),
-            })?
-            .to_string();
-
-        let usage = Usage {
-            input_tokens: raw["usage"]["prompt_tokens"].as_u64(),
-            output_tokens: raw["usage"]["completion_tokens"].as_u64(),
-            reasoning_tokens: extract_reasoning_tokens(&raw["usage"]),
+            }
+            .with_usage(usage));
         };
         let model = raw["model"].as_str().unwrap_or(&self.model).to_string();
-        Ok((content, usage, model, raw))
+        Ok((content.to_string(), usage, model, raw))
     }
 }
 
@@ -173,32 +185,30 @@ impl AgentBackend for OpenAiCompatProvider {
         if let Some(max_tokens) = req.max_tokens {
             body["max_tokens"] = json!(max_tokens);
         }
-        let api_key = self
-            .api_key_secret
-            .as_ref()
-            .map(|name| (name, self.secrets.as_ref()));
-        let raw = post_json(&self.client, &self.id, &self.endpoint(), &body, api_key, cx).await?;
+        let raw = self.post_completion(body, cx).await?;
+        let usage = extract_usage(&raw["usage"]);
         let choice = &raw["choices"][0];
         let message = &choice["message"];
         if message.is_null() {
             return Err(ProviderError::InvalidOutput {
                 provider: self.id.clone(),
                 message: "response missing `choices[0].message`".into(),
-            });
+            }
+            .with_usage(usage));
         }
-        let usage = Usage {
-            input_tokens: raw["usage"]["prompt_tokens"].as_u64(),
-            output_tokens: raw["usage"]["completion_tokens"].as_u64(),
-            reasoning_tokens: extract_reasoning_tokens(&raw["usage"]),
-        };
         let model = raw["model"].as_str().unwrap_or(&self.model).to_string();
         let turn = turn_from_api_message(message, choice["finish_reason"].as_str(), usage, model)?;
         Ok(names.restore(turn))
     }
 }
 
-fn extract_reasoning_tokens(usage: &Value) -> Option<u64> {
-    usage["completion_tokens_details"]["reasoning_tokens"]
-        .as_u64()
-        .or_else(|| usage["reasoning_tokens"].as_u64())
+fn extract_usage(usage: &Value) -> Usage {
+    Usage {
+        input_tokens: usage["prompt_tokens"].as_u64(),
+        output_tokens: usage["completion_tokens"].as_u64(),
+        reasoning_tokens: usage["completion_tokens_details"]["reasoning_tokens"]
+            .as_u64()
+            .or_else(|| usage["reasoning_tokens"].as_u64()),
+        cost: usage["cost"].as_f64(),
+    }
 }

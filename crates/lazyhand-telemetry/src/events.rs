@@ -267,12 +267,15 @@ fn shape_span_data(
             copy_attr(&mut data, attrs, "model", "model");
             copy_attr(&mut data, attrs, "answers", "answers");
             let mut usage = Map::new();
-            if let Some(v) = attrs.get("usage.input_tokens") {
-                usage.insert("input_tokens".into(), v.clone());
-            }
-            if let Some(v) = attrs.get("usage.output_tokens") {
-                usage.insert("output_tokens".into(), v.clone());
-            }
+            copy_attr(&mut usage, attrs, "usage.input_tokens", "input_tokens");
+            copy_attr(&mut usage, attrs, "usage.output_tokens", "output_tokens");
+            copy_attr(
+                &mut usage,
+                attrs,
+                "usage.reasoning_tokens",
+                "reasoning_tokens",
+            );
+            copy_attr(&mut usage, attrs, "usage.cost", "cost");
             if !usage.is_empty() {
                 data.insert("usage".into(), Value::Object(usage));
             }
@@ -289,6 +292,7 @@ fn shape_span_data(
                 copy_attr(&mut data, attrs, "stop_reason", "stop_reason");
                 copy_attr(&mut data, attrs, "artifact", "artifact");
                 copy_attr(&mut data, attrs, "steps", "steps");
+                copy_attr(&mut data, attrs, "turns_used", "turns_used");
                 copy_attr(&mut data, attrs, "usage", "usage");
                 copy_attr(&mut data, attrs, "context.compacted", "compacted");
                 copy_attr(&mut data, attrs, "truncated_turn", "truncated_turn");

@@ -155,6 +155,7 @@ impl SystemOneProvider {
                 .or_else(|| raw["usage"].get("completion_tokens"))
                 .and_then(Value::as_u64),
             reasoning_tokens: None,
+            cost: raw["usage"]["cost"].as_f64(),
         };
         let model = raw["model"].as_str().unwrap_or(&self.model).to_string();
 

@@ -59,9 +59,9 @@ const DOCS: &[CapabilityDoc] = &[
     ),
     doc(
         "agent.run",
-        "agent.run(prompt_id, { inputs?, context?, allow?, max_steps?, max_tokens? }) -> { artifact, steps, usage, stop_reason }",
-        "opts.allow is narrow-only; mcp.* exposes mcp.search and mcp.call; raises limit fault on max_steps/max_tokens",
-        Some("agent.run"),
+        "agent.run(prompt_id, { inputs?, context?, allow?, max_steps?, max_tokens? }) -> { artifact, steps, turns_used, usage, stop_reason }",
+        "not a grant; grant tools separately, opts.allow only narrows access; mcp.* exposes mcp.search and mcp.call; raises limit fault on max_steps/max_tokens",
+        None,
     ),
     doc(
         "mcp.call",
@@ -90,7 +90,7 @@ const DOCS: &[CapabilityDoc] = &[
     doc(
         "introspect.spec",
         "introspect.spec(section?, name?) -> spec",
-        "compact API spec; sections: capabilities, capability, manifest, prompt, test, workspace",
+        "sections: capabilities, capability (name required), manifest (name optional), prompt, test, workspace; introspect.spec(\"prompt\") gives exact prompt file examples",
         Some("introspect.spec"),
     ),
     doc(
@@ -119,9 +119,9 @@ const DOCS: &[CapabilityDoc] = &[
     ),
     doc(
         "permissions.request",
-        "permissions.request(action, opts) -> { status }",
-        "ask for a grant",
-        Some("permissions.request"),
+        "permissions.request({ action, ... }) -> { status }",
+        "request approval for the specified action; not itself a grant",
+        None,
     ),
     doc(
         "secrets.ref",
