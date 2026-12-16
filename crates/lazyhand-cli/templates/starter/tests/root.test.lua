@@ -1,5 +1,24 @@
 local t = require("lazyhand.test")
 
+local function mock_evolution(script, verdicts)
+  t.mock.agent("criteria", { turns = { { content = {
+    contract = "Follow the requested interface",
+    typical = "Return a result for a complete input",
+    edge = "Do not invent missing facts",
+  } } } })
+  local turns = {}
+  for i, turn in ipairs(script.turns) do
+    turns[#turns + 1] = { tool_calls = { { name = "drafts.write", arguments = {
+      name = turn.content.parent, path = "harness.lua", content = "-- revision " .. i,
+    } } } }
+    turns[#turns + 1] = turn
+  end
+  t.mock.agent("evolve", { turns = turns })
+  t.mock.agent("acceptance", { turns = verdicts or { { content = {
+    contract = true, typical = true, edge = true, evidence = "Both cases covered",
+  } } } })
+end
+
 t.test("routes to a matching promoted harness", function()
   t.mock.introspect({
     workspace = {
@@ -27,6 +46,17 @@ t.test("routes to a matching promoted harness", function()
   t.expect(t.calls.judge):equals(1)
 end)
 
+t.test("skips planning and review for a one-off exploration", function()
+  t.mock.introspect({ workspace = { harnesses = {} } })
+  t.mock.judge("route", { intent = { value = "run" }, matches = { value = false } })
+  t.mock.agent("explore", { turns = { { content = {
+    summary = "No errors", findings = json.array(), repeatable = false,
+  } } } })
+  local out = t.run({ task = "explain this log entry" })
+  t.expect(out.result.summary):equals("No errors")
+  t.expect(out.draft_created):is_nil()
+end)
+
 t.test("explores and drafts a reusable harness when no specialist matches", function()
   t.mock.introspect({
     workspace = { harnesses = { { name = "root", path = ".", version = "0.1.0", graph = {} } } },
@@ -48,7 +78,7 @@ t.test("explores and drafts a reusable harness when no specialist matches", func
       },
     },
   })
-  t.mock.agent("evolve", {
+  mock_evolution({
     turns = {
       {
         content = {
@@ -104,7 +134,7 @@ t.test("recovers from delegated mcp.drift via explore and evolve", function()
       },
     },
   })
-  t.mock.agent("evolve", {
+  mock_evolution({
     turns = {
       {
         content = {
@@ -137,7 +167,7 @@ t.test("routes build intent directly to evolve without a keyword prefix", functi
     intent = { value = "build", probability = 0.97 },
     matches = { value = false, probability = 0.99 },
   })
-  t.mock.agent("evolve", {
+  mock_evolution({
     turns = {
       {
         content = {
@@ -169,7 +199,7 @@ t.test("repairs a failing draft before succeeding", function()
     intent = { value = "build", probability = 0.95 },
     matches = { value = false, probability = 0.99 },
   })
-  t.mock.agent("evolve", {
+  mock_evolution({
     turns = {
       {
         content = {
@@ -213,7 +243,7 @@ t.test("fails visibly when draft validation still fails after two repairs", func
     intent = { value = "build", probability = 0.95 },
     matches = { value = false, probability = 0.99 },
   })
-  t.mock.agent("evolve", {
+  mock_evolution({
     turns = {
       {
         content = {
@@ -266,7 +296,7 @@ t.test("runs tests alongside loadable check errors so one repair fixes both", fu
     intent = { value = "build", probability = 0.96 },
     matches = { value = false, probability = 0.99 },
   })
-  t.mock.agent("evolve", {
+  mock_evolution({
     turns = {
       {
         content = {
@@ -315,7 +345,7 @@ t.test("grants one test-repair round after two unloadable check repairs", functi
     intent = { value = "build", probability = 0.96 },
     matches = { value = false, probability = 0.99 },
   })
-  t.mock.agent("evolve", {
+  mock_evolution({
     turns = {
       {
         content = {
@@ -371,4 +401,66 @@ t.test("grants one test-repair round after two unloadable check repairs", functi
 
   local out = t.run({ task = "we need a new workflow that triages issues" })
   t.expect(out.draft_created):equals("triage")
+end)
+
+local function review_report(verdicts)
+  t.mock.introspect({ workspace = { harnesses = {} } })
+  t.mock.judge("route", { intent = { value = "build" }, matches = { value = false } })
+  local draft = { content = {
+    created = true, slugs = { "report" }, parent = "report", summary = "drafted",
+  } }
+  mock_evolution({ turns = { draft, draft, draft } }, verdicts)
+  t.mock.drafts({
+    check = { ok = true },
+    test = { ok = true, passed = 1, failed = 0 },
+  })
+  return t.run({ task = "build a workflow summarizing customer feedback" })
+end
+
+local rejected = { content = {
+  contract = true, typical = true, edge = false, evidence = "Invents missing ratings",
+} }
+
+t.test("repairs a semantic failure against the original criteria and reviews new writes", function()
+  local out = review_report({ rejected, { content = {
+    contract = true, typical = true, edge = true, evidence = "Missing ratings marked unknown",
+  } } })
+  t.expect(out.draft_created):equals("report")
+  local order = {}
+  local reviews = 0
+  for _, span in ipairs(t.trace) do
+    if span.name == "lazyhand.agent" then
+      local name = span.attributes["prompt.name"]
+      local context = span.attributes.context
+      order[#order + 1] = name
+      if name ~= "evolve" then
+        t.expect(#span.attributes.allow):equals(0)
+      end
+      if name ~= "criteria" then
+        t.expect(context.criteria.edge):equals("Do not invent missing facts")
+      end
+      if name == "acceptance" then
+        reviews = reviews + 1
+        t.expect(context.files.report["harness.lua"]):equals("-- revision " .. reviews)
+      elseif name == "evolve" and context.repair then
+        t.expect(context.repair.failures[1].acceptance.evidence):equals("Invents missing ratings")
+        t.expect(context.repair.files["_drafts/report/harness.lua"]):equals("-- revision 1")
+      end
+    end
+  end
+  t.expect(table.concat(order, ",")):equals("criteria,evolve,acceptance,evolve,acceptance")
+end)
+
+t.test("fails visibly when semantic repairs are exhausted", function()
+  local ok, err = pcall(review_report, { rejected, rejected, rejected })
+  t.expect(ok):is_false()
+  t.expect(tostring(err)):contains("after 2 repair(s)")
+  t.expect(tostring(err)):contains("Invents missing ratings")
+end)
+
+t.test("does not accept malformed review results", function()
+  local invalid = { content = { contract = true, typical = true, edge = true } }
+  local ok, err = pcall(review_report, { invalid, invalid })
+  t.expect(ok):is_false()
+  t.expect(tostring(err)):contains("acceptance stopped without a result: invalid_output")
 end)

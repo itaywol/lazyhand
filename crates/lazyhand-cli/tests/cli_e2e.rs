@@ -568,8 +568,17 @@ fn starter_recovers_only_the_interrupted_pass_writes() {
         tmp.path().join("tests/recovery.test.lua"),
         r#"
 local t = require("lazyhand.test")
-local function setup(last_call)
+local function mock_review()
   t.mock.judge("route", { intent = { value = "build" }, matches = { value = false } })
+  t.mock.agent("criteria", { turns = { { content = {
+    contract = "Report totals", typical = "Sum two amounts", edge = "No amounts",
+  } } } })
+  t.mock.agent("acceptance", { turns = { { content = {
+    contract = true, typical = true, edge = true, evidence = "Totals are correct",
+  } } } })
+end
+local function setup(last_call)
+  mock_review()
   local function interrupted(call)
     return { tool_calls = { call }, usage = { input_tokens = 65536 } }
   end
@@ -597,7 +606,7 @@ t.test("validates writes after both initial and repair limits", function()
   t.expect(out.result.summary):contains("max_tokens")
   local repair
   for _, span in ipairs(t.trace) do
-    if span.name == "lazyhand.agent" then repair = span.attributes.context.repair end
+    if span.attributes["prompt.name"] == "evolve" then repair = span.attributes.context.repair end
   end
   t.expect(repair.files["_drafts/report/manifest.yaml"]):equals("broken")
   t.expect(repair.failures[1].check_errors[1]):equals("bad manifest")
@@ -609,6 +618,42 @@ t.test("does not reuse earlier writes when a repair hits a limit", function()
   t.expect(ok):is_false()
   t.expect(tostring(err)):contains("max_tokens")
 end)
+
+local function invalid_summary(write)
+  mock_review()
+  local invalid = { content = { type = "unexpected" } }
+  local turns = {
+    { tool_calls = { { name = "drafts.write", arguments = {
+      name = "report", path = "manifest.yaml", content = "broken",
+    } } } },
+    { content = { created = true, slugs = { "report" }, parent = "report", summary = "stale" } },
+  }
+  if write then
+    table.insert(turns, { tool_calls = { { name = "drafts.write", arguments = {
+      name = "report", path = "harness.lua", content = "function harness.main() return {} end",
+    } } } })
+  end
+  table.insert(turns, invalid)
+  table.insert(turns, invalid)
+  t.mock.agent("evolve", { turns = turns })
+  t.mock.drafts({
+    check = { { ok = false, loadable = false, errors = { "missing harness" } }, { ok = true } },
+    test = { ok = true, passed = 1, failed = 0 },
+  })
+  return t.run({ task = "build a report workflow" })
+end
+
+t.test("recovers writes from a repair with invalid metadata", function()
+  local out = invalid_summary(true)
+  t.expect(out.draft_created):equals("report")
+  t.expect(out.result.summary):contains("invalid_output")
+end)
+
+t.test("rejects invalid metadata without fresh writes", function()
+  local ok, err = pcall(invalid_summary, false)
+  t.expect(ok):is_false()
+  t.expect(tostring(err)):contains("invalid_output")
+end)
 "#,
     )
     .unwrap();
@@ -619,6 +664,7 @@ end)
         .success()
         .stdout(predicate::str::contains("PASS validates writes"))
         .stdout(predicate::str::contains("PASS does not reuse"));
+    assert!(!tmp.path().join("_drafts/report").exists());
 }
 
 #[test]
@@ -684,7 +730,7 @@ fn cli_init_scaffolds_root_harness_and_passes_check_test_and_overwrite_guard() {
         .args(["test"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("8 passed, 0 failed"));
+        .stdout(predicate::str::contains("12 passed, 0 failed"));
 
     AssertCommand::new(lazyhand_bin())
         .args(["init", ws.to_str().unwrap()])
@@ -726,7 +772,7 @@ fn cli_init_scaffolds_root_harness_and_passes_check_test_and_overwrite_guard() {
         .args(["test"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("8 passed, 0 failed"));
+        .stdout(predicate::str::contains("12 passed, 0 failed"));
 
     let no_lsp = tmp.path().join("no-lsp");
     std::fs::create_dir_all(&no_lsp).unwrap();

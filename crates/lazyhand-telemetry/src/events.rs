@@ -294,6 +294,7 @@ fn shape_span_data(
                 copy_attr(&mut data, attrs, "steps", "steps");
                 copy_attr(&mut data, attrs, "turns_used", "turns_used");
                 copy_attr(&mut data, attrs, "usage", "usage");
+                copy_attr(&mut data, attrs, "token_budget", "token_budget");
                 copy_attr(&mut data, attrs, "context.compacted", "compacted");
                 copy_attr(&mut data, attrs, "truncated_turn", "truncated_turn");
             }

@@ -37,8 +37,16 @@ const STARTER_FILES: &[(&str, &str)] = &[
         include_str!("../../templates/starter/prompts/explore.md"),
     ),
     (
+        "prompts/criteria.md",
+        include_str!("../../templates/starter/prompts/criteria.md"),
+    ),
+    (
         "prompts/evolve.md",
         include_str!("../../templates/starter/prompts/evolve.md"),
+    ),
+    (
+        "prompts/acceptance.md",
+        include_str!("../../templates/starter/prompts/acceptance.md"),
     ),
     (
         "tests/root.test.lua",
