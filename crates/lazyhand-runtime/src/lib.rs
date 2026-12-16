@@ -2792,6 +2792,41 @@ end
     }
 
     #[tokio::test]
+    async fn compact_spec_agent_example_checks_and_passes_its_tests() {
+        fn example<'a>(lines: &'a serde_json::Value, prefix: &str) -> &'a str {
+            lines
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|line| line.as_str())
+                .find(|line| line.starts_with(prefix))
+                .unwrap_or_else(|| panic!("missing reference example: {prefix}"))
+        }
+
+        let spec = lazyhand_format::api_spec_section(None, None).unwrap();
+        let prompts = lazyhand_format::api_spec_section(Some("prompt"), None).unwrap();
+        let lines = &prompts["prompt"];
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = write_harness(
+            tmp.path(),
+            example(lines, "schema: lazyhand/1"),
+            example(lines, "function harness.main"),
+            &[("pick.md", example(lines, "---\nname: pick"))],
+            &[(
+                "tests/pick.test.lua",
+                example(&spec["test_api"], "-- tests/pick.test.lua"),
+            )],
+        );
+        let diagnostics = check_package(&pkg);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let suite = run_lua_tests(&pkg, Arc::new(MapSecretProvider::new()))
+            .await
+            .unwrap();
+        assert_eq!(suite.cases.len(), 2);
+        assert!(suite.all_passed(), "{:?}", suite.cases);
+    }
+
+    #[tokio::test]
     async fn json_array_encodes_empty_arrays_in_tests_and_config_and_explains_empty_table_errors() {
         let tmp = tempfile::tempdir().unwrap();
         let manifest = r#"

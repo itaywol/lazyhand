@@ -85,8 +85,7 @@ pub fn compact_prompt_lines() -> Vec<String> {
     lines.extend([
         "Use `questions` for judge or `output` (artifact JSON Schema) for agent.run.".into(),
         "Put `{{ input_name }}` for each input in the body, never triple braces.".into(),
-        "prompts/<name>.md: YAML between `---` lines, then body. Examples (judge, agent.run):"
-            .into(),
+        "prompts/<name>.md: YAML between `---` lines, then body. Judge example (prompts/review.md):".into(),
         r#"---
 name: review
 inputs: { text: { type: string } }
@@ -95,15 +94,39 @@ questions:
 ---
 Review: {{ text }}"#
             .into(),
+        "Tool-free agent.run example (prompts/pick.md, manifest.yaml, harness.lua; see test_api for tests). Use your provider alias.".into(),
         r#"---
-name: summarize
-inputs: { text: { type: string } }
+name: pick
+inputs: { notes: { type: array, required: true } }
 output:
   type: object
-  required: [summary]
-  properties: { summary: { type: string } }
+  additionalProperties: false
+  required: [urgent, reason]
+  properties:
+    urgent: { type: array, items: { type: string } }
+    reason: { type: string }
 ---
-Summarize: {{ text }}"#
+Copy urgent notes verbatim and explain your choice even if none: {{ notes }}"#
+            .into(),
+        r#"schema: lazyhand/1
+name: pick
+version: 0.1.0
+providers: { default: ollama, allow: [ollama] }
+inputs: { notes: { type: array, required: true } }
+outputs: { urgent: { type: array }, reason: { type: string } }"#
+            .into(),
+        r#"function harness.main(inputs)
+  local allowed = {}
+  for _, note in ipairs(inputs.notes) do allowed[note] = true end
+  local result = agent.run("pick", { inputs = { notes = inputs.notes } })
+  if result.stop_reason ~= "finished" then error("pick: " .. tostring(result.stop_reason)) end
+  local out = result.artifact
+  if not out.reason:match("%S") then error("blank reason") end
+  for _, note in ipairs(out.urgent) do
+    if not allowed[note] then error("unknown note") end
+  end
+  return out
+end"#
             .into(),
     ]);
     lines
@@ -111,7 +134,7 @@ Summarize: {{ text }}"#
 
 pub fn lazyhand_test_lines() -> Vec<String> {
     vec![
-        "local t = require(\"lazyhand.test\") (globals json.encode / json.decode / json.array are available; use json.array() for empty JSON arrays [] instead of {})".into(),
+        "Use json.array() for [] in inputs and mock content; {} encodes as an object.".into(),
         "t.test(name, fn) — register a test case (do not use global test() or assert.equal)".into(),
         "t.run(inputs?) -> outputs — runs harness.main in sandboxed test mode and populates t.calls and t.trace".into(),
         "t.expect(actual):equals(v) | :not_equals(v) | :contains(s) | :is_true() | :is_false() | :is_nil() | :not_nil()".into(),
@@ -119,6 +142,23 @@ pub fn lazyhand_test_lines() -> Vec<String> {
         "t.mock.http({ method?, url? }, { status?, headers?, body? }) | t.mock.shell({ program, args? }, { exit_code?, stdout?, stderr? })".into(),
         "t.mock.harness({ target? }, result) | t.mock.agent(prompt, { turns = { { content = ..., tool_calls? = ... } } }) | t.mock.introspect({ run?, spec?, workspace? }) | t.mock.mcp({ tools?, calls? }) | t.mock.drafts({ check?, test? }) | t.mock.approvals({ default = ..., [action] = ... })".into(),
         "t.fixture(rel_path) -> string | t.fs.read(path) -> string | t.fs.exists(path) -> boolean".into(),
+        r#"-- tests/pick.test.lua (see prompt section)
+local t = require("lazyhand.test")
+local function mock(urgent, reason)
+  t.mock.agent("pick", { turns = { { content = { urgent = urgent, reason = reason } } } })
+end
+t.test("keeps empty arrays", function()
+  mock(json.array(), "none")
+  local out = t.run({ notes = json.array() })
+  t.expect(json.encode(out.urgent)):equals("[]")
+  t.expect(out.reason):equals("none")
+end)
+t.test("rejects invented notes", function()
+  mock({ "other" }, "urgent")
+  local ok, err = pcall(t.run, { notes = { "original" } })
+  t.expect(ok):is_false()
+  t.expect(tostring(err)):contains("unknown note")
+end)"#.into(),
     ]
 }
 
