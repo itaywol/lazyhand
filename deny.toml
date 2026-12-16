@@ -1,0 +1,36 @@
+[advisories]
+ignore = [
+    { id = "RUSTSEC-2026-0542", reason = "humantime is unmaintained (wraps chrono); tracked for a future dependency migration without changing dependencies here" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; tracked for a future dependency migration without changing dependencies here" },
+]
+
+[licenses]
+allow = [
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+    "Zlib",
+]
+unused-allowed-license = "deny"
+exceptions = [
+    # Weak file-level copyleft transitive dep of `dirs` -> `dirs-sys`; compatible with Apache-2.0 when unmodified.
+    { allow = ["MPL-2.0"], crate = "option-ext" },
+]
+
+[bans]
+multiple-versions = "warn"
+# Internal workspace path dependencies do not pin crates.io versions yet.
+wildcards = "allow"
+highlight = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
