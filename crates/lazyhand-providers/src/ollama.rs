@@ -129,6 +129,7 @@ impl OllamaProvider {
             input_tokens: raw["prompt_eval_count"].as_u64(),
             output_tokens: raw["eval_count"].as_u64(),
             reasoning_tokens: None,
+            cost: raw["usage"]["cost"].as_f64(),
         };
         let model = raw["model"].as_str().unwrap_or(&self.model).to_string();
         Ok((content, usage, model, raw))
@@ -241,6 +242,7 @@ impl AgentBackend for OllamaProvider {
             input_tokens: raw["prompt_eval_count"].as_u64(),
             output_tokens: raw["eval_count"].as_u64(),
             reasoning_tokens: None,
+            cost: raw["usage"]["cost"].as_f64(),
         };
         let model = raw["model"].as_str().unwrap_or(&self.model).to_string();
         let message = &raw["message"];

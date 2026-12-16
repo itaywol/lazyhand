@@ -772,7 +772,10 @@ end
                 probability: None,
             },
         );
-        mock.set_sticky_response("p", MockProvider::simple_response("jev-test", ans));
+        let mut reply = MockProvider::simple_response("jev-test", ans);
+        reply.usage.cost = Some(0.0);
+        reply.usage.reasoning_tokens = Some(13);
+        mock.set_sticky_response("p", reply);
         let mut reg = ProviderRegistry::new();
         reg.register("mock", mock);
 
@@ -843,6 +846,16 @@ end
         assert_eq!(judge_done.data["prompt"].as_str(), Some("p"));
         assert_eq!(judge_done.data["provider"].as_str(), Some("mock"));
         assert_eq!(judge_done.data["model"].as_str(), Some("jev-test"));
+        assert_eq!(
+            judge_done.data["usage"],
+            json!({ "cost": 0.0, "reasoning_tokens": 13 })
+        );
+        let judge = res
+            .spans
+            .iter()
+            .find(|s| s.name == "lazyhand.judge")
+            .unwrap();
+        assert_eq!(judge.attributes["usage.cost"], json!(0.0));
         assert!(judge_done.data.get("duration_ms").is_some());
         assert!(events.iter().any(|e| e.event == "judge.started"));
         assert!(events.iter().any(|e| {
@@ -1319,13 +1332,11 @@ providers:
         );
 
         let mock = Arc::new(MockProvider::new("mock"));
-        mock.set_agent_script(
-            "investigate",
-            vec![
-                agent_tool("fs.read", json!({ "path": "./note.txt" })),
-                agent_stop("{\"summary\":\"saw-file\"}"),
-            ],
-        );
+        let mut read = agent_tool("fs.read", json!({ "path": "./note.txt" }));
+        read.usage.cost = Some(0.125);
+        let mut done = agent_stop("{\"summary\":\"saw-file\"}");
+        done.usage.cost = Some(0.25);
+        mock.set_agent_script("investigate", vec![read, done]);
         let mut reg = ProviderRegistry::new();
         reg.register("mock", Arc::clone(&mock) as _);
         let sink = lazyhand_telemetry::MemoryEventSink::new();
@@ -1346,6 +1357,8 @@ providers:
         assert_eq!(res.outputs["steps"][0]["ok"], json!(true));
         assert_eq!(res.outputs["steps"][0]["result"], json!("hello-from-file"));
         assert_eq!(res.outputs["usage"]["input_tokens"], json!(4));
+        assert_eq!(res.outputs["usage"]["cost"], json!(0.375));
+        assert_eq!(res.outputs["turns_used"], json!(2));
         assert!(res.outputs["steps"][0]["arguments"]["path"] == json!("./note.txt"));
 
         let events = sink.snapshot();
@@ -1358,6 +1371,9 @@ providers:
         assert_eq!(agent_start.data["prompt"], json!("investigate"));
         assert!(events.iter().any(|event| event.event == "agent.end"
             && event.span_id == agent_start.span_id
+            && event.data["turns_used"] == 2
+            && event.data["steps"].as_array().unwrap().len() == 1
+            && event.data["usage"]["cost"] == 0.375
             && event.data["stop_reason"] == "finished"));
         let cap = events
             .iter()
@@ -1463,7 +1479,31 @@ providers:
             .await
             .unwrap();
         assert_eq!(invalid.outputs["stop_reason"], json!("invalid_output"));
+        assert_eq!(invalid.outputs["turns_used"], json!(2));
         assert!(invalid.outputs["artifact"].is_null());
+
+        let mut bad = agent_stop("{}");
+        bad.usage.cost = Some(0.0);
+        mock.set_agent_script("investigate", vec![bad]);
+        let failed_repair = rt
+            .run(
+                &pkg,
+                RunOptions {
+                    inputs: IndexMap::from([("task".into(), json!("try repair"))]),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(failed_repair.status, RunStatus::Error);
+        let span = failed_repair
+            .spans
+            .iter()
+            .find(|s| s.name == "lazyhand.agent")
+            .unwrap();
+        assert_eq!(span.attributes["turns_used"], json!(1));
+        assert_eq!(span.attributes["usage"]["cost"], json!(0.0));
+        assert_eq!(span.attributes["usage"]["input_tokens"], json!(2));
 
         for (limit, expected) in [
             ("max_steps", "max_steps (1)"),
@@ -1577,7 +1617,7 @@ providers:
                     usage: lazyhand_providers::Usage {
                         input_tokens: Some(1),
                         output_tokens: Some(1),
-                        reasoning_tokens: None,
+                        ..Default::default()
                     },
                     model: "mock-agent".into(),
                     reasoning: None,
@@ -1722,12 +1762,14 @@ t.test("allow, compaction, approval, and parent span", function()
     turns = {
       { tool_calls = { { name = "fs.write", arguments = { path = "./nope.txt", content = "x" } } } },
       { tool_calls = { { name = "fs.read", arguments = { path = "./side.txt" } } } },
-      { content = { summary = "saw-note" } },
+      { content = { summary = "saw-note" }, usage = { cost = 0.5 } },
     }
   })
   local out = t.run({ task = "look", max_context_tokens = 32 })
   t.expect(out.stop_reason):equals("finished")
   t.expect(out.artifact.summary):equals("saw-note")
+  t.expect(out.turns_used):equals(3)
+  t.expect(out.usage.cost == nil):is_true()
   t.expect(out.steps[1].ok):is_false()
   t.expect(out.steps[2].ok):is_true()
 
@@ -1798,7 +1840,7 @@ end)
             usage: lazyhand_providers::Usage {
                 input_tokens: Some(2),
                 output_tokens: Some(2),
-                reasoning_tokens: None,
+                ..Default::default()
             },
             model: "mock-agent".into(),
             reasoning: None,
@@ -1818,7 +1860,7 @@ end)
             usage: lazyhand_providers::Usage {
                 input_tokens: Some(2),
                 output_tokens: Some(2),
-                reasoning_tokens: None,
+                ..Default::default()
             },
             model: "mock-agent".into(),
             reasoning: None,
@@ -2703,6 +2745,7 @@ end
                     input_tokens: Some(400),
                     output_tokens: Some(8192),
                     reasoning_tokens: Some(7500),
+                    cost: Some(0.01),
                 },
                 model: "mock-agent".into(),
                 reasoning: Some("thinking about top-secret-token-xyz".into()),
@@ -2728,6 +2771,8 @@ end
             .find(|s| s.name == "lazyhand.agent")
             .expect("agent span");
         let trunc = &agent_span.attributes["truncated_turn"];
+        assert_eq!(agent_span.attributes["turns_used"], json!(1));
+        assert_eq!(agent_span.attributes["usage"]["cost"], json!(0.01));
         assert_eq!(trunc["cap"], json!(8192));
         assert_eq!(trunc["reasoning_tokens"], json!(7500));
         assert_eq!(trunc["output_tokens"], json!(8192));

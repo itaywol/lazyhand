@@ -81,8 +81,14 @@ where
         json!({ "role": "user", "content": user_content }),
     ];
 
+    let mut usage = Usage::default();
     for attempt in 0..2 {
-        let (content, usage, model, raw) = call(messages.clone(), schema.clone()).await?;
+        let (content, reply, model, raw) = match call(messages.clone(), schema.clone()).await {
+            Ok(reply) => reply,
+            Err(err) if attempt > 0 => return Err(err.with_usage(usage)),
+            Err(err) => return Err(err),
+        };
+        usage.add_turn(&reply, attempt);
         match parse_chat_structured_answers(provider_id, &content, &req.questions, &schema) {
             Ok((answers, _)) => {
                 return Ok(DecisionResponse {
@@ -101,7 +107,7 @@ where
                     )
                 }));
             }
-            Err(err) => return Err(err),
+            Err(err) => return Err(err.with_usage(usage)),
         }
     }
 

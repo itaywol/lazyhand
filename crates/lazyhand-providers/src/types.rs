@@ -39,12 +39,33 @@ pub enum Answer {
     Refusal,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_tokens: Option<u64>,
+    /// Provider-reported cost, in the provider's units. Absent if any reply omitted it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<f64>,
+}
+
+impl Usage {
+    pub fn add_turn(&mut self, turn: &Self, prior_turns: u32) {
+        fn add(total: &mut Option<u64>, value: Option<u64>) {
+            if let Some(n) = value {
+                *total = Some(total.unwrap_or_default().saturating_add(n));
+            }
+        }
+        add(&mut self.input_tokens, turn.input_tokens);
+        add(&mut self.output_tokens, turn.output_tokens);
+        add(&mut self.reasoning_tokens, turn.reasoning_tokens);
+        self.cost = if prior_turns == 0 {
+            turn.cost
+        } else {
+            self.cost.zip(turn.cost).map(|(a, b)| a + b)
+        };
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -117,6 +138,12 @@ impl Default for CallContext {
 
 #[derive(Debug, Error)]
 pub enum ProviderError {
+    #[error("{source}")]
+    WithUsage {
+        source: Box<ProviderError>,
+        usage: Usage,
+    },
+
     #[error("provider `{provider}` HTTP error: {message}")]
     Http { provider: String, message: String },
 
@@ -151,6 +178,23 @@ pub enum ProviderError {
 
     #[error("unknown provider alias `{0}`")]
     UnknownProvider(String),
+}
+
+impl ProviderError {
+    pub(crate) fn with_usage(self, mut usage: Usage) -> Self {
+        if let Self::WithUsage {
+            source,
+            usage: next,
+        } = self
+        {
+            usage.add_turn(&next, 1);
+            return Self::WithUsage { source, usage };
+        }
+        Self::WithUsage {
+            source: Box::new(self),
+            usage,
+        }
+    }
 }
 
 #[async_trait]

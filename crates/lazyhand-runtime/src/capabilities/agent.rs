@@ -8,9 +8,9 @@ use lazyhand_format::{
 };
 use lazyhand_policy::Action;
 use lazyhand_providers::{
-    AgentCompletion, AgentMessage, AgentRole, CallContext, ToolDefinition, TurnFinish, Usage,
-    build_questions_json_schema, ensure_json_schema, parse_chat_structured_answers,
-    parse_validated_json,
+    AgentCompletion, AgentMessage, AgentRole, CallContext, ProviderError, ToolDefinition,
+    TurnFinish, Usage, build_questions_json_schema, ensure_json_schema,
+    parse_chat_structured_answers, parse_validated_json,
 };
 use lazyhand_telemetry::SpanStatus;
 use mlua::{Function, Lua, LuaSerdeExt, Table, Value as LuaValue};
@@ -127,6 +127,8 @@ async fn run_agent(
         ]),
     );
 
+    let mut turns_used = 0;
+    span.set_attr("turns_used", json!(turns_used));
     let provider = match cx.providers.get(&provider_alias) {
         Ok(provider) => provider,
         Err(err) => {
@@ -225,7 +227,12 @@ async fn run_agent(
     );
     span.set_attr("prompt.fuller", json!(fuller));
     let mut steps = Vec::new();
-    let mut usage = Usage::default();
+    let mut usage = Usage {
+        input_tokens: Some(0),
+        output_tokens: Some(0),
+        ..Default::default()
+    };
+    span.set_attr("usage", json!(usage));
     let mut artifact = JsonValue::Null;
     let mut stop_reason = "max_steps".to_string();
     let mut compacted = false;
@@ -261,7 +268,7 @@ async fn run_agent(
             cancel: cx.cancel.clone(),
             redactor: cx.trace.redactor().clone(),
         };
-        let turn = match backend
+        let reply = backend
             .complete(
                 AgentCompletion {
                     prompt_name: prompt_id.to_string(),
@@ -271,28 +278,36 @@ async fn run_agent(
                 },
                 &call_cx,
             )
-            .await
-        {
+            .await;
+        let reported = match &reply {
+            Ok(turn) => Some(&turn.usage),
+            Err(ProviderError::WithUsage { usage, .. }) => Some(usage),
+            Err(_) => None,
+        };
+        if let Some(reported) = reported {
+            usage.add_turn(reported, turns_used);
+            turns_used += 1;
+            span.set_attr("turns_used", json!(turns_used));
+            span.set_attr("usage", json!(usage));
+        }
+        let turn = match reply {
             Ok(turn) => {
                 last_validation_err = None;
                 turn
             }
             Err(err) => {
                 let redacted = cx.trace.redactor().redact(&err.to_string());
+                span.set_attr("steps", json!(steps));
+                span.set_status(SpanStatus::Error);
                 if let Some(val_err) = last_validation_err {
                     span.set_attr("validation_error", json!(val_err));
-                    span.set_status(SpanStatus::Error);
-                    span.finish();
                     return Err(runtime(format!(
                         "{val_err} (repair turn failed: {redacted})"
                     )));
                 }
-                span.set_status(SpanStatus::Error);
-                span.finish();
                 return Err(runtime(redacted));
             }
         };
-        add_usage(&mut usage, &turn.usage);
         match turn.finish {
             TurnFinish::ToolCalls if !turn.message.tool_calls.is_empty() => {
                 messages.push(turn.message.clone());
@@ -364,14 +379,6 @@ async fn run_agent(
     span.set_attr("stop_reason", json!(stop_reason));
     span.set_attr("artifact", artifact.clone());
     span.set_attr("steps", json!(steps));
-    let mut usage_json = json!({
-        "input_tokens": usage.input_tokens.unwrap_or(0),
-        "output_tokens": usage.output_tokens.unwrap_or(0),
-    });
-    if let Some(rt) = usage.reasoning_tokens {
-        usage_json["reasoning_tokens"] = json!(rt);
-    }
-    span.set_attr("usage", usage_json);
     span.set_attr("context.compacted", json!(compacted));
     if let Some(summary) = truncated_turn {
         span.set_attr("truncated_turn", summary);
@@ -392,10 +399,8 @@ async fn run_agent(
     let out = lua.create_table()?;
     out.set("artifact", lua.to_value(&artifact)?)?;
     out.set("steps", lua.to_value(&steps)?)?;
-    let usage_tbl = lua.create_table()?;
-    usage_tbl.set("input_tokens", usage.input_tokens.unwrap_or(0))?;
-    usage_tbl.set("output_tokens", usage.output_tokens.unwrap_or(0))?;
-    out.set("usage", usage_tbl)?;
+    out.set("turns_used", turns_used)?;
+    out.set("usage", lua.to_value(&usage)?)?;
     out.set("stop_reason", stop_reason)?;
     Ok(out)
 }
@@ -1233,14 +1238,6 @@ fn token_total(usage: &Usage) -> u64 {
     usage.input_tokens.unwrap_or(0) + usage.output_tokens.unwrap_or(0)
 }
 
-fn add_usage(total: &mut Usage, turn: &Usage) {
-    total.input_tokens = Some(total.input_tokens.unwrap_or(0) + turn.input_tokens.unwrap_or(0));
-    total.output_tokens = Some(total.output_tokens.unwrap_or(0) + turn.output_tokens.unwrap_or(0));
-    if let Some(rt) = turn.reasoning_tokens {
-        total.reasoning_tokens = Some(total.reasoning_tokens.unwrap_or(0) + rt);
-    }
-}
-
 fn runtime(message: impl Into<String>) -> mlua::Error {
     mlua::Error::RuntimeError(message.into())
 }
@@ -1474,7 +1471,7 @@ mod tests {
         let usage = Usage {
             input_tokens: Some(24_000),
             output_tokens: Some(600),
-            reasoning_tokens: None,
+            ..Default::default()
         };
         let steps = limit_stop_message("explore", "max_steps", &limits, &usage, None).unwrap();
         assert!(steps.contains("max_steps (8)"), "{steps}");

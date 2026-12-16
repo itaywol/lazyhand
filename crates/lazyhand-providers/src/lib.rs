@@ -205,7 +205,7 @@ mod tests {
                         "content": "{\"needs_attention\": false, \"severity\": \"low\", \"confidence\": 1}"
                     }
                 }],
-                "usage": { "prompt_tokens": 80, "completion_tokens": 10 }
+                "usage": { "prompt_tokens": 80, "completion_tokens": 10, "cost": 0 }
             })))
             .mount(&server)
             .await;
@@ -231,6 +231,7 @@ reasoning_effort = "none"
             .decide(sample_request(), &CallContext::default())
             .await
             .unwrap();
+        assert_eq!(resp.usage.cost, Some(0.0));
         assert_eq!(
             resp.answers["needs_attention"],
             Answer::Noul {
@@ -238,6 +239,52 @@ reasoning_effort = "none"
                 probability: None
             }
         );
+    }
+
+    #[tokio::test]
+    async fn judge_retries_account_for_every_reply_even_when_validation_fails() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{ "message": { "content": "{}" }}],
+                "usage": { "prompt_tokens": 3, "cost": 0.125 }
+            })))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let provider = OpenAiCompatProvider::new(
+            "compat",
+            server.uri(),
+            "m",
+            None,
+            Arc::new(MapSecretProvider::new()),
+        );
+        let err = provider
+            .decide(sample_request(), &CallContext::default())
+            .await
+            .unwrap_err();
+        let ProviderError::WithUsage { usage, .. } = err else {
+            panic!("missing usage: {err}");
+        };
+        assert_eq!(usage.cost, Some(0.25));
+        assert_eq!(usage.input_tokens, Some(6));
+    }
+
+    #[test]
+    fn incomplete_cost_is_not_a_total() {
+        for costs in [[None, Some(0.5)], [Some(0.5), None]] {
+            let mut total = Usage::default();
+            for (i, cost) in costs.into_iter().enumerate() {
+                total.add_turn(
+                    &Usage {
+                        cost,
+                        ..Default::default()
+                    },
+                    i as u32,
+                );
+            }
+            assert!(json!(total).get("cost").is_none());
+        }
     }
 
     #[tokio::test]
@@ -414,7 +461,7 @@ api_key = {{ secret = "OPENAI_KEY" }}
                         }]
                     }
                 }],
-                "usage": { "prompt_tokens": 8, "completion_tokens": 2 }
+                "usage": { "prompt_tokens": 8, "completion_tokens": 2, "cost": 0.000123 }
             })))
             .mount(&openai)
             .await;
@@ -445,6 +492,7 @@ api_key = {{ secret = "OPENAI_KEY" }}
             json!("echo")
         );
         assert_eq!(turn.usage.output_tokens, Some(2));
+        assert_eq!(turn.usage.cost, Some(0.000123));
         assert!(compat.as_agent().is_some());
         let requests = openai.received_requests().await.unwrap();
         let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
