@@ -26,17 +26,29 @@ Usual agents rethink every job on a frontier model and burn tokens doing it agai
 curl -fsSL https://raw.githubusercontent.com/itaywol/lazyhand/main/install.sh | sh
 ```
 
-To install the `v0.1.0-beta.1` prerelease (not served by `/releases/latest`), pass `LAZYHAND_VERSION`:
+Prebuilt binaries are also on the [Releases](https://github.com/itaywol/lazyhand/releases) page (`install.ps1` on Windows). From source (Rust 1.91+ and a C compiler; Lua is vendored):
+
+```bash
+cargo install --path crates/lazyhand-cli
+```
+
+<details>
+<summary>Installing a prerelease (beta)</summary>
+
+Prereleases (such as `v0.1.0-beta.1`) are not served by `/releases/latest`; pass `LAZYHAND_VERSION`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/itaywol/lazyhand/main/install.sh | LAZYHAND_VERSION=v0.1.0-beta.1 sh
 ```
 
-Prebuilt binaries are also on the [Releases](https://github.com/itaywol/lazyhand/releases) page (`install.ps1` on Windows; set `$env:LAZYHAND_VERSION = 'v0.1.0-beta.1'` for the beta). From source (Rust 1.91+ and a C compiler; Lua is vendored):
+On Windows PowerShell:
 
-```bash
-cargo install --path crates/lazyhand-cli
+```powershell
+$env:LAZYHAND_VERSION = 'v0.1.0-beta.1'
+irm https://raw.githubusercontent.com/itaywol/lazyhand/main/install.ps1 | iex
 ```
+
+</details>
 
 ## Quickstart
 
