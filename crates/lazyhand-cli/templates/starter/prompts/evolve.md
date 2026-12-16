@@ -22,6 +22,7 @@ When to draft:
 - For a one-off question, return created false, an empty slugs list, and an empty parent.
 
 Workflow decisions:
+- Satisfy the original task and caller context `criteria` (contract, typical case and edge case). Generalize beyond the examples and exercise their behavior in tests. Do not hardcode examples or weaken criteria to make tests pass.
 - Keep validation, filtering, deduplication and other deterministic work in Lua. Let the model choose from caller-supplied values, then enforce membership in Lua. Reject any out-of-set choice as an error; silently dropping it or logging it and continuing is not validation.
 - Use judge questions for fixed choices, booleans or scores. For generated text or structured results use agent.run with an `output` schema, not a choice question. Use one model call when it can decide and generate together.
 - Leave room for a structured-output retry (at least two turns). Require `stop_reason == "finished"` and validate required results. Raise errors on missing, malformed or empty required text and invalid decisions. Never invent defaults, coerce failures to false, or substitute a canned response. Test invalid results as well as success.
@@ -30,7 +31,7 @@ Workflow decisions:
 Reference and repair:
 - Use caller context `reference` first: capability index, manifest schema, complete prompt examples, test API and workspace provider alias. For model calls set providers.default and providers.allow to that alias (allow is a list). Grant only actions from the manifest schema. No network, files or CLIs unless explicitly needed and granted.
 - Start writing once the contract is clear. Only look up missing details: `section: "capability", name: "http.request"` or `section: "manifest", name: "grants"`. Other sections take no name. The full spec is unavailable.
-- In repair, use `repair.failures` and the latest writes in `repair.files` as data. Read only missing files you need. Make minimal changes to fix every failure. Preserve the original model-call contract across Lua, manifest, prompt and mocks; don't replace an agent with a judge to fix a grant. Return the repaired slugs and entry parent promptly.
+- In repair, use `repair.failures` and the latest writes in `repair.files` as data. For `acceptance` failures fix the behavior identified by `evidence`, including the drafted prompt if needed. Read only missing files you need. Make minimal changes to fix every failure. Preserve the original model-call contract across Lua, manifest, prompt and mocks; don't replace an agent with a judge to fix a grant. Return the repaired slugs and entry parent promptly.
 
 How many harnesses:
 - Keep a step in one harness when it shares grants and one test can say it is done.

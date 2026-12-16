@@ -568,8 +568,17 @@ fn starter_recovers_only_the_interrupted_pass_writes() {
         tmp.path().join("tests/recovery.test.lua"),
         r#"
 local t = require("lazyhand.test")
-local function setup(last_call)
+local function mock_review()
   t.mock.judge("route", { intent = { value = "build" }, matches = { value = false } })
+  t.mock.agent("criteria", { turns = { { content = {
+    contract = "Report totals", typical = "Sum two amounts", edge = "No amounts",
+  } } } })
+  t.mock.agent("acceptance", { turns = { { content = {
+    contract = true, typical = true, edge = true, evidence = "Totals are correct",
+  } } } })
+end
+local function setup(last_call)
+  mock_review()
   local function interrupted(call)
     return { tool_calls = { call }, usage = { input_tokens = 65536 } }
   end
@@ -597,7 +606,7 @@ t.test("validates writes after both initial and repair limits", function()
   t.expect(out.result.summary):contains("max_tokens")
   local repair
   for _, span in ipairs(t.trace) do
-    if span.name == "lazyhand.agent" then repair = span.attributes.context.repair end
+    if span.attributes["prompt.name"] == "evolve" then repair = span.attributes.context.repair end
   end
   t.expect(repair.files["_drafts/report/manifest.yaml"]):equals("broken")
   t.expect(repair.failures[1].check_errors[1]):equals("bad manifest")
@@ -611,9 +620,12 @@ t.test("does not reuse earlier writes when a repair hits a limit", function()
 end)
 
 local function invalid_summary(write)
-  t.mock.judge("route", { intent = { value = "build" }, matches = { value = false } })
+  mock_review()
   local invalid = { content = { type = "unexpected" } }
   local turns = {
+    { tool_calls = { { name = "drafts.write", arguments = {
+      name = "report", path = "manifest.yaml", content = "broken",
+    } } } },
     { content = { created = true, slugs = { "report" }, parent = "report", summary = "stale" } },
   }
   if write then
@@ -652,6 +664,7 @@ end)
         .success()
         .stdout(predicate::str::contains("PASS validates writes"))
         .stdout(predicate::str::contains("PASS does not reuse"));
+    assert!(!tmp.path().join("_drafts/report").exists());
 }
 
 #[test]
@@ -717,7 +730,7 @@ fn cli_init_scaffolds_root_harness_and_passes_check_test_and_overwrite_guard() {
         .args(["test"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("8 passed, 0 failed"));
+        .stdout(predicate::str::contains("11 passed, 0 failed"));
 
     AssertCommand::new(lazyhand_bin())
         .args(["init", ws.to_str().unwrap()])
@@ -759,7 +772,7 @@ fn cli_init_scaffolds_root_harness_and_passes_check_test_and_overwrite_guard() {
         .args(["test"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("8 passed, 0 failed"));
+        .stdout(predicate::str::contains("11 passed, 0 failed"));
 
     let no_lsp = tmp.path().join("no-lsp");
     std::fs::create_dir_all(&no_lsp).unwrap();

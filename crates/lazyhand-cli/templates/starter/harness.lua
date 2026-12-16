@@ -5,6 +5,7 @@ local EVOLVE_MAX_TOKENS = 20480
 local REPAIR_MAX_STEPS = 8
 local REPAIR_MAX_TOKENS = 16384
 local REPAIR_FILE_BYTES = 12288
+local REVIEW_FILE_BYTES = 32768
 
 local function non_empty(value)
   return type(value) == "string" and value ~= ""
@@ -53,7 +54,22 @@ local function interrupted_steps(fault)
   error(fault)
 end
 
+local function assess(prompt, task, context)
+  local result = agent.run(prompt, {
+    inputs = { task = task },
+    context = context,
+    allow = {},
+    max_steps = 2,
+    max_tokens = 16384,
+  })
+  if result.stop_reason ~= "finished" or type(result.artifact) ~= "table" then
+    error(prompt .. " stopped without a result: " .. tostring(result.stop_reason))
+  end
+  return result.artifact
+end
+
 local function draft_pass(state, task, context)
+  context.criteria = state.criteria
   local ok, result = pcall(agent.run, "evolve", {
     inputs = { task = task },
     context = context,
@@ -86,6 +102,7 @@ local function draft_pass(state, task, context)
   end
   local artifact = result.artifact
   if artifact.created then
+    if not wrote then error("evolve reported a draft without writing files") end
     for _, slug in ipairs(artifact.slugs) do add_slug(state, slug) end
     add_slug(state, artifact.parent)
     if non_empty(artifact.parent) then state.parent = artifact.parent end
@@ -93,6 +110,27 @@ local function draft_pass(state, task, context)
     error("evolve reported no draft after writing or repairing files")
   end
   state.artifact = artifact
+end
+
+local function review_drafts(state, task, parent)
+  for _, slug in ipairs(state.slugs) do
+    if not next(state.files[slug]) then
+      error("no writes to review for draft " .. slug)
+    end
+  end
+  if #json.encode(state.files) > REVIEW_FILE_BYTES then
+    error("draft files exceed the 32 KiB semantic review limit; split the workflow")
+  end
+  local review = assess("acceptance", task, {
+    criteria = state.criteria,
+    parent = parent,
+    files = state.files,
+  })
+  local passed = review.contract and review.typical and review.edge
+  check.record("draft.acceptance", passed, review)
+  if not passed then
+    return { slug = parent, acceptance = review }
+  end
 end
 
 local function repair_files(state, failures)
@@ -171,6 +209,9 @@ local function format_validation_error(failures, repair_rounds)
     if non_empty(item.test_error) then
       detail[#detail + 1] = "test: " .. item.test_error
     end
+    if item.acceptance then
+      detail[#detail + 1] = "acceptance: " .. item.acceptance.evidence
+    end
     for _, case in ipairs(item.failed_tests or {}) do
       detail[#detail + 1] = "test `" .. tostring(case.name) .. "`: " .. tostring(case.error)
     end
@@ -186,7 +227,7 @@ local function evolve_job(task, outcome, drift, run)
   local reference = introspect.spec()
   reference.prompt = introspect.spec("prompt").prompt
   reference.provider = "ollama"
-  local state = { slugs = {}, files = {} }
+  local state = { slugs = {}, files = {}, criteria = assess("criteria", task) }
   local context = {
     drafted = state.slugs,
     reference = reference,
@@ -215,17 +256,23 @@ local function evolve_job(task, outcome, drift, run)
     if ok then
       local parent = state.parent or (#slugs == 1 and slugs[1])
       if not parent then error("validated multiple drafts but evolve did not identify a parent") end
-      log.info("evolve.complete", {
-        slugs = slugs,
-        parent = parent,
-        repair_rounds = repair_rounds,
-        test_repair_rounds = test_repair_rounds,
-        valid = true,
-      })
-      return parent, state.artifact or {
-        created = true, slugs = slugs, parent = parent,
-        summary = "Validated files recovered after: " .. state.interruption,
-      }
+      local failure = step("review_drafts", function()
+        return review_drafts(state, task, parent)
+      end)
+      if not failure then
+        log.info("evolve.complete", {
+          slugs = slugs,
+          parent = parent,
+          repair_rounds = repair_rounds,
+          test_repair_rounds = test_repair_rounds,
+          valid = true,
+        })
+        return parent, state.artifact or {
+          created = true, slugs = slugs, parent = parent,
+          summary = "Validated files recovered after: " .. state.interruption,
+        }
+      end
+      failures = { failure }
     end
     local can_repair = repair_rounds < MAX_REPAIR_ROUNDS
       or (repair_rounds < MAX_TOTAL_REPAIRS and test_repair_rounds == 0 and any_tests_ran)
@@ -355,6 +402,10 @@ function harness.main(inputs)
       result = explored.artifact,
       next_step = "Approve extra capabilities in a terminal, or run `lazyhand trace last`.",
     }
+  end
+
+  if not drift and not explored.artifact.repeatable then
+    return { result = explored.artifact, next_step = "Done. No reusable workflow identified." }
   end
 
   local trace = introspect.run()

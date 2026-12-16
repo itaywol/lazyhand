@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use indexmap::IndexMap;
-use lazyhand_format::{HarnessPackage, Question};
+use lazyhand_format::{HarnessPackage, Question, Workspace};
 use lazyhand_policy::{ApprovalOutcome, ApprovalScript, ScriptRule, ScriptedChannel};
 use lazyhand_providers::{
     AgentMessage, AgentRole, AgentToolCall, AgentTurn, Answer, MockProvider, ProviderRegistry,
@@ -535,6 +535,7 @@ fn register_run_bridge(
                             mode: RunMode::Test,
                             approval_channel: Some(channel),
                             test_mocks: Some(Arc::clone(&m_clone)),
+                            workspace: Workspace::discover(&sandbox_path),
                             work_base_override: Some(sandbox_path),
                             ..Default::default()
                         },
