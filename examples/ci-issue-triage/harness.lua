@@ -1,34 +1,130 @@
+local JSON_NULL = json.decode("null")
+
+local FORBIDDEN_LABELS = {
+  ["wontfix"] = true,
+  ["help wanted"] = true,
+  ["security"] = true,
+}
+
+local VALID_CLOSE_REASONS = {
+  none = true,
+  duplicate = true,
+  spam = true,
+}
+
+local SECURITY_PATTERNS = {
+  "security/advisories",
+  "%f[%w]security%f[%W]",
+  "%f[%w]vulnerabilit[yi]",
+  "%f[%w]cve%-%d+",
+  "%f[%w]exploit%f[%W]",
+  "%f[%w]exploitable%f[%W]",
+  "%f[%w]rce%f[%W]",
+  "%f[%w]xss%f[%W]",
+  "%f[%w]csrf%f[%W]",
+  "%f[%w]ssrf%f[%W]",
+  "sql injection",
+  "command injection",
+  "remote code execution",
+  "privilege escalation",
+  "auth bypass",
+  "authentication bypass",
+  "sandbox escape",
+  "path traversal",
+  "zero%-day",
+  "%f[%w]0%-?day%f[%W]",
+  "credential leak",
+  "secret leak",
+}
+
+local function is_null(value)
+  return value == nil or value == JSON_NULL
+end
+
+local function is_positive_integer(value)
+  return type(value) == "number" and value > 0 and value % 1 == 0
+end
+
+local function is_security_related(text)
+  if type(text) ~= "string" then
+    return false
+  end
+  local lower = text:lower()
+  for _, pattern in ipairs(SECURITY_PATTERNS) do
+    if lower:find(pattern) then
+      return true
+    end
+  end
+  return false
+end
+
 function harness.main(inputs)
-  -- Build allowed set from supplied labels
+  if type(inputs.labels) ~= "table" then
+    error("labels input must be array")
+  end
   local allowed = {}
   for _, label in ipairs(inputs.labels) do
+    if type(label) ~= "string" then
+      error("labels input must contain strings")
+    end
     allowed[label] = true
   end
 
-  -- Run triage prompt via agent.run
-  local result = agent.run("triage", { inputs = { issue_content = inputs.issue_content, labels = inputs.labels } })
+  if type(inputs.open_issues) ~= "table" then
+    error("open_issues input must be array")
+  end
+  local open_issue_numbers = {}
+  for _, issue in ipairs(inputs.open_issues) do
+    if type(issue) ~= "table" or not is_positive_integer(issue.number) or type(issue.title) ~= "string" then
+      error("open_issues entries must have positive integer number and string title")
+    end
+    open_issue_numbers[issue.number] = true
+  end
+
+  local result = agent.run("triage", {
+    inputs = {
+      issue_content = inputs.issue_content,
+      labels = inputs.labels,
+      open_issues = inputs.open_issues,
+    },
+  })
 
   if result.stop_reason ~= "finished" then
     error("triage: " .. tostring(result.stop_reason))
   end
 
   local out = result.artifact
+  if type(out) ~= "table" then
+    error("triage artifact must be object")
+  end
 
-  -- Validate close is boolean
   if type(out.close) ~= "boolean" then
     error("close must be boolean")
   end
 
-  -- Validate labels is array and subset of supplied
+  if type(out.close_reason) ~= "string" or not VALID_CLOSE_REASONS[out.close_reason] then
+    error("close_reason must be none, duplicate, or spam")
+  end
+
   if type(out.labels) ~= "table" then
     error("labels must be array")
+  end
+
+  if type(out.comment) ~= "string" or not out.comment:match("%S") then
+    error("comment must be non-empty string")
   end
 
   local seen = {}
   local validated_labels = {}
   for _, label in ipairs(out.labels) do
+    if type(label) ~= "string" then
+      error("label must be string")
+    end
+    if FORBIDDEN_LABELS[label] then
+      error("forbidden label: " .. label)
+    end
     if not allowed[label] then
-      error("label not in supplied set: " .. tostring(label))
+      error("label not in supplied set: " .. label)
     end
     if not seen[label] then
       seen[label] = true
@@ -36,36 +132,55 @@ function harness.main(inputs)
     end
   end
 
-  -- Validate comment is non-empty string
-  if type(out.comment) ~= "string" or not out.comment:match("%S") then
-    error("comment must be non-empty string")
-  end
+  local duplicate_of = JSON_NULL
 
-  -- Enforce forbidden labels (wontfix, help wanted)
-  for _, label in ipairs(validated_labels) do
-    if label == "wontfix" or label == "help wanted" then
-      error("forbidden label: " .. label)
+  if out.close_reason == "none" then
+    if out.close then
+      error("close=true requires close_reason duplicate or spam")
+    end
+    if not is_null(out.duplicate_of) then
+      error("duplicate_of must be null when close_reason is none")
+    end
+  elseif out.close_reason == "duplicate" then
+    if not out.close then
+      error("close_reason duplicate requires close=true")
+    end
+    if not is_positive_integer(out.duplicate_of) or not open_issue_numbers[out.duplicate_of] then
+      error("duplicate_of must be one of the provided open issue numbers")
+    end
+    if not allowed["duplicate"] then
+      error("required label not in supplied set: duplicate")
+    end
+    if not seen["duplicate"] then
+      seen["duplicate"] = true
+      table.insert(validated_labels, "duplicate")
+    end
+    duplicate_of = out.duplicate_of
+  elseif out.close_reason == "spam" then
+    if not out.close then
+      error("close_reason spam requires close=true")
+    end
+    if not is_null(out.duplicate_of) then
+      error("duplicate_of must be null when close_reason is spam")
+    end
+    if not allowed["invalid"] then
+      error("required label not in supplied set: invalid")
+    end
+    if not seen["invalid"] then
+      seen["invalid"] = true
+      table.insert(validated_labels, "invalid")
     end
   end
 
-  -- Enforce security redirect: if security label present, comment must mention advisories URL
-  local has_security = false
-  for _, label in ipairs(validated_labels) do
-    if label == "security" then
-      has_security = true
-      break
-    end
-  end
-
-  if has_security then
-    if not out.comment:match("advisories") then
-      error("security label requires comment to redirect to advisories")
-    end
+  if out.close and (is_security_related(inputs.issue_content) or is_security_related(out.comment)) then
+    error("cannot close security-related issue")
   end
 
   return {
     close = out.close,
-    labels = validated_labels,
-    comment = out.comment
+    close_reason = out.close_reason,
+    duplicate_of = duplicate_of,
+    labels = json.array(validated_labels),
+    comment = out.comment,
   }
 end
