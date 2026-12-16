@@ -74,6 +74,14 @@ struct Limits {
     timeout_ms: u64,
 }
 
+#[derive(Default, serde::Serialize)]
+struct TurnBudget {
+    remaining: u64,
+    estimated_input: u64,
+    completion_cap: u64,
+    overrun: u64,
+}
+
 async fn run_agent(
     lua: &Lua,
     cx: &CapabilityCx,
@@ -238,10 +246,15 @@ async fn run_agent(
     let mut compacted = false;
     let mut repairs = 0u32;
     let mut last_validation_err: Option<String> = None;
-    let mut turn_cap_hit: Option<u64> = None;
+    let mut budget = TurnBudget::default();
     let mut truncated_turn: Option<JsonValue> = None;
     let deadline = Instant::now() + Duration::from_millis(limits.timeout_ms);
     let tools = tool_definitions(&allow.names);
+    let tool_tokens = if tools.is_empty() {
+        0
+    } else {
+        estimate_text(&json!(tools).to_string())
+    };
 
     for step in 0..limits.max_steps {
         if cx.cancel.is_cancelled() {
@@ -253,17 +266,18 @@ async fn run_agent(
             stop_reason = "timeout".into();
             break;
         }
-        if token_total(&usage) >= limits.max_tokens {
-            stop_reason = "max_tokens".into();
-            break;
-        }
         if compact_messages(&mut messages, limits.max_context_tokens) {
             compacted = true;
         }
-        let remaining = limits
+        budget.remaining = limits.max_tokens.saturating_sub(token_total(&usage));
+        budget.estimated_input = estimate_messages(&messages).saturating_add(tool_tokens);
+        budget.completion_cap = limits
             .max_output_tokens
-            .min(limits.max_tokens.saturating_sub(token_total(&usage)))
-            .max(1);
+            .min(budget.remaining.saturating_sub(budget.estimated_input));
+        if budget.completion_cap == 0 {
+            stop_reason = "max_tokens".into();
+            break;
+        }
         let call_cx = CallContext {
             cancel: cx.cancel.clone(),
             redactor: cx.trace.redactor().clone(),
@@ -274,7 +288,7 @@ async fn run_agent(
                     prompt_name: prompt_id.to_string(),
                     messages: messages.clone(),
                     tools: tools.clone(),
-                    max_tokens: Some(remaining),
+                    max_tokens: Some(budget.completion_cap),
                 },
                 &call_cx,
             )
@@ -286,6 +300,7 @@ async fn run_agent(
         };
         if let Some(reported) = reported {
             usage.add_turn(reported, turns_used);
+            budget.overrun = token_total(&usage).saturating_sub(limits.max_tokens);
             turns_used += 1;
             span.set_attr("turns_used", json!(turns_used));
             span.set_attr("usage", json!(usage));
@@ -297,6 +312,7 @@ async fn run_agent(
             }
             Err(err) => {
                 let redacted = cx.trace.redactor().redact(&err.to_string());
+                span.set_attr("token_budget", json!(budget));
                 span.set_attr("steps", json!(steps));
                 span.set_status(SpanStatus::Error);
                 if let Some(val_err) = last_validation_err {
@@ -336,10 +352,9 @@ async fn run_agent(
             }
             TurnFinish::Length => {
                 stop_reason = "max_tokens".into();
-                turn_cap_hit = Some(remaining);
                 truncated_turn = Some(truncated_turn_summary(
                     &turn,
-                    remaining,
+                    budget.completion_cap,
                     cx.trace.redactor(),
                 ));
                 break;
@@ -368,15 +383,20 @@ async fn run_agent(
                 }
             }
         }
+        if budget.overrun > 0 {
+            stop_reason = "max_tokens".into();
+            break;
+        }
     }
 
-    let limit_message = limit_stop_message(prompt_id, &stop_reason, &limits, &usage, turn_cap_hit);
+    let limit_message = limit_stop_message(prompt_id, &stop_reason, &limits, &usage, &budget);
     if stop_reason == "cancelled" {
         span.set_status(SpanStatus::Cancelled);
     } else if limit_message.is_some() {
         span.set_status(SpanStatus::Error);
     }
     span.set_attr("stop_reason", json!(stop_reason));
+    span.set_attr("token_budget", json!(budget));
     span.set_attr("artifact", artifact.clone());
     span.set_attr("steps", json!(steps));
     span.set_attr("context.compacted", json!(compacted));
@@ -470,21 +490,30 @@ fn limit_stop_message(
     stop_reason: &str,
     limits: &Limits,
     usage: &Usage,
-    turn_cap_hit: Option<u64>,
+    budget: &TurnBudget,
 ) -> Option<String> {
     let used = token_total(usage);
-    match (stop_reason, turn_cap_hit) {
-        ("max_steps", _) => Some(format!(
+    let cap = budget.completion_cap;
+    match stop_reason {
+        "max_steps" => Some(format!(
             "agent `{prompt_id}` hit max_steps ({}) after {used} tokens without a result; raise `max_steps` in agent.run or `limits.max_agent_steps` in manifest.yaml",
             limits.max_steps
         )),
-        ("max_tokens", Some(cap)) if cap >= limits.max_output_tokens => Some(format!(
+        "max_tokens" if budget.overrun > 0 => Some(format!(
+            "agent `{prompt_id}` exceeded max_tokens ({}): provider reported {used} tokens, {} over budget (last turn: {} estimated input tokens, {cap} output cap)",
+            limits.max_tokens, budget.overrun, budget.estimated_input
+        )),
+        "max_tokens" if cap >= limits.max_output_tokens => Some(format!(
             "agent `{prompt_id}` hit the {cap}-token output cap for one turn (max_output_tokens {}, {used} of max_tokens {} used) without a result; raise `limits.max_output_tokens` in manifest.yaml or max_output_tokens in the provider config",
             limits.max_output_tokens, limits.max_tokens
         )),
-        ("max_tokens", _) => Some(format!(
-            "agent `{prompt_id}` hit max_tokens ({}) with {used} tokens used and no result; raise `max_tokens` in agent.run or `limits.max_agent_tokens` in manifest.yaml",
-            limits.max_tokens
+        "max_tokens" if cap == 0 => Some(format!(
+            "agent `{prompt_id}` hit max_tokens ({}) before dispatch: {} estimated input tokens leave no room for output with {} tokens remaining; reduce input or raise `max_tokens` in agent.run or `limits.max_agent_tokens` in manifest.yaml",
+            limits.max_tokens, budget.estimated_input, budget.remaining
+        )),
+        "max_tokens" => Some(format!(
+            "agent `{prompt_id}` hit max_tokens ({}) with {used} tokens used and no result (last turn: {} estimated input tokens, {cap} output cap); raise `max_tokens` in agent.run or `limits.max_agent_tokens` in manifest.yaml",
+            limits.max_tokens, budget.estimated_input
         )),
         _ => None,
     }
@@ -1235,7 +1264,10 @@ fn string_list(args: &JsonValue, key: &str) -> Vec<String> {
 }
 
 fn token_total(usage: &Usage) -> u64 {
-    usage.input_tokens.unwrap_or(0) + usage.output_tokens.unwrap_or(0)
+    usage
+        .input_tokens
+        .unwrap_or(0)
+        .saturating_add(usage.output_tokens.unwrap_or(0))
 }
 
 fn runtime(message: impl Into<String>) -> mlua::Error {
@@ -1473,17 +1505,23 @@ mod tests {
             output_tokens: Some(600),
             ..Default::default()
         };
-        let steps = limit_stop_message("explore", "max_steps", &limits, &usage, None).unwrap();
+        let message = |reason, cap| {
+            let budget = TurnBudget {
+                completion_cap: cap,
+                ..Default::default()
+            };
+            limit_stop_message("explore", reason, &limits, &usage, &budget)
+        };
+        let steps = message("max_steps", 0).unwrap();
         assert!(steps.contains("max_steps (8)"), "{steps}");
-        let tokens = limit_stop_message("explore", "max_tokens", &limits, &usage, None).unwrap();
+        let tokens = message("max_tokens", 0).unwrap();
         assert!(tokens.contains("max_tokens (24576)"), "{tokens}");
-        let cap = limit_stop_message("evolve", "max_tokens", &limits, &usage, Some(4_096)).unwrap();
+        let cap = message("max_tokens", 4_096).unwrap();
         assert!(cap.contains("max_output_tokens 4096"), "{cap}");
-        let clamped =
-            limit_stop_message("evolve", "max_tokens", &limits, &usage, Some(175)).unwrap();
+        let clamped = message("max_tokens", 175).unwrap();
         assert!(clamped.contains("max_tokens (24576)"), "{clamped}");
         for reason in ["finished", "invalid_output", "timeout", "cancelled"] {
-            assert!(limit_stop_message("explore", reason, &limits, &usage, None).is_none());
+            assert!(message(reason, 0).is_none());
         }
     }
 

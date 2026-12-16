@@ -1345,7 +1345,10 @@ providers:
             .run(
                 &pkg,
                 RunOptions {
-                    inputs: IndexMap::from([("task".into(), json!("SECRET_TASK_VALUE"))]),
+                    inputs: IndexMap::from([
+                        ("task".into(), json!("SECRET_TASK_VALUE")),
+                        ("max_tokens".into(), json!(1024)),
+                    ]),
                     event_sinks: vec![Arc::new(sink.clone())],
                     ..Default::default()
                 },
@@ -1374,6 +1377,7 @@ providers:
             && event.data["turns_used"] == 2
             && event.data["steps"].as_array().unwrap().len() == 1
             && event.data["usage"]["cost"] == 0.375
+            && event.data["token_budget"]["remaining"] == 1020
             && event.data["stop_reason"] == "finished"));
         let cap = events
             .iter()
@@ -1384,6 +1388,11 @@ providers:
             Some(agent_start.span_id.as_str())
         );
         let seen = mock.agent_requests();
+        for (req, remaining) in seen.iter().zip([1024, 1020]) {
+            let messages = capabilities::agent::estimate_messages(&req.messages);
+            let tools = json!(req.tools).to_string().chars().count().div_ceil(4) as u64;
+            assert_eq!(req.max_tokens, Some(remaining - messages - tools));
+        }
         assert!(
             seen[0]
                 .messages
@@ -1531,6 +1540,56 @@ providers:
             assert_eq!(limited.status, RunStatus::Error, "{limit}");
             let limited_err = limited.error.unwrap_or_default();
             assert!(limited_err.contains(expected), "{limited_err}");
+            if limit == "max_tokens" {
+                assert!(mock.agent_requests().is_empty());
+                assert!(limited_err.contains("estimated input"), "{limited_err}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn agent_token_budget_distinguishes_preflight_from_actual_overrun() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = write_harness(
+            tmp.path(),
+            "schema: lazyhand/1\nname: budget\nversion: 0.1.0\nproviders:\n  default: mock\n",
+            "function harness.main() return agent.run('worker', { max_tokens = 1024 }) end",
+            &[(
+                "worker.md",
+                "---\nname: worker\noutput: { type: object }\n---\nWork.",
+            )],
+            &[],
+        );
+        let mock = Arc::new(MockProvider::new("mock"));
+        let mut providers = ProviderRegistry::new();
+        providers.register("mock", Arc::clone(&mock) as _);
+        let rt = Runtime::new(providers, Arc::new(MapSecretProvider::new()));
+        for (input, content, expected) in [
+            (1000, "invalid", Some("before dispatch")),
+            (1030, "invalid", Some("8 over budget")),
+            (1030, "{}", None),
+        ] {
+            mock.clear_agent_scripts();
+            let mut turn = agent_stop(content);
+            turn.usage.input_tokens = Some(input);
+            mock.set_agent_script("worker", vec![turn]);
+            let res = rt.run(&pkg, RunOptions::default()).await.unwrap();
+            assert_eq!(mock.agent_requests().len(), 1, "{:?}", res.error);
+            let span = res
+                .spans
+                .iter()
+                .find(|s| s.name == "lazyhand.agent")
+                .unwrap();
+            let budget = &span.attributes["token_budget"];
+            assert_eq!(budget["overrun"], (input + 2).saturating_sub(1024));
+            assert_eq!(budget["completion_cap"] == 0, input == 1000);
+            if let Some(expected) = expected {
+                assert_eq!(res.status, RunStatus::Error);
+                let err = res.error.unwrap();
+                assert!(err.contains(expected), "{err}");
+            } else {
+                assert_eq!(res.outputs["stop_reason"], "finished");
+            }
         }
     }
 
