@@ -52,7 +52,7 @@ base_url = "https://api.openai.com/v1"
 model = "gpt-4o-mini"
 api_key = { secret = "OPENAI_API_KEY" }
 max_context_tokens = 128000
-max_output_tokens = 8192
+max_output_tokens = 16384
 "#;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
@@ -156,15 +156,15 @@ fn render_template(rel: &str, raw: &str, provider: StarterProvider) -> String {
             .replace("max_agent_steps: 12", "max_agent_steps: 16")
             .replace("max_agent_tokens: 24576", "max_agent_tokens: 131072")
             .replace("max_context_tokens: 16384", "max_context_tokens: 65536")
-            .replace("max_output_tokens: 4096", "max_output_tokens: 8192"),
+            .replace("max_output_tokens: 4096", "max_output_tokens: 16384"),
         ("harness.lua", StarterProvider::OpenaiCompat) => raw
             .replace(
                 "local EVOLVE_MAX_TOKENS = 20480",
-                "local EVOLVE_MAX_TOKENS = 49152",
+                "local EVOLVE_MAX_TOKENS = 65536",
             )
             .replace(
                 "local REPAIR_MAX_TOKENS = 16384",
-                "local REPAIR_MAX_TOKENS = 32768",
+                "local REPAIR_MAX_TOKENS = 49152",
             ),
         _ => raw.to_string(),
     }
@@ -257,9 +257,9 @@ mod tests {
                     assert_eq!(parsed.limits.max_agent_steps, 16);
                     assert_eq!(parsed.limits.max_agent_tokens, 131_072);
                     assert_eq!(parsed.limits.max_context_tokens, 65_536);
-                    assert_eq!(parsed.limits.max_output_tokens, 8_192);
-                    assert!(rendered_harness.contains("EVOLVE_MAX_TOKENS = 49152"));
-                    assert!(rendered_harness.contains("REPAIR_MAX_TOKENS = 32768"));
+                    assert_eq!(parsed.limits.max_output_tokens, 16_384);
+                    assert!(rendered_harness.contains("EVOLVE_MAX_TOKENS = 65536"));
+                    assert!(rendered_harness.contains("REPAIR_MAX_TOKENS = 49152"));
                 }
             }
         }
