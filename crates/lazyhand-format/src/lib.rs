@@ -179,7 +179,8 @@ questions:
 Hello {{{ a }}} and {{ missing }}
 "#;
         let bad_tpl = PromptTemplate::parse(Utf8Path::new("prompts/bad.md"), bad_raw).unwrap();
-        let codes: Vec<String> = bad_tpl.validate().into_iter().map(|d| d.code).collect();
+        let bad_diags = bad_tpl.validate();
+        let codes: Vec<String> = bad_diags.iter().map(|d| d.code.clone()).collect();
         for expected in [
             "prompt.choice_too_few",
             "prompt.score_too_few",
@@ -192,6 +193,11 @@ Hello {{{ a }}} and {{ missing }}
                 "missing {expected} in {codes:?}"
             );
         }
+        let unused = bad_diags
+            .iter()
+            .find(|d| d.code == "prompt.unused_input")
+            .unwrap();
+        assert_eq!(unused.level, DiagnosticLevel::Error);
     }
 
     #[test]
@@ -491,6 +497,21 @@ grants:
             .unwrap_err()
             .to_string();
         assert!(err.contains("valid grant action"), "{err}");
+    }
+
+    #[test]
+    fn prompt_unterminated_front_matter_states_fix() {
+        let err = PromptTemplate::parse(
+            Utf8Path::new("triage.md"),
+            "---\nname: triage\ninputs: { issue: { type: string } }\nBody without closing fence\n",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("unterminated YAML front matter")
+                && err.contains("line containing only `---`"),
+            "{err}"
+        );
     }
 
     #[test]
