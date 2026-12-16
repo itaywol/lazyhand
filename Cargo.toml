@@ -19,6 +19,9 @@ rust-version = "1.91"
 license = "Apache-2.0"
 repository = "https://github.com/itaywol/lazyhand"
 homepage = "https://github.com/itaywol/lazyhand"
+description = "Composable, self-evolving agentic workflows powered by an embedded Lua harness runtime"
+keywords = ["agent", "workflow", "lua", "llm", "automation"]
+categories = ["command-line-utilities", "development-tools"]
 
 [workspace.dependencies]
 lazyhand-format = { path = "crates/lazyhand-format" }
