@@ -4,9 +4,7 @@ on:
   issues:
     types: [opened, edited, reopened]
 
-permissions:
-  contents: read
-  issues: write
+permissions: {}
 
 concurrency:
   group: issue-triage-${{ github.event.issue.number }}
@@ -16,7 +14,17 @@ jobs:
   recommend:
     name: Recommend triage
     runs-on: ubuntu-latest
-    if: ${{ !github.event.issue.pull_request }}
+    if: >-
+      ${{ !github.event.issue.pull_request && (
+        github.event.action != 'edited' ||
+        github.event.changes.title != null ||
+        github.event.changes.body != null
+      ) }}
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      skip: ${{ steps.gate.outputs.skip }}
     steps:
       - name: Skip when OpenRouter secret is missing
         id: gate
@@ -30,16 +38,18 @@ jobs:
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.gate.outputs.skip == 'false'
+        with:
+          persist-credentials: false
 
       - name: Install Rust stable
         if: steps.gate.outputs.skip == 'false'
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Cache Cargo
         if: steps.gate.outputs.skip == 'false'
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: issue-triage
           cache-targets: true
@@ -59,15 +69,25 @@ jobs:
           set -euo pipefail
           title=$(gh api "repos/${REPO}/issues/${ISSUE_NUMBER}" --jq .title)
           body=$(gh api "repos/${REPO}/issues/${ISSUE_NUMBER}" --jq '.body // ""')
-          labels=$(gh api "repos/${REPO}/labels" --paginate --jq '[.[].name]')
+          repo_labels=$(gh api "repos/${REPO}/labels?per_page=100" --paginate --slurp --jq '[.[][] | .name]')
+          # Include area labels that the apply job ensures so the first run can assign them.
+          labels=$(printf '%s\n' "$repo_labels" | jq \
+            --argjson area '["harness","infrastructure","TokenOps","integrations","evals","needs-info","needs-decision"]' \
+            '(. + $area) | unique')
+          open_issues=$(gh issue list --repo "$REPO" --state open --limit 51 --json number,title | jq \
+            --argjson cur "$ISSUE_NUMBER" \
+            '[.[] | select(.number != $cur) | {number, title: (.title | .[0:120])}] | .[:50]')
           issue_content=$(printf '%s\n\n%s' "$title" "$body")
+
           jq -n \
             --arg issue_content "$issue_content" \
             --argjson labels "$labels" \
-            '{issue_content:$issue_content, labels:$labels}' > /tmp/triage-input.json
+            --argjson open_issues "$open_issues" \
+            '{issue_content:$issue_content, labels:$labels, open_issues:$open_issues}' > /tmp/triage-input.json
 
           set +e
           ./target/release/lazyhand run examples/ci-issue-triage --approve deny \
+            --trace file:/tmp/triage-trace.jsonl \
             --input "$(cat /tmp/triage-input.json)" \
             > /tmp/triage-stdout.txt 2> /tmp/triage-stderr.txt
           status=$?
@@ -79,53 +99,432 @@ jobs:
             exit "$status"
           fi
 
-          python3 -c '
-          import json, re, pathlib
+          cat /tmp/triage-stdout.txt
+          if [ -s /tmp/triage-stderr.txt ]; then
+            cat /tmp/triage-stderr.txt
+          fi
+          ./target/release/lazyhand trace /tmp/triage-trace.jsonl
+
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import re
+
+          SECURITY_RE = re.compile(
+              r"security/advisories"
+              r"|\bsecurity\b"
+              r"|\bvulnerabilit(?:y|ies)\b"
+              r"|\bcve-\d+\b"
+              r"|\bexploit(?:able)?\b"
+              r"|\b(?:rce|xss|csrf|ssrf)\b"
+              r"|sql injection"
+              r"|command injection"
+              r"|remote code execution"
+              r"|privilege escalation"
+              r"|auth(?:entication)? bypass"
+              r"|sandbox escape"
+              r"|path traversal"
+              r"|zero-day|\b0-?day\b"
+              r"|credential leak|secret leak",
+              re.IGNORECASE,
+          )
+          FORBIDDEN_LABELS = {"wontfix", "help wanted", "security"}
+
+          trace_path = pathlib.Path("/tmp/triage-trace.jsonl")
+          for line in trace_path.read_text().splitlines():
+              if not line.strip():
+                  continue
+              span = json.loads(line)
+              if span.get("name") == "lazyhand.agent":
+                  attrs = span.get("attributes") or {}
+                  usage = attrs.get("usage") or {}
+                  print(
+                      f"Agent {attrs.get('prompt.name')}: "
+                      f"turns={attrs.get('turns_used')} "
+                      f"duration_ms={span.get('duration_ms')} "
+                      f"stop_reason={attrs.get('stop_reason')} "
+                      f"input_tokens={usage.get('input_tokens')} "
+                      f"output_tokens={usage.get('output_tokens')} "
+                      f"reasoning_tokens={usage.get('reasoning_tokens')} "
+                      f"cost={usage.get('cost')}"
+                  )
+
           text = pathlib.Path("/tmp/triage-stdout.txt").read_text()
-          matches = list(re.finditer(r"\{[\s\S]*\}", text))
-          if not matches:
-              raise SystemExit("no JSON object in lazyhand stdout")
-          obj = json.loads(matches[-1].group(0))
-          for key in ("close", "labels", "comment"):
+          decoder = json.JSONDecoder()
+          obj = None
+          for idx in range(len(text) - 1, -1, -1):
+              if text[idx] == "{":
+                  try:
+                      candidate, end = decoder.raw_decode(text, idx)
+                  except json.JSONDecodeError:
+                      continue
+                  if isinstance(candidate, dict) and not text[end:].strip():
+                      obj = candidate
+                      break
+          if obj is None:
+              raise SystemExit("no valid JSON object in lazyhand stdout")
+
+          required = ("close", "close_reason", "duplicate_of", "labels", "comment")
+          for key in required:
               if key not in obj:
                   raise SystemExit(f"missing key {key}")
-          pathlib.Path("/tmp/triage-recommendation.json").write_text(json.dumps(obj, indent=2) + "\n")
-          '
 
-      - name: Post recommendation comment
+          close = obj["close"]
+          close_reason = obj["close_reason"]
+          duplicate_of = obj["duplicate_of"]
+          labels = obj["labels"]
+          comment = obj["comment"]
+
+          if not isinstance(close, bool):
+              raise SystemExit("close must be boolean")
+          if close_reason not in ("none", "duplicate", "spam"):
+              raise SystemExit(f"invalid close_reason: {close_reason!r}")
+          if not isinstance(labels, list) or not all(isinstance(x, str) for x in labels):
+              raise SystemExit("labels must be array of strings")
+          if not isinstance(comment, str) or not comment.strip():
+              raise SystemExit("comment must be non-empty string")
+
+          triage_input = json.loads(pathlib.Path("/tmp/triage-input.json").read_text())
+          allowed_labels = set(triage_input["labels"])
+          open_numbers = {item["number"] for item in triage_input["open_issues"]}
+
+          for label in labels:
+              if label in FORBIDDEN_LABELS:
+                  raise SystemExit(f"forbidden label: {label}")
+              if label not in allowed_labels:
+                  raise SystemExit(f"label not in supplied set: {label}")
+
+          if close_reason == "none":
+              if close or duplicate_of is not None:
+                  raise SystemExit("close_reason=none requires close=false and duplicate_of=null")
+          elif close_reason == "duplicate":
+              if not close:
+                  raise SystemExit("close_reason=duplicate requires close=true")
+              if not isinstance(duplicate_of, int) or isinstance(duplicate_of, bool) or duplicate_of not in open_numbers:
+                  raise SystemExit(f"duplicate_of must be an open issue number, got {duplicate_of!r}")
+          elif close_reason == "spam":
+              if not close or duplicate_of is not None:
+                  raise SystemExit("close_reason=spam requires close=true and duplicate_of=null")
+
+          if close and (SECURITY_RE.search(triage_input["issue_content"]) or SECURITY_RE.search(comment)):
+              raise SystemExit("refusing to close security-related issue")
+
+          pathlib.Path("/tmp/triage-recommendation.json").write_text(json.dumps(obj, indent=2) + "\n")
+          PY
+
+      - name: Upload recommendation
         if: steps.gate.outputs.skip == 'false'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: triage-recommendation
+          path: /tmp/triage-recommendation.json
+          retention-days: 1
+          if-no-files-found: error
+
+  apply:
+    name: Apply triage
+    needs: recommend
+    if: ${{ needs.recommend.outputs.skip == 'false' }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      contents: read
+    steps:
+      - name: Download recommendation
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: triage-recommendation
+          path: /tmp/triage-artifact
+
+      - name: Ensure triage labels exist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          existing=$(gh api "repos/${REPO}/labels?per_page=100" --paginate --slurp --jq '[.[][] | .name | ascii_downcase]')
+          ensure_label() {
+            local name="$1" color="$2" desc="$3"
+            if printf '%s\n' "$existing" | jq -e --arg n "$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')" 'index($n) != null' > /dev/null; then
+              return 0
+            fi
+            gh label create "$name" --repo "$REPO" --color "$color" --description "$desc" --force
+          }
+          ensure_label "harness" "1d76db" "Lua harness runtime, manifest, or authoring"
+          ensure_label "infrastructure" "5319e7" "CI, build, release, or repository tooling"
+          ensure_label "TokenOps" "fbca04" "Token budgets, usage, limits, or provider costs"
+          ensure_label "integrations" "0e8a16" "Model providers, MCP servers, or external services"
+          ensure_label "evals" "bfd4f2" "Testing, evaluation suites, or fixtures"
+          ensure_label "needs-info" "d93f0b" "Waiting on more details from the reporter"
+          ensure_label "needs-decision" "c5def5" "Needs maintainer design or product decision"
+
+      - name: Re-validate and apply triage
         env:
           GH_TOKEN: ${{ github.token }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
+          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          python3 -c '
-          import json, pathlib
-          data = json.loads(pathlib.Path("/tmp/triage-recommendation.json").read_text())
-          labels = data.get("labels") or []
-          label_line = ", ".join(f"`{name}`" for name in labels) if labels else "_(none)_"
-          close = data.get("close")
-          comment = (data.get("comment") or "").strip()
-          raw = json.dumps(data, indent=2)
+          title=$(gh api "repos/${REPO}/issues/${ISSUE_NUMBER}" --jq .title)
+          body=$(gh api "repos/${REPO}/issues/${ISSUE_NUMBER}" --jq '.body // ""')
+          printf '%s\n\n%s' "$title" "$body" > /tmp/issue-content.txt
+
+          gh api "repos/${REPO}/labels?per_page=100" --paginate --slurp --jq '[.[][] | .name]' > /tmp/repo-labels.json
+          gh issue list --repo "$REPO" --state open --limit 51 --json number,title | jq \
+            --argjson cur "$ISSUE_NUMBER" \
+            '[.[] | select(.number != $cur) | .number] | .[:50]' > /tmp/open-issue-numbers.json
+          gh api "repos/${REPO}/issues/${ISSUE_NUMBER}/comments?per_page=100" --paginate --slurp --jq '[.[][]]' > /tmp/issue-comments.json
+
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import re
+
+          MARKER = "<!-- lazyhand-triage -->"
+          MAX_COMMENT_CHARS = 1000
+          FORBIDDEN_LABELS = {"wontfix", "help wanted", "security"}
+          SECURITY_RE = re.compile(
+              r"security/advisories"
+              r"|\bsecurity\b"
+              r"|\bvulnerabilit(?:y|ies)\b"
+              r"|\bcve-\d+\b"
+              r"|\bexploit(?:able)?\b"
+              r"|\b(?:rce|xss|csrf|ssrf)\b"
+              r"|sql injection"
+              r"|command injection"
+              r"|remote code execution"
+              r"|privilege escalation"
+              r"|auth(?:entication)? bypass"
+              r"|sandbox escape"
+              r"|path traversal"
+              r"|zero-day|\b0-?day\b"
+              r"|credential leak|secret leak",
+              re.IGNORECASE,
+          )
+          URL_RE = re.compile(r"(?:https?://|www\.)[^\s<>)\"'\]]+", re.IGNORECASE)
+
+          def normalize_url(url: str) -> str:
+              return url.rstrip(".,;:!?")
+
+          def extract_allowed_urls(issue_text: str, repo: str) -> set[str]:
+              allowed = {
+                  f"https://github.com/{repo}/security/advisories/new",
+                  f"https://github.com/{repo}/security/advisories",
+              }
+              for match in URL_RE.finditer(issue_text):
+                  allowed.add(normalize_url(match.group(0)))
+              return allowed
+
+          def sanitize_comment(raw: str, allowed_urls: set[str]) -> str:
+              text = raw.strip()
+
+              def replace_md_link(match: re.Match[str]) -> str:
+                  label = match.group(2)
+                  target = (match.group(3) or match.group(4) or "").strip()
+                  if normalize_url(target) in allowed_urls:
+                      return match.group(0)
+                  return label.strip() or "[link removed]"
+
+              text = re.sub(
+                  r"(!?)\[([^\]]*)\]\((?:<([^>]+)>|([^)\s]+)(?:\s+[^)]*)?)\)",
+                  replace_md_link,
+                  text,
+              )
+
+              def filter_ref_def(line: str) -> str:
+                  m = re.match(r"^\s*\[[^\]]+\]:\s*<?(\S+?)>?(?:\s+.*)?$", line)
+                  if m and normalize_url(m.group(1)) not in allowed_urls:
+                      return ""
+                  return line
+
+              text = "\n".join(filter_ref_def(line) for line in text.splitlines())
+
+              text = re.sub(r"<img\b[^>]*>", "[link removed]", text, flags=re.IGNORECASE)
+
+              def replace_html_anchor(match: re.Match[str]) -> str:
+                  attrs = match.group(1)
+                  inner = match.group(2)
+                  href_m = re.search(r"""href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", attrs, re.IGNORECASE)
+                  href = next((g for g in (href_m.groups() if href_m else ()) if g is not None), "")
+                  if normalize_url(href) in allowed_urls:
+                      return match.group(0)
+                  return inner
+
+              text = re.sub(
+                  r"<a\b([^>]*)>(.*?)</a>",
+                  replace_html_anchor,
+                  text,
+                  flags=re.IGNORECASE | re.DOTALL,
+              )
+              text = re.sub(r"<a\b[^>]*>", "", text, flags=re.IGNORECASE)
+
+              def replace_autolink(match: re.Match[str]) -> str:
+                  url = match.group(1)
+                  if normalize_url(url) in allowed_urls:
+                      return match.group(0)
+                  return "[link removed]"
+
+              text = re.sub(r"<(https?://[^>]+)>", replace_autolink, text, flags=re.IGNORECASE)
+
+              def replace_bare_url(match: re.Match[str]) -> str:
+                  token = match.group(0)
+                  core = normalize_url(token)
+                  trailing = token[len(core):]
+                  if core in allowed_urls:
+                      return token
+                  return "[link removed]" + trailing
+
+              text = URL_RE.sub(replace_bare_url, text)
+
+              # Neutralize @-mentions outside surviving allowed URLs.
+              parts = []
+              last = 0
+              for match in URL_RE.finditer(text):
+                  segment = text[last:match.start()]
+                  parts.append(re.sub(r"(?<![A-Za-z0-9])@([A-Za-z0-9])", "@\u200d\\1", segment))
+                  parts.append(match.group(0))
+                  last = match.end()
+              parts.append(re.sub(r"(?<![A-Za-z0-9])@([A-Za-z0-9])", "@\u200d\\1", text[last:]))
+              text = "".join(parts).strip()
+
+              if len(text) > MAX_COMMENT_CHARS:
+                  text = text[: MAX_COMMENT_CHARS - 3].rstrip() + "..."
+              return text
+
+          repo = os.environ["REPO"]
+          issue_content = pathlib.Path("/tmp/issue-content.txt").read_text()
+          repo_labels = json.loads(pathlib.Path("/tmp/repo-labels.json").read_text())
+          repo_label_set = set(repo_labels)
+          open_numbers = set(json.loads(pathlib.Path("/tmp/open-issue-numbers.json").read_text()))
+          comments = json.loads(pathlib.Path("/tmp/issue-comments.json").read_text())
+
+          data = json.loads(pathlib.Path("/tmp/triage-artifact/triage-recommendation.json").read_text())
+          if not isinstance(data, dict):
+              raise SystemExit("recommendation must be a JSON object")
+
+          for key in ("close", "close_reason", "duplicate_of", "labels", "comment"):
+              if key not in data:
+                  raise SystemExit(f"missing key {key}")
+
+          close = data["close"]
+          close_reason = data["close_reason"]
+          duplicate_of = data["duplicate_of"]
+          raw_labels = data["labels"]
+          raw_comment = data["comment"]
+
+          if not isinstance(close, bool):
+              raise SystemExit("close must be boolean")
+          if close_reason not in ("none", "duplicate", "spam"):
+              raise SystemExit(f"invalid close_reason: {close_reason!r}")
+          if not isinstance(raw_labels, list) or not all(isinstance(x, str) for x in raw_labels):
+              raise SystemExit("labels must be array of strings")
+          if not isinstance(raw_comment, str) or not raw_comment.strip():
+              raise SystemExit("comment must be non-empty string")
+
+          applied_labels: list[str] = []
+          seen: set[str] = set()
+          for label in raw_labels:
+              if label in FORBIDDEN_LABELS or label not in repo_label_set or label in seen:
+                  continue
+              seen.add(label)
+              applied_labels.append(label)
+
+          should_close = False
+          if close_reason == "none":
+              if close or duplicate_of is not None:
+                  raise SystemExit("close_reason=none requires close=false and duplicate_of=null")
+          elif close_reason == "duplicate":
+              if not close:
+                  raise SystemExit("close_reason=duplicate requires close=true")
+              if not isinstance(duplicate_of, int) or isinstance(duplicate_of, bool) or duplicate_of not in open_numbers:
+                  raise SystemExit(f"duplicate_of must be an open issue number, got {duplicate_of!r}")
+              if "duplicate" not in repo_label_set:
+                  raise SystemExit("required label missing from repository: duplicate")
+              if "duplicate" not in seen:
+                  seen.add("duplicate")
+                  applied_labels.append("duplicate")
+              should_close = True
+          elif close_reason == "spam":
+              if not close or duplicate_of is not None:
+                  raise SystemExit("close_reason=spam requires close=true and duplicate_of=null")
+              if "invalid" not in repo_label_set:
+                  raise SystemExit("required label missing from repository: invalid")
+              if "invalid" not in seen:
+                  seen.add("invalid")
+                  applied_labels.append("invalid")
+              should_close = True
+
+          if should_close and (SECURITY_RE.search(issue_content) or SECURITY_RE.search(raw_comment)):
+              raise SystemExit("refusing to close security-related issue")
+
+          allowed_urls = extract_allowed_urls(issue_content, repo)
+          sanitized = sanitize_comment(raw_comment, allowed_urls)
+          if not sanitized:
+              raise SystemExit("sanitized comment is empty")
+
+          label_line = ", ".join(f"`{name}`" for name in applied_labels) if applied_labels else "_(none)_"
+          close_json = json.dumps(should_close)
+          if should_close and close_reason == "duplicate":
+              close_line = f"`{close_json}` (`duplicate` of #{duplicate_of})"
+              close_footer = f"Closed as not planned (duplicate of #{duplicate_of})."
+          elif should_close and close_reason == "spam":
+              close_line = f"`{close_json}` (`spam`)"
+              close_footer = "Closed as not planned (spam)."
+          else:
+              close_line = f"`{close_json}`"
+              close_footer = "Issue left open."
+
+          if applied_labels:
+              labels_footer = "Applied labels: " + ", ".join(f"`{name}`" for name in applied_labels) + "."
+          else:
+              labels_footer = "No labels applied."
+
           body = "\n".join([
-              "## Lazyhand triage recommendation",
+              MARKER,
+              "## Lazyhand triage",
               "",
-              f"**Close:** `{close}`",
+              f"**Close:** {close_line}",
               f"**Labels:** {label_line}",
               "",
-              comment,
+              sanitized,
               "",
-              "<details><summary>Raw recommendation</summary>",
-              "",
-              "```json",
-              raw,
-              "```",
-              "",
-              "</details>",
-              "",
-              "_Recommendation only — labels were not applied and the issue was not closed._",
+              f"_{labels_footer} {close_footer}_",
               "",
           ])
           pathlib.Path("/tmp/triage-comment.md").write_text(body)
-          '
-          gh issue comment "$ISSUE_NUMBER" --body-file /tmp/triage-comment.md
+
+          existing_id = None
+          for item in comments:
+              user = item.get("user") or {}
+              if user.get("login") == "github-actions[bot]" and MARKER in (item.get("body") or ""):
+                  existing_id = item["id"]
+
+          actions = {
+              "labels_to_add": applied_labels,
+              "should_close": should_close,
+              "existing_comment_id": existing_id,
+          }
+          pathlib.Path("/tmp/triage-actions.json").write_text(json.dumps(actions) + "\n")
+          PY
+
+          mapfile -t labels_to_add < <(jq -r '.labels_to_add[]' /tmp/triage-actions.json)
+          if [ "${#labels_to_add[@]}" -gt 0 ]; then
+            label_args=()
+            for label in "${labels_to_add[@]}"; do
+              label_args+=(--add-label "$label")
+            done
+            gh issue edit "$ISSUE_NUMBER" --repo "$REPO" "${label_args[@]}"
+          fi
+
+          if [ "$(jq -r '.should_close' /tmp/triage-actions.json)" = "true" ]; then
+            gh issue close "$ISSUE_NUMBER" --repo "$REPO" --reason "not planned"
+          fi
+
+          existing_comment_id=$(jq -r '.existing_comment_id // empty' /tmp/triage-actions.json)
+          if [ -n "$existing_comment_id" ]; then
+            jq -Rs '{body: .}' /tmp/triage-comment.md \
+              | gh api -X PATCH "repos/${REPO}/issues/comments/${existing_comment_id}" --input - > /dev/null
+          else
+            gh issue comment "$ISSUE_NUMBER" --repo "$REPO" --body-file /tmp/triage-comment.md
+          fi
