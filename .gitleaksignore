@@ -1,0 +1,5 @@
+# Verified false positives in git history: model identifier string `qwen3-4b-instruct`
+# assigned to `model_key` in a removed workflow file, matched by generic-api-key.
+fc2696bc36485b74a8af864336f63311832295885710d5a5c446f247854593da:.github/workflows/eval-pilot.yml:generic-api-key:41
+fc2696bc36485b74a8af864336f63311832295885710d5a5c446f247854593da:.github/workflows/eval-pilot.yml:generic-api-key:44
+7346aaa6866dd1cfc83dc1f114609cfcc8160c8f5c894ac25752b63f8d930436:.github/workflows/eval-pilot.yml:generic-api-key:45
