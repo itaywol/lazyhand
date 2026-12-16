@@ -187,14 +187,17 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/v1/chat/completions"))
+            .and(body_partial_json(json!({ "reasoning_effort": "none" })))
             .respond_with(ResponseTemplate::new(400).set_body_string("json_schema unsupported"))
             .up_to_n_times(1)
+            .expect(1)
             .mount(&server)
             .await;
 
         Mock::given(method("POST"))
             .and(path("/v1/chat/completions"))
             .and(header("authorization", "Bearer groq-token"))
+            .and(body_partial_json(json!({ "reasoning_effort": "none" })))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "model": "openai/gpt-oss-20b",
                 "choices": [{
@@ -208,13 +211,21 @@ mod tests {
             .await;
 
         let secrets = Arc::new(MapSecretProvider::new().with("GROQ_KEY", "groq-token"));
-        let prov = OpenAiCompatProvider::new(
-            "groq",
-            format!("{}/v1", server.uri()),
-            "openai/gpt-oss-20b",
-            Some(SecretName::from("GROQ_KEY")),
-            secrets,
-        );
+        let config: UserConfig = toml::from_str(&format!(
+            r#"
+[providers.groq]
+kind = "openai_compat"
+base_url = "{}/v1"
+model = "openai/gpt-oss-20b"
+api_key = {{ secret = "GROQ_KEY" }}
+reasoning_effort = "none"
+"#,
+            server.uri()
+        ))
+        .unwrap();
+        let prov = ProviderRegistry::from_user_config(&config, secrets)
+            .get("groq")
+            .unwrap();
 
         let resp = prov
             .decide(sample_request(), &CallContext::default())
@@ -435,6 +446,9 @@ api_key = {{ secret = "OPENAI_KEY" }}
         );
         assert_eq!(turn.usage.output_tokens, Some(2));
         assert!(compat.as_agent().is_some());
+        let requests = openai.received_requests().await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert!(body.get("reasoning_effort").is_none());
     }
 
     #[tokio::test]
@@ -443,6 +457,7 @@ api_key = {{ secret = "OPENAI_KEY" }}
         Mock::given(method("POST"))
             .and(path("/v1/chat/completions"))
             .and(body_partial_json(json!({
+                "reasoning_effort": "low",
                 "tools": [{ "function": { "name": "fs_read" } }],
                 "messages": [{ "role": "tool", "name": "fs_read" }]
             })))
@@ -470,7 +485,8 @@ api_key = {{ secret = "OPENAI_KEY" }}
             "gpt",
             None,
             Arc::new(MapSecretProvider::new()),
-        );
+        )
+        .with_reasoning_effort(Some("low".into()));
         let turn = AgentBackend::complete(
             &compat,
             AgentCompletion {

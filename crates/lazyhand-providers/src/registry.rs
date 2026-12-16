@@ -82,6 +82,7 @@ impl ProviderRegistry {
                         key_name,
                         Arc::clone(&secrets),
                     )
+                    .with_reasoning_effort(def.reasoning_effort.clone())
                     .with_token_limits(limits),
                 ),
             };

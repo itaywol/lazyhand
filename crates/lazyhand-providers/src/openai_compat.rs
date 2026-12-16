@@ -24,6 +24,7 @@ pub struct OpenAiCompatProvider {
     secrets: Arc<dyn SecretProvider>,
     client: reqwest::Client,
     limits: TokenLimits,
+    reasoning_effort: Option<String>,
 }
 
 impl OpenAiCompatProvider {
@@ -42,11 +43,17 @@ impl OpenAiCompatProvider {
             secrets,
             client: reqwest::Client::new(),
             limits: TokenLimits::default(),
+            reasoning_effort: None,
         }
     }
 
     pub fn with_token_limits(mut self, limits: TokenLimits) -> Self {
         self.limits = limits;
+        self
+    }
+
+    pub fn with_reasoning_effort(mut self, effort: Option<String>) -> Self {
+        self.reasoning_effort = effort;
         self
     }
 
@@ -56,6 +63,21 @@ impl OpenAiCompatProvider {
         } else {
             format!("{}/chat/completions", self.base_url)
         }
+    }
+
+    async fn post_completion(
+        &self,
+        mut body: Value,
+        cx: &CallContext,
+    ) -> Result<Value, ProviderError> {
+        if let Some(effort) = &self.reasoning_effort {
+            body["reasoning_effort"] = json!(effort);
+        }
+        let api_key = self
+            .api_key_secret
+            .as_ref()
+            .map(|name| (name, self.secrets.as_ref()));
+        post_json(&self.client, &self.id, &self.endpoint(), &body, api_key, cx).await
     }
 
     async fn call_completions(
@@ -81,11 +103,7 @@ impl OpenAiCompatProvider {
             });
         }
 
-        let api_key = self
-            .api_key_secret
-            .as_ref()
-            .map(|name| (name, self.secrets.as_ref()));
-        let raw = post_json(&self.client, &self.id, &self.endpoint(), &body, api_key, cx).await?;
+        let raw = self.post_completion(body, cx).await?;
 
         let content = raw["choices"][0]["message"]["content"]
             .as_str()
@@ -173,11 +191,7 @@ impl AgentBackend for OpenAiCompatProvider {
         if let Some(max_tokens) = req.max_tokens {
             body["max_tokens"] = json!(max_tokens);
         }
-        let api_key = self
-            .api_key_secret
-            .as_ref()
-            .map(|name| (name, self.secrets.as_ref()));
-        let raw = post_json(&self.client, &self.id, &self.endpoint(), &body, api_key, cx).await?;
+        let raw = self.post_completion(body, cx).await?;
         let choice = &raw["choices"][0];
         let message = &choice["message"];
         if message.is_null() {
