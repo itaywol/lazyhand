@@ -23,6 +23,7 @@ use crate::capabilities::{CapabilityCx, SensitiveValue, elevate_with_events};
 use crate::engine::RunMode;
 
 const AGENT_SYSTEM_OPENER: &str = "You are an agent running inside a Lazyhand harness. You can act only through the tools listed below, within the grants and budgets shown; there is no other network, file, or shell access.";
+const TRUNCATED_EXCERPT_CHARS: usize = 2_000;
 
 #[derive(Debug, PartialEq, Eq)]
 struct AllowSet {
@@ -229,7 +230,9 @@ async fn run_agent(
     let mut stop_reason = "max_steps".to_string();
     let mut compacted = false;
     let mut repairs = 0u32;
+    let mut last_validation_err: Option<String> = None;
     let mut turn_cap_hit: Option<u64> = None;
+    let mut truncated_turn: Option<JsonValue> = None;
     let deadline = Instant::now() + Duration::from_millis(limits.timeout_ms);
     let tools = tool_definitions(&allow.names);
 
@@ -270,11 +273,23 @@ async fn run_agent(
             )
             .await
         {
-            Ok(turn) => turn,
+            Ok(turn) => {
+                last_validation_err = None;
+                turn
+            }
             Err(err) => {
+                let redacted = cx.trace.redactor().redact(&err.to_string());
+                if let Some(val_err) = last_validation_err {
+                    span.set_attr("validation_error", json!(val_err));
+                    span.set_status(SpanStatus::Error);
+                    span.finish();
+                    return Err(runtime(format!(
+                        "{val_err} (repair turn failed: {redacted})"
+                    )));
+                }
                 span.set_status(SpanStatus::Error);
                 span.finish();
-                return Err(runtime(cx.trace.redactor().redact(&err.to_string())));
+                return Err(runtime(redacted));
             }
         };
         add_usage(&mut usage, &turn.usage);
@@ -307,6 +322,11 @@ async fn run_agent(
             TurnFinish::Length => {
                 stop_reason = "max_tokens".into();
                 turn_cap_hit = Some(remaining);
+                truncated_turn = Some(truncated_turn_summary(
+                    &turn,
+                    remaining,
+                    cx.trace.redactor(),
+                ));
                 break;
             }
             TurnFinish::Stop | TurnFinish::ToolCalls => {
@@ -320,11 +340,13 @@ async fn run_agent(
                         repairs += 1;
                         messages.push(turn.message);
                         messages.push(AgentMessage::user(format!(
-                        "The output failed schema validation: {err}. Reply with only a JSON object that matches the schema."
-                    )));
+                            "The output failed schema validation: {err}. Reply with only a JSON object that matches the schema."
+                        )));
+                        last_validation_err = Some(err);
                     }
-                    Err(_) => {
+                    Err(err) => {
                         stop_reason = "invalid_output".into();
+                        span.set_attr("validation_error", json!(err));
                         span.set_status(SpanStatus::Error);
                         break;
                     }
@@ -342,14 +364,18 @@ async fn run_agent(
     span.set_attr("stop_reason", json!(stop_reason));
     span.set_attr("artifact", artifact.clone());
     span.set_attr("steps", json!(steps));
-    span.set_attr(
-        "usage",
-        json!({
-            "input_tokens": usage.input_tokens.unwrap_or(0),
-            "output_tokens": usage.output_tokens.unwrap_or(0),
-        }),
-    );
+    let mut usage_json = json!({
+        "input_tokens": usage.input_tokens.unwrap_or(0),
+        "output_tokens": usage.output_tokens.unwrap_or(0),
+    });
+    if let Some(rt) = usage.reasoning_tokens {
+        usage_json["reasoning_tokens"] = json!(rt);
+    }
+    span.set_attr("usage", usage_json);
     span.set_attr("context.compacted", json!(compacted));
+    if let Some(summary) = truncated_turn {
+        span.set_attr("truncated_turn", summary);
+    }
     let span_id = span.span_id().to_string();
     span.finish();
 
@@ -372,6 +398,66 @@ async fn run_agent(
     out.set("usage", usage_tbl)?;
     out.set("stop_reason", stop_reason)?;
     Ok(out)
+}
+
+fn truncated_turn_summary(
+    turn: &lazyhand_providers::AgentTurn,
+    cap: u64,
+    redactor: &lazyhand_secrets::Redactor,
+) -> JsonValue {
+    let mut obj = serde_json::Map::new();
+    obj.insert("cap".into(), json!(cap));
+    let content_chars = turn.message.content.chars().count();
+    obj.insert("content_chars".into(), json!(content_chars));
+    if content_chars > 0 {
+        let redacted = redactor.redact(&turn.message.content);
+        obj.insert(
+            "content_tail".into(),
+            json!(tail_excerpt(&redacted, TRUNCATED_EXCERPT_CHARS)),
+        );
+    }
+    if let Some(reasoning) = turn.reasoning.as_deref().filter(|s| !s.is_empty()) {
+        obj.insert("reasoning_chars".into(), json!(reasoning.chars().count()));
+        let redacted = redactor.redact(reasoning);
+        obj.insert(
+            "reasoning_tail".into(),
+            json!(tail_excerpt(&redacted, TRUNCATED_EXCERPT_CHARS)),
+        );
+    }
+    if !turn.message.tool_calls.is_empty() {
+        let calls: Vec<JsonValue> = turn
+            .message
+            .tool_calls
+            .iter()
+            .map(|call| {
+                let args_chars = match &call.arguments {
+                    JsonValue::String(raw) => raw.chars().count(),
+                    other => other.to_string().chars().count(),
+                };
+                json!({
+                    "name": call.name,
+                    "arguments_chars": args_chars,
+                })
+            })
+            .collect();
+        obj.insert("tool_calls".into(), JsonValue::Array(calls));
+    }
+    if let Some(ot) = turn.usage.output_tokens {
+        obj.insert("output_tokens".into(), json!(ot));
+    }
+    if let Some(rt) = turn.usage.reasoning_tokens {
+        obj.insert("reasoning_tokens".into(), json!(rt));
+    }
+    JsonValue::Object(obj)
+}
+
+fn tail_excerpt(text: &str, max_chars: usize) -> String {
+    let total = text.chars().count();
+    if total <= max_chars {
+        return text.to_string();
+    }
+    let tail: String = text.chars().skip(total - max_chars).collect();
+    format!("...{tail}")
 }
 
 fn limit_stop_message(
@@ -1150,6 +1236,9 @@ fn token_total(usage: &Usage) -> u64 {
 fn add_usage(total: &mut Usage, turn: &Usage) {
     total.input_tokens = Some(total.input_tokens.unwrap_or(0) + turn.input_tokens.unwrap_or(0));
     total.output_tokens = Some(total.output_tokens.unwrap_or(0) + turn.output_tokens.unwrap_or(0));
+    if let Some(rt) = turn.reasoning_tokens {
+        total.reasoning_tokens = Some(total.reasoning_tokens.unwrap_or(0) + rt);
+    }
 }
 
 fn runtime(message: impl Into<String>) -> mlua::Error {
@@ -1385,6 +1474,7 @@ mod tests {
         let usage = Usage {
             input_tokens: Some(24_000),
             output_tokens: Some(600),
+            reasoning_tokens: None,
         };
         let steps = limit_stop_message("explore", "max_steps", &limits, &usage, None).unwrap();
         assert!(steps.contains("max_steps (8)"), "{steps}");

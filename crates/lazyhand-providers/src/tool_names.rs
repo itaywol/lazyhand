@@ -115,6 +115,7 @@ mod tests {
             finish: TurnFinish::ToolCalls,
             usage: Usage::default(),
             model: "m".into(),
+            reasoning: None,
         };
         let restored = names.restore(turn);
         assert_eq!(restored.message.tool_calls[0].name, "fs.read");

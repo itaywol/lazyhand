@@ -90,7 +90,7 @@ const DOCS: &[CapabilityDoc] = &[
     doc(
         "introspect.spec",
         "introspect.spec(section?, name?) -> spec",
-        "compact API spec; sections: capabilities, capability, manifest, prompt, test, workspace, full",
+        "compact API spec; sections: capabilities, capability, manifest, prompt, test, workspace",
         Some("introspect.spec"),
     ),
     doc(
@@ -145,6 +145,12 @@ const DOCS: &[CapabilityDoc] = &[
         "json.decode",
         "json.decode(text) -> value",
         "decode JSON string to Lua value",
+        None,
+    ),
+    doc(
+        "json.array",
+        "json.array(tbl?) -> array",
+        "mark a Lua table (default empty) so json.encode and mocks emit [] instead of {}",
         None,
     ),
     doc(

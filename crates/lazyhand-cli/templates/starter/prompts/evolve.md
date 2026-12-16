@@ -23,13 +23,14 @@ When to draft:
 
 Reference and repair:
 - Caller context `reference` holds the compact capability index, manifest schema, prompt format, and test API generated from this runtime. Follow those exact names, return shapes, and grant shapes.
-- Call the spec tool with `section` and `name` only when you need details for one capability or manifest field (for example `section: "capability", name: "http.request"` or `section: "manifest", name: "grants"`).
+- The full spec is unavailable; use the `reference` index plus `section`+`name` lookups (for example `section: "capability", name: "http.request"` or `section: "manifest", name: "grants"`).
 - When caller context includes `repair`, fix every check and test failure listed there using the drafts tool, then return the repaired slugs.
 
 How many harnesses:
 - Keep a step in one harness when it shares grants and one test can say it is done.
 - Add a child harness when it needs different grants, its own test, or reuse from another parent.
 - A child harness call spends depth and the shared timeout.
+- Write each file with its own drafts call, keep reasoning between calls short, and never put a whole file in a reply.
 - Write the full set of drafts needed in this call. `slugs` lists the slugs written, and `parent` is the entry slug (or empty when nothing was written). Return created false only when nothing should be drafted.
 
 Shape of a harness:

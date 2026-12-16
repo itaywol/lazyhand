@@ -291,6 +291,7 @@ fn shape_span_data(
                 copy_attr(&mut data, attrs, "steps", "steps");
                 copy_attr(&mut data, attrs, "usage", "usage");
                 copy_attr(&mut data, attrs, "context.compacted", "compacted");
+                copy_attr(&mut data, attrs, "truncated_turn", "truncated_turn");
             }
         }
         "mcp.call" | "mcp.list" | "mcp.search" => {

@@ -555,4 +555,82 @@ max_output_tokens = 256
         assert_eq!(offline.context_tokens(), None);
         assert_eq!(offline.max_output_tokens, None);
     }
+
+    #[tokio::test]
+    async fn openai_agent_length_finish_captures_reasoning_tokens_and_partial_tool_call() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "model": "qwen",
+                "choices": [{
+                    "finish_reason": "length",
+                    "message": {
+                        "role": "assistant",
+                        "content": "partial reply",
+                        "reasoning": "long reasoning trace",
+                        "tool_calls": [{
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {
+                                "name": "drafts_write",
+                                "arguments": "{\"name\":\"triage\",\"content\":\"unterminated"
+                            }
+                        }]
+                    }
+                }],
+                "usage": {
+                    "prompt_tokens": 500,
+                    "completion_tokens": 8192,
+                    "completion_tokens_details": { "reasoning_tokens": 7900 }
+                }
+            })))
+            .mount(&server)
+            .await;
+        let compat = OpenAiCompatProvider::new(
+            "compat",
+            format!("{}/v1", server.uri()),
+            "qwen",
+            None,
+            Arc::new(MapSecretProvider::new()),
+        );
+        let turn = AgentBackend::complete(
+            &compat,
+            AgentCompletion {
+                prompt_name: "evolve".into(),
+                messages: vec![AgentMessage::user("go")],
+                tools: vec![ToolDefinition {
+                    name: "drafts.write".into(),
+                    description: "write".into(),
+                    parameters: json!({ "type": "object" }),
+                }],
+                max_tokens: Some(8192),
+            },
+            &CallContext::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(turn.finish, TurnFinish::Length);
+        assert_eq!(turn.usage.reasoning_tokens, Some(7900));
+        assert_eq!(turn.reasoning.as_deref(), Some("long reasoning trace"));
+        assert_eq!(turn.message.tool_calls.len(), 1);
+        assert_eq!(turn.message.tool_calls[0].name, "drafts.write");
+    }
+
+    #[test]
+    fn schema_validation_explains_empty_object_where_array_expected() {
+        let schema = json!({
+            "type": "object",
+            "required": ["labels"],
+            "properties": {
+                "labels": { "type": "array", "items": { "type": "string" } }
+            }
+        });
+        let err = parse_validated_json(r#"{"labels":{}}"#, &schema)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("/labels"), "{err}");
+        assert!(err.contains("empty Lua table"), "{err}");
+        assert!(err.contains("json.array()"), "{err}");
+    }
 }

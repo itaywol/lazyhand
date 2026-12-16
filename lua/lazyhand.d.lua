@@ -117,6 +117,10 @@ function json.encode(value) end
 ---@return any
 function json.decode(text) end
 
+---@param tbl? table
+---@return any[]
+function json.array(tbl) end
+
 ---@class JudgeArgs
 ---@field prompt string
 ---@field inputs? table<string, any>

@@ -105,6 +105,8 @@ pub struct AgentTurn {
     pub finish: TurnFinish,
     pub usage: Usage,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
 }
 
 /// A single tool-calling completion request.
@@ -155,7 +157,9 @@ pub fn parse_validated_json(raw: &str, schema: &Value) -> Result<Value, Provider
     let validator = jsonschema::validator_for(schema)
         .map_err(|err| invalid(format!("failed to compile output schema: {err}")))?;
     if let Err(err) = validator.validate(&parsed) {
-        return Err(invalid(format!("JSON schema validation failed: {err}")));
+        return Err(invalid(crate::chat_schema::format_schema_validation_error(
+            &err,
+        )));
     }
     Ok(parsed)
 }
@@ -242,13 +246,17 @@ pub(crate) fn turn_from_api_message(
             });
         }
     }
-    let finish = if !tool_calls.is_empty() {
-        TurnFinish::ToolCalls
-    } else if finish_reason == Some("length") {
+    let finish = if finish_reason == Some("length") {
         TurnFinish::Length
+    } else if !tool_calls.is_empty() {
+        TurnFinish::ToolCalls
     } else {
         TurnFinish::Stop
     };
+    let reasoning = ["reasoning", "reasoning_content", "thinking"]
+        .into_iter()
+        .find_map(|key| message[key].as_str().filter(|text| !text.is_empty()))
+        .map(str::to_string);
     Ok(AgentTurn {
         message: AgentMessage {
             role: AgentRole::Assistant,
@@ -260,6 +268,7 @@ pub(crate) fn turn_from_api_message(
         finish,
         usage,
         model,
+        reasoning,
     })
 }
 
