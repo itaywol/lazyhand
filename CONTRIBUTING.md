@@ -25,7 +25,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test -p lazyhand-runtime --no-default-features --features lua54
 cargo test -p lazyhand-cli --no-default-features --features lua54
-cargo run -p lazyhand-cli -- check examples/vuln-triage && cargo run -p lazyhand-cli -- test examples/vuln-triage
+cargo run -p lazyhand-cli -- check examples/ci-issue-triage && cargo run -p lazyhand-cli -- test examples/ci-issue-triage
 cargo run -p lazyhand-cli -- check crates/lazyhand-cli/templates/starter && cargo run -p lazyhand-cli -- test crates/lazyhand-cli/templates/starter
 ```
 

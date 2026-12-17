@@ -65,7 +65,7 @@ mod tests {
     fn sample_manifest() -> Manifest {
         let yaml = r#"
 schema: lazyhand/1
-name: vuln-triage
+name: sample
 version: 0.1.0
 limits:
   timeout: 15m

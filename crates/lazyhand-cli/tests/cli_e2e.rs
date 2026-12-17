@@ -7,15 +7,6 @@ use assert_cmd::Command as AssertCommand;
 use lazyhand_testkit::TempHarness;
 use predicates::prelude::*;
 
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf()
-}
-
 fn lazyhand_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_lazyhand"))
 }
@@ -33,52 +24,103 @@ fn cli_version_reports_crate_version() {
 }
 
 #[test]
-fn cli_check_and_test_vuln_triage_example() {
-    let example = repo_root().join("examples/vuln-triage");
+fn cli_run_dry_run_stubs_judge_fixtures_and_trace() {
+    let prompt = r#"---
+name: rank
+inputs:
+  item: { type: string }
+questions:
+  ok:
+    type: noul
+    instructions: Is this item ok?
+---
+Item {{ item }}.
+"#;
+    let h = TempHarness::builder()
+        .manifest(
+            r#"schema: lazyhand/1
+name: sample
+version: 0.1.0
+limits:
+  timeout: 30s
+  max_judge_calls: 5
+grants:
+  - action: shell.run
+    when: { program: ["echo"] }
+  - action: judge.call
+    when: { provider: ["ollama"] }
+providers:
+  default: ollama
+  allow: [ollama]
+"#,
+        )
+        .lua(
+            r#"function harness.main()
+  local ran = shell.run { program = "echo", args = { "ping" } }
+  local v = judge { prompt = "rank", inputs = { item = "a" } }
+  return { stdout = ran.stdout, ok = v.ok.value, probability = v.ok.probability }
+end
+"#,
+        )
+        .prompt("rank.md", prompt)
+        .build();
 
-    AssertCommand::new(lazyhand_bin())
-        .arg("check")
-        .arg(&example)
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("OK (0 errors, 0 warnings)"));
+    let stubs = h.root().join("stubs.yaml");
+    std::fs::write(
+        &stubs,
+        "shell:\n  - program: echo\n    args:\n      - ping\n    exit_code: 0\n    stdout: stubbed-echo\n    stderr: \"\"\n",
+    )
+    .unwrap();
 
-    AssertCommand::new(lazyhand_bin())
-        .arg("test")
-        .arg(&example)
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("6 passed, 0 failed"));
-}
+    let prompt_on_disk = std::fs::read_to_string(h.root().join("prompts/rank.md")).unwrap();
+    let tpl = lazyhand_format::PromptTemplate::parse(
+        camino::Utf8Path::new("prompts/rank.md"),
+        &prompt_on_disk,
+    )
+    .unwrap();
+    let rendered = tpl
+        .render(&indexmap::IndexMap::from([(
+            "item".into(),
+            lazyhand_format::PromptInputValue::plain(serde_json::json!("a")),
+        )]))
+        .unwrap();
+    let fixture = serde_json::json!({
+        "prompt_name": "rank",
+        "prompt_hash": tpl.hash,
+        "fixture_key_hash": rendered.fixture_key_hash,
+        "inputs": { "item": "a" },
+        "model": "mock",
+        "answers": {
+            "ok": { "type": "noul", "value": true, "probability": 0.93 }
+        }
+    });
+    let fix_dir = h.root().join("judge");
+    std::fs::create_dir_all(&fix_dir).unwrap();
+    std::fs::write(
+        fix_dir.join("rank.json"),
+        serde_json::to_vec_pretty(&fixture).unwrap(),
+    )
+    .unwrap();
 
-#[test]
-fn cli_run_vuln_triage_with_stubs_and_judge_fixtures_and_trace() {
-    let example = repo_root().join("examples/vuln-triage");
-    let sample_repo = example.join("fixtures/sample-repo");
-    let stubs = example.join("tests/fixtures/stubs.yaml");
-    let fixtures = example.join("tests/fixtures/judge");
     let tmp = tempfile::tempdir().unwrap();
     let trace_file = tmp.path().join("run.trace.jsonl");
 
     AssertCommand::new(lazyhand_bin())
         .arg("run")
-        .arg(&example)
-        .arg("--input")
-        .arg(format!("repo={}", sample_repo.display()))
+        .arg(h.root())
         .arg("--dry-run")
         .arg("--stubs")
         .arg(&stubs)
         .arg("--judge-fixtures")
-        .arg(&fixtures)
+        .arg(&fix_dir)
         .arg("--approve")
         .arg("deny")
         .arg("--trace")
         .arg(format!("file:{}", trace_file.display()))
         .assert()
         .success()
-        .stdout(predicate::str::contains("RUSTSEC-2026-0001"))
-        .stdout(predicate::str::contains("0.93"))
-        .stdout(predicate::str::contains("high"));
+        .stdout(predicate::str::contains("stubbed-echo"))
+        .stdout(predicate::str::contains("0.93"));
 
     AssertCommand::new(lazyhand_bin())
         .arg("trace")
@@ -87,24 +129,6 @@ fn cli_run_vuln_triage_with_stubs_and_judge_fixtures_and_trace() {
         .success()
         .stdout(predicate::str::contains("lazyhand.run"))
         .stdout(predicate::str::contains("lazyhand.judge"));
-
-    AssertCommand::new(lazyhand_bin())
-        .arg("run")
-        .arg(&example)
-        .arg("--input")
-        .arg(format!("repo={}", sample_repo.display()))
-        .arg("--input")
-        .arg("report_path=/elsewhere/report.md")
-        .arg("--dry-run")
-        .arg("--stubs")
-        .arg(&stubs)
-        .arg("--judge-fixtures")
-        .arg(&fixtures)
-        .arg("--approve")
-        .arg("deny")
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("./work/report.md"));
 }
 
 #[test]
@@ -326,12 +350,26 @@ end
 }
 
 #[test]
-fn cli_graph_vuln_triage_json_and_mermaid() {
-    let example = repo_root().join("examples/vuln-triage");
+fn cli_graph_json_and_mermaid() {
+    let h = TempHarness::builder()
+        .manifest("schema: lazyhand/1\nname: sample\nversion: 0.1.0\n")
+        .lua(
+            r#"function harness.main()
+  if ready then
+    shell.run { program = "echo" }
+  end
+  for _, item in ipairs(items) do
+    judge { prompt = "rank", inputs = { item = item } }
+  end
+  return { ok = true }
+end
+"#,
+        )
+        .build();
 
     let json = AssertCommand::new(lazyhand_bin())
         .arg("graph")
-        .arg(&example)
+        .arg(h.root())
         .arg("--format")
         .arg("json")
         .assert()
@@ -342,16 +380,16 @@ fn cli_graph_vuln_triage_json_and_mermaid() {
     let json = String::from_utf8(json).unwrap();
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(value["v"], 1);
-    assert_eq!(value["harness"], "vuln-triage");
+    assert_eq!(value["harness"], "sample");
     assert_eq!(value["version"], "0.1.0");
     assert!(json.contains("\"file\": \"harness.lua\""));
-    assert!(json.contains("shell.run cargo"));
-    assert!(json.contains("judge triage-finding"));
+    assert!(json.contains("shell.run echo"));
+    assert!(json.contains("judge rank"));
     assert!(json.contains("\"kind\": \"entry\""));
 
     let mermaid = AssertCommand::new(lazyhand_bin())
         .arg("graph")
-        .arg(&example)
+        .arg(h.root())
         .arg("--format")
         .arg("mermaid")
         .assert()
@@ -369,7 +407,7 @@ fn cli_graph_vuln_triage_json_and_mermaid() {
     let out = tmp.path().join("graph.mmd");
     AssertCommand::new(lazyhand_bin())
         .arg("graph")
-        .arg(&example)
+        .arg(h.root())
         .arg("--format")
         .arg("mermaid")
         .arg("--output")

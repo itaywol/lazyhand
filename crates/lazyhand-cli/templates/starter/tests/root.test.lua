@@ -24,7 +24,7 @@ t.test("routes to a matching promoted harness", function()
     workspace = {
       harnesses = {
         { name = "root", path = ".", version = "0.1.0", graph = {} },
-        { name = "vuln-triage", path = "harnesses/vuln-triage", version = "0.1.0", graph = { nodes = 4 } },
+        { name = "specialist", path = "harnesses/specialist", version = "0.1.0", graph = { nodes = 4 } },
       },
     },
   })
@@ -32,7 +32,7 @@ t.test("routes to a matching promoted harness", function()
     intent = { value = "run", probability = 0.98 },
     matches = { value = true, probability = 0.95 },
   })
-  t.mock.harness({ target = "vuln-triage" }, {
+  t.mock.harness({ target = "specialist" }, {
     status = "ok",
     output = { findings = 2 },
     run_id = "child-1",
@@ -40,7 +40,7 @@ t.test("routes to a matching promoted harness", function()
   })
 
   local out = t.run({ task = "triage rustsec advisories" })
-  t.expect(out.delegated_to):equals("vuln-triage")
+  t.expect(out.delegated_to):equals("specialist")
   t.expect(out.result.findings):equals(2)
   t.expect(out.draft_created):is_nil()
   t.expect(t.calls.judge):equals(1)
