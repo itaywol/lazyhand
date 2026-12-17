@@ -950,7 +950,7 @@ mod tests {
 
     #[test]
     fn logical_names_and_draft_paths() {
-        assert!(is_logical_harness_name("vuln-triage"));
+        assert!(is_logical_harness_name("sample-harness"));
         assert!(!is_logical_harness_name("./child"));
         assert!(!is_logical_harness_name("../child"));
         assert!(!is_logical_harness_name("a/b"));

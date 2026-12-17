@@ -122,8 +122,6 @@ lazyhand run <target> "<value>"
 - `lazyhand run <target> <value>` requires that target harness to declare exactly one input.
 - A positional value together with `--input` for that same input is an error.
 
-See `examples/vuln-triage` for a complete runnable harness.
-
 ## Run errors
 
 A Lua error or an uncaught capability error finishes the run with status `error`. `lazyhand run` prints that error, exits non-zero, and still writes `runs/<run_id>.jsonl` and `.lazyhand/last-trace.jsonl`.
