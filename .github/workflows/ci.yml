@@ -63,3 +63,126 @@ jobs:
           tool: cargo-deny@0.22.2
       - name: Run cargo-deny
         run: cargo deny --log-level warn --manifest-path ./Cargo.toml --all-features check
+
+  install:
+    name: Installer (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # No stable release is published yet, so the default install must take the
+      # prerelease fallback. A later stable release should update this assertion.
+      - name: Install newest release
+        if: runner.os != 'Windows'
+        env:
+          LAZYHAND_INSTALL_DIR: ${{ runner.temp }}/lazyhand-default
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          unset LAZYHAND_VERSION
+          sh ./install.sh > install-default.out
+          cat install-default.out
+          grep -F "No stable release yet; installing prerelease" install-default.out
+          "$LAZYHAND_INSTALL_DIR/lazyhand" --version
+
+      - name: Install newest release
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          LAZYHAND_INSTALL_DIR: ${{ runner.temp }}/lazyhand-default
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          Remove-Item Env:LAZYHAND_VERSION -ErrorAction SilentlyContinue
+          ./install.ps1 *> install-default.out
+          Get-Content install-default.out
+          if (-not (Select-String -Path install-default.out -Pattern 'No stable release yet; installing prerelease' -Quiet)) {
+            throw 'prerelease fallback message was not printed'
+          }
+          & (Join-Path $env:LAZYHAND_INSTALL_DIR 'lazyhand.exe') --version
+
+      - name: Install pinned release
+        if: runner.os != 'Windows'
+        env:
+          LAZYHAND_INSTALL_DIR: ${{ runner.temp }}/lazyhand-pinned
+          LAZYHAND_VERSION: v0.1.0-beta.1
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sh ./install.sh > install-pinned.out
+          cat install-pinned.out
+          if grep -F "No stable release yet" install-pinned.out; then
+            echo "pinned version should not use the prerelease fallback"
+            exit 1
+          fi
+          version=$("$LAZYHAND_INSTALL_DIR/lazyhand" --version)
+          printf '%s\n' "$version"
+          printf '%s\n' "$version" | grep -F '0.1.0-beta.1'
+
+      - name: Install pinned release
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          LAZYHAND_INSTALL_DIR: ${{ runner.temp }}/lazyhand-pinned
+          LAZYHAND_VERSION: v0.1.0-beta.1
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          ./install.ps1 *> install-pinned.out
+          Get-Content install-pinned.out
+          if (Select-String -Path install-pinned.out -Pattern 'No stable release yet' -Quiet) {
+            throw 'pinned version should not use the prerelease fallback'
+          }
+          $version = & (Join-Path $env:LAZYHAND_INSTALL_DIR 'lazyhand.exe') --version
+          Write-Host $version
+          if ($version -notmatch '0.1.0-beta.1') { throw "unexpected version: $version" }
+
+      - name: Unknown version fails
+        if: runner.os != 'Windows'
+        env:
+          LAZYHAND_INSTALL_DIR: ${{ runner.temp }}/lazyhand-missing
+          LAZYHAND_VERSION: v0.0.0-does-not-exist
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          set +e
+          sh ./install.sh > install-missing.out 2> install-missing.err
+          status=$?
+          set -e
+          cat install-missing.out
+          cat install-missing.err >&2
+          if [ "$status" -eq 0 ]; then
+            echo "expected a non-zero exit for an unknown version"
+            exit 1
+          fi
+          if ! grep -E 'no release found for v0.0.0-does-not-exist|could not resolve lazyhand version' install-missing.out install-missing.err >/dev/null; then
+            echo "expected a clear version error"
+            exit 1
+          fi
+
+      - name: Unknown version fails
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          LAZYHAND_INSTALL_DIR: ${{ runner.temp }}/lazyhand-missing
+          LAZYHAND_VERSION: v0.0.0-does-not-exist
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          $failed = $false
+          $message = ''
+          try {
+            ./install.ps1 *> install-missing.out
+          } catch {
+            $failed = $true
+            $message = $_.Exception.Message
+            Write-Host $message
+          }
+          if (Test-Path install-missing.out) { Get-Content install-missing.out }
+          if (-not $failed) { throw 'expected a non-zero exit for an unknown version' }
+          if ($message -notmatch 'no release found for v0.0.0-does-not-exist|could not resolve lazyhand version') {
+            throw "expected a clear version error, got: $message"
+          }
