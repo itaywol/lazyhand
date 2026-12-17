@@ -14,7 +14,7 @@ pub(crate) struct InitLspArgs {
     pub(crate) dir: Option<PathBuf>,
 }
 
-pub(crate) fn lsp_files() -> Result<[(&'static str, String); 3]> {
+pub(crate) fn lsp_files() -> Result<Vec<(&'static str, String)>> {
     let luarc = serde_json::json!({
         "$schema": "https://raw.githubusercontent.com/LuaLS/vscode-lua/master/setting/schema.json",
         "runtime": {
@@ -29,19 +29,30 @@ pub(crate) fn lsp_files() -> Result<[(&'static str, String); 3]> {
         }
     });
     let schema = generate_manifest_schema();
-    Ok([
+    Ok(vec![
         ("lazyhand.d.lua", LAZYHAND_D_LUA.to_string()),
         (".luarc.json", serde_json::to_string_pretty(&luarc)? + "\n"),
         (
             "manifest.schema.json",
             serde_json::to_string_pretty(&schema)? + "\n",
         ),
+        (
+            "lazyhand.toml.schema.json",
+            crate::setup::schema::toml_schema_text(),
+        ),
     ])
+}
+
+pub(crate) fn user_editor_files() -> Result<Vec<(&'static str, String)>> {
+    Ok(lsp_files()?
+        .into_iter()
+        .filter(|(name, _)| *name != ".luarc.json")
+        .collect())
 }
 
 pub(crate) fn write_lsp_files(dir: &Path) -> Result<Vec<PathBuf>> {
     std::fs::create_dir_all(dir)?;
-    let mut written = Vec::with_capacity(3);
+    let mut written = Vec::new();
     for (rel, content) in lsp_files()? {
         let path = dir.join(rel);
         std::fs::write(&path, content)?;

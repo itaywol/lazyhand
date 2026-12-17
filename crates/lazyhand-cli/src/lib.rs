@@ -2,6 +2,7 @@ mod cli;
 mod commands;
 mod inputs;
 mod runtime_setup;
+mod setup;
 mod trace_io;
 mod watch;
 
