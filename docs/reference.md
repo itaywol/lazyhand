@@ -141,13 +141,15 @@ Inside a harness, `pcall` around `fs`, `shell`, `http`, `judge`, `agent.run`, `h
 
 `tostring` on that table is `message`. A direct `mcp.call` that detects breaking schema drift raises `kind = "mcp.drift"` with `server`, `tool`, `change`, `reason`, `locked_sha256`, and `live_sha256` on the same table. A child that fails while running raises `kind = "child_failed"` with that child's `run_id`; when the cause is drift, `detail` is that drift object. The parent trace still contains the child run span with status `error`. Denials before the child starts, such as `_drafts/` or `max_depth`, still return a result table.
 
-`agent.run` raises `kind = "limit"` when the agent stops on `max_steps` or `max_tokens` without a result. This includes a model turn cut off at the per-turn output cap. The fault also carries `stop_reason`, `steps`, `usage`, `artifact`, `token_budget`, and `span_id` from that call, already redacted. The message names the limit and its value, and an uncaught raise ends the run with status `error` and a non-zero exit. `invalid_output`, `timeout` and `cancelled` stops still return `stop_reason` on the result table.
+`agent.run` raises `kind = "limit"` when the agent stops on `max_steps` or `max_tokens` without a result. This includes a model turn cut off at the per-turn output cap. The fault also carries `stop_reason`, `steps`, `usage`, `artifact`, `token_budget`, and `span_id` from that call, already redacted. The message names the limit and its value, and an uncaught raise ends the run with status `error` and a non-zero exit. `invalid_output`, `timeout` and `cancelled` stops still return `stop_reason` on the result table. `invalid_output` also includes `validation_error`, the redacted schema error from the last invalid reply. `finished`, `timeout`, and `cancelled` omit it.
 
 `agent.run` `allow` entries are capability names or grant objects (`{ action, when }`). A grant is intersected with the parent grants and ask rules and cannot add an action or a wider `when`. Dispatch and elevation during that call stay inside the intersection: an ask rule cannot approve a path the narrowed `when` excludes. `limits.folders`, `limits.hosts`, and a parent sandbox still apply. A name with no `when` keeps the parent policy for that tool.
 
 `introspect.policy()` (grant `introspect` or `introspect.policy`) returns the effective grants, approval channel and rules, limits, `providers.default` / `providers.allow`, and the mcp allowlist. It does not return secret values. The call is traced like the other introspect methods.
 
 `json.null` is the JSON null sentinel. `json.decode("null")` returns it, `json.encode` emits `null`, and `json.is_null` is true for `nil` and `json.null`. Encoding a Lua `nil` is unchanged.
+
+`json.validate(value, schema)` returns `true` when `value` matches the schema, or `false, errors` with one string per schema error and the instance path when there is one. It raises only when `schema` itself is not a valid JSON Schema. `value` uses the same conversion as `json.encode`, so `json.null` and `json.array` behave the same. The function is pure: no grant, span, or limit. It is available in harnesses, tests, and draft tests.
 
 Manifest `max_chars` on a string input or output fails the run with `input `<name>` exceeds max_chars (N > M)` or `output `<name>` exceeds max_chars (N > M)`. Prompt-template inputs keep their own `max_chars` check at render time.
 
@@ -158,7 +160,25 @@ Manifest `max_chars` on a string input or output fails the run with `input `<nam
 ## Draft validation and sectioned spec
 
 - `drafts.check(name)` (grant `drafts.check`) runs manifest, prompt, Lua syntax, entrypoint load (`harness.main`), and static checks on `_drafts/<name>/`, returning `{ ok, loadable, errors, warnings }`.
-- `drafts.test(name)` (grant `drafts.test`) runs `_drafts/<name>/tests/*.test.lua` in sandboxed `RunMode::Test` with `json` (`json.encode`, `json.decode`, `json.array`) available and no host secrets, returning `{ ok, passed, failed, error?, cases }`. Drafts with no test files or zero test cases fail validation. `t.mock.judge` requires boolean `true`/`false` values for `noul` questions; use `json.array()` for empty JSON arrays `[]`.
+- `drafts.test(name)` (grant `drafts.test`) runs `_drafts/<name>/tests/*.test.lua` in sandboxed `RunMode::Test` with `json` (`json.encode`, `json.decode`, `json.array`, `json.validate`) available and no host secrets, returning `{ ok, passed, failed, error?, cases }`. Drafts with no test files or zero test cases fail validation. `t.mock.judge` requires boolean `true`/`false` values for `noul` questions; use `json.array()` for empty JSON arrays `[]`.
+
+### Tests
+
+`local t = require("lazyhand.test")` provides `t.test`, `t.run`, `t.expect`, `t.spans`, `t.calls`, `t.trace`, `t.checks`, `t.history`, and `t.mock`.
+
+`t.run(inputs?)` runs `harness.main` in test mode and fills `t.calls`, `t.trace`, `t.checks`, and `t.history`. If the harness errors, those fields are still filled from the run and `t.run` raises that error.
+
+`t.expect(fn):fails_with(substr?)` calls `fn`. It fails when `fn` is not a function, when the call succeeds, or when `substr` is given and `tostring(err)` does not contain it. The error object is returned.
+
+`t.spans(name)` returns spans from the last `t.run` with that `name`, in trace order.
+
+`t.calls.agent` and `t.calls.harness` count `agent.run` and `harness.run`. `t.history` is `{ capability, target?, args?, inputs?, prompt? }` in call order for `judge`, `agent`, `shell`, `http`, `mcp.call`, `harness.run`, `fs.read`, and `fs.write`. Entries are recorded after permission checks and passed through the trace redactor.
+
+Unmocked `shell.run` fails with `no shell mock for ...` and unmocked `http.request` fails with `no http mock for METHOD url`, after the call is counted. `t.mock.allow_real("shell"|"http", enabled?)` opts that capability out for the current test (`enabled` defaults to true). The default is strict, and the opt-out resets between tests.
+
+`t.mock.judge(prompt, answers)` stays sticky when `answers` is a map of question answers. When `answers` is a list of maps, each `judge` call consumes the next entry and the last one repeats. If the prompt exists, a question key it does not declare is an error.
+
+`t.mock.agent(prompt, script)` errors when `prompt` does not exist. A turn may set `finish = "stop"` or `"length"` (`"length"` takes the real `max_tokens` limit fault) and `error = "message"` (that turn fails as a provider error).
 - `introspect.spec()` returns the capability index, compact manifest schema, workspace layout and test API. `introspect.spec("prompt")` includes complete judge and agent files. Only `capability` (name required) and `manifest` (name optional) accept an item name. Use `introspect.spec("manifest", "grants")` for grant actions. `agent.run` is not a grant: grant the tools it uses and narrow them with `allow`. The `full` section is unavailable to agent tools.
 
 ### Starter acceptance loop

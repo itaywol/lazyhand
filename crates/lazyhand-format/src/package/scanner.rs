@@ -5,6 +5,15 @@ pub struct ScannedJudgeCall {
     pub line: usize,
 }
 
+#[derive(Debug, Clone)]
+pub struct ScannedAgentCall {
+    pub prompt: String,
+    /// `Some` keys to check. Empty when `inputs` was omitted.
+    /// `None` when `inputs` (or the options argument) is not a literal table.
+    pub input_keys: Option<Vec<String>>,
+    pub line: usize,
+}
+
 /// Strip single-line `-- ...` Lua comments outside string literals while preserving newlines.
 fn strip_lua_comments(src: &str) -> String {
     let mut out = String::with_capacity(src.len());
@@ -107,6 +116,34 @@ pub fn scan_judge_calls(src: &str) -> Vec<ScannedJudgeCall> {
     results
 }
 
+/// Scan `agent.run("id", ...)` and `agent.run "id"` when the prompt id is a string literal.
+pub fn scan_agent_calls(src: &str) -> Vec<ScannedAgentCall> {
+    let clean = strip_lua_comments(src);
+    let mut results = Vec::new();
+    let mut idx = 0;
+    let needle = "agent.run";
+    while let Some(pos) = clean[idx..].find(needle) {
+        let abs = idx + pos;
+        let after = &clean[abs + needle.len()..];
+        let next_ok = after
+            .chars()
+            .next()
+            .is_none_or(|c| c.is_whitespace() || c == '(' || c == '"' || c == '\'');
+        if is_ident_boundary_before(&clean, abs, true)
+            && next_ok
+            && let Some((prompt, input_keys)) = parse_agent_run_args(after)
+        {
+            results.push(ScannedAgentCall {
+                prompt,
+                input_keys,
+                line: line_at_offset(&clean, abs),
+            });
+        }
+        idx = abs + needle.len();
+    }
+    results
+}
+
 /// Scan `shell.run { program = "..." }` and `shell.run({ program = "..." })` calls.
 pub fn scan_shell_programs(src: &str) -> Vec<(String, usize)> {
     let clean = strip_lua_comments(src);
@@ -122,6 +159,61 @@ pub fn scan_shell_programs(src: &str) -> Vec<(String, usize)> {
         idx = abs + "shell.run".len();
     }
     results
+}
+
+fn parse_agent_run_args(after: &str) -> Option<(String, Option<Vec<String>>)> {
+    let trimmed = after.trim_start();
+    let (inner, paren) = if let Some(rest) = trimmed.strip_prefix('(') {
+        (rest.trim_start(), true)
+    } else if trimmed.starts_with('"') || trimmed.starts_with('\'') {
+        (trimmed, false)
+    } else {
+        return None;
+    };
+    let (prompt, end) = take_lua_string(inner)?;
+    let rest = inner[end..].trim_start();
+    if !paren || rest.is_empty() || rest.starts_with(')') {
+        return Some((prompt, Some(Vec::new())));
+    }
+    let after_comma = rest.strip_prefix(',').map(str::trim_start).unwrap_or(rest);
+    if after_comma.starts_with('{') {
+        let Some(body) = extract_balanced_braces(after_comma) else {
+            return Some((prompt, None));
+        };
+        return Some((prompt, input_keys_from_opts(body)));
+    }
+    if after_comma.starts_with(')') {
+        return Some((prompt, Some(Vec::new())));
+    }
+    Some((prompt, None))
+}
+
+fn input_keys_from_opts(body: &str) -> Option<Vec<String>> {
+    match find_top_level_field_rhs(body, "inputs") {
+        None => Some(Vec::new()),
+        Some(rhs) => extract_balanced_braces(rhs.trim_start()).map(extract_top_level_table_keys),
+    }
+}
+
+fn take_lua_string(s: &str) -> Option<(String, usize)> {
+    let mut chars = s.char_indices();
+    let (_, quote) = chars.next()?;
+    if quote != '"' && quote != '\'' {
+        return None;
+    }
+    let mut out = String::new();
+    while let Some((i, c)) = chars.next() {
+        if c == '\\' {
+            if let Some((_, escaped)) = chars.next() {
+                out.push(escaped);
+            }
+        } else if c == quote {
+            return Some((out, i + c.len_utf8()));
+        } else {
+            out.push(c);
+        }
+    }
+    None
 }
 
 fn parse_lua_string_literal(s: &str) -> Option<String> {

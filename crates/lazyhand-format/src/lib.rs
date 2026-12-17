@@ -31,8 +31,8 @@ pub use overlay::{
     persist_grants, proposed_grants_from_jsonl,
 };
 pub use package::{
-    HarnessPackage, LuaSource, ScannedJudgeCall, is_builtin_module, scan_judge_calls,
-    scan_require_calls, scan_shell_programs,
+    HarnessPackage, LuaSource, ScannedAgentCall, ScannedJudgeCall, is_builtin_module,
+    scan_agent_calls, scan_judge_calls, scan_require_calls, scan_shell_programs,
 };
 pub use prompt::{
     NoulCriteria, PromptError, PromptInputValue, PromptMeta, PromptSections, PromptTemplate,
@@ -413,6 +413,77 @@ end
                 "missing {expected} in {codes:?}"
             );
         }
+    }
+
+    #[test]
+    fn package_check_validates_agent_run_calls() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("prompts")).unwrap();
+        std::fs::write(
+            tmp.path().join("manifest.yaml"),
+            "schema: lazyhand/1\nname: agent-check\nversion: 0.1.0\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("prompts/p1.md"),
+            "---\nname: p1\ninputs:\n  a: { type: string }\n  b: { type: string, default: x }\nquestions:\n  ok: { type: noul, instructions: ok? }\n---\n{{ a }} {{ b }}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("prompts/worker.md"),
+            "---\nname: worker\ninputs:\n  note: { type: string }\noutput:\n  type: object\n  required: [note]\n  properties:\n    note: { type: string }\n---\n{{ note }}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("harness.lua"),
+            r#"
+function harness.main()
+  -- agent.run("ghost")
+  agent.run("missing")
+  agent.run("p1")
+  agent.run "p1"
+  agent.run("p1", { inputs = { wrong = 1 } })
+  agent.run("p1", { inputs = opts })
+  agent.run("worker", { inputs = { note = "x" } })
+  agent.run("worker")
+  agent.run("worker", { context = {} })
+  agent.run(dynamic_id)
+end
+"#,
+        )
+        .unwrap();
+
+        let pkg = HarnessPackage::load(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
+        let diags = pkg.check();
+        let codes: Vec<&str> = diags.iter().map(|d| d.code.as_str()).collect();
+        for expected in [
+            "agent.unknown_prompt",
+            "agent.unknown_input",
+            "agent.missing_input",
+            "agent.judge_prompt",
+        ] {
+            assert!(codes.contains(&expected), "missing {expected} in {codes:?}");
+        }
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.code == "agent.judge_prompt" && d.level == DiagnosticLevel::Warning),
+            "{diags:?}"
+        );
+        assert!(
+            diags.iter().all(|d| !d.message.contains("ghost")),
+            "{diags:?}"
+        );
+        let worker_note = diags
+            .iter()
+            .filter(|d| d.code == "agent.missing_input" && d.message.contains("prompt `worker`"));
+        assert_eq!(worker_note.count(), 2, "{diags:?}");
+        assert!(
+            diags.iter().all(|d| {
+                !(d.code == "agent.judge_prompt" && d.message.contains("prompt `worker`"))
+            }),
+            "{diags:?}"
+        );
     }
 
     #[test]

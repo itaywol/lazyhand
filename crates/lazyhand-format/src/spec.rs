@@ -129,11 +129,14 @@ pub fn lazyhand_test_lines() -> Vec<String> {
     vec![
         "Use json.array() for [] in inputs and mock content; {} encodes as an object.".into(),
         "t.test(name, fn) — register a test case (do not use global test() or assert.equal)".into(),
-        "t.run(inputs?) -> outputs — runs harness.main in sandboxed test mode and populates t.calls and t.trace".into(),
-        "t.expect(actual):equals(v) | :not_equals(v) | :contains(s) | :is_true() | :is_false() | :is_nil() | :not_nil()".into(),
-        "t.mock.judge(prompt, { [question] = { value = ..., probability = ... } }) — noul value must be boolean true/false (not \"yes\"/\"no\")".into(),
-        "t.mock.http({ method?, url? }, { status?, headers?, body? }) | t.mock.shell({ program, args? }, { exit_code?, stdout?, stderr? })".into(),
-        "t.mock.harness({ target? }, result) | t.mock.agent(prompt, { turns = { { content = ..., tool_calls? = ... } } }) | t.mock.introspect({ run?, spec?, workspace? }) | t.mock.mcp({ tools?, calls? }) | t.mock.drafts({ check?, test? }) | t.mock.approvals({ default = ..., [action] = ... })".into(),
+        "t.run(inputs?) -> outputs — runs harness.main in sandboxed test mode and populates t.calls, t.trace, t.checks, and t.history; a failed run still records them, then raises".into(),
+        "t.expect(actual):equals(v) | :not_equals(v) | :contains(s) | :is_true() | :is_false() | :is_nil() | :not_nil() | t.expect(fn):fails_with(substr?)".into(),
+        "t.spans(name) -> spans from the last t.run with that name, in trace order".into(),
+        "t.calls.agent and t.calls.harness count those calls. t.history is { capability, target?, args?, inputs?, prompt? } after permission checks, redacted".into(),
+        "t.mock.judge(prompt, answers) — a question map is sticky; a list of maps is consumed one call at a time and the last repeats. Unknown question keys error when the prompt exists. noul value must be boolean true/false (not \"yes\"/\"no\")".into(),
+        "t.mock.http({ method?, url? }, { status?, headers?, body? }) | t.mock.shell({ program, args? }, { exit_code?, stdout?, stderr? }) | t.mock.allow_real(\"shell\"|\"http\", enabled?) — unmocked shell and http fail unless allow_real".into(),
+        "t.mock.harness({ target? }, result) | t.mock.agent(prompt, { turns = { { content?, tool_calls?, finish? = \"stop\"|\"length\", error? } } }) — unknown prompt errors; finish \"length\" is the max_tokens limit fault | t.mock.introspect({ run?, spec?, workspace? }) | t.mock.mcp({ tools?, calls? }) | t.mock.drafts({ check?, test? }) | t.mock.approvals({ default = ..., [action] = ... })".into(),
+        "json.validate(value, schema) -> true | false, errors — same conversion as json.encode; raises only when schema is invalid".into(),
         "t.fixture(rel_path) -> string | t.fs.read(path) -> string | t.fs.exists(path) -> boolean".into(),
         r#"-- tests/pick.test.lua (see prompt section)
 local t = require("lazyhand.test")

@@ -72,11 +72,25 @@ impl Capability for HttpCapability {
                         && let Some(m) = &cx.test_mocks
                     {
                         m.calls.lock().unwrap().http += 1;
+                        m.record(
+                            cx.trace.redactor(),
+                            crate::capabilities::CallRecord {
+                                capability: "http".into(),
+                                target: Some(format!("{method_str} {url_str}")),
+                                ..Default::default()
+                            },
+                        );
                         if let Some(stub) = m.match_http(&method_str, &url_str) {
                             span.set_attr("status", json!(stub.status));
                             span.set_attr("mocked", json!(true));
                             span.finish();
                             return http_result_table(&lua, stub.status, &stub.headers, stub.body);
+                        }
+                        if !m.allows_real("http") {
+                            span.set_status(SpanStatus::Error);
+                            return Err(mlua::Error::RuntimeError(format!(
+                                "no http mock for {method_str} {url_str}"
+                            )));
                         }
                     }
 

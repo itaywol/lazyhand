@@ -127,6 +127,15 @@ impl Capability for JudgeCapability {
 
                 if let Some(m) = &cx.test_mocks {
                     m.calls.lock().unwrap().judge += 1;
+                    m.record(
+                        cx.trace.redactor(),
+                        crate::capabilities::CallRecord {
+                            capability: "judge".into(),
+                            prompt: Some(prompt_name.clone()),
+                            inputs: Some(json!(sanitized_map)),
+                            ..Default::default()
+                        },
+                    );
                 }
 
                 let dec_req = DecisionRequest {

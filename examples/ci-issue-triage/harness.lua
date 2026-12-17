@@ -57,25 +57,40 @@ local function is_security_related(text)
 end
 
 function harness.main(inputs)
-  if type(inputs.labels) ~= "table" then
-    error("labels input must be array")
+  local labels_ok = json.validate(inputs.labels, {
+    type = "array",
+    items = { type = "string" },
+  })
+  if not labels_ok then
+    if type(inputs.labels) ~= "table" then
+      error("labels input must be array")
+    end
+    error("labels input must contain strings")
   end
   local allowed = {}
   for _, label in ipairs(inputs.labels) do
-    if type(label) ~= "string" then
-      error("labels input must contain strings")
-    end
     allowed[label] = true
   end
 
-  if type(inputs.open_issues) ~= "table" then
-    error("open_issues input must be array")
+  local issues_ok = json.validate(inputs.open_issues, {
+    type = "array",
+    items = {
+      type = "object",
+      required = json.array({ "number", "title" }),
+      properties = {
+        number = { type = "integer", minimum = 1 },
+        title = { type = "string" },
+      },
+    },
+  })
+  if not issues_ok then
+    if type(inputs.open_issues) ~= "table" then
+      error("open_issues input must be array")
+    end
+    error("open_issues entries must have positive integer number and string title")
   end
   local open_issue_numbers = {}
   for _, issue in ipairs(inputs.open_issues) do
-    if type(issue) ~= "table" or not is_positive_integer(issue.number) or type(issue.title) ~= "string" then
-      error("open_issues entries must have positive integer number and string title")
-    end
     open_issue_numbers[issue.number] = true
   end
 

@@ -54,7 +54,7 @@ pub struct MockProvider {
     by_prompt: Mutex<HashMap<String, VecDeque<DecisionResponse>>>,
     sticky_by_prompt: Mutex<HashMap<String, DecisionResponse>>,
     fixture_dir: Option<PathBuf>,
-    agent_scripts: Mutex<HashMap<String, VecDeque<AgentTurn>>>,
+    agent_scripts: Mutex<HashMap<String, VecDeque<AgentScriptStep>>>,
     agent_seen: Mutex<Vec<AgentCompletion>>,
     caps: Mutex<ProviderCaps>,
 }
@@ -93,18 +93,58 @@ impl MockProvider {
     }
 
     pub fn set_sticky_response(&self, prompt_name: impl Into<String>, resp: DecisionResponse) {
-        self.sticky_by_prompt
+        let name = prompt_name.into();
+        self.by_prompt.lock().unwrap().remove(&name);
+        self.sticky_by_prompt.lock().unwrap().insert(name, resp);
+    }
+
+    /// Queue every response except the last. The last stays sticky and repeats.
+    pub fn set_sequenced_responses(
+        &self,
+        prompt_name: impl Into<String>,
+        resps: Vec<DecisionResponse>,
+    ) {
+        let name = prompt_name.into();
+        let (queued, sticky) = match resps.split_last() {
+            Some((last, rest)) => (rest.to_vec(), Some(last.clone())),
+            None => (Vec::new(), None),
+        };
+        self.by_prompt
             .lock()
             .unwrap()
-            .insert(prompt_name.into(), resp);
+            .insert(name.clone(), VecDeque::from(queued));
+        match sticky {
+            Some(resp) => {
+                self.sticky_by_prompt.lock().unwrap().insert(name, resp);
+            }
+            None => {
+                self.sticky_by_prompt.lock().unwrap().remove(&name);
+            }
+        }
+    }
+
+    pub fn clear_responses(&self) {
+        self.by_prompt.lock().unwrap().clear();
+        self.sticky_by_prompt.lock().unwrap().clear();
     }
 
     /// Replace the scripted agent turns for `prompt_name`. Each `complete` consumes one turn.
     pub fn set_agent_script(&self, prompt_name: impl Into<String>, turns: Vec<AgentTurn>) {
+        self.set_agent_script_steps(
+            prompt_name,
+            turns.into_iter().map(AgentScriptStep::Turn).collect(),
+        );
+    }
+
+    pub fn set_agent_script_steps(
+        &self,
+        prompt_name: impl Into<String>,
+        steps: Vec<AgentScriptStep>,
+    ) {
         self.agent_scripts
             .lock()
             .unwrap()
-            .insert(prompt_name.into(), turns.into());
+            .insert(prompt_name.into(), steps.into());
     }
 
     pub fn clear_agent_scripts(&self) {
@@ -276,16 +316,30 @@ impl AgentBackend for MockProvider {
         _cx: &CallContext,
     ) -> Result<AgentTurn, ProviderError> {
         self.agent_seen.lock().unwrap().push(req.clone());
-        self.agent_scripts
+        match self
+            .agent_scripts
             .lock()
             .unwrap()
             .get_mut(&req.prompt_name)
             .and_then(VecDeque::pop_front)
-            .ok_or_else(|| ProviderError::Fixture {
+        {
+            Some(AgentScriptStep::Turn(turn)) => Ok(turn),
+            Some(AgentScriptStep::Error(message)) => Err(ProviderError::Fixture {
+                prompt: req.prompt_name,
+                message,
+            }),
+            None => Err(ProviderError::Fixture {
                 prompt: req.prompt_name,
                 message: "no agent script registered for prompt".into(),
-            })
+            }),
+        }
     }
+}
+
+#[derive(Debug, Clone)]
+pub enum AgentScriptStep {
+    Turn(AgentTurn),
+    Error(String),
 }
 
 /// Wraps a provider to record each request/response as a fixture file on disk.

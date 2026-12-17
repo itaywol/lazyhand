@@ -69,7 +69,11 @@ local function draft_pass(state, task, context)
       if not ok then error(result) end
       error("evolve stopped without a result: invalid_output")
     end
-    state.interruption = ok and result.stop_reason or result.message
+    local interruption = ok and result.stop_reason or result.message
+    if type(result) == "table" and result.validation_error then
+      interruption = tostring(interruption) .. ": " .. result.validation_error
+    end
+    state.interruption = interruption
     state.artifact = nil
     log.warn("evolve.interrupted", { error = state.interruption, span_id = result.span_id })
     return

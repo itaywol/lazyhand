@@ -25,6 +25,18 @@ pub(crate) fn register_json(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
     tbl.set(
+        "validate",
+        lua.create_function(|lua, (value, schema): (LuaValue, LuaValue)| {
+            let instance: JsonValue = lua.from_value(value)?;
+            let schema: JsonValue = lua.from_value(schema)?;
+            match lazyhand_providers::schema_validation_errors(&schema, &instance) {
+                Err(message) => Err(mlua::Error::RuntimeError(message)),
+                Ok(errors) if errors.is_empty() => Ok((true, LuaValue::Nil)),
+                Ok(errors) => Ok((false, lua.to_value(&errors)?)),
+            }
+        })?,
+    )?;
+    tbl.set(
         "decode",
         lua.create_function(|lua, text: String| {
             let json_val: JsonValue = serde_json::from_str(&text)

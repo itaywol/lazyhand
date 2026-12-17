@@ -147,6 +147,27 @@ pub fn ensure_json_schema(schema: &Value) -> Result<(), ProviderError> {
         })
 }
 
+/// Compile `schema` and return every validation error for `instance`.
+///
+/// Each error uses the same text as prompt `output` checks, plus the instance path when it is not already included.
+pub fn schema_validation_errors(schema: &Value, instance: &Value) -> Result<Vec<String>, String> {
+    ensure_json_schema(schema).map_err(|err| err.to_string())?;
+    let validator = jsonschema::validator_for(schema)
+        .map_err(|err| format!("failed to compile output schema: {err}"))?;
+    Ok(validator
+        .iter_errors(instance)
+        .map(|err| {
+            let formatted = crate::chat_schema::format_schema_validation_error(&err);
+            let path = err.instance_path().as_str();
+            if path.is_empty() || formatted.contains(path) {
+                formatted
+            } else {
+                format!("{formatted} at `{path}`")
+            }
+        })
+        .collect())
+}
+
 pub fn parse_validated_json(raw: &str, schema: &Value) -> Result<Value, ProviderError> {
     let invalid = |message: String| ProviderError::InvalidOutput {
         provider: "agent".into(),

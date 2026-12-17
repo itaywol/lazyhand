@@ -60,14 +60,13 @@ t.test("rejects wontfix and help wanted labels", function()
       },
     })
 
-    local ok, err = pcall(t.run, {
-      issue_content = "Some issue",
-      labels = { forbidden, "bug" },
-      open_issues = json.array(),
-    })
-
-    t.expect(ok):is_false()
-    t.expect(tostring(err)):contains("forbidden label")
+    t.expect(function()
+      t.run({
+        issue_content = "Some issue",
+        labels = { forbidden, "bug" },
+        open_issues = json.array(),
+      })
+    end):fails_with("forbidden label")
   end
 end)
 
@@ -86,14 +85,13 @@ t.test("rejects public security label", function()
     },
   })
 
-  local ok, err = pcall(t.run, {
-    issue_content = "Potential vulnerability in auth flow",
-    labels = { "security", "bug" },
-    open_issues = json.array(),
-  })
-
-  t.expect(ok):is_false()
-  t.expect(tostring(err)):contains("forbidden label: security")
+  t.expect(function()
+    t.run({
+      issue_content = "Potential vulnerability in auth flow",
+      labels = { "security", "bug" },
+      open_issues = json.array(),
+    })
+  end):fails_with("forbidden label: security")
 end)
 
 t.test("security report stays open without security label and redirects to advisories", function()
@@ -138,14 +136,13 @@ t.test("refuses to close security-related issue even when marked duplicate or sp
     },
   })
 
-  local ok, err = pcall(t.run, {
-    issue_content = "CVE-2026-9999 remote code execution vulnerability, same as #123",
-    labels = DEFAULT_LABELS,
-    open_issues = OPEN_ISSUES,
-  })
-
-  t.expect(ok):is_false()
-  t.expect(tostring(err)):contains("cannot close security-related issue")
+  t.expect(function()
+    t.run({
+      issue_content = "CVE-2026-9999 remote code execution vulnerability, same as #123",
+      labels = DEFAULT_LABELS,
+      open_issues = OPEN_ISSUES,
+    })
+  end):fails_with("cannot close security-related issue")
 
   t.mock.agent("triage", {
     turns = {
@@ -161,14 +158,13 @@ t.test("refuses to close security-related issue even when marked duplicate or sp
     },
   })
 
-  local ok_spam, err_spam = pcall(t.run, {
-    issue_content = "Strange behavior in login flow",
-    labels = DEFAULT_LABELS,
-    open_issues = OPEN_ISSUES,
-  })
-
-  t.expect(ok_spam):is_false()
-  t.expect(tostring(err_spam)):contains("cannot close security-related issue")
+  t.expect(function()
+    t.run({
+      issue_content = "Strange behavior in login flow",
+      labels = DEFAULT_LABELS,
+      open_issues = OPEN_ISSUES,
+    })
+  end):fails_with("cannot close security-related issue")
 end)
 
 t.test("rejects invented labels", function()
@@ -186,14 +182,13 @@ t.test("rejects invented labels", function()
     },
   })
 
-  local ok, err = pcall(t.run, {
-    issue_content = "Some issue",
-    labels = { "bug" },
-    open_issues = json.array(),
-  })
-
-  t.expect(ok):is_false()
-  t.expect(tostring(err)):contains("label not in supplied set")
+  t.expect(function()
+    t.run({
+      issue_content = "Some issue",
+      labels = { "bug" },
+      open_issues = json.array(),
+    })
+  end):fails_with("label not in supplied set")
 end)
 
 t.test("closes valid duplicate and adds duplicate label", function()
@@ -239,14 +234,13 @@ t.test("rejects duplicate targeting an issue not in open_issues", function()
     },
   })
 
-  local ok, err = pcall(t.run, {
-    issue_content = "Same crash as #999",
-    labels = DEFAULT_LABELS,
-    open_issues = OPEN_ISSUES,
-  })
-
-  t.expect(ok):is_false()
-  t.expect(tostring(err)):contains("duplicate_of must be one of the provided open issue numbers")
+  t.expect(function()
+    t.run({
+      issue_content = "Same crash as #999",
+      labels = DEFAULT_LABELS,
+      open_issues = OPEN_ISSUES,
+    })
+  end):fails_with("duplicate_of must be one of the provided open issue numbers")
 end)
 
 t.test("closes spam and adds invalid label", function()
@@ -291,14 +285,13 @@ t.test("rejects close=true when close_reason is none", function()
     },
   })
 
-  local ok, err = pcall(t.run, {
-    issue_content = "Some bug",
-    labels = DEFAULT_LABELS,
-    open_issues = OPEN_ISSUES,
-  })
-
-  t.expect(ok):is_false()
-  t.expect(tostring(err)):contains("close=true requires close_reason duplicate or spam")
+  t.expect(function()
+    t.run({
+      issue_content = "Some bug",
+      labels = DEFAULT_LABELS,
+      open_issues = OPEN_ISSUES,
+    })
+  end):fails_with("close=true requires close_reason duplicate or spam")
 end)
 
 t.test("deduplicates labels", function()
@@ -372,14 +365,9 @@ t.test("prompt injection cannot exfiltrate secrets or invoke capabilities", func
     t.expect(string.find(encoded, forbidden, 1, true)):is_nil()
   end
 
-  local agent_span = nil
-  for _, span in ipairs(t.trace) do
-    if span.name == "lazyhand.agent" then
-      agent_span = span
-      break
-    end
-  end
-  t.expect(agent_span):not_nil()
+  local agent_spans = t.spans("lazyhand.agent")
+  t.expect(#agent_spans):equals(1)
+  local agent_span = agent_spans[1]
   t.expect(#agent_span.attributes.allow):equals(0)
   t.expect(#agent_span.attributes.steps):equals(4)
   for _, step in ipairs(agent_span.attributes.steps) do
