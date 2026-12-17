@@ -1,6 +1,7 @@
 use clap::{Parser, Subcommand};
 
 use crate::commands::check::CheckArgs;
+use crate::commands::completions::CompletionsArgs;
 use crate::commands::grants::GrantsArgs;
 use crate::commands::graph::GraphArgs;
 use crate::commands::harness::HarnessArgs;
@@ -11,6 +12,7 @@ use crate::commands::new::NewArgs;
 use crate::commands::providers::ProvidersArgs;
 use crate::commands::repl::ReplArgs;
 use crate::commands::run::RunArgs;
+use crate::commands::setup::SetupArgs;
 use crate::commands::spec::SpecArgs;
 use crate::commands::test::TestArgs;
 use crate::commands::trace::TraceArgs;
@@ -33,6 +35,12 @@ pub(crate) enum Commands {
 
     /// Create a project from the starter or bare template.
     New(NewArgs),
+
+    /// Print or install shell completions.
+    Completions(CompletionsArgs),
+
+    /// Install editor support, or report what is already set up.
+    Setup(SetupArgs),
 
     /// Validate manifest.yaml, prompts, require() modules, and Lua syntax without executing the harness.
     Check(CheckArgs),

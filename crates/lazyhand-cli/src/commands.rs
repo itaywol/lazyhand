@@ -1,4 +1,5 @@
 pub(crate) mod check;
+pub(crate) mod completions;
 pub(crate) mod grants;
 pub(crate) mod graph;
 pub(crate) mod harness;
@@ -10,6 +11,7 @@ pub(crate) mod presets;
 pub(crate) mod providers;
 pub(crate) mod repl;
 pub(crate) mod run;
+pub(crate) mod setup;
 pub(crate) mod spec;
 pub(crate) mod test;
 pub(crate) mod trace;
@@ -168,6 +170,8 @@ pub(crate) async fn dispatch(command: Commands) -> Result<ExitCode> {
     match command {
         Commands::Init(args) => init::execute(args).await,
         Commands::New(args) => new::execute(args).await,
+        Commands::Completions(args) => completions::execute(args),
+        Commands::Setup(args) => setup::execute(args),
         Commands::Check(args) => check::execute(args).await,
         Commands::Graph(args) => graph::execute(args),
         Commands::Run(args) => run::execute(args).await,

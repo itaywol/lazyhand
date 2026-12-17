@@ -143,10 +143,11 @@ pub(crate) async fn execute(args: NewArgs) -> Result<ExitCode> {
         ProjectTemplate::Bare => BARE_FILES,
     };
     for &(rel, raw) in sources {
-        planned.push((
-            PathBuf::from(rel),
-            render_file(template, rel, raw, &scaffold),
-        ));
+        let mut content = render_file(template, rel, raw, &scaffold);
+        if rel == "lazyhand.toml" {
+            content = crate::setup::schema::ensure_schema_header(&content, !args.no_lsp);
+        }
+        planned.push((PathBuf::from(rel), content));
     }
     if !args.no_lsp {
         for (name, content) in init_lsp::lsp_files()? {
@@ -205,10 +206,16 @@ pub(crate) async fn execute(args: NewArgs) -> Result<ExitCode> {
         dir: Some(args.dir.clone()),
     })
     .await?;
-    if check_code != ExitCode::SUCCESS || test_code != ExitCode::SUCCESS {
+    let failed = check_code != ExitCode::SUCCESS || test_code != ExitCode::SUCCESS;
+    if !failed {
+        println!("Ready: {}", ready_command(&args.dir));
+    }
+    if prompts_enabled(args.non_interactive) {
+        crate::setup::offer_workspace_vscode(&args.dir, args.force);
+    }
+    if failed {
         return Ok(ExitCode::FAILURE);
     }
-    println!("Ready: {}", ready_command(&args.dir));
     Ok(ExitCode::SUCCESS)
 }
 

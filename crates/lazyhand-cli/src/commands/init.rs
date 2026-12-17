@@ -75,6 +75,9 @@ pub(crate) async fn execute(args: InitArgs) -> Result<ExitCode> {
     }
 
     let code = verify_provider(spec.alias).await?;
+    if interactive {
+        crate::setup::offer_machine_setup();
+    }
     println!("Next: lazyhand new my-workflows");
     Ok(code)
 }
@@ -251,10 +254,7 @@ fn ollama_port_open() -> bool {
 
 fn write_editor_files(dir: &std::path::Path) -> Result<()> {
     std::fs::create_dir_all(dir)?;
-    for (name, content) in init_lsp::lsp_files()? {
-        if name == ".luarc.json" {
-            continue;
-        }
+    for (name, content) in init_lsp::user_editor_files()? {
         std::fs::write(dir.join(name), content)?;
     }
     Ok(())
@@ -262,14 +262,12 @@ fn write_editor_files(dir: &std::path::Path) -> Result<()> {
 
 fn print_editor_hints(dir: &std::path::Path) {
     println!("Editor:");
-    println!("  New projects include manifest.schema.json, lazyhand.d.lua, and .luarc.json.");
-    println!("  manifest.yaml starts with a yaml-language-server schema modeline.");
+    println!("  Schemas and typings: {}", dir.display());
     println!(
-        "  User copies: {} and {}",
-        dir.join("manifest.schema.json").display(),
-        dir.join("lazyhand.d.lua").display()
+        "  `lazyhand new` writes manifest.schema.json, lazyhand.toml.schema.json, lazyhand.d.lua, and .luarc.json into the project."
     );
-    println!("  This command does not change VS Code or Neovim settings.");
+    println!("  manifest.yaml uses a yaml-language-server modeline. lazyhand.toml uses #:schema.");
+    println!("  Shell completions and editor settings are optional and default to no.");
 }
 
 async fn verify_provider(alias: &str) -> Result<ExitCode> {

@@ -107,7 +107,7 @@ cd my-workflows
 lazyhand run "check git status"
 ```
 
-`init` configures a provider on this machine (OpenAI, OpenRouter, Ollama, or a custom OpenAI-compatible URL), stores an API key in the OS keychain or an owner-only credentials file, and checks that provider. `new` scaffolds a project from that default. `new --template bare` writes a minimal harness. `check`, `test`, and `harness promote` are in the [reference](docs/reference.md).
+`init` configures a provider on this machine (OpenAI, OpenRouter, Ollama, or a custom OpenAI-compatible URL), stores an API key in the OS keychain or an owner-only credentials file, and checks that provider. On a TTY it can then install shell completions and editor schemas; both questions default to no. `new` scaffolds a project from that default. `new --template bare` writes a minimal harness. `lazyhand completions` and `lazyhand setup` install the same shell, editor, and schema support later. `check`, `test`, and `harness promote` are in the [reference](docs/reference.md).
 
 More: [CLI and workspace reference](docs/reference.md) · [examples/ci-issue-triage](examples/ci-issue-triage) (a Lazyhand-evolved GitHub issue triage harness running in CI, returning label and close recommendations only)
 

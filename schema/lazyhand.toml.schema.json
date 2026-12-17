@@ -1,0 +1,165 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/itaywol/lazyhand/schema/lazyhand.toml.schema.json",
+  "title": "lazyhand.toml",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "workspace": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Workspace membership and promotion target.",
+      "properties": {
+        "harnesses": {
+          "type": "array",
+          "description": "Harness paths or single-segment * globs, relative to this file.",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "promote_to": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Directory for lazyhand harness promote."
+        }
+      }
+    },
+    "approvals": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "channel": {
+          "type": "string",
+          "minLength": 1,
+          "description": "terminal, deny, or a path to an approval script."
+        }
+      }
+    },
+    "defaults": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Defaults for new projects.",
+      "properties": {
+        "provider": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Default provider alias."
+        }
+      }
+    },
+    "providers": {
+      "type": "object",
+      "description": "Model providers keyed by alias.",
+      "additionalProperties": {
+        "$ref": "#/$defs/provider"
+      }
+    },
+    "mcp": {
+      "type": "object",
+      "description": "MCP servers keyed by name.",
+      "additionalProperties": {
+        "$ref": "#/$defs/mcpServer"
+      }
+    }
+  },
+  "$defs": {
+    "provider": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["mock", "systemone", "ollama", "openai_compat"]
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1
+        },
+        "base_url": {
+          "type": "string",
+          "minLength": 1
+        },
+        "api_key": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["secret"],
+          "properties": {
+            "secret": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Environment or stored secret name. Not the key itself."
+            }
+          }
+        },
+        "reasoning_effort": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Forwarded to OpenAI-compatible models that accept it."
+        },
+        "max_context_tokens": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_output_tokens": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "timeout_secs": {
+          "type": "number",
+          "minimum": 1,
+          "description": "HTTP request timeout in seconds."
+        }
+      }
+    },
+    "mcpServer": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/secretOrString"
+          }
+        },
+        "url": {
+          "type": "string"
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/secretOrString"
+          }
+        }
+      }
+    },
+    "secretOrString": {
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["secret"],
+          "properties": {
+            "secret": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      ]
+    }
+  }
+}

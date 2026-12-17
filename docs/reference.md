@@ -35,6 +35,13 @@ lazyhand new my-workflows
 lazyhand new my-workflows --template bare
 lazyhand new . --provider ollama --no-lsp
 
+# Shell completions and editor setup
+lazyhand completions zsh
+lazyhand completions --install
+lazyhand setup status
+lazyhand setup editors
+lazyhand setup lsp
+
 # List workspace harness members (name + relative path)
 lazyhand harness list
 
@@ -62,9 +69,40 @@ lazyhand providers doctor
 
 Secrets are resolved from the environment, then the OS keychain, then `credentials.toml` in that same directory. The file is owner-only (`0600` on Unix). `init` tries the keychain first and falls back to the file when no secret service is running. `LAZYHAND_DISABLE_KEYCHAIN=1` skips the keychain. `init --show` prints which backend holds each key and never prints secret values. Pass a key with `--key-stdin` or an environment variable. Arguments are rejected.
 
-`init` also copies `manifest.schema.json` and `lazyhand.d.lua` next to the user config and prints editor hints. It does not edit VS Code or Neovim settings. Before it exits it runs the same authenticated check as `lazyhand providers doctor`.
+`init` copies `manifest.schema.json`, `lazyhand.toml.schema.json`, and `lazyhand.d.lua` next to the user config. Before it exits it runs the same authenticated check as `lazyhand providers doctor`. On a TTY, after that check, it prints what it detected and asks two questions that default to no: install shell completions for the current shell, and set up detected editors. `--non-interactive`, `--key-stdin`, and a non-TTY run skip those questions. A failure in that optional step does not change the exit code.
 
-`lazyhand new` writes a project. On a TTY it asks for the `starter` or `bare` template; otherwise it uses `starter`. `--provider` selects the alias written to `providers.default` and `providers.allow`. Without that flag, new reads `[defaults].provider` and falls back to `ollama`. When that alias is already in the user config, the project `lazyhand.toml` omits a duplicate `[providers.<alias>]` block. Generated `manifest.yaml` files start with `# yaml-language-server: $schema=./manifest.schema.json`. `new` then runs offline `check` and `test`. It writes `[approvals] channel = "terminal"`.
+`lazyhand new` writes a project. On a TTY it asks for the `starter` or `bare` template; otherwise it uses `starter`. `--provider` selects the alias written to `providers.default` and `providers.allow`. Without that flag, new reads `[defaults].provider` and falls back to `ollama`. When that alias is already in the user config, the project `lazyhand.toml` omits a duplicate `[providers.<alias>]` block. Generated `manifest.yaml` files start with `# yaml-language-server: $schema=./manifest.schema.json`. Generated `lazyhand.toml` files start with `#:schema ./lazyhand.toml.schema.json` when the project schema is written, or with the user-config schema path when `--no-lsp` skips it. `new` then runs offline `check` and `test`. It writes `[approvals] channel = "terminal"`. On a TTY it then asks whether to add `.vscode` workspace settings and extension recommendations. That question defaults to no and is skipped with `--non-interactive` or without a TTY.
+
+## Shell completions and editor setup
+
+`lazyhand completions [shell]` prints a completion script for `bash`, `zsh`, `fish`, or `powershell`. With no shell, it uses `$SHELL`. If that is missing or not one of those four, it exits with an error that names them.
+
+`lazyhand completions <shell> --install` writes a per-user file and a receipt under the lazyhand config directory (`$LAZYHAND_CONFIG_DIR`, or `dirs::config_dir()/lazyhand`):
+
+| Shell | File |
+| --- | --- |
+| bash | `~/.local/share/bash-completion/completions/lazyhand` |
+| zsh | `~/.zsh/completions/_lazyhand` |
+| fish | `~/.config/fish/completions/lazyhand.fish` |
+| powershell | `lazyhand.ps1` in the lazyhand config directory, plus a marked block in `$PROFILE` |
+
+`--dir` chooses the completion file's directory. `--dry-run` prints the actions. `--force` overwrites a file that does not match the receipt. For zsh, if the install directory is not already on `fpath`, the command prints the `.zshrc` lines and does not edit `.zshrc`.
+
+`lazyhand completions <shell> --uninstall` removes only receipt-tracked files and the PowerShell block. A completion file whose bytes no longer match the receipt is left in place unless `--force` is set.
+
+`lazyhand setup` on a TTY opens a menu for completions, editors, and a status report. Without a TTY, or with `--non-interactive`, it prints `lazyhand setup status`.
+
+`lazyhand setup status` is read-only. It reports the detected shell, completion receipts, VS Code, Cursor, Windsurf, Zed, Neovim, Helix, `lua-language-server`, and whether the user schema files exist.
+
+`lazyhand setup editors` installs `sumneko.lua`, `redhat.vscode-yaml`, and `tamasfe.even-better-toml` for detected VS Code, Cursor, and Windsurf CLIs, skipping extensions that are already installed. Each CLI call has a timeout. It merges user `settings.json` (JSONC comments and trailing commas are kept) and writes a timestamped backup before the first change. The receipt records the managed keys so `--uninstall` removes only those entries. The managed settings are:
+
+- `yaml.schemas` points `manifest.yaml` at `manifest.schema.json` in the lazyhand config directory
+- `evenBetterToml.schema.associations` points `lazyhand.toml` at `lazyhand.toml.schema.json` there
+- `Lua.workspace.library` includes that directory so `lazyhand.d.lua` is visible
+
+`--workspace` writes `.vscode/settings.json` and `.vscode/extensions.json` for the current project. An existing file is left unchanged unless `--force` replaces it. `--print` prints Neovim, Zed, Helix, and `lua-language-server` snippets and does not change those tools. `--dry-run` prints the actions. `--non-interactive` applies the detected editor setup without asking.
+
+`lazyhand setup lsp [dir]` is `lazyhand init-lsp`. Both write `lazyhand.d.lua`, `.luarc.json`, `manifest.schema.json`, and `lazyhand.toml.schema.json`.
 
 ## Workspaces
 

@@ -187,6 +187,7 @@ fn cli_init_lsp_writes_typings_luarc_and_schema() {
     assert!(tmp.path().join("lazyhand.d.lua").exists());
     assert!(tmp.path().join(".luarc.json").exists());
     assert!(tmp.path().join("manifest.schema.json").exists());
+    assert!(tmp.path().join("lazyhand.toml.schema.json").exists());
 }
 
 #[test]
@@ -790,6 +791,12 @@ fn cli_new_scaffolds_root_harness_and_passes_check_test_and_overwrite_guard() {
     assert!(ws.join("lazyhand.d.lua").is_file());
     assert!(ws.join(".luarc.json").is_file());
     assert!(ws.join("manifest.schema.json").is_file());
+    assert!(ws.join("lazyhand.toml.schema.json").is_file());
+    assert!(
+        init_toml.contains("#:schema ./lazyhand.toml.schema.json\n"),
+        "{init_toml}"
+    );
+    assert!(!ws.join(".vscode").exists());
 
     AssertCommand::new(lazyhand_bin())
         .current_dir(&ws)
@@ -888,6 +895,16 @@ fn cli_new_scaffolds_root_harness_and_passes_check_test_and_overwrite_guard() {
     assert!(!no_lsp.join("lazyhand.d.lua").exists());
     assert!(!no_lsp.join(".luarc.json").exists());
     assert!(!no_lsp.join("manifest.schema.json").exists());
+    assert!(!no_lsp.join("lazyhand.toml.schema.json").exists());
+    assert!(!no_lsp.join(".vscode").exists());
+    let no_lsp_toml = std::fs::read_to_string(no_lsp.join("lazyhand.toml")).unwrap();
+    assert!(
+        no_lsp_toml.contains(&format!(
+            "#:schema {}",
+            config.join("lazyhand.toml.schema.json").display()
+        )),
+        "{no_lsp_toml}"
+    );
 }
 
 #[test]
@@ -1377,7 +1394,9 @@ fn cli_init_noninteractive_show_and_new_inherits_the_global_default() {
     assert!(user_toml.contains("[providers.openai]"), "{user_toml}");
     assert!(!user_toml.contains(secret), "{user_toml}");
     assert!(config.join("manifest.schema.json").is_file());
+    assert!(config.join("lazyhand.toml.schema.json").is_file());
     assert!(config.join("lazyhand.d.lua").is_file());
+    assert!(!config.join("Code").exists());
 
     let shown = AssertCommand::new(lazyhand_bin())
         .env("LAZYHAND_CONFIG_DIR", &config)
