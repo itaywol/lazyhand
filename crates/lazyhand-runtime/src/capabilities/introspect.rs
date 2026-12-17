@@ -16,7 +16,8 @@ impl Capability for IntrospectCapability {
         let tbl = lua.create_table()?;
         install_method(lua, &tbl, Arc::clone(&cx), "run")?;
         install_spec_method(lua, &tbl, Arc::clone(&cx))?;
-        install_method(lua, &tbl, cx, "workspace")?;
+        install_method(lua, &tbl, Arc::clone(&cx), "workspace")?;
+        install_method(lua, &tbl, cx, "policy")?;
         lua.globals().set("introspect", tbl)
     }
 }
@@ -109,6 +110,10 @@ async fn call_introspect(
             Some(value) => value,
             None => live_workspace(cx).map_err(mlua::Error::RuntimeError)?,
         },
+        "policy" => match mocked.policy {
+            Some(value) => value,
+            None => live_policy(cx),
+        },
         other => {
             opened.span.set_status(SpanStatus::Error);
             opened.span.finish();
@@ -167,6 +172,28 @@ fn live_run(cx: &CapabilityCx) -> JsonValue {
         "usage": usage,
         "grants": grants,
         "compacted": compacted,
+    })
+}
+
+fn live_policy(cx: &CapabilityCx) -> JsonValue {
+    let effective = &cx.effective;
+    let channel = effective
+        .approvals
+        .default_channel
+        .clone()
+        .unwrap_or_else(|| "terminal".into());
+    json!({
+        "grants": effective.grants,
+        "approvals": {
+            "channel": channel,
+            "rules": effective.approvals.rules,
+        },
+        "limits": effective.limits,
+        "providers": {
+            "default": effective.providers.default,
+            "allow": effective.providers.allow,
+        },
+        "mcp": effective.mcp,
     })
 }
 

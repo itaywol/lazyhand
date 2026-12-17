@@ -89,7 +89,7 @@ impl Capability for McpCapability {
                         let args = lua_args(&lua, args)?;
                         let value = mcp_call(&cx, &server, &tool, &args, None)
                             .await
-                            .map_err(fail_lua)?;
+                            .map_err(|err| fail_lua(&cx, err))?;
                         lua.to_value(&value)
                     }
                 },
@@ -101,7 +101,9 @@ impl Capability for McpCapability {
             lua.create_async_function(move |lua, server: String| {
                 let cx = Arc::clone(&cx_list);
                 async move {
-                    let value = mcp_list(&cx, &server).await.map_err(fail_lua)?;
+                    let value = mcp_list(&cx, &server)
+                        .await
+                        .map_err(|err| fail_lua(&cx, err))?;
                     lua.to_value(&value)
                 }
             })?,
@@ -112,7 +114,9 @@ impl Capability for McpCapability {
             lua.create_async_function(move |lua, query: String| {
                 let cx = Arc::clone(&cx_search);
                 async move {
-                    let value = mcp_search(&cx, &query, None).await.map_err(fail_lua)?;
+                    let value = mcp_search(&cx, &query, None)
+                        .await
+                        .map_err(|err| fail_lua(&cx, err))?;
                     lua.to_value(&value)
                 }
             })?,
@@ -698,10 +702,29 @@ fn lua_args(lua: &Lua, args: Option<LuaValue>) -> mlua::Result<JsonValue> {
     }
 }
 
-fn fail_lua(err: McpFail) -> mlua::Error {
+fn fail_lua(cx: &CapabilityCx, err: McpFail) -> mlua::Error {
     match err {
         McpFail::Message(message) => mlua::Error::RuntimeError(message),
-        McpFail::Drift(value) => mlua::Error::RuntimeError(value.to_string()),
+        McpFail::Drift(value) => {
+            let message = value
+                .get("reason")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("mcp schema drift")
+                .to_string();
+            let target = value
+                .get("tool")
+                .and_then(JsonValue::as_str)
+                .map(str::to_string);
+            cx.fail(crate::capabilities::fault::Fault {
+                target,
+                run_id: Some(cx.run_id.clone()),
+                detail: Some(value),
+                ..crate::capabilities::fault::Fault::bare(
+                    crate::capabilities::fault::KIND_DRIFT,
+                    message,
+                )
+            })
+        }
     }
 }
 
@@ -785,14 +808,9 @@ function harness.main(inputs)
   end
   local ok, err = pcall(mcp.call, "github", "get_pull_request", { id = "1" })
   local kind, reason = nil, tostring(err)
-  if not ok then
-    local raw = tostring(err):match("(%b{})") or tostring(err)
-    local decoded_ok, decoded = pcall(json.decode, raw)
-    if decoded_ok and type(decoded) == "table" then
-      kind = decoded.kind
-      reason = decoded.reason
-      err = decoded
-    end
+  if not ok and type(err) == "table" then
+    kind = err.kind
+    reason = err.reason or tostring(err)
   end
   local trace = introspect.run()
   local warning = false

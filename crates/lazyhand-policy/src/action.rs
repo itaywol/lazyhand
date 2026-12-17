@@ -76,6 +76,7 @@ impl Action {
                 "spec" => ActionKind::IntrospectSpec,
                 "workspace" => ActionKind::IntrospectWorkspace,
                 "run" => ActionKind::IntrospectRun,
+                "policy" => ActionKind::IntrospectPolicy,
                 _ => ActionKind::Introspect,
             },
             Action::DraftsWrite { .. } => ActionKind::DraftsWrite,

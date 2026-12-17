@@ -285,10 +285,12 @@ fn register_mock_bridges(
             let run = optional_json(lua, &script, "run")?;
             let spec = optional_json(lua, &script, "spec")?;
             let workspace = optional_json(lua, &script, "workspace")?;
+            let policy = optional_json(lua, &script, "policy")?;
             *m.introspect.lock().unwrap() = crate::capabilities::IntrospectMock {
                 run,
                 spec,
                 workspace,
+                policy,
             };
             Ok(())
         })?,

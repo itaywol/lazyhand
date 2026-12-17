@@ -126,21 +126,34 @@ lazyhand run <target> "<value>"
 
 A Lua error or an uncaught capability error finishes the run with status `error`. `lazyhand run` prints that error, exits non-zero, and still writes `runs/<run_id>.jsonl` and `.lazyhand/last-trace.jsonl`.
 
-Inside a harness, `pcall` around `fs`, `shell`, `http`, `judge`, `agent.run`, and `harness.run` receives a table:
+Inside a harness, `pcall` around `fs`, `shell`, `http`, `judge`, `agent.run`, `harness.run`, and `mcp.call` receives a table:
 
 ```lua
 {
-  kind = "denied", -- capability_error, child_failed, timeout, or limit
+  kind = "denied", -- capability_error, child_failed, timeout, limit, or mcp.drift
   message = "permission denied for fs.read (...): ...",
   target = "/abs/path/secret.txt", -- when known
   span_id = "span id", -- when known
   run_id = "run id", -- when known
+  detail = {}, -- child_failed: structured cause, when the child raised mcp.drift
 }
 ```
 
-`tostring` on that table is `message`. A child that fails while running raises `kind = "child_failed"` with that child's `run_id`; the parent trace still contains the child run span with status `error`. Denials before the child starts, such as `_drafts/` or `max_depth`, still return a result table.
+`tostring` on that table is `message`. A direct `mcp.call` that detects breaking schema drift raises `kind = "mcp.drift"` with `server`, `tool`, `change`, `reason`, `locked_sha256`, and `live_sha256` on the same table. A child that fails while running raises `kind = "child_failed"` with that child's `run_id`; when the cause is drift, `detail` is that drift object. The parent trace still contains the child run span with status `error`. Denials before the child starts, such as `_drafts/` or `max_depth`, still return a result table.
 
-`agent.run` raises `kind = "limit"` when the agent stops on `max_steps` or `max_tokens` without a result. This includes a model turn cut off at the per-turn output cap. The message names the limit and its value, and an uncaught raise ends the run with status `error` and a non-zero exit. `invalid_output`, `timeout` and `cancelled` stops still return `stop_reason`.
+`agent.run` raises `kind = "limit"` when the agent stops on `max_steps` or `max_tokens` without a result. This includes a model turn cut off at the per-turn output cap. The fault also carries `stop_reason`, `steps`, `usage`, `artifact`, `token_budget`, and `span_id` from that call, already redacted. The message names the limit and its value, and an uncaught raise ends the run with status `error` and a non-zero exit. `invalid_output`, `timeout` and `cancelled` stops still return `stop_reason` on the result table.
+
+`agent.run` `allow` entries are capability names or grant objects (`{ action, when }`). A grant is intersected with the parent grants and ask rules and cannot add an action or a wider `when`. Dispatch and elevation during that call stay inside the intersection: an ask rule cannot approve a path the narrowed `when` excludes. `limits.folders`, `limits.hosts`, and a parent sandbox still apply. A name with no `when` keeps the parent policy for that tool.
+
+`introspect.policy()` (grant `introspect` or `introspect.policy`) returns the effective grants, approval channel and rules, limits, `providers.default` / `providers.allow`, and the mcp allowlist. It does not return secret values. The call is traced like the other introspect methods.
+
+`json.null` is the JSON null sentinel. `json.decode("null")` returns it, `json.encode` emits `null`, and `json.is_null` is true for `nil` and `json.null`. Encoding a Lua `nil` is unchanged.
+
+Manifest `max_chars` on a string input or output fails the run with `input `<name>` exceeds max_chars (N > M)` or `output `<name>` exceeds max_chars (N > M)`. Prompt-template inputs keep their own `max_chars` check at render time.
+
+`lazyhand run --output json` prints only the outputs object to stdout. The default remains the text summary.
+
+`judge` and `agent.run` require `providers.default` in the manifest and a matching `[providers.<alias>]` block in `lazyhand.toml`. A missing alias fails with the file to edit. Configuring `[providers.ollama]` still selects the Ollama adapter; an unconfigured workspace does not.
 
 ## Draft validation and sectioned spec
 
@@ -151,7 +164,7 @@ Inside a harness, `pcall` around `fs`, `shell`, `http`, `judge`, `agent.run`, an
 ### Starter acceptance loop
 
 1. Before drafting, a tool-free `criteria` call derives the contract and two examples (typical and edge case) from the original task. The same criteria go to every evolve, repair and review call. One-off exploration without drift skips drafting when `repeatable` is false.
-2. The starter checks each draft and runs its sandboxed tests whenever it loads, even if static checks failed. See the `pick` example in `introspect.spec("prompt")` and its matching tests in `introspect.spec("test")` for typed arrays, empty results and rejected model choices.
+2. The starter checks each draft and runs its sandboxed tests whenever it loads, even if static checks failed. See the `pick` example in `introspect.spec("prompt")` and its matching tests in `introspect.spec("test")` for the file shape, typed arrays, and empty results. Membership checks and rejected model choices stay in the starter evolve prompt.
 3. Only when all checks and tests pass does a separate tool-free `acceptance` call review the latest successful writes across all slugs. It traces both examples through the code, prompts and tests. The `draft.acceptance` check records three boolean verdicts and supporting evidence. **This is a source review, not a live run of unpromoted code.** Exercise independent fixtures before promotion. The review fails closed on missing writes, more than 32 KiB of JSON-encoded files, or an invalid reviewer result. Each assessment allows two turns and 16,384 total tokens.
 4. Any negative verdict goes back as `repair.failures[].acceptance`. Repairs receive up to 12 KiB of complete files from failing drafts (all slugs for a joint review) and can read missing files with existing permissions. After a repair the starter reruns validation and review. All failures share two repairs, plus one more if earlier load failures prevented a test repair. `evolve.failed` reports unresolved failures. Compare `acceptance_repair_rounds` and `test_repair_rounds` with total `repair_rounds` in the trace.
 
@@ -159,7 +172,7 @@ If an evolve or repair call hits a step or token limit or returns `invalid_outpu
 
 ## Model budgets and usage
 
-`lazyhand init --provider openai-compat` sets `max_agent_steps: 16`, `max_agent_tokens: 131072`, `max_context_tokens: 65536`, and `max_output_tokens: 16384`. The last limit applies to one completion, including reasoning. The starter uses narrower step and token budgets for evolve and repair. `ollama` defaults remain sized for local models.
+`lazyhand init --provider openai-compat` sets `max_agent_steps: 16`, `max_agent_tokens: 131072`, `max_context_tokens: 65536`, and `max_output_tokens: 16384`. The last limit applies to one completion, including reasoning. The starter uses narrower step and token budgets for evolve and repair, and reads `providers.default` from `introspect.policy()` when it drafts. `ollama` limits in an `init` workspace that selected Ollama stay sized for local models.
 
 For an OpenAI-compatible endpoint that supports it, add `reasoning_effort = "low"` under the provider's table in `lazyhand.toml`. The adapter forwards this string on both judge and agent requests. Supported values depend on the model; omit it to leave the provider default unchanged.
 

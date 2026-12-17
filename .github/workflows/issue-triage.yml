@@ -87,6 +87,7 @@ jobs:
 
           set +e
           ./target/release/lazyhand run examples/ci-issue-triage --approve deny \
+            --output json \
             --trace file:/tmp/triage-trace.jsonl \
             --input "$(cat /tmp/triage-input.json)" \
             > /tmp/triage-stdout.txt 2> /tmp/triage-stderr.txt
@@ -150,19 +151,12 @@ jobs:
                   )
 
           text = pathlib.Path("/tmp/triage-stdout.txt").read_text()
-          decoder = json.JSONDecoder()
-          obj = None
-          for idx in range(len(text) - 1, -1, -1):
-              if text[idx] == "{":
-                  try:
-                      candidate, end = decoder.raw_decode(text, idx)
-                  except json.JSONDecodeError:
-                      continue
-                  if isinstance(candidate, dict) and not text[end:].strip():
-                      obj = candidate
-                      break
-          if obj is None:
-              raise SystemExit("no valid JSON object in lazyhand stdout")
+          try:
+              obj = json.loads(text)
+          except json.JSONDecodeError as exc:
+              raise SystemExit(f"lazyhand stdout is not a JSON object: {exc}") from exc
+          if not isinstance(obj, dict):
+              raise SystemExit("lazyhand stdout must be a JSON object")
 
           required = ("close", "close_reason", "duplicate_of", "labels", "comment")
           for key in required:

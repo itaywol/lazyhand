@@ -11,21 +11,6 @@ local function non_empty(value)
   return type(value) == "string" and value ~= ""
 end
 
-local function parse_drift(err_text)
-  if type(err_text) ~= "string" then return nil end
-  local raw = err_text:match("(%b{})")
-  if raw then
-    local ok, decoded = pcall(json.decode, raw)
-    if ok and type(decoded) == "table" and decoded.kind == "mcp.drift" then
-      return decoded
-    end
-  end
-  if string.find(err_text, "mcp.drift", 1, true) then
-    return { kind = "mcp.drift", reason = err_text }
-  end
-  return nil
-end
-
 local function promoted_candidates(workspace)
   local out = {}
   for _, item in ipairs((workspace and workspace.harnesses) or {}) do
@@ -41,17 +26,6 @@ local function add_slug(state, slug)
     state.slugs[#state.slugs + 1] = slug
     state.files[slug] = {}
   end
-end
-
-local function interrupted_steps(fault)
-  if type(fault) == "table" and fault.kind == "limit" and fault.span_id then
-    for _, event in ipairs(introspect.run().events or {}) do
-      if event.event == "agent.end" and event.span_id == fault.span_id then
-        return event.data.steps
-      end
-    end
-  end
-  error(fault)
 end
 
 local function assess(prompt, task, context)
@@ -77,7 +51,10 @@ local function draft_pass(state, task, context)
     max_steps = context.repair and REPAIR_MAX_STEPS or EVOLVE_MAX_STEPS,
     max_tokens = context.repair and REPAIR_MAX_TOKENS or EVOLVE_MAX_TOKENS,
   })
-  local steps = ok and result.steps or interrupted_steps(result)
+  if not ok and (type(result) ~= "table" or result.kind ~= "limit") then
+    error(result)
+  end
+  local steps = result.steps
   local wrote = false
   for _, call in ipairs(steps or {}) do
     if call.tool == "drafts.write" and call.ok then
@@ -231,12 +208,8 @@ end
 local function evolve_job(task, outcome, drift, run)
   local reference = introspect.spec()
   reference.prompt = introspect.spec("prompt").prompt
-  reference.provider = "ollama"
-  for i, line in ipairs(reference.prompt or {}) do
-    if line:match("^schema: lazyhand/") then
-      reference.prompt[i] = line:gsub("ollama", reference.provider)
-    end
-  end
+  local policy = introspect.policy()
+  reference.provider = (policy.providers and policy.providers.default) or ""
   local state = { slugs = {}, files = {}, criteria = assess("criteria", task) }
   local context = {
     drafted = state.slugs,
@@ -393,9 +366,11 @@ function harness.main(inputs)
         next_step = "Delegated to harness `" .. target .. "`.",
       }
     end
-    local err_text = not ok and tostring(child) or (child and child.error) or "sub-harness failed"
-    drift = parse_drift(err_text)
+    if not ok and type(child) == "table" and type(child.detail) == "table" and child.detail.kind == "mcp.drift" then
+      drift = child.detail
+    end
     if not drift then
+      local err_text = not ok and tostring(child) or (child and child.error) or "sub-harness failed"
       return {
         result = { status = (ok and child and child.status) or "failed", error = err_text },
         delegated_to = target,
@@ -414,7 +389,7 @@ function harness.main(inputs)
     allow = { "fs.read", "fs.list", "fs.exists", "introspect.workspace" },
   })
 
-  if explored.stop_reason ~= "finished" or inputs.evolve == false then
+  if explored.stop_reason ~= "finished" then
     return {
       result = explored.artifact,
       next_step = "Approve extra capabilities in a terminal, or run `lazyhand trace last`.",

@@ -3,16 +3,16 @@ use std::time::{Duration, Instant};
 
 use indexmap::IndexMap;
 use lazyhand_format::{
-    ActionKind, PromptInputValue, PromptTemplate, RenderedPrompt, capability_doc,
-    resolve_draft_file,
+    ActionKind, ApprovalRuleSpec, GrantDuration, GrantSpec, PromptInputValue, PromptTemplate,
+    RenderedPrompt, RuleEffect, capability_doc, resolve_draft_file,
 };
-use lazyhand_policy::Action;
+use lazyhand_policy::{Action, constrain_grants};
 use lazyhand_providers::{
     AgentCompletion, AgentMessage, AgentRole, CallContext, ProviderError, ToolDefinition,
     TurnFinish, Usage, build_questions_json_schema, ensure_json_schema,
     parse_chat_structured_answers, parse_validated_json,
 };
-use lazyhand_telemetry::SpanStatus;
+use lazyhand_telemetry::{SpanStatus, redact_json_value};
 use mlua::{Function, Lua, LuaSerdeExt, Table, Value as LuaValue};
 use serde_json::{Value as JsonValue, json};
 
@@ -29,6 +29,13 @@ const TRUNCATED_EXCERPT_CHARS: usize = 2_000;
 struct AllowSet {
     names: Vec<String>,
     mcp: Option<McpScope>,
+    narrowed: Option<NarrowedAllow>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NarrowedAllow {
+    grants: Vec<GrantSpec>,
+    asks: Vec<GrantSpec>,
 }
 
 enum ToolFailure {
@@ -97,7 +104,7 @@ async fn run_agent(
     let schema = output_schema(tpl).map_err(runtime)?;
     let provider_alias = provider_alias(cx, opts.as_ref())?;
     let limits = resolve_limits(cx, opts.as_ref(), &provider_alias).await?;
-    let allow = resolve_allow(cx, opts.as_ref())?;
+    let allow = resolve_allow(lua, cx, opts.as_ref())?;
     let inputs = extract_inputs(lua, opts.as_ref(), cx)?;
     let context = extract_context(lua, opts.as_ref(), cx)?;
 
@@ -426,12 +433,23 @@ async fn run_agent(
     span.finish();
 
     if let Some(message) = limit_message {
+        let redactor = cx.trace.redactor();
         return Err(cx.fail(Fault {
-            kind: KIND_LIMIT,
-            message,
             target: Some(prompt_id.to_string()),
             span_id: Some(span_id),
             run_id: Some(cx.run_id.clone()),
+            stop_reason: Some(stop_reason),
+            steps: Some(redact_json_value(redactor, json!(steps))),
+            usage: Some(redact_json_value(
+                redactor,
+                serde_json::to_value(&usage).unwrap_or(JsonValue::Null),
+            )),
+            artifact: Some(redact_json_value(redactor, artifact)),
+            token_budget: Some(redact_json_value(
+                redactor,
+                serde_json::to_value(&budget).unwrap_or(JsonValue::Null),
+            )),
+            ..Fault::bare(KIND_LIMIT, message)
         }));
     }
 
@@ -697,11 +715,12 @@ fn optional_u64(opts: Option<&Table>, key: &str) -> mlua::Result<Option<u64>> {
     opts.get(key)
 }
 
-fn resolve_allow(cx: &CapabilityCx, opts: Option<&Table>) -> mlua::Result<AllowSet> {
+fn resolve_allow(lua: &Lua, cx: &CapabilityCx, opts: Option<&Table>) -> mlua::Result<AllowSet> {
     let Some(opts) = opts else {
         return Ok(AllowSet {
             names: Vec::new(),
             mcp: None,
+            narrowed: None,
         });
     };
     let listed = match opts.get::<LuaValue>("allow")? {
@@ -709,22 +728,44 @@ fn resolve_allow(cx: &CapabilityCx, opts: Option<&Table>) -> mlua::Result<AllowS
             return Ok(AllowSet {
                 names: Vec::new(),
                 mcp: None,
+                narrowed: None,
             });
         }
-        LuaValue::Table(table) => {
-            let mut names = Vec::new();
-            for item in table.sequence_values::<String>() {
-                names.push(item?);
-            }
-            names
-        }
+        LuaValue::Table(table) => table,
         _ => {
             return Err(runtime(
-                "agent.run allow must be a list of capability names",
+                "agent.run allow must be a list of capability names or grants",
             ));
         }
     };
-    let allow = expand_allow(&listed).map_err(runtime)?;
+    let mut strings = Vec::new();
+    let mut grants = Vec::new();
+    for item in listed.sequence_values::<LuaValue>() {
+        match item? {
+            LuaValue::String(text) => strings.push(text.to_str()?.to_string()),
+            LuaValue::Table(grant) => {
+                let parsed = lua
+                    .from_value::<GrantSpec>(LuaValue::Table(grant))
+                    .map_err(|err| runtime(format!("invalid agent.run allow grant: {err}")))?;
+                grants.push(parsed);
+            }
+            _ => {
+                return Err(runtime(
+                    "agent.run allow entries must be capability names or grants",
+                ));
+            }
+        }
+    }
+    let mut allow = expand_allow(&strings).map_err(runtime)?;
+    for grant in &grants {
+        push_unique(
+            &mut allow.names,
+            grant_tool_name(grant.action).map_err(runtime)?,
+        );
+    }
+    if !grants.is_empty() {
+        allow.narrowed = Some(narrow_allow(cx, &grants).map_err(runtime)?);
+    }
     if let Some(scope) = &allow.mcp {
         for selector in &scope.entries {
             mcp::selector_within_policy(cx, selector).map_err(runtime)?;
@@ -788,7 +829,93 @@ fn expand_allow(listed: &[String]) -> Result<AllowSet, String> {
     Ok(AllowSet {
         names,
         mcp: (!selectors.is_empty()).then(|| mcp::scope_from(selectors)),
+        narrowed: None,
     })
+}
+
+fn grant_tool_name(action: ActionKind) -> Result<String, String> {
+    let name = match action {
+        ActionKind::FsRead => "fs.read",
+        ActionKind::FsWrite => "fs.write",
+        ActionKind::ShellRun => "shell.run",
+        ActionKind::HttpRequest => "http.request",
+        ActionKind::JudgeCall => "judge",
+        ActionKind::HarnessRun => "harness.run",
+        ActionKind::DraftsWrite => "drafts.write",
+        ActionKind::IntrospectRun => "introspect.run",
+        ActionKind::IntrospectSpec => "introspect.spec",
+        ActionKind::IntrospectWorkspace => "introspect.workspace",
+        other => {
+            return Err(format!(
+                "agent allow grant `{other}` is not an agent tool; use a capability name"
+            ));
+        }
+    };
+    Ok(name.into())
+}
+
+fn ask_grants(rules: &[ApprovalRuleSpec]) -> Vec<GrantSpec> {
+    rules
+        .iter()
+        .filter(|rule| rule.effect == RuleEffect::Ask)
+        .map(|rule| GrantSpec {
+            id: rule.id.clone(),
+            action: rule.action,
+            when: rule.when.clone(),
+            duration: GrantDuration::Ongoing,
+            max_uses: None,
+        })
+        .collect()
+}
+
+fn when_unusable(when: &lazyhand_format::WhenSpec) -> bool {
+    fn empty(values: &Option<Vec<String>>) -> bool {
+        values.as_ref().is_some_and(Vec::is_empty)
+    }
+    empty(&when.program)
+        || empty(&when.dir)
+        || empty(&when.path_within)
+        || empty(&when.host)
+        || empty(&when.provider)
+        || empty(&when.secret)
+        || empty(&when.custom_name)
+        || empty(&when.target)
+        || empty(&when.prompt)
+        || empty(&when.server)
+        || empty(&when.tool)
+}
+
+fn narrow_allow(cx: &CapabilityCx, caps: &[GrantSpec]) -> Result<NarrowedAllow, String> {
+    let grants = constrain_grants(&cx.effective.grants, caps);
+    let asks = constrain_grants(&ask_grants(&cx.effective.approvals.rules), caps);
+    for cap in caps {
+        let usable = |list: &[GrantSpec]| {
+            list.iter()
+                .any(|grant| grant.action == cap.action && !when_unusable(&grant.when))
+        };
+        if usable(&grants) || usable(&asks) {
+            continue;
+        }
+        let mentioned = grants.iter().any(|grant| grant.action == cap.action)
+            || asks.iter().any(|grant| grant.action == cap.action);
+        if mentioned {
+            return Err(format!(
+                "agent allow `{}` does not overlap the parent policy",
+                cap.action
+            ));
+        }
+        return Err(format!(
+            "agent allow `{}` widens the parent policy",
+            cap.action
+        ));
+    }
+    Ok(NarrowedAllow { grants, asks })
+}
+
+fn ceiling_covers(cx: &CapabilityCx, grants: &[GrantSpec], action: &Action) -> bool {
+    grants
+        .iter()
+        .any(|grant| cx.policy.matches_grant(grant, action))
 }
 
 fn push_unique(out: &mut Vec<String>, value: String) {
@@ -887,7 +1014,7 @@ fn provider_alias(cx: &CapabilityCx, opts: Option<&Table>) -> mlua::Result<Strin
     let alias = from_opts
         .or_else(|| cx.provider_override.clone())
         .or_else(|| cx.effective.providers.default.clone())
-        .unwrap_or_else(|| "ollama".into());
+        .ok_or_else(|| runtime(lazyhand_providers::missing_provider_message()))?;
     if !cx.effective.providers.allow.is_empty()
         && !cx.effective.providers.allow.contains(&alias)
         && alias != "fixtures"
@@ -983,9 +1110,31 @@ async fn dispatch_tool(
         return dispatch_mcp(cx, allow, call).await;
     }
     let action = action_for(cx, provider_alias, &call.name, &call.arguments)?;
+    if let Some(narrowed) = &allow.narrowed {
+        let covered = ceiling_covers(cx, &narrowed.grants, &action)
+            || ceiling_covers(cx, &narrowed.asks, &action);
+        if !covered {
+            return Err(format!(
+                "`{}` ({}) is outside the narrowed agent allow",
+                call.name,
+                action.target_summary()
+            )
+            .into());
+        }
+    }
     if let lazyhand_policy::Verdict::Deny { .. } = cx.policy.evaluate(&action) {
         if let Some(reason) = cx.policy.explicit_denial(&action) {
             return Err(reason.into());
+        }
+        if allow.narrowed.is_some()
+            && !ceiling_covers(cx, &allow.narrowed.as_ref().unwrap().asks, &action)
+        {
+            return Err(format!(
+                "`{}` ({}) is outside the narrowed agent allow",
+                call.name,
+                action.target_summary()
+            )
+            .into());
         }
         elevate_with_events(
             cx,

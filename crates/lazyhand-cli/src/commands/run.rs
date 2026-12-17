@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use camino::Utf8Path;
-use clap::Args;
+use clap::{Args, ValueEnum};
 use indexmap::IndexMap;
 use lazyhand_format::{ApprovalChannelSetting, HarnessPackage, Workspace};
 use lazyhand_runtime::{
@@ -75,6 +75,10 @@ pub(crate) struct RunArgs {
     /// Trace output target: console, file:<path>, otlp:<url>, stdout-otel, or none.
     #[arg(long, default_value = "none")]
     pub(crate) trace: String,
+
+    /// How to print the harness outputs. `text` is the run summary. `json` prints only the outputs object.
+    #[arg(long, value_enum, default_value_t = RunOutput::Text)]
+    pub(crate) output: RunOutput,
 
     /// Pause before every capability call and wait for next/continue/quit.
     #[arg(long)]
@@ -301,7 +305,7 @@ async fn execute_single_run(
         TraceTarget::None | TraceTarget::Otlp(_) | TraceTarget::StdoutOtel => {}
     }
 
-    write_run_summary(&result, jsonl_stdout)?;
+    write_run_summary(&result, jsonl_stdout, args.output)?;
     if !jsonl_stdout
         && result.status == RunStatus::Error
         && let Some(error) = &result.error
@@ -363,7 +367,23 @@ fn cli_input_sets(item: &str, name: &str) -> bool {
         .is_some_and(|(key, _)| key.trim() == name)
 }
 
-fn write_run_summary(result: &RunResult, to_stderr: bool) -> Result<()> {
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub(crate) enum RunOutput {
+    #[default]
+    Text,
+    Json,
+}
+
+fn write_run_summary(result: &RunResult, to_stderr: bool, output: RunOutput) -> Result<()> {
+    if output == RunOutput::Json {
+        let body = serde_json::to_string(&result.outputs)?;
+        if to_stderr {
+            eprintln!("{body}");
+        } else {
+            println!("{body}");
+        }
+        return Ok(());
+    }
     let mut lines = format!(
         "Run {} (status={:?}, trace_id={})\n",
         result.run_id, result.status, result.trace_id

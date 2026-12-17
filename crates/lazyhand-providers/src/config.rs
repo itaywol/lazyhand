@@ -83,21 +83,6 @@ impl UserConfig {
             } else if existing.base_url.is_none() {
                 existing.base_url = Some(DEFAULT_OLLAMA_URL.into());
             }
-        } else {
-            cfg.providers.insert(
-                "ollama".into(),
-                ProviderDef {
-                    kind: ProviderKind::Ollama,
-                    base_url: Some(
-                        ollama_env_url.unwrap_or_else(|| DEFAULT_OLLAMA_URL.to_string()),
-                    ),
-                    model: Some(DEFAULT_OLLAMA_MODEL.into()),
-                    api_key: None,
-                    reasoning_effort: None,
-                    max_context_tokens: None,
-                    max_output_tokens: None,
-                },
-            );
         }
 
         Ok((cfg, loaded_paths))

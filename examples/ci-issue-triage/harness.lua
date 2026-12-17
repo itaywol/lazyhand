@@ -1,5 +1,3 @@
-local JSON_NULL = json.decode("null")
-
 local FORBIDDEN_LABELS = {
   ["wontfix"] = true,
   ["help wanted"] = true,
@@ -38,7 +36,7 @@ local SECURITY_PATTERNS = {
 }
 
 local function is_null(value)
-  return value == nil or value == JSON_NULL
+  return json.is_null(value)
 end
 
 local function is_positive_integer(value)
@@ -132,7 +130,7 @@ function harness.main(inputs)
     end
   end
 
-  local duplicate_of = JSON_NULL
+  local duplicate_of = json.null
 
   if out.close_reason == "none" then
     if out.close then

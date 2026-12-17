@@ -118,10 +118,15 @@ t.test("recovers from delegated mcp.drift via explore and evolve", function()
     matches = { value = true, probability = 0.9 },
   })
   t.mock.harness({ target = "issues" }, {
-    status = "failed",
-    error = '{"kind":"mcp.drift","server":"github","tool":"list_issues","change":"breaking","reason":"required param state added"}',
-    run_id = "child-drift",
-    checks = {},
+    raise = true,
+    error = "required param state added",
+    detail = {
+      kind = "mcp.drift",
+      server = "github",
+      tool = "list_issues",
+      change = "breaking",
+      reason = "required param state added",
+    },
   })
   t.mock.agent("explore", {
     turns = {

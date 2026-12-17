@@ -27,6 +27,10 @@ pub use ollama::{OllamaProvider, wsl_ollama_hints};
 pub use openai_compat::OpenAiCompatProvider;
 pub use registry::{ProviderRegistry, extract_host_from_url};
 pub use systemone::SystemOneProvider;
+pub fn missing_provider_message() -> &'static str {
+    "no model provider is configured; set providers.default in manifest.yaml and add [providers.<alias>] to lazyhand.toml"
+}
+
 pub use types::{
     Answer, CallContext, DecisionProvider, DecisionRequest, DecisionResponse, ProviderCaps,
     ProviderError, TokenLimits, Usage,

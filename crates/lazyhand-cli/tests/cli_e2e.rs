@@ -12,6 +12,37 @@ fn lazyhand_bin() -> PathBuf {
 }
 
 #[test]
+fn cli_run_output_json_prints_only_the_outputs_object() {
+    let h = TempHarness::builder()
+        .manifest(
+            r#"schema: lazyhand/1
+name: sample
+version: 0.1.0
+"#,
+        )
+        .lua("function harness.main() return { ok = true, n = 2 } end\n")
+        .build();
+
+    let json = AssertCommand::new(lazyhand_bin())
+        .current_dir(h.root())
+        .args(["run", "--output", "json"])
+        .assert()
+        .success();
+    let stdout = String::from_utf8(json.get_output().stdout.clone()).unwrap();
+    let value: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(value, serde_json::json!({ "ok": true, "n": 2 }));
+    assert!(!stdout.contains("Run "));
+    assert_eq!(stdout.lines().count(), 1);
+
+    AssertCommand::new(lazyhand_bin())
+        .current_dir(h.root())
+        .arg("run")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Run "));
+}
+
+#[test]
 fn cli_version_reports_crate_version() {
     AssertCommand::new(lazyhand_bin())
         .arg("--version")

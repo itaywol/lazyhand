@@ -6,11 +6,21 @@
 ---@field timeout_sec? integer
 
 ---@class LazyhandError
----@field kind "denied"|"capability_error"|"child_failed"|"timeout"|"limit"
+---@field kind "denied"|"capability_error"|"child_failed"|"timeout"|"limit"|"mcp.drift"
 ---@field message string
 ---@field target? string
 ---@field span_id? string
 ---@field run_id? string
+---@field stop_reason? string
+---@field steps? AgentStep[]
+---@field usage? AgentUsage
+---@field artifact? any
+---@field token_budget? table
+---@field detail? table
+---@field server? string
+---@field tool? string
+---@field change? string
+---@field reason? string
 
 ---@class LazyhandHarnessRunResult
 ---@field status "ok"|"denied"|"failed"
@@ -120,6 +130,15 @@ function json.decode(text) end
 ---@param tbl? table
 ---@return any[]
 function json.array(tbl) end
+
+--- Sentinel for JSON null. `json.decode("null")` returns this value.
+---@type any
+json.null = nil
+
+--- True for nil and `json.null`.
+---@param value any
+---@return boolean
+function json.is_null(value) end
 
 ---@class JudgeArgs
 ---@field prompt string
@@ -249,7 +268,8 @@ function step(name, fn) end
 ---@class AgentRunOpts
 ---@field inputs? table<string, any>
 ---@field context? any
----@field allow? string[]
+--- Capability names, or grants `{ action, when }` intersected with parent grants and ask rules.
+---@field allow? (string|LazyhandGrant)[]
 ---@field max_steps? integer
 ---@field max_tokens? integer
 ---@field max_output_tokens? integer
@@ -280,7 +300,7 @@ function step(name, fn) end
 agent = {}
 
 --- Run a tool-calling agent over `prompts/<prompt_id>.md`. Grant the tools, not `agent.run`.
---- `allow` is a narrow subset of the parent policy (`fs.*`, `fs.read`, `fs.write`, `fs.list`, `fs.exists`, `shell.run`, `http.request`, `judge`, `harness.run`, `drafts.write`, `introspect.*`, `introspect.run`, `introspect.spec`, `introspect.workspace`, `mcp.*`, `mcp.<server>`, `mcp.<server>.<tool>`).
+--- `allow` is a narrow subset of the parent policy (`fs.*`, `fs.read`, `fs.write`, `fs.list`, `fs.exists`, `shell.run`, `http.request`, `judge`, `harness.run`, `drafts.write`, `introspect.*`, `introspect.run`, `introspect.spec`, `introspect.workspace`, `mcp.*`, `mcp.<server>`, `mcp.<server>.<tool>`), or grant objects with `when`.
 --- `mcp.*` exposes only `mcp.search` and `mcp.call`, not every MCP schema.
 ---@param prompt_id string
 ---@param opts? AgentRunOpts
@@ -303,6 +323,11 @@ function introspect.spec(section, name) end
 --- Promoted harnesses and static graph summaries.
 ---@return table
 function introspect.workspace() end
+
+--- Effective grants, approval rules and channel, limits, providers, and mcp allowlist.
+--- Grant `introspect` or `introspect.policy`. No secret values.
+---@return table
+function introspect.policy() end
 
 ---@class McpCallResult
 ---@field content any

@@ -176,7 +176,9 @@ pub enum ProviderError {
     #[error("provider `{provider}` call cancelled")]
     Cancelled { provider: String },
 
-    #[error("unknown provider alias `{0}`")]
+    #[error(
+        "unknown provider alias `{0}`; add [providers.{0}] to lazyhand.toml (kind, model, and base_url)"
+    )]
     UnknownProvider(String),
 }
 

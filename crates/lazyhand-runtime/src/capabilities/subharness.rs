@@ -88,6 +88,20 @@ async fn run_child(
     {
         span.set_attr("mocked", json!(true));
         span.finish();
+        if stub.get("raise").and_then(JsonValue::as_bool) == Some(true) {
+            let message = stub
+                .get("error")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("sub-harness failed")
+                .to_string();
+            let detail = stub.get("detail").cloned().filter(|value| !value.is_null());
+            return Err(cx.fail(Fault {
+                target: Some(target.to_string()),
+                run_id: Some(cx.run_id.clone()),
+                detail,
+                ..Fault::bare(super::KIND_CHILD, message)
+            }));
+        }
         return stub_table(lua, stub);
     }
 
@@ -220,11 +234,10 @@ async fn run_child(
                 .clone()
                 .unwrap_or_else(|| "sub-harness failed".into());
             Err(cx.fail(Fault {
-                kind: super::KIND_CHILD,
-                message,
                 target: Some(target.to_string()),
-                span_id: None,
                 run_id: Some(res.run_id),
+                detail: res.error_detail.clone(),
+                ..Fault::bare(super::KIND_CHILD, message)
             }))
         }
         Ok(res) => {
@@ -257,11 +270,13 @@ async fn run_child(
             let span_id = span.span_id().to_string();
             span.finish();
             Err(cx.fail(Fault {
-                kind: super::KIND_CHILD,
-                message: cx.trace.redactor().redact(&err.to_string()),
                 target: Some(target.to_string()),
                 span_id: Some(span_id),
                 run_id: Some(cx.run_id.clone()),
+                ..Fault::bare(
+                    super::KIND_CHILD,
+                    cx.trace.redactor().redact(&err.to_string()),
+                )
             }))
         }
     }
