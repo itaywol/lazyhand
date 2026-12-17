@@ -18,7 +18,7 @@ pub(crate) fn lsp_files() -> Result<Vec<(&'static str, String)>> {
     let luarc = serde_json::json!({
         "$schema": "https://raw.githubusercontent.com/LuaLS/vscode-lua/master/setting/schema.json",
         "runtime": {
-            "version": "Lua 5.4"
+            "version": "Lua 5.5"
         },
         "workspace": {
             "library": ["./lazyhand.d.lua"],

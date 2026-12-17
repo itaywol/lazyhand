@@ -117,7 +117,7 @@ pub(crate) struct NewArgs {
     #[arg(long)]
     pub(crate) force: bool,
 
-    /// Skip writing LuaLS typings and manifest.schema.json.
+    /// Skip writing LuaLS typings and JSON schema files.
     #[arg(long)]
     pub(crate) no_lsp: bool,
 

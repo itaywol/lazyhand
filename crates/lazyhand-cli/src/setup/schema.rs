@@ -94,7 +94,6 @@ mod tests {
                     "base_url": "https://api.openai.com/v1",
                     "api_key": { "secret": "OPENAI_API_KEY" },
                     "reasoning_effort": "low",
-                    "timeout_secs": 30,
                     "max_context_tokens": 128000,
                     "max_output_tokens": 16384
                 }
