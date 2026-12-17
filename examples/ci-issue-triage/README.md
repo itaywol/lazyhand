@@ -1,7 +1,6 @@
 # ci-issue-triage
 
-GitHub issue triage harness. Evolved by Lazyhand (`lazyhand root` evolve) and promoted
-from `_drafts/ci-issue-triage`.
+GitHub issue triage harness. Evolved with the Lazyhand starter harness and promoted from `_drafts/ci-issue-triage`.
 
 CI supplies untrusted issue text, repository label names, and open issues (`{number, title}`).
 The harness declares `grants: []` — no shell, filesystem, HTTP, MCP, or judge capabilities
@@ -28,9 +27,8 @@ cargo run -p lazyhand-cli -- run examples/ci-issue-triage --approve deny --input
 
 ## GitHub Actions
 
-`.github/workflows/issue-triage.yml` triggers on `issues` (`opened`, `reopened`, and `edited`
-only when `title` or `body` changed) and splits work across two jobs with workflow-level
-`permissions: {}`:
+`.github/workflows/issue-triage.yml` runs when an issue is labeled `to triage` and splits
+work across two jobs with workflow-level `permissions: {}`:
 
 1. `recommend` (`contents: read`, `issues: read`, holds `OPENROUTER_API_KEY`): installs
    the newest published `lazyhand` binary with `./install.sh` (`GITHUB_TOKEN` is
@@ -39,10 +37,10 @@ only when `title` or `body` changed) and splits work across two jobs with workfl
    uploads it as an artifact. The run uses `--output json`, so the published binary must
    provide that flag.
 2. `apply` (`issues: write`, `contents: read`, no `OPENROUTER_API_KEY`, no repo checkout):
-   downloads and re-validates the recommendation, ensures area labels exist (`harness`,
-   `infrastructure`, `TokenOps`, `integrations`, `evals`, `needs-info`, `needs-decision`),
-   adds valid labels (add-only), closes clear duplicates or spam as `not planned` (never
-   security-related issues), and updates its `<!-- lazyhand-triage -->` comment in place
-   after neutralizing `@`-mentions, stripping unapproved links, and capping comment length.
+   downloads and re-validates the recommendation, ensures the area labels declared in the
+   workflow exist, adds valid labels (add-only), closes clear duplicates or spam as
+   `not planned` (never security-related issues), updates its `<!-- lazyhand-triage -->`
+   comment in place after neutralizing `@`-mentions, stripping unapproved links, and
+   capping comment length, then removes the `to triage` label (a missing label is ignored).
 
 Requires repository secret `OPENROUTER_API_KEY`.

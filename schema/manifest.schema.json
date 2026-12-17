@@ -327,6 +327,7 @@
             "introspect.run",
             "introspect.spec",
             "introspect.workspace",
+            "introspect.policy",
             "drafts.write",
             "drafts.check",
             "drafts.test",

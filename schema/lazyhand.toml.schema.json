@@ -105,11 +105,6 @@
         "max_output_tokens": {
           "type": "integer",
           "minimum": 1
-        },
-        "timeout_secs": {
-          "type": "number",
-          "minimum": 1,
-          "description": "HTTP request timeout in seconds."
         }
       }
     },

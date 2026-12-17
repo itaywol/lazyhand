@@ -21,7 +21,7 @@ use crate::commands::trace::TraceArgs;
 #[command(
     name = "lazyhand",
     version,
-    about = "Run hand-written Lua harnesses under permissions, limits, approvals, typed judge() calls, and OpenTelemetry traces"
+    about = "Composable, self-evolving agentic workflows powered by an embedded Lua harness runtime"
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -63,7 +63,7 @@ pub(crate) enum Commands {
     /// Inspect and diagnose configured model providers.
     Providers(ProvidersArgs),
 
-    /// Write LuaLS typings (lazyhand.d.lua, .luarc.json) and manifest.schema.json into a harness directory.
+    /// Write LuaLS typings (lazyhand.d.lua, .luarc.json), manifest.schema.json, and lazyhand.toml.schema.json into a harness directory.
     InitLsp(InitLspArgs),
 
     /// Print the JSON Schema for manifest.yaml.

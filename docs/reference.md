@@ -1,27 +1,5 @@
 # Reference
 
-## Build and test
-
-Install prebuilt binaries from [README.md](../README.md#install).
-
-Prerequisites for a source build: Rust `>= 1.91` (see `rust-version` in `Cargo.toml`) and a C compiler (`cc` / `gcc` / `clang`) for the vendored Lua.
-
-```bash
-cargo test --workspace
-```
-
-Code coverage (requires `cargo-llvm-cov` and `llvm-tools-preview`):
-
-```bash
-cargo cov
-```
-
-Build the CLI from source:
-
-```bash
-cargo install --path crates/lazyhand-cli
-```
-
 ## Usage
 
 ```bash
@@ -75,9 +53,7 @@ Secrets are resolved from the environment, then the OS keychain, then `credentia
 
 ## Shell completions and editor setup
 
-`lazyhand completions [shell]` prints a completion script for `bash`, `zsh`, `fish`, or `powershell`. With no shell, it uses `$SHELL`. If that is missing or not one of those four, it exits with an error that names them.
-
-`lazyhand completions <shell> --install` writes a per-user file and a receipt under the lazyhand config directory (`$LAZYHAND_CONFIG_DIR`, or `dirs::config_dir()/lazyhand`):
+`lazyhand completions` prints or installs a completion script for bash, zsh, fish, or powershell. `lazyhand setup` installs editor support or reports what is already set up. Flags are in `lazyhand completions --help` and `lazyhand setup --help`.
 
 | Shell | File |
 | --- | --- |
@@ -85,24 +61,6 @@ Secrets are resolved from the environment, then the OS keychain, then `credentia
 | zsh | `~/.zsh/completions/_lazyhand` |
 | fish | `~/.config/fish/completions/lazyhand.fish` |
 | powershell | `lazyhand.ps1` in the lazyhand config directory, plus a marked block in `$PROFILE` |
-
-`--dir` chooses the completion file's directory. `--dry-run` prints the actions. `--force` overwrites a file that does not match the receipt. For zsh, if the install directory is not already on `fpath`, the command prints the `.zshrc` lines and does not edit `.zshrc`.
-
-`lazyhand completions <shell> --uninstall` removes only receipt-tracked files and the PowerShell block. A completion file whose bytes no longer match the receipt is left in place unless `--force` is set.
-
-`lazyhand setup` on a TTY opens a menu for completions, editors, and a status report. Without a TTY, or with `--non-interactive`, it prints `lazyhand setup status`.
-
-`lazyhand setup status` is read-only. It reports the detected shell, completion receipts, VS Code, Cursor, Windsurf, Zed, Neovim, Helix, `lua-language-server`, and whether the user schema files exist.
-
-`lazyhand setup editors` installs `sumneko.lua`, `redhat.vscode-yaml`, and `tamasfe.even-better-toml` for detected VS Code, Cursor, and Windsurf CLIs, skipping extensions that are already installed. Each CLI call has a timeout. It merges user `settings.json` (JSONC comments and trailing commas are kept) and writes a timestamped backup before the first change. The receipt records the managed keys so `--uninstall` removes only those entries. The managed settings are:
-
-- `yaml.schemas` points `manifest.yaml` at `manifest.schema.json` in the lazyhand config directory
-- `evenBetterToml.schema.associations` points `lazyhand.toml` at `lazyhand.toml.schema.json` there
-- `Lua.workspace.library` includes that directory so `lazyhand.d.lua` is visible
-
-`--workspace` writes `.vscode/settings.json` and `.vscode/extensions.json` for the current project. An existing file is left unchanged unless `--force` replaces it. `--print` prints Neovim, Zed, Helix, and `lua-language-server` snippets and does not change those tools. `--dry-run` prints the actions. `--non-interactive` applies the detected editor setup without asking.
-
-`lazyhand setup lsp [dir]` is `lazyhand init-lsp`. Both write `lazyhand.d.lua`, `.luarc.json`, `manifest.schema.json`, and `lazyhand.toml.schema.json`.
 
 ## Workspaces
 
@@ -198,67 +156,30 @@ Inside a harness, `pcall` around `fs`, `shell`, `http`, `judge`, `agent.run`, `h
 }
 ```
 
-`tostring` on that table is `message`. A direct `mcp.call` that detects breaking schema drift raises `kind = "mcp.drift"` with `server`, `tool`, `change`, `reason`, `locked_sha256`, and `live_sha256` on the same table. A child that fails while running raises `kind = "child_failed"` with that child's `run_id`; when the cause is drift, `detail` is that drift object. The parent trace still contains the child run span with status `error`. Denials before the child starts, such as `_drafts/` or `max_depth`, still return a result table.
+`tostring` on that table is `message`.
 
-`agent.run` raises `kind = "limit"` when the agent stops on `max_steps` or `max_tokens` without a result. This includes a model turn cut off at the per-turn output cap. The fault also carries `stop_reason`, `steps`, `usage`, `artifact`, `token_budget`, and `span_id` from that call, already redacted. The message names the limit and its value, and an uncaught raise ends the run with status `error` and a non-zero exit. `invalid_output`, `timeout` and `cancelled` stops still return `stop_reason` on the result table. `invalid_output` also includes `validation_error`, the redacted schema error from the last invalid reply. `finished`, `timeout`, and `cancelled` omit it.
+`lazyhand run --output json` prints only the outputs object to stdout. `lazyhand trace --summary` prints that same summary line for `last`, a trace file, or a run id: elapsed time, model turns (judge calls plus agent turns) against tool and code steps, total tokens, and cost when the provider reported it.
 
-`agent.run` `allow` entries are capability names or grant objects (`{ action, when }`). A grant is intersected with the parent grants and ask rules and cannot add an action or a wider `when`. Dispatch and elevation during that call stay inside the intersection: an ask rule cannot approve a path the narrowed `when` excludes. `limits.folders`, `limits.hosts`, and a parent sandbox still apply. A name with no `when` keeps the parent policy for that tool.
-
-`introspect.policy()` (grant `introspect` or `introspect.policy`) returns the effective grants, approval channel and rules, limits, `providers.default` / `providers.allow`, and the mcp allowlist. It does not return secret values. The call is traced like the other introspect methods.
-
-`json.null` is the JSON null sentinel. `json.decode("null")` returns it, `json.encode` emits `null`, and `json.is_null` is true for `nil` and `json.null`. Encoding a Lua `nil` is unchanged.
-
-`json.validate(value, schema)` returns `true` when `value` matches the schema, or `false, errors` with one string per schema error and the instance path when there is one. It raises only when `schema` itself is not a valid JSON Schema. `value` uses the same conversion as `json.encode`, so `json.null` and `json.array` behave the same. The function is pure: no grant, span, or limit. It is available in harnesses, tests, and draft tests.
-
-Manifest `max_chars` on a string input or output fails the run with `input `<name>` exceeds max_chars (N > M)` or `output `<name>` exceeds max_chars (N > M)`. Prompt-template inputs keep their own `max_chars` check at render time.
-
-`lazyhand run --output json` prints only the outputs object to stdout. The default text summary adds one footer line: elapsed time, model turns (judge calls plus agent turns) against tool and code steps, total tokens, and cost only when the provider reported it. `lazyhand trace --summary` prints that same line for `last`, a trace file, or a run id. A provider failure on a text run also prints a one-line hint for `lazyhand init` or `lazyhand providers doctor`.
-
-`judge` and `agent.run` require `providers.default` in the manifest and a matching `[providers.<alias>]` block in `lazyhand.toml`. A missing alias fails with the file to edit. Configuring `[providers.ollama]` still selects the Ollama adapter; an unconfigured workspace does not.
+`json.null`, `json.validate`, `introspect.policy()`, `agent.run` `allow`, and `max_chars` are documented in `lua/lazyhand.d.lua` and `lazyhand spec`.
 
 ## Draft validation and sectioned spec
 
 - `drafts.check(name)` (grant `drafts.check`) runs manifest, prompt, Lua syntax, entrypoint load (`harness.main`), and static checks on `_drafts/<name>/`, returning `{ ok, loadable, errors, warnings }`.
-- `drafts.test(name)` (grant `drafts.test`) runs `_drafts/<name>/tests/*.test.lua` in sandboxed `RunMode::Test` with `json` (`json.encode`, `json.decode`, `json.array`, `json.validate`) available and no host secrets, returning `{ ok, passed, failed, error?, cases }`. Drafts with no test files or zero test cases fail validation. `t.mock.judge` requires boolean `true`/`false` values for `noul` questions; use `json.array()` for empty JSON arrays `[]`.
+- `drafts.test(name)` (grant `drafts.test`) runs `_drafts/<name>/tests/*.test.lua` in a sandbox with no host secrets, returning `{ ok, passed, failed, error?, cases }`.
 
 ### Tests
 
-`local t = require("lazyhand.test")` provides `t.test`, `t.run`, `t.expect`, `t.spans`, `t.calls`, `t.trace`, `t.checks`, `t.history`, and `t.mock`.
-
-`t.run(inputs?)` runs `harness.main` in test mode and fills `t.calls`, `t.trace`, `t.checks`, and `t.history`. If the harness errors, those fields are still filled from the run and `t.run` raises that error.
-
-`t.expect(fn):fails_with(substr?)` calls `fn`. It fails when `fn` is not a function, when the call succeeds, or when `substr` is given and `tostring(err)` does not contain it. The error object is returned.
-
-`t.spans(name)` returns spans from the last `t.run` with that `name`, in trace order.
-
-`t.calls.agent` and `t.calls.harness` count `agent.run` and `harness.run`. `t.history` is `{ capability, target?, args?, inputs?, prompt? }` in call order for `judge`, `agent`, `shell`, `http`, `mcp.call`, `harness.run`, `fs.read`, and `fs.write`. Entries are recorded after permission checks and passed through the trace redactor.
-
-Unmocked `shell.run` fails with `no shell mock for ...` and unmocked `http.request` fails with `no http mock for METHOD url`, after the call is counted. `t.mock.allow_real("shell"|"http", enabled?)` opts that capability out for the current test (`enabled` defaults to true). The default is strict, and the opt-out resets between tests.
-
-`t.mock.judge(prompt, answers)` stays sticky when `answers` is a map of question answers. When `answers` is a list of maps, each `judge` call consumes the next entry and the last one repeats. If the prompt exists, a question key it does not declare is an error.
-
-`t.mock.agent(prompt, script)` errors when `prompt` does not exist. A turn may set `finish = "stop"` or `"length"` (`"length"` takes the real `max_tokens` limit fault) and `error = "message"` (that turn fails as a provider error).
-- `introspect.spec()` returns the capability index, compact manifest schema, workspace layout and test API. `introspect.spec("prompt")` includes complete judge and agent files. Only `capability` (name required) and `manifest` (name optional) accept an item name. Use `introspect.spec("manifest", "grants")` for grant actions. `agent.run` is not a grant: grant the tools it uses and narrow them with `allow`. The `full` section is unavailable to agent tools.
+`local t = require("lazyhand.test")` (`lua/lazyhand/test.lua`) is the harness test helper. The test API is in `lazyhand spec`.
 
 ### Starter acceptance loop
 
-1. Before drafting, a tool-free `criteria` call derives the contract and two examples (typical and edge case) from the original task. The same criteria go to every evolve, repair and review call. One-off exploration without drift skips drafting when `repeatable` is false.
-2. The starter checks each draft and runs its sandboxed tests whenever it loads, even if static checks failed. See the `pick` example in `introspect.spec("prompt")` and its matching tests in `introspect.spec("test")` for the file shape, typed arrays, and empty results. Membership checks and rejected model choices stay in the starter evolve prompt.
-3. Only when all checks and tests pass does a separate tool-free `acceptance` call review the latest successful writes across all slugs. It traces both examples through the code, prompts and tests. The `draft.acceptance` check records three boolean verdicts and supporting evidence. **This is a source review, not a live run of unpromoted code.** Exercise independent fixtures before promotion. The review fails closed on missing writes, more than 32 KiB of JSON-encoded files, or an invalid reviewer result. Each assessment allows two turns and 16,384 total tokens.
-4. Any negative verdict goes back as `repair.failures[].acceptance`. Repairs receive up to 12 KiB of complete files from failing drafts (all slugs for a joint review) and can read missing files with existing permissions. After a repair the starter reruns validation and review. All failures share two repairs, plus one more if earlier load failures prevented a test repair. `evolve.failed` reports unresolved failures. Compare `acceptance_repair_rounds` and `test_repair_rounds` with total `repair_rounds` in the trace.
-
-If an evolve or repair call hits a step or token limit or returns `invalid_output` **after writing files**, the starter logs `evolve.interrupted` and revalidates those drafts within the same repair budget. It uses only successful writes from that call, never a directory scan. An interruption without new writes fails immediately. A single validated draft can supply a missing parent; multiple drafts need an explicit entry point.
+The starter derives a contract and examples from the task, then drafts. It checks each draft and runs its sandboxed tests whenever the draft loads. A separate acceptance review reads the successful writes and traces the examples through the code, prompts, and tests. That review is a source review, not a live run of unpromoted code. A negative verdict goes back to repair, which reruns validation and review. Exercise independent fixtures before promotion.
 
 ## Model budgets and usage
 
-`lazyhand new` with an OpenAI-compatible provider (`openai`, `openrouter`, or `openai-compat`) sets `max_agent_steps: 16`, `max_agent_tokens: 131072`, `max_context_tokens: 65536`, and `max_output_tokens: 16384`. The last limit applies to one completion, including reasoning. The starter uses narrower step and token budgets for evolve and repair, and reads `providers.default` from `introspect.policy()` when it drafts. `ollama` limits stay sized for local models. `providers doctor` calls `GET /models` with the resolved bearer token for `openai_compat` providers. HTTP 404 and 405 fall back to a HEAD of the base URL. HTTP 401 and 403 are reported as authentication failures. When an Ollama model is not pulled, the doctor prints `ollama pull <model>`.
+`lazyhand providers doctor` checks configured providers. For `openai_compat` it calls `GET /models` with the resolved bearer token. HTTP 404 and 405 fall back to a HEAD of the base URL. HTTP 401 and 403 are authentication failures. When an Ollama model is not pulled, the doctor prints `ollama pull <model>`.
 
-For an OpenAI-compatible endpoint that supports it, add `reasoning_effort = "low"` under the provider's table in `lazyhand.toml`. The adapter forwards this string on both judge and agent requests. Supported values depend on the model; omit it to leave the provider default unchanged.
+For an OpenAI-compatible endpoint that supports it, add `reasoning_effort = "low"` under the provider's table in `lazyhand.toml`. The adapter forwards this string on judge and agent requests. Supported values depend on the model; omit it to leave the provider default unchanged.
 
-`lazyhand.agent` spans record `turns_used` (model replies) separately from `steps` (tool calls; one turn may issue several or none). They also record `prompt.system_chars`, `prompt.user_chars`, `prompt.chars`, `prompt.estimated_tokens`, `prompt.fuller`, and a bounded, redacted `truncated_turn` excerpt for a length stop. Inspect `usage.reasoning_tokens` when present; it is included in output tokens, not an additional charge.
+`usage.cost` is the provider-reported amount, in the provider's units, not a price estimate. It is absent when a reply omits cost. Look in the agent's `usage` object or the judge span's `usage.cost` attribute.
 
-Before each turn, the runtime reserves estimated input for the compacted messages and tool definitions. It caps the completion at the lesser of `max_output_tokens` and the remaining `max_tokens` after that reservation. If no output can fit, it stops before dispatch.
-
-The `token_budget` object on `lazyhand.agent` and `agent.end` reports `remaining` before the latest attempt, `estimated_input`, `completion_cap` (zero if blocked), and cumulative provider-reported `overrun`. If usage is missing, `estimated_unreported` counts estimates against future turns without adding them to `usage`. Estimates are not exact tokenizer counts or a billing cap. A completed valid result is retained even if reported usage exceeds the estimate; no further turn is dispatched after exhaustion.
-
-`usage.cost` is the provider-reported amount, in the provider's units, not a price estimate. It is absent when a reply omits cost. Look in the agent's `usage` object or the judge span's `usage.cost` attribute. The `agent.end` and `judge.finished` events include the corresponding `usage` object.

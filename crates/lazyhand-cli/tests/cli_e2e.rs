@@ -185,7 +185,8 @@ fn cli_init_lsp_writes_typings_luarc_and_schema() {
         .success();
 
     assert!(tmp.path().join("lazyhand.d.lua").exists());
-    assert!(tmp.path().join(".luarc.json").exists());
+    let luarc = std::fs::read_to_string(tmp.path().join(".luarc.json")).unwrap();
+    assert!(luarc.contains("\"version\": \"Lua 5.5\""), "{luarc}");
     assert!(tmp.path().join("manifest.schema.json").exists());
     assert!(tmp.path().join("lazyhand.toml.schema.json").exists());
 }

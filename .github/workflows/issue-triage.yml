@@ -2,7 +2,7 @@ name: Issue triage
 
 on:
   issues:
-    types: [opened, edited, reopened]
+    types: [labeled]
 
 permissions: {}
 
@@ -14,12 +14,7 @@ jobs:
   recommend:
     name: Recommend triage
     runs-on: ubuntu-latest
-    if: >-
-      ${{ !github.event.issue.pull_request && (
-        github.event.action != 'edited' ||
-        github.event.changes.title != null ||
-        github.event.changes.body != null
-      ) }}
+    if: ${{ github.event.label.name == 'to triage' && !github.event.issue.pull_request }}
     permissions:
       contents: read
       issues: read
@@ -517,4 +512,18 @@ jobs:
               | gh api -X PATCH "repos/${REPO}/issues/comments/${existing_comment_id}" --input - > /dev/null
           else
             gh issue comment "$ISSUE_NUMBER" --repo "$REPO" --body-file /tmp/triage-comment.md
+          fi
+
+          set +e
+          remove_raw=$(gh api --method DELETE "repos/${REPO}/issues/${ISSUE_NUMBER}/labels/to%20triage" 2>&1)
+          remove_status=$?
+          set -e
+          if [ "$remove_status" -ne 0 ]; then
+            case "$remove_raw" in
+              *'HTTP 404'*|*'HTTP/1.1 404'*|*'HTTP/2 404'*|*'HTTP/2.0 404'*) ;;
+              *)
+                printf '%s\n' "$remove_raw" >&2
+                exit "$remove_status"
+                ;;
+            esac
           fi

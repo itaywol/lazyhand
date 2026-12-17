@@ -565,3 +565,15 @@ pub fn generate_manifest_schema() -> serde_json::Value {
     let schema = schemars::schema_for!(Manifest);
     serde_json::to_value(schema).expect("schemars schema serialization cannot fail")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn committed_manifest_schema_matches_generator() {
+        let generated = serde_json::to_string_pretty(&generate_manifest_schema()).unwrap() + "\n";
+        let committed = include_str!("../../../schema/manifest.schema.json").replace("\r\n", "\n");
+        assert_eq!(committed, generated);
+    }
+}

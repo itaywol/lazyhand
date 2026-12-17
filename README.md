@@ -40,17 +40,17 @@ Verify:
 lazyhand --version
 ```
 
-The installer picks the newest release (the newest prerelease when no stable release exists), checks SHA256 against `SHA256SUMS`, and installs to `~/.local/bin` (`%USERPROFILE%\.local\bin` on Windows). `LAZYHAND_VERSION=<tag>` pins a tag, with or without a leading `v`. While this repository is private, set `GITHUB_TOKEN` to a token with read access.
+The installer picks the newest release (the newest prerelease when no stable release exists), checks SHA256 against `SHA256SUMS`, and installs to `~/.local/bin` (`%USERPROFILE%\.local\bin` on Windows). `LAZYHAND_VERSION=<tag>` pins a tag, with or without a leading `v`. Set `GITHUB_TOKEN` when installing from a private repo or to avoid GitHub API rate limits.
 
 <details>
 <summary>Other ways to install</summary>
 
 ### Download a release archive
 
-Published archives and `SHA256SUMS` are on the [Releases](https://github.com/itaywol/lazyhand/releases) page. This uses `v0.1.0-beta.1`:
+Published archives and `SHA256SUMS` are on the [Releases](https://github.com/itaywol/lazyhand/releases) page.
 
 ```bash
-tag=v0.1.0-beta.1
+tag=<tag> # replace with a tag from Releases
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64|Linux-amd64) target=x86_64-unknown-linux-musl ;;
   Linux-aarch64|Linux-arm64) target=aarch64-unknown-linux-musl ;;
@@ -74,7 +74,7 @@ tar -xzf "$asset"
 install -m 755 lazyhand "$HOME/.local/bin/lazyhand"
 ```
 
-Windows archives are named `lazyhand-<tag>-x86_64-pc-windows-msvc.zip` in the same release. While the repository is private these URLs need `GITHUB_TOKEN`; `install.sh` and `install.ps1` send it for you.
+Windows archives are named `lazyhand-<tag>-x86_64-pc-windows-msvc.zip` in the same release. Set `GITHUB_TOKEN` when installing from a private repo or to avoid GitHub API rate limits; `install.sh` and `install.ps1` send it for you.
 
 ### Build from source
 
@@ -90,11 +90,11 @@ cargo install --path crates/lazyhand-cli
 ```yaml
 - name: Install lazyhand
   env:
-    GITHUB_TOKEN: ${{ github.token }} # required while the repository is private
+    GITHUB_TOKEN: ${{ github.token }} # set when the repository is private, or to avoid GitHub API rate limits
   run: curl -fsSL https://raw.githubusercontent.com/itaywol/lazyhand/main/install.sh | sh
 ```
 
-`github.token` needs `contents: read` while the repository is private. From a checkout of this repo, `sh ./install.sh` is the same installer. See [examples/ci-issue-triage](examples/ci-issue-triage).
+`github.token` needs `contents: read` when the repository is private. From a checkout of this repo, `sh ./install.sh` is the same installer. See [examples/ci-issue-triage](examples/ci-issue-triage).
 
 </details>
 

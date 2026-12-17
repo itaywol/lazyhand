@@ -1,6 +1,6 @@
 #!/bin/sh
 # Install a prebuilt lazyhand binary from GitHub Releases.
-# While this repository is private, set GITHUB_TOKEN to a token that can read releases.
+# Set GITHUB_TOKEN when installing from a private repo or to avoid GitHub API rate limits.
 set -eu
 
 repo="itaywol/lazyhand"
