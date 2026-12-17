@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0-beta.2](https://github.com/itaywol/lazyhand/compare/v0.1.0-beta.1...v0.1.0-beta.2) (2026-12-17)
+
+
+### Features
+
+* **cli:** add shell completions and editor setup ([#40](https://github.com/itaywol/lazyhand/issues/40)) ([3794318](https://github.com/itaywol/lazyhand/commit/3794318f0554ded64456726207be97df5d154301b1131d2f0b43c8707f79e8a8))
+* **cli:** split machine setup from project scaffolding ([5a74ebf](https://github.com/itaywol/lazyhand/commit/5a74ebfc39a9172fb1cc7ba1c569ff817ccdc7ab0ad7ff69429e50831bfd3ebf))
+* **install:** prerelease fallback, installer tests, and CI binary install ([d87ac90](https://github.com/itaywol/lazyhand/commit/d87ac902650324ffd876917a0abdcc4865565817addc47486813b390c00704c6))
+* **runtime,format:** agent checks, validation errors, and test-mock DX ([afbf4f1](https://github.com/itaywol/lazyhand/commit/afbf4f1e0fe8eb1b7926546bcfc5ef94f904650df6dfb11651471a4d36d6bbdf))
+* **runtime:** neutral core primitives and remove implicit provider ([a86b739](https://github.com/itaywol/lazyhand/commit/a86b739433e0f303ae1df50678ef9e24b9275891ba3ede75427aa247e240cb61))
+
+
+### Bug Fixes
+
+* **ci:** match installer next steps as literal text ([6f19d8e](https://github.com/itaywol/lazyhand/commit/6f19d8e5acb3cea9d560f6f2a68ab8b70b1c4f12e16fd2ec3b4f93b3b3c80b3f))
+* **install:** extract the Windows release archive with tar ([8a4dc84](https://github.com/itaywol/lazyhand/commit/8a4dc844c910c2a5682e43560d22a19a10f41c2e318a6a19124fa6a1e97fed7f))
+
 ## 0.1.0-beta.1 (2026-12-16)
 
 
