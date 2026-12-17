@@ -2,7 +2,9 @@
 
 ## Build and test
 
-Prerequisites: Rust `>= 1.91` (see `rust-version` in `Cargo.toml`) and a C compiler (`cc` / `gcc` / `clang`) for the vendored Lua.
+Install prebuilt binaries from [README.md](../README.md#install).
+
+Prerequisites for a source build: Rust `>= 1.91` (see `rust-version` in `Cargo.toml`) and a C compiler (`cc` / `gcc` / `clang`) for the vendored Lua.
 
 ```bash
 cargo test --workspace
@@ -14,7 +16,7 @@ Code coverage (requires `cargo-llvm-cov` and `llvm-tools-preview`):
 cargo cov
 ```
 
-Install the CLI locally:
+Build the CLI from source:
 
 ```bash
 cargo install --path crates/lazyhand-cli

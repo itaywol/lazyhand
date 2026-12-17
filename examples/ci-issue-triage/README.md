@@ -32,9 +32,12 @@ cargo run -p lazyhand-cli -- run examples/ci-issue-triage --approve deny --input
 only when `title` or `body` changed) and splits work across two jobs with workflow-level
 `permissions: {}`:
 
-1. `recommend` (`contents: read`, `issues: read`, holds `OPENROUTER_API_KEY`): builds
-   `lazyhand`, runs this harness with `--trace`, prints stdout/stderr and a trace/token
-   summary to the job log, validates the output JSON, and uploads it as an artifact.
+1. `recommend` (`contents: read`, `issues: read`, holds `OPENROUTER_API_KEY`): installs
+   the newest published `lazyhand` binary with `./install.sh` (`GITHUB_TOKEN` is
+   `github.token`; `LAZYHAND_VERSION` is unset), runs this harness with `--trace`, prints
+   stdout/stderr and a trace/token summary to the job log, validates the output JSON, and
+   uploads it as an artifact. The run uses `--output json`, so the published binary must
+   provide that flag.
 2. `apply` (`issues: write`, `contents: read`, no `OPENROUTER_API_KEY`, no repo checkout):
    downloads and re-validates the recommendation, ensures area labels exist (`harness`,
    `infrastructure`, `TokenOps`, `integrations`, `evals`, `needs-info`, `needs-decision`),

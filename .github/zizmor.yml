@@ -3,11 +3,5 @@
 rules:
   artipacked:
     ignore:
-      - issue-triage.yml:33
       - release.yml:37
       - release.yml:109
-  unpinned-uses:
-    ignore:
-      - issue-triage.yml:33
-      - issue-triage.yml:38
-      - issue-triage.yml:42

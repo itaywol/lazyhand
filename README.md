@@ -22,31 +22,79 @@ Usual agents rethink every job on a frontier model and burn tokens doing it agai
 
 ## Install
 
+macOS and Linux:
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/itaywol/lazyhand/main/install.sh | sh
 ```
 
-Prebuilt binaries are also on the [Releases](https://github.com/itaywol/lazyhand/releases) page (`install.ps1` on Windows). From source (Rust 1.91+ and a C compiler; Lua is vendored):
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/itaywol/lazyhand/main/install.ps1 | iex
+```
+
+Verify:
 
 ```bash
+lazyhand --version
+```
+
+The installer picks the newest release (the newest prerelease when no stable release exists), checks SHA256 against `SHA256SUMS`, and installs to `~/.local/bin` (`%USERPROFILE%\.local\bin` on Windows). `LAZYHAND_VERSION=<tag>` pins a tag, with or without a leading `v`. While this repository is private, set `GITHUB_TOKEN` to a token with read access.
+
+<details>
+<summary>Other ways to install</summary>
+
+### Download a release archive
+
+Published archives and `SHA256SUMS` are on the [Releases](https://github.com/itaywol/lazyhand/releases) page. This uses `v0.1.0-beta.1`:
+
+```bash
+tag=v0.1.0-beta.1
+case "$(uname -s)-$(uname -m)" in
+  Linux-x86_64|Linux-amd64) target=x86_64-unknown-linux-musl ;;
+  Linux-aarch64|Linux-arm64) target=aarch64-unknown-linux-musl ;;
+  Darwin-arm64|Darwin-aarch64) target=aarch64-apple-darwin ;;
+  Darwin-x86_64) target=x86_64-apple-darwin ;;
+  *) echo "unsupported target" >&2; exit 1 ;;
+esac
+asset="lazyhand-${tag}-${target}.tar.gz"
+base="https://github.com/itaywol/lazyhand/releases/download/${tag}"
+curl -fsSL -o "$asset" "${base}/${asset}"
+curl -fsSL -o SHA256SUMS "${base}/SHA256SUMS"
+if command -v sha256sum >/dev/null 2>&1; then
+  sha256sum -c --ignore-missing SHA256SUMS
+else
+  expected=$(awk -v f="$asset" '$2 == f { print $1; exit }' SHA256SUMS)
+  actual=$(shasum -a 256 "$asset" | awk '{ print $1 }')
+  test "$expected" = "$actual"
+fi
+mkdir -p "$HOME/.local/bin"
+tar -xzf "$asset"
+install -m 755 lazyhand "$HOME/.local/bin/lazyhand"
+```
+
+Windows archives are named `lazyhand-<tag>-x86_64-pc-windows-msvc.zip` in the same release. While the repository is private these URLs need `GITHUB_TOKEN`; `install.sh` and `install.ps1` send it for you.
+
+### Build from source
+
+Rust 1.91+ and a C compiler. Lua is vendored.
+
+```bash
+git clone https://github.com/itaywol/lazyhand && cd lazyhand
 cargo install --path crates/lazyhand-cli
 ```
 
-<details>
-<summary>Installing a prerelease (beta)</summary>
+### GitHub Actions
 
-Prereleases (such as `v0.1.0-beta.1`) are not served by `/releases/latest`; pass `LAZYHAND_VERSION`:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/itaywol/lazyhand/main/install.sh | LAZYHAND_VERSION=v0.1.0-beta.1 sh
+```yaml
+- name: Install lazyhand
+  env:
+    GITHUB_TOKEN: ${{ github.token }} # required while the repository is private
+  run: curl -fsSL https://raw.githubusercontent.com/itaywol/lazyhand/main/install.sh | sh
 ```
 
-On Windows PowerShell:
-
-```powershell
-$env:LAZYHAND_VERSION = 'v0.1.0-beta.1'
-irm https://raw.githubusercontent.com/itaywol/lazyhand/main/install.ps1 | iex
-```
+`github.token` needs `contents: read` while the repository is private. From a checkout of this repo, `sh ./install.sh` is the same installer. See [examples/ci-issue-triage](examples/ci-issue-triage).
 
 </details>
 

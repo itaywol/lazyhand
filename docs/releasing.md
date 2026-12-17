@@ -18,7 +18,9 @@ The workspace starts in beta prerelease mode (`"versioning": "prerelease"`, `"pr
 - The first release PR proposes `0.1.0-beta.1`, followed by `0.1.0-beta.2`, `0.1.0-beta.3`, and so on.
 - Hyphenated tags are marked as GitHub prereleases (`--prerelease --latest=false`), so `/releases/latest` skips them.
 
-Install a prerelease by setting `LAZYHAND_VERSION`:
+`install.sh` and `install.ps1` try `/releases/latest` first. When that returns 404 or no tag, they take the first non-draft release from `/releases?per_page=30` (newest first) that has an archive for the current target, and print `No stable release yet; installing prerelease <tag>`.
+
+Pin a tag with `LAZYHAND_VERSION` (with or without a leading `v`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/itaywol/lazyhand/main/install.sh | LAZYHAND_VERSION=v0.1.0-beta.1 sh
@@ -45,4 +47,4 @@ Once `v0.1.0` is published, switch `"versioning"` to `"default"` if you no longe
 
 Trigger [`.github/workflows/release.yml`](../.github/workflows/release.yml) via `workflow_dispatch` with the existing `tag` (for example `v0.1.0-beta.1`). The workflow checks out that tag, rebuilds all 5 targets, verifies `tag == v<Cargo.toml version>`, regenerates `SHA256SUMS`, and re-uploads assets to that existing GitHub Release with `--clobber`.
 
-While the repository is private, release assets and `https://raw.githubusercontent.com/itaywol/lazyhand/main/install.sh` require authentication. They are anonymous once the repository is public. `install.sh` and `install.ps1` accept `GITHUB_TOKEN` and `LAZYHAND_VERSION` for that case.
+While the repository is private, release assets and `https://raw.githubusercontent.com/itaywol/lazyhand/main/install.sh` require authentication. They are anonymous once the repository is public. `install.sh` and `install.ps1` accept `GITHUB_TOKEN` (it is never printed) and `LAZYHAND_VERSION`. With a token, a failed browser download URL falls back to the release asset API (`Accept: application/octet-stream` on the asset `url`).
