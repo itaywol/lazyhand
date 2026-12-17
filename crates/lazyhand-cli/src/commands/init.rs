@@ -1,204 +1,351 @@
-use std::path::{Path, PathBuf};
+use std::io::{IsTerminal, Read};
+use std::net::{SocketAddr, TcpStream};
 use std::process::ExitCode;
+use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
-use clap::{Args, ValueEnum};
-use lazyhand_format::{DRAFTS_DIR, RUNS_DIR};
+use anyhow::{Result, bail};
+use clap::Args;
+use lazyhand_providers::{UserConfig, run_providers_doctor};
+use lazyhand_secrets::{ChainSecretProvider, Secret, SecretName, StoredAt, store_secret};
+use zeroize::Zeroize;
 
 use crate::commands::init_lsp;
-
-const STARTER_FILES: &[(&str, &str)] = &[
-    (
-        "lazyhand.toml",
-        include_str!("../../templates/starter/lazyhand.toml"),
-    ),
-    (
-        ".gitignore",
-        include_str!("../../templates/starter/.gitignore"),
-    ),
-    (
-        "README.md",
-        include_str!("../../templates/starter/README.md"),
-    ),
-    (
-        "manifest.yaml",
-        include_str!("../../templates/starter/manifest.yaml"),
-    ),
-    (
-        "harness.lua",
-        include_str!("../../templates/starter/harness.lua"),
-    ),
-    (
-        "prompts/route.md",
-        include_str!("../../templates/starter/prompts/route.md"),
-    ),
-    (
-        "prompts/explore.md",
-        include_str!("../../templates/starter/prompts/explore.md"),
-    ),
-    (
-        "prompts/criteria.md",
-        include_str!("../../templates/starter/prompts/criteria.md"),
-    ),
-    (
-        "prompts/evolve.md",
-        include_str!("../../templates/starter/prompts/evolve.md"),
-    ),
-    (
-        "prompts/acceptance.md",
-        include_str!("../../templates/starter/prompts/acceptance.md"),
-    ),
-    (
-        "tests/root.test.lua",
-        include_str!("../../templates/starter/tests/root.test.lua"),
-    ),
-];
-
-const OPENAI_COMPAT_PROVIDER_BLOCK: &str = r#"[providers.openai-compat]
-kind = "openai_compat"
-base_url = "https://api.openai.com/v1"
-model = "gpt-4o-mini"
-api_key = { secret = "OPENAI_API_KEY" }
-max_context_tokens = 128000
-max_output_tokens = 16384
-"#;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
-pub(crate) enum StarterProvider {
-    #[default]
-    Ollama,
-    #[value(name = "openai-compat", alias = "openai_compat", alias = "openai")]
-    OpenaiCompat,
-}
-
-impl StarterProvider {
-    fn alias(self) -> &'static str {
-        match self {
-            StarterProvider::Ollama => "ollama",
-            StarterProvider::OpenaiCompat => "openai-compat",
-        }
-    }
-}
+use crate::commands::presets::{ProviderPreset, kind_name, provider_def};
 
 #[derive(Args)]
 pub(crate) struct InitArgs {
-    /// Directory to initialize (defaults to the current directory).
-    #[arg(default_value = ".")]
-    pub(crate) dir: PathBuf,
-
-    /// Model provider preset for lazyhand.toml and manifest.yaml.
-    #[arg(long, value_enum, default_value_t = StarterProvider::Ollama)]
-    pub(crate) provider: StarterProvider,
-
-    /// Overwrite existing files.
+    /// Print the user-global config and which backend holds each key. Never prints secret values.
     #[arg(long)]
-    pub(crate) force: bool,
+    pub(crate) show: bool,
 
-    /// Skip writing LuaLS typings and manifest.schema.json into the root harness.
+    /// Never prompt. Requires enough flags to finish without reading a TTY.
     #[arg(long)]
-    pub(crate) no_lsp: bool,
+    pub(crate) non_interactive: bool,
+
+    /// Provider preset to save.
+    #[arg(long, value_enum)]
+    pub(crate) provider: Option<ProviderPreset>,
+
+    /// Model name. Defaults to the preset's model.
+    #[arg(long)]
+    pub(crate) model: Option<String>,
+
+    /// Provider base URL. Required for `openai-compat` when not prompting.
+    #[arg(long)]
+    pub(crate) base_url: Option<String>,
+
+    /// Read the API key from stdin. Secrets are never accepted as arguments.
+    #[arg(long)]
+    pub(crate) key_stdin: bool,
 }
 
-pub(crate) fn execute(args: InitArgs) -> Result<ExitCode> {
-    let mut planned = Vec::with_capacity(STARTER_FILES.len() + 3);
-    for &(rel, raw) in STARTER_FILES {
-        let content = render_template(rel, raw, args.provider);
-        planned.push((PathBuf::from(rel), content));
-    }
-    if !args.no_lsp {
-        for (name, content) in init_lsp::lsp_files()? {
-            planned.push((PathBuf::from(name), content));
-        }
+pub(crate) async fn execute(args: InitArgs) -> Result<ExitCode> {
+    if args.show {
+        print_show().await?;
+        return Ok(ExitCode::SUCCESS);
     }
 
-    if !args.force {
-        let conflicts: Vec<String> = planned
-            .iter()
-            .filter(|(rel, _)| args.dir.join(rel).exists())
-            .map(|(rel, _)| rel.display().to_string())
-            .collect();
-        if !conflicts.is_empty() {
-            bail!(
-                "refusing to overwrite existing file(s) in `{}` (re-run with --force to overwrite):\n  {}",
-                args.dir.display(),
-                conflicts.join("\n  ")
-            );
-        }
+    let interactive = prompts_enabled(args.non_interactive || args.key_stdin);
+    let preset = choose_preset(args.provider, interactive)?;
+    let spec = preset.spec();
+    let model = choose_model(spec.model, args.model.as_deref(), interactive)?;
+    let base_url = choose_base_url(spec.base_url, args.base_url.as_deref(), interactive)?;
+    require_http_url(&base_url)?;
+
+    let secrets = ChainSecretProvider::new();
+    if let Some(name) = spec.secret {
+        ensure_secret(&secrets, name, args.key_stdin, interactive).await?;
+    }
+    if interactive {
+        cliclack::outro("Saving the provider")?;
     }
 
-    std::fs::create_dir_all(&args.dir)
-        .with_context(|| format!("failed to create `{}`", args.dir.display()))?;
-    for dir in [DRAFTS_DIR, RUNS_DIR] {
-        std::fs::create_dir_all(args.dir.join(dir))
-            .with_context(|| format!("failed to create `{dir}/`"))?;
-    }
-    for (rel, content) in &planned {
-        let dest = args.dir.join(rel);
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&dest, content)
-            .with_context(|| format!("failed to write `{}`", dest.display()))?;
-    }
-
-    print_next_steps(&args.dir, args.provider);
-    Ok(ExitCode::SUCCESS)
-}
-
-fn render_template(rel: &str, raw: &str, provider: StarterProvider) -> String {
-    match (rel, provider) {
-        (_, StarterProvider::Ollama) => raw.to_string(),
-        ("lazyhand.toml", StarterProvider::OpenaiCompat) => {
-            let head = raw
-                .find("[providers.ollama]")
-                .map(|idx| &raw[..idx])
-                .unwrap_or("");
-            let tail = raw
-                .find("\n# Optional:")
-                .map(|idx| &raw[idx..])
-                .unwrap_or("");
-            format!("{head}{OPENAI_COMPAT_PROVIDER_BLOCK}{tail}")
-        }
-        ("manifest.yaml", StarterProvider::OpenaiCompat) => raw
-            .replace("ollama", provider.alias())
-            .replace("max_agent_steps: 12", "max_agent_steps: 16")
-            .replace("max_agent_tokens: 24576", "max_agent_tokens: 131072")
-            .replace("max_context_tokens: 16384", "max_context_tokens: 65536")
-            .replace("max_output_tokens: 4096", "max_output_tokens: 16384"),
-        ("harness.lua", StarterProvider::OpenaiCompat) => raw
-            .replace(
-                "local EVOLVE_MAX_TOKENS = 20480",
-                "local EVOLVE_MAX_TOKENS = 65536",
-            )
-            .replace(
-                "local REPAIR_MAX_TOKENS = 16384",
-                "local REPAIR_MAX_TOKENS = 49152",
-            ),
-        _ => raw.to_string(),
-    }
-}
-
-fn print_next_steps(dir: &Path, provider: StarterProvider) {
+    let def = provider_def(&spec, &model, &base_url);
+    let path = UserConfig::save_global_provider(spec.alias, &def, spec.alias)
+        .map_err(anyhow::Error::msg)?;
     println!(
-        "Initialized lazyhand workspace in `{}` (provider: {})",
-        dir.display(),
-        provider.alias()
+        "Saved provider `{alias}` to {path}",
+        alias = spec.alias,
+        path = path.display()
     );
-    if provider == StarterProvider::OpenaiCompat {
-        println!("Set OPENAI_API_KEY in your environment before running.");
+
+    if let Some(dir) = lazyhand_secrets::user_config_dir() {
+        write_editor_files(&dir)?;
+        print_editor_hints(&dir);
     }
-    println!("\nNext steps:");
-    if dir == Path::new(".") {
-        println!("  1. lazyhand check && lazyhand test");
+
+    let code = verify_provider(spec.alias).await?;
+    println!("Next: lazyhand new my-workflows");
+    Ok(code)
+}
+
+fn prompts_enabled(skip: bool) -> bool {
+    !skip && std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+}
+
+fn choose_preset(explicit: Option<ProviderPreset>, interactive: bool) -> Result<ProviderPreset> {
+    if let Some(preset) = explicit
+        && !interactive
+    {
+        return Ok(preset);
+    }
+    let detected = detect_preset();
+    let initial = explicit.or(detected).unwrap_or(ProviderPreset::Openai);
+    if !interactive {
+        return explicit.or(detected).ok_or_else(|| {
+            anyhow::anyhow!(
+                "no provider selected. Pass --provider openai|openrouter|ollama|openai-compat (no OPENAI_API_KEY, OPENROUTER_API_KEY, or Ollama at 127.0.0.1:11434)"
+            )
+        });
+    }
+    cliclack::intro("lazyhand init")?;
+    let preset = cliclack::select("Provider")
+        .item(ProviderPreset::Openai, "OpenAI", "gpt-4o-mini")
+        .item(
+            ProviderPreset::Openrouter,
+            "OpenRouter",
+            "openai/gpt-4o-mini",
+        )
+        .item(ProviderPreset::Ollama, "Ollama", "local gpt-oss:20b")
+        .item(
+            ProviderPreset::OpenaiCompat,
+            "OpenAI-compatible",
+            "custom base URL",
+        )
+        .initial_value(initial)
+        .interact()?;
+    Ok(preset)
+}
+
+fn choose_model(default_model: &str, explicit: Option<&str>, interactive: bool) -> Result<String> {
+    if let Some(model) = explicit {
+        if model.trim().is_empty() {
+            bail!("--model is empty");
+        }
+        return Ok(model.to_string());
+    }
+    if !interactive {
+        return Ok(default_model.to_string());
+    }
+    let model: String = cliclack::input("Model")
+        .default_input(default_model)
+        .interact()?;
+    if model.trim().is_empty() {
+        bail!("model is empty");
+    }
+    Ok(model)
+}
+
+fn choose_base_url(
+    default_url: Option<&str>,
+    explicit: Option<&str>,
+    interactive: bool,
+) -> Result<String> {
+    if let Some(url) = explicit {
+        return Ok(url.trim().trim_end_matches('/').to_string());
+    }
+    if let Some(url) = default_url {
+        return Ok(url.to_string());
+    }
+    if !interactive {
+        bail!("--base-url is required for --provider openai-compat");
+    }
+    let url: String = cliclack::input("Base URL")
+        .default_input("https://api.openai.com/v1")
+        .interact()?;
+    Ok(url.trim().trim_end_matches('/').to_string())
+}
+
+fn require_http_url(url: &str) -> Result<()> {
+    if url.starts_with("http://") || url.starts_with("https://") {
+        Ok(())
     } else {
-        println!(
-            "  1. cd {} && lazyhand check && lazyhand test",
-            dir.display()
+        bail!("base url `{url}` must start with http:// or https://")
+    }
+}
+
+async fn ensure_secret(
+    secrets: &ChainSecretProvider,
+    name: &str,
+    key_stdin: bool,
+    interactive: bool,
+) -> Result<()> {
+    let secret_name = SecretName::new(name);
+    if key_stdin {
+        let secret = read_key_stdin()?;
+        report_store(name, store_blocking(secret_name, secret).await?)?;
+        return Ok(());
+    }
+    if let Some(backend) = secrets.locate(&secret_name).await {
+        println!("Using {name} from {}", backend_label(&backend));
+        return Ok(());
+    }
+    if !interactive {
+        bail!(
+            "provider needs secret `{name}`, and it is not in the environment, OS keychain, or credentials file. Pass --key-stdin or export {name}. Secrets are not accepted as arguments"
         );
     }
-    println!("  2. lazyhand run \"check git status\"");
-    println!("  3. lazyhand harness promote <name>");
-    println!("  4. lazyhand run <name>");
+    let mut entered = cliclack::password(name.to_string()).mask('•').interact()?;
+    if entered.trim().is_empty() {
+        entered.zeroize();
+        bail!("{name} is empty");
+    }
+    let secret = Secret::new(entered.trim());
+    entered.zeroize();
+    report_store(name, store_blocking(secret_name, secret).await?)?;
+    Ok(())
+}
+
+async fn store_blocking(name: SecretName, secret: Secret) -> Result<StoredAt> {
+    tokio::task::spawn_blocking(move || store_secret(&name, &secret))
+        .await
+        .map_err(|err| anyhow::anyhow!("secret store task failed: {err}"))?
+        .map_err(|err| anyhow::anyhow!(err))
+}
+
+fn report_store(name: &str, stored: StoredAt) -> Result<()> {
+    match stored {
+        StoredAt::Keychain => println!("Saved {name} to the OS keychain."),
+        StoredAt::File(path) => println!(
+            "Saved {name} to {} (owner-only). The OS keychain is unavailable.",
+            path.display()
+        ),
+    }
+    Ok(())
+}
+
+fn read_key_stdin() -> Result<Secret> {
+    let mut buf = String::new();
+    std::io::stdin().read_to_string(&mut buf)?;
+    let trimmed = buf.trim();
+    if trimmed.is_empty() {
+        buf.zeroize();
+        bail!("--key-stdin was empty");
+    }
+    let secret = Secret::new(trimmed);
+    buf.zeroize();
+    Ok(secret)
+}
+
+fn detect_preset() -> Option<ProviderPreset> {
+    if env_set("OPENAI_API_KEY") {
+        return Some(ProviderPreset::Openai);
+    }
+    if env_set("OPENROUTER_API_KEY") {
+        return Some(ProviderPreset::Openrouter);
+    }
+    if ollama_port_open() {
+        return Some(ProviderPreset::Ollama);
+    }
+    None
+}
+
+fn env_set(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|value| !value.trim().is_empty())
+}
+
+fn ollama_port_open() -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], 11434));
+    TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok()
+}
+
+fn write_editor_files(dir: &std::path::Path) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    for (name, content) in init_lsp::lsp_files()? {
+        if name == ".luarc.json" {
+            continue;
+        }
+        std::fs::write(dir.join(name), content)?;
+    }
+    Ok(())
+}
+
+fn print_editor_hints(dir: &std::path::Path) {
+    println!("Editor:");
+    println!("  New projects include manifest.schema.json, lazyhand.d.lua, and .luarc.json.");
+    println!("  manifest.yaml starts with a yaml-language-server schema modeline.");
+    println!(
+        "  User copies: {} and {}",
+        dir.join("manifest.schema.json").display(),
+        dir.join("lazyhand.d.lua").display()
+    );
+    println!("  This command does not change VS Code or Neovim settings.");
+}
+
+async fn verify_provider(alias: &str) -> Result<ExitCode> {
+    let cfg = UserConfig::load_global().map_err(anyhow::Error::msg)?;
+    let mut only = UserConfig::default();
+    let Some(def) = cfg.providers.get(alias).cloned() else {
+        println!("verify: FAIL — provider `{alias}` was not saved");
+        return Ok(ExitCode::FAILURE);
+    };
+    only.providers.insert(alias.to_string(), def);
+    let secrets = ChainSecretProvider::new();
+    let report = run_providers_doctor(&only, &secrets).await;
+    let Some(entry) = report.into_iter().next() else {
+        println!("verify: FAIL — no provider to check");
+        return Ok(ExitCode::FAILURE);
+    };
+    let status = if entry.ok { "PASS" } else { "FAIL" };
+    println!("verify: {status} — {}", entry.detail.replace('\n', " — "));
+    if entry.ok {
+        Ok(ExitCode::SUCCESS)
+    } else {
+        Ok(ExitCode::FAILURE)
+    }
+}
+
+async fn print_show() -> Result<()> {
+    let path = UserConfig::default_config_path();
+    let cfg = UserConfig::load_global().map_err(anyhow::Error::msg)?;
+    match &path {
+        Some(path) if path.is_file() => println!("config: {}", path.display()),
+        Some(path) => {
+            println!("No user config at {}", path.display());
+            return Ok(());
+        }
+        None => {
+            println!("No user config directory is available");
+            return Ok(());
+        }
+    }
+    match cfg.defaults.provider.as_deref() {
+        Some(provider) if !provider.is_empty() => println!("defaults.provider: {provider}"),
+        _ => println!("defaults.provider: (unset)"),
+    }
+    if cfg.providers.is_empty() {
+        println!("No providers configured.");
+        return Ok(());
+    }
+    let secrets = ChainSecretProvider::new();
+    for (alias, def) in &cfg.providers {
+        println!("\n[providers.{alias}]");
+        println!("  kind: {}", kind_name(def.kind));
+        if let Some(url) = &def.base_url {
+            println!("  base_url: {url}");
+        }
+        if let Some(model) = &def.model {
+            println!("  model: {model}");
+        }
+        if let Some(secret) = &def.api_key {
+            let backend = secrets
+                .locate(&SecretName::new(&secret.secret))
+                .await
+                .map(|id| backend_label(&id).to_string())
+                .unwrap_or_else(|| "missing".to_string());
+            println!("  api_key: {} ({backend})", secret.secret);
+        }
+    }
+    Ok(())
+}
+
+fn backend_label(id: &str) -> &'static str {
+    match id {
+        "env" => "environment",
+        "keychain" => "os keychain",
+        "file" => "credentials file",
+        _ => "unknown",
+    }
 }
 
 #[cfg(test)]
@@ -206,72 +353,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn provider_presets_produce_valid_toml_and_manifest() {
-        let toml_raw = STARTER_FILES
-            .iter()
-            .find(|(rel, _)| *rel == "lazyhand.toml")
-            .unwrap()
-            .1;
-        let manifest_raw = STARTER_FILES
-            .iter()
-            .find(|(rel, _)| *rel == "manifest.yaml")
-            .unwrap()
-            .1;
-        let harness_raw = STARTER_FILES
-            .iter()
-            .find(|(rel, _)| *rel == "harness.lua")
-            .unwrap()
-            .1;
-
-        for provider in [StarterProvider::Ollama, StarterProvider::OpenaiCompat] {
-            let tmp = tempfile::tempdir().unwrap();
-            let rendered_toml = render_template("lazyhand.toml", toml_raw, provider);
-            std::fs::write(tmp.path().join("lazyhand.toml"), &rendered_toml).unwrap();
-            let (cfg, _) =
-                lazyhand_providers::UserConfig::load_with_defaults(Some(tmp.path())).unwrap();
-            assert!(cfg.providers.contains_key(provider.alias()));
-            assert!(rendered_toml.contains("[workspace]"));
-            assert!(rendered_toml.contains("[approvals]"));
-            assert!(rendered_toml.contains("channel = \"terminal\""));
-            assert!(rendered_toml.contains("# [mcp.github]"));
-            let ws = lazyhand_format::Workspace::at(
-                camino::Utf8Path::from_path(tmp.path()).expect("utf-8 temp path"),
-            );
-            assert_eq!(
-                ws.approvals().unwrap().channel,
-                Some(lazyhand_format::ApprovalChannelSetting::Terminal)
-            );
-
-            let rendered_manifest = render_template("manifest.yaml", manifest_raw, provider);
-            assert!(rendered_manifest.contains(&format!("default: {}", provider.alias())));
-            assert!(rendered_manifest.contains(&format!("allow: [{}]", provider.alias())));
-            let parsed: lazyhand_format::Manifest = lazyhand_format::yaml::parse_yaml(
-                camino::Utf8Path::new("manifest.yaml"),
-                &rendered_manifest,
-                0,
-            )
-            .unwrap();
-            let rendered_harness = render_template("harness.lua", harness_raw, provider);
-            assert!(rendered_harness.contains("introspect.policy()"));
-            assert!(!rendered_harness.contains("reference.provider = \"ollama\""));
-            match provider {
-                StarterProvider::Ollama => {
-                    assert_eq!(parsed.limits.max_agent_steps, 12);
-                    assert_eq!(parsed.limits.max_agent_tokens, 24_576);
-                    assert_eq!(parsed.limits.max_context_tokens, 16_384);
-                    assert_eq!(parsed.limits.max_output_tokens, 4_096);
-                    assert!(rendered_harness.contains("EVOLVE_MAX_TOKENS = 20480"));
-                    assert!(rendered_harness.contains("REPAIR_MAX_TOKENS = 16384"));
-                }
-                StarterProvider::OpenaiCompat => {
-                    assert_eq!(parsed.limits.max_agent_steps, 16);
-                    assert_eq!(parsed.limits.max_agent_tokens, 131_072);
-                    assert_eq!(parsed.limits.max_context_tokens, 65_536);
-                    assert_eq!(parsed.limits.max_output_tokens, 16_384);
-                    assert!(rendered_harness.contains("EVOLVE_MAX_TOKENS = 65536"));
-                    assert!(rendered_harness.contains("REPAIR_MAX_TOKENS = 49152"));
-                }
-            }
-        }
+    fn preset_defaults_match_the_quickstart() {
+        assert_eq!(ProviderPreset::Openai.spec().model, "gpt-4o-mini");
+        assert_eq!(
+            ProviderPreset::Openrouter.spec().model,
+            "openai/gpt-4o-mini"
+        );
+        assert_eq!(ProviderPreset::Ollama.spec().model, "gpt-oss:20b");
+        assert!(ProviderPreset::OpenaiCompat.spec().base_url.is_none());
+        assert_eq!(
+            ProviderPreset::Openai.spec().kind,
+            lazyhand_providers::ProviderKind::OpenaiCompat
+        );
     }
 }

@@ -459,4 +459,8 @@ case ":${PATH}:" in
 esac
 
 echo
-echo "lazyhand init my-workflows && cd my-workflows && lazyhand run"
+echo "Next:"
+echo "  lazyhand init"
+echo "  lazyhand new my-workflows"
+echo "  cd my-workflows"
+echo "  lazyhand run \"check git status\""

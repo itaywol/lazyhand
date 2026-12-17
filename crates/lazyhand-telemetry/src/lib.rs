@@ -9,7 +9,7 @@ pub use events::{
     EVENT_PROTOCOL_VERSION, EventSink, EventsTarget, JsonlEventSink, MemoryEventSink,
     TtyProgressSink, WorkflowEvent,
 };
-pub use format::{format_shell_args_display, format_trace_tree};
+pub use format::{format_shell_args_display, format_trace_summary_line, format_trace_tree};
 pub use otel::{OtelGuard, TraceTarget, init_otlp_tracer, init_stdout_otel_tracer};
 pub use recorder::{
     ActiveSpan, SpanEvent, SpanRecord, SpanStatus, TraceRecorder, redact_json_value,

@@ -327,4 +327,8 @@ if (-not $onPath) {
 }
 
 Write-Host ''
-Write-Host 'lazyhand init my-workflows && cd my-workflows && lazyhand run'
+Write-Host 'Next:'
+Write-Host '  lazyhand init'
+Write-Host '  lazyhand new my-workflows'
+Write-Host '  cd my-workflows'
+Write-Host '  lazyhand run "check git status"'

@@ -4,7 +4,7 @@ Guidance for coding agents working in this repo. Humans: see [CONTRIBUTING.md](C
 
 ## Repo map
 
-- `crates/lazyhand-cli` — `lazyhand` binary, commands, `init` starter template (`templates/starter`)
+- `crates/lazyhand-cli` — `lazyhand` binary, commands, `init` environment setup, `new` project templates (`templates/starter`, `templates/bare`)
 - `crates/lazyhand-runtime` — Lua runtime, capabilities, test runner
 - `crates/lazyhand-format` — manifest, prompts, workspace, graph
 - `crates/lazyhand-policy` — permissions, approvals, limits

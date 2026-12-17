@@ -32,6 +32,7 @@ version: 0.1.0
     let value: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
     assert_eq!(value, serde_json::json!({ "ok": true, "n": 2 }));
     assert!(!stdout.contains("Run "));
+    assert!(!stdout.contains("model turns"));
     assert_eq!(stdout.lines().count(), 1);
 
     AssertCommand::new(lazyhand_bin())
@@ -39,7 +40,19 @@ version: 0.1.0
         .arg("run")
         .assert()
         .success()
-        .stdout(predicate::str::contains("Run "));
+        .stdout(predicate::str::contains("Run "))
+        .stdout(predicate::str::contains("model turns"))
+        .stdout(predicate::str::contains("tokens"));
+
+    AssertCommand::new(lazyhand_bin())
+        .current_dir(h.root())
+        .args(["trace", "last", "--summary"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("trace "))
+        .stdout(predicate::str::contains("model turns"))
+        .stdout(predicate::str::contains("tokens"))
+        .stdout(predicate::str::contains("tool step"));
 }
 
 #[test]
@@ -628,8 +641,12 @@ fn write_simple_harness(dir: &std::path::Path, name: &str) {
 #[test]
 fn starter_recovers_only_the_interrupted_pass_writes() {
     let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join(".config-home");
+    std::fs::create_dir_all(&config).unwrap();
     AssertCommand::new(lazyhand_bin())
-        .arg("init")
+        .env("LAZYHAND_CONFIG_DIR", &config)
+        .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
+        .arg("new")
         .arg(tmp.path())
         .assert()
         .success();
@@ -737,20 +754,23 @@ end)
 }
 
 #[test]
-fn cli_init_scaffolds_root_harness_and_passes_check_test_and_overwrite_guard() {
+fn cli_new_scaffolds_root_harness_and_passes_check_test_and_overwrite_guard() {
     let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
     let ws = tmp.path().join("workspace");
 
     AssertCommand::new(lazyhand_bin())
-        .args(["init", ws.to_str().unwrap()])
+        .env("LAZYHAND_CONFIG_DIR", &config)
+        .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
+        .args(["new", ws.to_str().unwrap()])
         .assert()
         .success()
-        .stdout(predicate::str::contains("lazyhand check && lazyhand test"))
+        .stdout(predicate::str::contains("OK (0 errors, 0 warnings)"))
+        .stdout(predicate::str::contains("13 passed, 0 failed"))
         .stdout(predicate::str::contains(
             "lazyhand run \"check git status\"",
-        ))
-        .stdout(predicate::str::contains("lazyhand harness promote"))
-        .stdout(predicate::str::contains("lazyhand run <name>"));
+        ));
 
     assert!(ws.join("lazyhand.toml").is_file());
     let init_toml = std::fs::read_to_string(ws.join("lazyhand.toml")).unwrap();
@@ -801,8 +821,17 @@ fn cli_init_scaffolds_root_harness_and_passes_check_test_and_overwrite_guard() {
         .success()
         .stdout(predicate::str::contains("13 passed, 0 failed"));
 
+    let manifest = std::fs::read_to_string(ws.join("manifest.yaml")).unwrap();
+    assert!(
+        manifest.starts_with("# yaml-language-server: $schema=./manifest.schema.json\n"),
+        "{manifest}"
+    );
+    assert!(manifest.contains("default: ollama"), "{manifest}");
+
     AssertCommand::new(lazyhand_bin())
-        .args(["init", ws.to_str().unwrap()])
+        .env("LAZYHAND_CONFIG_DIR", &config)
+        .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
+        .args(["new", ws.to_str().unwrap()])
         .assert()
         .failure()
         .stderr(predicate::str::contains("refusing to overwrite"))
@@ -810,8 +839,10 @@ fn cli_init_scaffolds_root_harness_and_passes_check_test_and_overwrite_guard() {
         .stderr(predicate::str::contains("manifest.yaml"));
 
     AssertCommand::new(lazyhand_bin())
+        .env("LAZYHAND_CONFIG_DIR", &config)
+        .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
         .args([
-            "init",
+            "new",
             ws.to_str().unwrap(),
             "--force",
             "--provider",
@@ -846,10 +877,13 @@ fn cli_init_scaffolds_root_harness_and_passes_check_test_and_overwrite_guard() {
     let no_lsp = tmp.path().join("no-lsp");
     std::fs::create_dir_all(&no_lsp).unwrap();
     AssertCommand::new(lazyhand_bin())
+        .env("LAZYHAND_CONFIG_DIR", &config)
+        .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
         .current_dir(&no_lsp)
-        .args(["init", "--no-lsp"])
+        .args(["new", "--no-lsp", "--template", "bare"])
         .assert()
-        .success();
+        .success()
+        .stdout(predicate::str::contains("1 passed, 0 failed"));
     assert!(no_lsp.join("lazyhand.toml").is_file());
     assert!(!no_lsp.join("lazyhand.d.lua").exists());
     assert!(!no_lsp.join(".luarc.json").exists());
@@ -861,8 +895,12 @@ fn cli_cwd_resolution_nested_subfolder_root_and_outside_error() {
     let tmp = tempfile::tempdir().unwrap();
     let ws = tmp.path().join("workspace");
 
+    let config = tmp.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
     AssertCommand::new(lazyhand_bin())
-        .args(["init", ws.to_str().unwrap()])
+        .env("LAZYHAND_CONFIG_DIR", &config)
+        .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
+        .args(["new", ws.to_str().unwrap()])
         .assert()
         .success();
 
@@ -921,7 +959,7 @@ fn cli_cwd_resolution_nested_subfolder_root_and_outside_error() {
             .failure()
             .stderr(predicate::str::contains("manifest.yaml"))
             .stderr(predicate::str::contains("harness.lua"))
-            .stderr(predicate::str::contains("lazyhand init"))
+            .stderr(predicate::str::contains("lazyhand new"))
             .stderr(predicate::str::contains("pass a harness path"));
     }
 
@@ -1038,9 +1076,13 @@ fn write_task_shell_harness(dir: &std::path::Path, name: &str) {
 #[test]
 fn fresh_init_run_without_a_tty_notes_and_does_not_prompt() {
     let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
     let ws = tmp.path().join("my-workflows");
     AssertCommand::new(lazyhand_bin())
-        .args(["init", ws.to_str().unwrap()])
+        .env("LAZYHAND_CONFIG_DIR", &config)
+        .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
+        .args(["new", ws.to_str().unwrap()])
         .assert()
         .success()
         .stdout(predicate::str::contains(
@@ -1250,4 +1292,214 @@ fn cli_run_lua_error_persists_trace_and_exits_nonzero() {
     let run_trace = std::fs::read_to_string(&traces[0]).unwrap();
     assert!(run_trace.contains("\"status\":\"error\""), "{run_trace}");
     assert!(run_trace.contains("lua-trace-boom"), "{run_trace}");
+}
+
+fn spawn_models_ok() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+    std::thread::spawn(move || {
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_secs(5) {
+            match listener.accept() {
+                Ok((mut sock, _)) => {
+                    let _ = sock.set_read_timeout(Some(std::time::Duration::from_secs(1)));
+                    let mut buf = [0u8; 4096];
+                    let _ = sock.read(&mut buf);
+                    let body = b"{\"data\":[]}";
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = sock.write_all(header.as_bytes());
+                    let _ = sock.write_all(body);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    port
+}
+
+#[test]
+fn cli_init_noninteractive_show_and_new_inherits_the_global_default() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let port = spawn_models_ok();
+    let base = format!("http://127.0.0.1:{port}/v1");
+    let secret = "sk-test-secret-value";
+
+    let output = AssertCommand::new(lazyhand_bin())
+        .env("LAZYHAND_CONFIG_DIR", &config)
+        .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
+        .args([
+            "init",
+            "--non-interactive",
+            "--provider",
+            "openai",
+            "--model",
+            "gpt-4o-mini",
+            "--base-url",
+            &base,
+            "--key-stdin",
+        ])
+        .write_stdin(secret)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("verify: PASS"))
+        .stdout(predicate::str::contains("Next: lazyhand new my-workflows"))
+        .stdout(predicate::str::contains("credentials"))
+        .get_output()
+        .clone();
+    let stdout = String::from_utf8(output.stdout.clone()).unwrap();
+    let stderr = String::from_utf8(output.stderr.clone()).unwrap();
+    assert!(!stdout.contains(secret), "{stdout}");
+    assert!(!stderr.contains(secret), "{stderr}");
+
+    let creds = std::fs::read_to_string(config.join("credentials.toml")).unwrap();
+    assert!(creds.contains(secret), "{creds}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(config.join("credentials.toml"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600, "{mode:#o}");
+    }
+    let user_toml = std::fs::read_to_string(config.join("lazyhand.toml")).unwrap();
+    assert!(user_toml.contains("[defaults]"), "{user_toml}");
+    assert!(user_toml.contains("provider = \"openai\""), "{user_toml}");
+    assert!(user_toml.contains("[providers.openai]"), "{user_toml}");
+    assert!(!user_toml.contains(secret), "{user_toml}");
+    assert!(config.join("manifest.schema.json").is_file());
+    assert!(config.join("lazyhand.d.lua").is_file());
+
+    let shown = AssertCommand::new(lazyhand_bin())
+        .env("LAZYHAND_CONFIG_DIR", &config)
+        .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
+        .args(["init", "--show"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("defaults.provider: openai"))
+        .stdout(predicate::str::contains("OPENAI_API_KEY"))
+        .stdout(predicate::str::contains("credentials file"))
+        .get_output()
+        .clone();
+    let shown_out = String::from_utf8(shown.stdout).unwrap();
+    assert!(!shown_out.contains(secret), "{shown_out}");
+
+    let starter = tmp.path().join("my-workflows");
+    AssertCommand::new(lazyhand_bin())
+        .env("LAZYHAND_CONFIG_DIR", &config)
+        .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
+        .args(["new", starter.to_str().unwrap(), "--template", "starter"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("13 passed, 0 failed"))
+        .stdout(predicate::str::contains(
+            "lazyhand run \"check git status\"",
+        ));
+    let project_toml = std::fs::read_to_string(starter.join("lazyhand.toml")).unwrap();
+    assert!(
+        !project_toml.contains("[providers.openai]"),
+        "{project_toml}"
+    );
+    assert!(project_toml.contains("[approvals]"), "{project_toml}");
+    let manifest = std::fs::read_to_string(starter.join("manifest.yaml")).unwrap();
+    assert!(
+        manifest.starts_with("# yaml-language-server: $schema=./manifest.schema.json\n"),
+        "{manifest}"
+    );
+    assert!(manifest.contains("default: openai"), "{manifest}");
+    assert!(manifest.contains("max_agent_steps: 16"), "{manifest}");
+
+    let bare = tmp.path().join("bare-workflows");
+    AssertCommand::new(lazyhand_bin())
+        .env("LAZYHAND_CONFIG_DIR", &config)
+        .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
+        .args(["new", bare.to_str().unwrap(), "--template", "bare"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("1 passed, 0 failed"));
+    let bare_manifest = std::fs::read_to_string(bare.join("manifest.yaml")).unwrap();
+    assert!(
+        bare_manifest.starts_with("# yaml-language-server: $schema=./manifest.schema.json\n"),
+        "{bare_manifest}"
+    );
+    assert!(bare_manifest.contains("default: openai"), "{bare_manifest}");
+    let bare_lua = std::fs::read_to_string(bare.join("harness.lua")).unwrap();
+    assert!(!bare_lua.contains("evolve"), "{bare_lua}");
+    assert!(!bare.join("prompts").exists());
+}
+
+#[test]
+fn cli_run_provider_error_prints_init_or_doctor_hint() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let missing = tmp.path().join("missing-provider");
+    std::fs::create_dir_all(missing.join("prompts")).unwrap();
+    std::fs::write(
+        missing.join("manifest.yaml"),
+        "schema: lazyhand/1\nname: missing\nversion: 0.1.0\nproviders:\n  default: nope\n  allow: [nope]\ngrants:\n  - action: judge.call\n",
+    )
+    .unwrap();
+    std::fs::write(
+        missing.join("prompts/rank.md"),
+        "---\nname: rank\ninputs:\n  item: { type: string }\nquestions:\n  ok:\n    type: noul\n    instructions: ok?\n---\n{{ item }}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        missing.join("harness.lua"),
+        "function harness.main()\n  return judge({ prompt = \"rank\", inputs = { item = \"a\" } })\nend\n",
+    )
+    .unwrap();
+    AssertCommand::new(lazyhand_bin())
+        .env("LAZYHAND_CONFIG_DIR", &config)
+        .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
+        .current_dir(&missing)
+        .args(["run", "--approve", "deny"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "hint: run `lazyhand init` to configure a provider",
+        ));
+
+    let down = tmp.path().join("provider-down");
+    std::fs::create_dir_all(down.join("prompts")).unwrap();
+    std::fs::write(
+        down.join("lazyhand.toml"),
+        "[providers.ollama]\nkind = \"ollama\"\nbase_url = \"http://127.0.0.1:1\"\nmodel = \"gpt-oss:20b\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        down.join("manifest.yaml"),
+        "schema: lazyhand/1\nname: down\nversion: 0.1.0\nproviders:\n  default: ollama\n  allow: [ollama]\ngrants:\n  - action: judge.call\n    when: { provider: [\"ollama\"] }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        down.join("prompts/rank.md"),
+        "---\nname: rank\ninputs:\n  item: { type: string }\nquestions:\n  ok:\n    type: noul\n    instructions: ok?\n---\n{{ item }}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        down.join("harness.lua"),
+        "function harness.main()\n  return judge({ prompt = \"rank\", inputs = { item = \"a\" } })\nend\n",
+    )
+    .unwrap();
+    AssertCommand::new(lazyhand_bin())
+        .env("LAZYHAND_CONFIG_DIR", &config)
+        .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
+        .current_dir(&down)
+        .args(["run", "--approve", "deny"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "hint: run `lazyhand providers doctor`",
+        ));
 }

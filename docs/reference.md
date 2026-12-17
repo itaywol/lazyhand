@@ -25,8 +25,15 @@ cargo install --path crates/lazyhand-cli
 ## Usage
 
 ```bash
-# Initialize a workspace with the root harness at `.` next to lazyhand.toml
-lazyhand init [dir]
+# Configure this machine: provider, model, API key, and a live check
+lazyhand init
+lazyhand init --show
+lazyhand init --non-interactive --provider openai --key-stdin
+
+# Scaffold a project. Reads [defaults].provider from the user config.
+lazyhand new my-workflows
+lazyhand new my-workflows --template bare
+lazyhand new . --provider ollama --no-lsp
 
 # List workspace harness members (name + relative path)
 lazyhand harness list
@@ -40,12 +47,24 @@ lazyhand graph [target]
 lazyhand repl [target]
 lazyhand init-lsp [target]
 
-# Inspect the most recent recorded trace
+# Inspect the most recent recorded trace, or one summary line
 lazyhand trace last
+lazyhand trace last --summary
+lazyhand trace <run-id> --summary
 
 # Check configured model providers
 lazyhand providers doctor
 ```
+
+## Machine setup
+
+`lazyhand init` writes the user config at `$LAZYHAND_CONFIG_DIR/lazyhand.toml`, or `dirs::config_dir()/lazyhand/lazyhand.toml` when that variable is unset. It stores `[providers.<alias>]` and `[defaults] provider`. API presets (`openai`, `openrouter`, `openai-compat`) use the `openai_compat` adapter. Ollama does not need a key.
+
+Secrets are resolved from the environment, then the OS keychain, then `credentials.toml` in that same directory. The file is owner-only (`0600` on Unix). `init` tries the keychain first and falls back to the file when no secret service is running. `LAZYHAND_DISABLE_KEYCHAIN=1` skips the keychain. `init --show` prints which backend holds each key and never prints secret values. Pass a key with `--key-stdin` or an environment variable. Arguments are rejected.
+
+`init` also copies `manifest.schema.json` and `lazyhand.d.lua` next to the user config and prints editor hints. It does not edit VS Code or Neovim settings. Before it exits it runs the same authenticated check as `lazyhand providers doctor`.
+
+`lazyhand new` writes a project. On a TTY it asks for the `starter` or `bare` template; otherwise it uses `starter`. `--provider` selects the alias written to `providers.default` and `providers.allow`. Without that flag, new reads `[defaults].provider` and falls back to `ollama`. When that alias is already in the user config, the project `lazyhand.toml` omits a duplicate `[providers.<alias>]` block. Generated `manifest.yaml` files start with `# yaml-language-server: $schema=./manifest.schema.json`. `new` then runs offline `check` and `test`. It writes `[approvals] channel = "terminal"`.
 
 ## Workspaces
 
@@ -77,7 +96,7 @@ When `[workspace].harnesses` is omitted, workspaces default to `harnesses/*`. Pr
 channel = "terminal" # or "deny", or "approvals.yaml"
 ```
 
-`lazyhand init` writes `channel = "terminal"`. With no `[approvals]` table and no `--approve`, manifest channels apply. Ask rules that do not name a channel use the built-in `terminal` channel, which denies when stdin and stdout are not terminals.
+`lazyhand new` writes `channel = "terminal"`. With no `[approvals]` table and no `--approve`, manifest channels apply. Ask rules that do not name a channel use the built-in `terminal` channel, which denies when stdin and stdout are not terminals.
 
 A manifest channel loads a script relative to the harness directory:
 
@@ -155,7 +174,7 @@ Inside a harness, `pcall` around `fs`, `shell`, `http`, `judge`, `agent.run`, `h
 
 Manifest `max_chars` on a string input or output fails the run with `input `<name>` exceeds max_chars (N > M)` or `output `<name>` exceeds max_chars (N > M)`. Prompt-template inputs keep their own `max_chars` check at render time.
 
-`lazyhand run --output json` prints only the outputs object to stdout. The default remains the text summary.
+`lazyhand run --output json` prints only the outputs object to stdout. The default text summary adds one footer line: elapsed time, model turns (judge calls plus agent turns) against tool and code steps, total tokens, and cost only when the provider reported it. `lazyhand trace --summary` prints that same line for `last`, a trace file, or a run id. A provider failure on a text run also prints a one-line hint for `lazyhand init` or `lazyhand providers doctor`.
 
 `judge` and `agent.run` require `providers.default` in the manifest and a matching `[providers.<alias>]` block in `lazyhand.toml`. A missing alias fails with the file to edit. Configuring `[providers.ollama]` still selects the Ollama adapter; an unconfigured workspace does not.
 
@@ -194,7 +213,7 @@ If an evolve or repair call hits a step or token limit or returns `invalid_outpu
 
 ## Model budgets and usage
 
-`lazyhand init --provider openai-compat` sets `max_agent_steps: 16`, `max_agent_tokens: 131072`, `max_context_tokens: 65536`, and `max_output_tokens: 16384`. The last limit applies to one completion, including reasoning. The starter uses narrower step and token budgets for evolve and repair, and reads `providers.default` from `introspect.policy()` when it drafts. `ollama` limits in an `init` workspace that selected Ollama stay sized for local models.
+`lazyhand new` with an OpenAI-compatible provider (`openai`, `openrouter`, or `openai-compat`) sets `max_agent_steps: 16`, `max_agent_tokens: 131072`, `max_context_tokens: 65536`, and `max_output_tokens: 16384`. The last limit applies to one completion, including reasoning. The starter uses narrower step and token budgets for evolve and repair, and reads `providers.default` from `introspect.policy()` when it drafts. `ollama` limits stay sized for local models. `providers doctor` calls `GET /models` with the resolved bearer token for `openai_compat` providers. HTTP 404 and 405 fall back to a HEAD of the base URL. HTTP 401 and 403 are reported as authentication failures. When an Ollama model is not pulled, the doctor prints `ollama pull <model>`.
 
 For an OpenAI-compatible endpoint that supports it, add `reasoning_effort = "low"` under the provider's table in `lazyhand.toml`. The adapter forwards this string on both judge and agent requests. Supported values depend on the model; omit it to leave the provider default unchanged.
 

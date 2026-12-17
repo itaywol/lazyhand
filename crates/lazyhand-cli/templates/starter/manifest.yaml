@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=./manifest.schema.json
 schema: lazyhand/1
 name: root
 version: 0.1.0

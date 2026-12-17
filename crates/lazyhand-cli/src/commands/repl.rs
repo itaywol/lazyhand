@@ -8,11 +8,10 @@ use camino::Utf8Path;
 use clap::Args;
 use lazyhand_format::HarnessPackage;
 use lazyhand_runtime::Runtime;
-use lazyhand_secrets::EnvSecretProvider;
 use lazyhand_telemetry::format_trace_tree;
 
 use crate::commands::resolve_harness_dir;
-use crate::runtime_setup::{build_provider_registry, parse_approval_channel};
+use crate::runtime_setup::{build_provider_registry, host_secrets, parse_approval_channel};
 
 #[derive(Args)]
 pub(crate) struct ReplArgs {
@@ -37,7 +36,7 @@ pub(crate) async fn execute(args: ReplArgs) -> Result<ExitCode> {
     let utf8 = Utf8Path::from_path(&dir).context("harness path is not UTF-8")?;
     let pkg = HarnessPackage::load(utf8)?;
     let approval_channel = parse_approval_channel(&args.approve)?;
-    let secrets = Arc::new(EnvSecretProvider);
+    let secrets = host_secrets();
     let providers = build_provider_registry(
         &dir,
         &pkg,

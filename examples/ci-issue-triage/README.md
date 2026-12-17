@@ -18,7 +18,7 @@ beyond the single `agent.run` model call. It returns
 cargo run -p lazyhand-cli -- check examples/ci-issue-triage
 cargo run -p lazyhand-cli -- test examples/ci-issue-triage
 
-# Live run (needs OPENROUTER_API_KEY and a workspace lazyhand.toml with openai-compat)
+# Live run (needs OPENROUTER_API_KEY; `lazyhand init --provider openrouter` writes the user config)
 cargo run -p lazyhand-cli -- run examples/ci-issue-triage --approve deny --input '{
   "issue_content": "Crash on startup…",
   "labels": ["bug", "harness", "documentation", "duplicate", "invalid", "needs-info"],

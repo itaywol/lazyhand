@@ -101,11 +101,13 @@ cargo install --path crates/lazyhand-cli
 ## Quickstart
 
 ```bash
-lazyhand init my-workflows && cd my-workflows
+lazyhand init
+lazyhand new my-workflows
+cd my-workflows
 lazyhand run "check git status"
 ```
 
-`check`, `test`, and `harness promote` are in the [reference](docs/reference.md). `init` writes `[approvals] channel = "terminal"` and defaults to a local Ollama model (`gpt-oss:20b`). Use `lazyhand init --provider openai-compat` and set `OPENAI_API_KEY` for an OpenAI-compatible API.
+`init` configures a provider on this machine (OpenAI, OpenRouter, Ollama, or a custom OpenAI-compatible URL), stores an API key in the OS keychain or an owner-only credentials file, and checks that provider. `new` scaffolds a project from that default. `new --template bare` writes a minimal harness. `check`, `test`, and `harness promote` are in the [reference](docs/reference.md).
 
 More: [CLI and workspace reference](docs/reference.md) · [examples/ci-issue-triage](examples/ci-issue-triage) (a Lazyhand-evolved GitHub issue triage harness running in CI, returning label and close recommendations only)
 

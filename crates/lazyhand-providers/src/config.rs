@@ -40,15 +40,36 @@ pub struct ProviderDef {
     pub max_output_tokens: Option<u64>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserDefaults {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UserConfig {
     #[serde(default)]
     pub providers: IndexMap<String, ProviderDef>,
+    #[serde(default)]
+    pub defaults: UserDefaults,
 }
 
 impl UserConfig {
     pub fn default_config_path() -> Option<PathBuf> {
-        dirs::config_dir().map(|d| d.join("lazyhand").join("lazyhand.toml"))
+        lazyhand_secrets::user_config_path()
+    }
+
+    /// User-global config only. Missing file is an empty config.
+    pub fn load_global() -> Result<Self, String> {
+        let Some(path) = Self::default_config_path() else {
+            return Ok(Self::default());
+        };
+        if !path.is_file() {
+            return Ok(Self::default());
+        }
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+        toml::from_str(&text).map_err(|e| format!("invalid TOML in {}: {e}", path.display()))
     }
 
     pub fn load_with_defaults(project_root: Option<&Path>) -> Result<(Self, Vec<PathBuf>), String> {
@@ -72,7 +93,7 @@ impl UserConfig {
                 .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
             let parsed: UserConfig = toml::from_str(&text)
                 .map_err(|e| format!("invalid TOML in {}: {e}", path.display()))?;
-            cfg.providers.extend(parsed.providers);
+            cfg.merge_from(parsed);
             loaded_paths.push(path);
         }
 
@@ -86,6 +107,78 @@ impl UserConfig {
         }
 
         Ok((cfg, loaded_paths))
+    }
+
+    fn merge_from(&mut self, parsed: UserConfig) {
+        self.providers.extend(parsed.providers);
+        if parsed.defaults.provider.is_some() {
+            self.defaults.provider = parsed.defaults.provider;
+        }
+    }
+
+    /// Insert `[providers.<alias>]` and `[defaults].provider` into a user config file.
+    /// Other tables already in the file are kept.
+    pub fn save_provider_file(
+        path: &Path,
+        alias: &str,
+        def: &ProviderDef,
+        default_provider: &str,
+    ) -> Result<(), String> {
+        let mut root: toml::Value = if path.is_file() {
+            let text = std::fs::read_to_string(path)
+                .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+            toml::from_str(&text).map_err(|e| format!("invalid TOML in {}: {e}", path.display()))?
+        } else {
+            toml::Value::Table(toml::Table::new())
+        };
+        let table = root
+            .as_table_mut()
+            .ok_or_else(|| format!("{} is not a TOML table", path.display()))?;
+        let defaults = table
+            .entry("defaults")
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+        let defaults = defaults
+            .as_table_mut()
+            .ok_or_else(|| "[defaults] is not a table".to_string())?;
+        defaults.insert(
+            "provider".into(),
+            toml::Value::String(default_provider.to_string()),
+        );
+
+        let providers = table
+            .entry("providers")
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+        let providers = providers
+            .as_table_mut()
+            .ok_or_else(|| "[providers] is not a table".to_string())?;
+        let fragment =
+            toml::to_string(def).map_err(|e| format!("failed to encode provider: {e}"))?;
+        let value: toml::Value =
+            toml::from_str(&fragment).map_err(|e| format!("failed to encode provider: {e}"))?;
+        providers.insert(alias.to_string(), value);
+
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+        }
+        let rendered = toml::to_string_pretty(&root)
+            .map_err(|e| format!("failed to encode {}: {e}", path.display()))?;
+        std::fs::write(path, rendered)
+            .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
+        Ok(())
+    }
+
+    pub fn save_global_provider(
+        alias: &str,
+        def: &ProviderDef,
+        default_provider: &str,
+    ) -> Result<PathBuf, String> {
+        let path = Self::default_config_path()
+            .ok_or_else(|| "no user config directory is available".to_string())?;
+        Self::save_provider_file(&path, alias, def, default_provider)?;
+        Ok(path)
     }
 }
 
@@ -131,4 +224,75 @@ pub fn resolve_ollama_env_url() -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_parse_and_older_configs_stay_valid() {
+        let older: UserConfig = toml::from_str(
+            r#"
+[providers.ollama]
+kind = "ollama"
+model = "gpt-oss:20b"
+"#,
+        )
+        .unwrap();
+        assert!(older.defaults.provider.is_none());
+        assert!(older.providers.contains_key("ollama"));
+
+        let with_defaults: UserConfig = toml::from_str(
+            r#"
+[defaults]
+provider = "openai"
+
+[providers.openai]
+kind = "openai_compat"
+model = "gpt-4o-mini"
+"#,
+        )
+        .unwrap();
+        assert_eq!(with_defaults.defaults.provider.as_deref(), Some("openai"));
+
+        let mut merged = older;
+        merged.merge_from(with_defaults);
+        assert_eq!(merged.defaults.provider.as_deref(), Some("openai"));
+        assert!(merged.providers.contains_key("ollama"));
+        assert!(merged.providers.contains_key("openai"));
+    }
+
+    #[test]
+    fn save_provider_file_sets_defaults_and_keeps_other_tables() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("lazyhand.toml");
+        std::fs::write(&path, "[approvals]\nchannel = \"terminal\"\n").unwrap();
+        let def = ProviderDef {
+            kind: ProviderKind::OpenaiCompat,
+            base_url: Some("https://api.openai.com/v1".into()),
+            model: Some("gpt-4o-mini".into()),
+            api_key: Some(ApiKeyConfig {
+                secret: "OPENAI_API_KEY".into(),
+            }),
+            reasoning_effort: None,
+            max_context_tokens: Some(128_000),
+            max_output_tokens: Some(16_384),
+        };
+        UserConfig::save_provider_file(&path, "openai", &def, "openai").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("[approvals]"), "{text}");
+        assert!(text.contains("channel = \"terminal\""), "{text}");
+        assert!(text.contains("[defaults]"), "{text}");
+        assert!(text.contains("provider = \"openai\""), "{text}");
+        assert!(!text.contains("sk-"), "{text}");
+
+        let parsed: UserConfig = toml::from_str(&text).unwrap();
+        assert_eq!(parsed.defaults.provider.as_deref(), Some("openai"));
+        assert_eq!(parsed.providers["openai"].kind, ProviderKind::OpenaiCompat);
+        assert_eq!(
+            parsed.providers["openai"].api_key.as_ref().unwrap().secret,
+            "OPENAI_API_KEY"
+        );
+    }
 }
