@@ -125,7 +125,7 @@ function Save-ApiAsset {
                 throw "asset download failed (HTTP $code)"
             } else {
                 $stream = [System.IO.File]::Create($Dest)
-                try { $response.Content.CopyToAsync($stream).GetAwaiter().GetResult() }
+                try { $null = $response.Content.CopyToAsync($stream).GetAwaiter().GetResult() }
                 finally { $stream.Dispose() }
                 return
             }
@@ -146,7 +146,7 @@ function Save-ApiAsset {
                 throw "asset download failed (HTTP $([int]$response2.StatusCode))"
             }
             $stream = [System.IO.File]::Create($Dest)
-            try { $response2.Content.CopyToAsync($stream).GetAwaiter().GetResult() }
+            try { $null = $response2.Content.CopyToAsync($stream).GetAwaiter().GetResult() }
             finally { $stream.Dispose() }
         } finally {
             $response2.Dispose()
@@ -287,7 +287,20 @@ try {
     if ($actual -ne $expected) { throw "checksum mismatch for $($Binary.name)" }
 
     $out = Join-Path $Work 'out'
-    Expand-Archive -Path $assetPath -DestinationPath $out -Force
+    New-Item -ItemType Directory -Path $out | Out-Null
+    # The published .zip asset is a tar archive. tar.exe detects the format and also extracts a real zip.
+    $tarCmd = $null
+    if ($env:SystemRoot) {
+        $systemTar = Join-Path $env:SystemRoot 'System32\tar.exe'
+        if (Test-Path -LiteralPath $systemTar) { $tarCmd = $systemTar }
+    }
+    if (-not $tarCmd) {
+        $found = Get-Command tar.exe -ErrorAction SilentlyContinue
+        if ($found) { $tarCmd = $found.Source }
+    }
+    if (-not $tarCmd) { throw 'tar.exe is required to extract the lazyhand archive' }
+    & $tarCmd -xf $assetPath -C $out
+    if ($LASTEXITCODE -ne 0) { throw "failed to extract $($Binary.name)" }
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
     Copy-Item (Join-Path $out 'lazyhand.exe') (Join-Path $InstallDir 'lazyhand.exe') -Force
 } finally {
