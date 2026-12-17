@@ -15,7 +15,6 @@ workspace = true
 
 [dependencies]
 async-trait.workspace = true
-dirs.workspace = true
 indexmap.workspace = true
 jsonschema.workspace = true
 lazyhand-format.workspace = true

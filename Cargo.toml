@@ -63,6 +63,8 @@ opentelemetry-stdout = { version = "0.33.2", default-features = false, features 
 tracing-opentelemetry = "0.34.0"
 rustyline = "19.0.0"
 dirs = "7.0.0"
+keyring = "4.2.0"
+cliclack = "0.5.8"
 notify = "9.0.0"
 notify-debouncer-mini = "0.8.0"
 uuid = { version = "1.29.3", features = ["v4", "serde"] }

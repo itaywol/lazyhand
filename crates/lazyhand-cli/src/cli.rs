@@ -7,6 +7,7 @@ use crate::commands::harness::HarnessArgs;
 use crate::commands::init::InitArgs;
 use crate::commands::init_lsp::InitLspArgs;
 use crate::commands::mcp::McpArgs;
+use crate::commands::new::NewArgs;
 use crate::commands::providers::ProvidersArgs;
 use crate::commands::repl::ReplArgs;
 use crate::commands::run::RunArgs;
@@ -27,8 +28,11 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub(crate) enum Commands {
-    /// Initialize a lazyhand workspace with a starter root harness.
+    /// Configure the model provider, API key, and editor hints for this machine.
     Init(InitArgs),
+
+    /// Create a project from the starter or bare template.
+    New(NewArgs),
 
     /// Validate manifest.yaml, prompts, require() modules, and Lua syntax without executing the harness.
     Check(CheckArgs),

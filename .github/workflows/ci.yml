@@ -89,6 +89,10 @@ jobs:
           sh ./install.sh > install-default.out
           cat install-default.out
           grep -F "No stable release yet; installing prerelease" install-default.out
+          grep -F "lazyhand init" install-default.out
+          grep -F "lazyhand new my-workflows" install-default.out
+          grep -F "cd my-workflows" install-default.out
+          grep -F 'lazyhand run "check git status"' install-default.out
           "$LAZYHAND_INSTALL_DIR/lazyhand" --version
 
       - name: Install newest release
@@ -103,6 +107,11 @@ jobs:
           Get-Content install-default.out
           if (-not (Select-String -Path install-default.out -Pattern 'No stable release yet; installing prerelease' -Quiet)) {
             throw 'prerelease fallback message was not printed'
+          }
+          foreach ($step in @('lazyhand init', 'lazyhand new my-workflows', 'cd my-workflows', 'lazyhand run "check git status"')) {
+            if (-not (Select-String -Path install-default.out -Pattern $step -SimpleMatch -Quiet)) {
+              throw "installer next step was not printed: $step"
+            }
           }
           & (Join-Path $env:LAZYHAND_INSTALL_DIR 'lazyhand.exe') --version
 

@@ -5,7 +5,7 @@ use anyhow::Result;
 use lazyhand_format::{ApprovalChannelSetting, HarnessPackage};
 use lazyhand_policy::{ApprovalChannel, AutoChannel, ScriptedChannel, TerminalChannel};
 use lazyhand_providers::{ProviderRegistry, UserConfig};
-use lazyhand_secrets::EnvSecretProvider;
+use lazyhand_secrets::{ChainSecretProvider, SecretProvider};
 use tokio_util::sync::CancellationToken;
 
 pub(crate) const NON_TTY_TERMINAL_NOTE: &str =
@@ -82,12 +82,16 @@ pub(crate) fn parse_approval_channel(spec: &str) -> Result<Arc<dyn ApprovalChann
     }
 }
 
+pub(crate) fn host_secrets() -> Arc<dyn SecretProvider> {
+    Arc::new(ChainSecretProvider::new())
+}
+
 pub(crate) fn build_provider_registry(
     harness_dir: &Path,
     pkg: &HarnessPackage,
     judge_fixtures: &Option<PathBuf>,
     record_judge: &Option<PathBuf>,
-    secrets: Arc<EnvSecretProvider>,
+    secrets: Arc<dyn SecretProvider>,
 ) -> Result<ProviderRegistry> {
     let (user_cfg, _paths) =
         UserConfig::load_with_defaults(Some(harness_dir)).map_err(|e| anyhow::anyhow!(e))?;

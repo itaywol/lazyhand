@@ -1,13 +1,12 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::Arc;
 
 use anyhow::Result;
 use clap::{Args, Subcommand};
 use lazyhand_mcp::write_harness_lock;
-use lazyhand_secrets::EnvSecretProvider;
 
 use crate::commands::resolve_harness_dir;
+use crate::runtime_setup::host_secrets;
 
 #[derive(Args)]
 pub(crate) struct McpArgs {
@@ -28,7 +27,7 @@ pub(crate) async fn execute(args: McpArgs) -> Result<ExitCode> {
     match args.command {
         McpCommand::Lock { dir } => {
             let dir = resolve_harness_dir(dir)?;
-            let lock = write_harness_lock(&dir, Arc::new(EnvSecretProvider))
+            let lock = write_harness_lock(&dir, host_secrets())
                 .await
                 .map_err(anyhow::Error::msg)?;
             for (server, pinned) in &lock.servers {

@@ -19,7 +19,7 @@ pub use chat_schema::{
 };
 pub use config::{
     ApiKeyConfig, DEFAULT_OLLAMA_MODEL, DEFAULT_OLLAMA_URL, ProviderDef, ProviderKind, UserConfig,
-    resolve_ollama_env_url,
+    UserDefaults, resolve_ollama_env_url,
 };
 pub use doctor::{DoctorEntry, run_providers_doctor};
 pub use mock::{

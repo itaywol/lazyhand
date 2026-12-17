@@ -3,7 +3,8 @@ use std::process::ExitCode;
 use anyhow::Result;
 use clap::{Args, Subcommand};
 use lazyhand_providers::{UserConfig, run_providers_doctor};
-use lazyhand_secrets::EnvSecretProvider;
+
+use crate::runtime_setup::host_secrets;
 
 #[derive(Args)]
 pub(crate) struct ProvidersArgs {
@@ -36,10 +37,16 @@ async fn doctor() -> Result<ExitCode> {
         }
     }
 
-    let secrets = EnvSecretProvider;
-    let entries = run_providers_doctor(&cfg, &secrets).await;
+    let secrets = host_secrets();
+    let entries = run_providers_doctor(&cfg, secrets.as_ref()).await;
     for entry in entries {
-        let status = if entry.reachable { "OK" } else { "UNREACHABLE" };
+        let status = if entry.ok {
+            "OK"
+        } else if entry.reachable {
+            "FAILED"
+        } else {
+            "UNREACHABLE"
+        };
         println!("\n[{}] ({:?}) — {}", entry.alias, entry.kind, status);
         if let Some(url) = &entry.base_url {
             println!("  base_url: {url}");

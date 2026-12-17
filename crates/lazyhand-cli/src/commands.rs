@@ -5,6 +5,8 @@ pub(crate) mod harness;
 pub(crate) mod init;
 pub(crate) mod init_lsp;
 pub(crate) mod mcp;
+pub(crate) mod new;
+pub(crate) mod presets;
 pub(crate) mod providers;
 pub(crate) mod repl;
 pub(crate) mod run;
@@ -34,7 +36,7 @@ pub(crate) fn resolve_harness_dir_from(cwd: &Path, target: Option<PathBuf>) -> R
     match target {
         None => find_enclosing_harness(cwd).ok_or_else(|| {
             anyhow::anyhow!(
-                "no harness found in `{}` (expected `manifest.yaml` and `harness.lua`); pass a harness path or run `lazyhand init`",
+                "no harness found in `{}` (expected `manifest.yaml` and `harness.lua`); pass a harness path or run `lazyhand new`",
                 cwd.display()
             )
         }),
@@ -164,7 +166,8 @@ fn find_enclosing_harness(start: &Path) -> Option<PathBuf> {
 
 pub(crate) async fn dispatch(command: Commands) -> Result<ExitCode> {
     match command {
-        Commands::Init(args) => init::execute(args),
+        Commands::Init(args) => init::execute(args).await,
+        Commands::New(args) => new::execute(args).await,
         Commands::Check(args) => check::execute(args).await,
         Commands::Graph(args) => graph::execute(args),
         Commands::Run(args) => run::execute(args).await,

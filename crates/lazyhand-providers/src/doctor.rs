@@ -1,4 +1,4 @@
-use lazyhand_secrets::{SecretName, SecretProvider};
+use lazyhand_secrets::{Secret, SecretName, SecretProvider};
 use serde::Serialize;
 
 use crate::config::{DEFAULT_OLLAMA_MODEL, DEFAULT_OLLAMA_URL, ProviderKind, UserConfig};
@@ -12,7 +12,10 @@ pub struct DoctorEntry {
     pub model: Option<String>,
     pub api_key_secret: Option<String>,
     pub api_key_present: Option<bool>,
+    /// The endpoint answered an HTTP request.
     pub reachable: bool,
+    /// The configured check succeeded (auth included, and the Ollama model is installed).
+    pub ok: bool,
     pub installed_models: Vec<String>,
     pub detail: String,
 }
@@ -35,10 +38,12 @@ pub async fn run_providers_doctor(
         };
 
         let mut reachable = false;
+        let mut ok = false;
         let mut installed_models = Vec::new();
         let detail = match def.kind {
             ProviderKind::Mock => {
                 reachable = true;
+                ok = true;
                 "mock provider (offline)".into()
             }
             ProviderKind::Ollama => {
@@ -46,48 +51,57 @@ pub async fn run_providers_doctor(
                     .base_url
                     .clone()
                     .unwrap_or_else(|| DEFAULT_OLLAMA_URL.into());
-                let ollama = OllamaProvider::new(
-                    alias.clone(),
-                    url,
-                    def.model
-                        .clone()
-                        .unwrap_or_else(|| DEFAULT_OLLAMA_MODEL.into()),
-                );
+                let wanted = def
+                    .model
+                    .clone()
+                    .unwrap_or_else(|| DEFAULT_OLLAMA_MODEL.into());
+                let ollama = OllamaProvider::new(alias.clone(), url, wanted.clone());
                 match ollama.list_models().await {
                     Ok(models) => {
                         reachable = true;
-                        let wanted = def.model.as_deref().unwrap_or(DEFAULT_OLLAMA_MODEL);
                         let has_model = models
                             .iter()
-                            .any(|m| m == wanted || m.starts_with(&format!("{wanted}:")));
+                            .any(|m| m == &wanted || m.starts_with(&format!("{wanted}:")));
+                        let count = models.len();
                         installed_models = models;
                         if has_model {
+                            ok = true;
                             format!("reachable; configured model `{wanted}` is installed")
                         } else {
                             format!(
-                                "reachable ({} models installed), but configured model `{wanted}` not found (run `ollama pull {wanted}`)",
-                                installed_models.len()
+                                "reachable ({count} models installed), but configured model `{wanted}` is not pulled\nollama pull {wanted}"
                             )
                         }
                     }
                     Err(e) => e,
                 }
             }
-            ProviderKind::Systemone | ProviderKind::OpenaiCompat => {
+            ProviderKind::Systemone => {
                 if let Some(url) = &def.base_url {
                     match client.head(url).send().await {
                         Ok(resp) => {
                             reachable = true;
-                            format!(
-                                "endpoint reachable (HEAD -> HTTP {})",
-                                resp.status().as_u16()
-                            )
+                            let status = resp.status().as_u16();
+                            ok = resp.status().is_success() || resp.status().is_redirection();
+                            format!("endpoint reachable (HEAD -> HTTP {status})")
                         }
                         Err(e) => format!("endpoint check failed: {e}"),
                     }
                 } else {
                     "no base_url configured".into()
                 }
+            }
+            ProviderKind::OpenaiCompat => {
+                let checked = check_openai_compat(
+                    &client,
+                    def.base_url.as_deref(),
+                    key_name.as_deref(),
+                    secrets,
+                )
+                .await;
+                reachable = checked.reachable;
+                ok = checked.ok;
+                checked.detail
             }
         };
 
@@ -99,10 +113,266 @@ pub async fn run_providers_doctor(
             api_key_secret: key_name,
             api_key_present: key_present,
             reachable,
+            ok,
             installed_models,
             detail,
         });
     }
 
     out
+}
+
+struct Probe {
+    reachable: bool,
+    ok: bool,
+    detail: String,
+}
+
+async fn check_openai_compat(
+    client: &reqwest::Client,
+    base_url: Option<&str>,
+    key_name: Option<&str>,
+    secrets: &dyn SecretProvider,
+) -> Probe {
+    let Some(base_url) = base_url else {
+        return Probe {
+            reachable: false,
+            ok: false,
+            detail: "no base_url configured".into(),
+        };
+    };
+    let secret = match key_name {
+        Some(name) => match secrets.resolve(&SecretName::new(name)).await {
+            Ok(secret) => Some(secret),
+            Err(_) => {
+                return Probe {
+                    reachable: false,
+                    ok: false,
+                    detail: format!("api key secret `{name}` is missing"),
+                };
+            }
+        },
+        None => None,
+    };
+
+    let models_url = models_url(base_url);
+    match send_bearer(client.get(&models_url), secret.as_ref()).await {
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            let _ = resp.text().await;
+            if status == 401 || status == 403 {
+                return Probe {
+                    reachable: true,
+                    ok: false,
+                    detail: format!("authentication failed (HTTP {status})"),
+                };
+            }
+            if status == 404 || status == 405 {
+                return fallback_head(client, base_url, secret.as_ref(), status).await;
+            }
+            if (200..300).contains(&status) {
+                let detail = if secret.is_some() {
+                    format!("authenticated (GET /models -> HTTP {status})")
+                } else {
+                    format!("GET /models -> HTTP {status}")
+                };
+                return Probe {
+                    reachable: true,
+                    ok: true,
+                    detail,
+                };
+            }
+            Probe {
+                reachable: true,
+                ok: false,
+                detail: format!("GET /models -> HTTP {status}"),
+            }
+        }
+        Err(err) => Probe {
+            reachable: false,
+            ok: false,
+            detail: format!("endpoint check failed: {err}"),
+        },
+    }
+}
+
+async fn fallback_head(
+    client: &reqwest::Client,
+    base_url: &str,
+    secret: Option<&Secret>,
+    models_status: u16,
+) -> Probe {
+    match send_bearer(client.head(base_url), secret).await {
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            let _ = resp.text().await;
+            if status == 401 || status == 403 {
+                return Probe {
+                    reachable: true,
+                    ok: false,
+                    detail: format!(
+                        "GET /models returned HTTP {models_status}; authentication failed (HTTP {status})"
+                    ),
+                };
+            }
+            Probe {
+                reachable: true,
+                ok: true,
+                detail: format!(
+                    "GET /models returned HTTP {models_status}; HEAD {base_url} -> HTTP {status}"
+                ),
+            }
+        }
+        Err(err) => Probe {
+            reachable: false,
+            ok: false,
+            detail: format!(
+                "GET /models returned HTTP {models_status}; endpoint check failed: {err}"
+            ),
+        },
+    }
+}
+
+async fn send_bearer(
+    mut request: reqwest::RequestBuilder,
+    secret: Option<&Secret>,
+) -> Result<reqwest::Response, reqwest::Error> {
+    if let Some(secret) = secret {
+        request = request.bearer_auth(secret.expose());
+    }
+    request.send().await
+}
+
+fn models_url(base_url: &str) -> String {
+    let trimmed = base_url.trim_end_matches('/');
+    let root = trimmed
+        .strip_suffix("/chat/completions")
+        .unwrap_or(trimmed)
+        .trim_end_matches('/');
+    if root.ends_with("/models") {
+        root.to_string()
+    } else {
+        format!("{root}/models")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lazyhand_secrets::MapSecretProvider;
+    use serde_json::json;
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn compat_config(base_url: &str) -> UserConfig {
+        let mut cfg = UserConfig::default();
+        cfg.providers.insert(
+            "compat".into(),
+            crate::config::ProviderDef {
+                kind: ProviderKind::OpenaiCompat,
+                base_url: Some(base_url.into()),
+                model: Some("gpt-4o-mini".into()),
+                api_key: Some(crate::config::ApiKeyConfig {
+                    secret: "OPENAI_KEY".into(),
+                }),
+                reasoning_effort: None,
+                max_context_tokens: None,
+                max_output_tokens: None,
+            },
+        );
+        cfg
+    }
+
+    #[test]
+    fn models_url_strips_chat_completions() {
+        assert_eq!(
+            models_url("https://api.openai.com/v1"),
+            "https://api.openai.com/v1/models"
+        );
+        assert_eq!(
+            models_url("https://example.test/v1/chat/completions"),
+            "https://example.test/v1/models"
+        );
+    }
+
+    #[tokio::test]
+    async fn openai_compat_doctor_authenticates_and_reports_auth_failures() {
+        let secrets = MapSecretProvider::new().with("OPENAI_KEY", "sk-test");
+
+        let ok = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .and(header("authorization", "Bearer sk-test"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": [] })))
+            .mount(&ok)
+            .await;
+        let report =
+            run_providers_doctor(&compat_config(&format!("{}/v1", ok.uri())), &secrets).await;
+        assert!(report[0].ok, "{:?}", report[0].detail);
+        assert!(
+            report[0].detail.contains("authenticated"),
+            "{:?}",
+            report[0].detail
+        );
+        assert!(!report[0].detail.contains("sk-test"));
+
+        let denied = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&denied)
+            .await;
+        let report =
+            run_providers_doctor(&compat_config(&format!("{}/v1", denied.uri())), &secrets).await;
+        assert!(report[0].reachable);
+        assert!(!report[0].ok);
+        assert!(report[0].detail.contains("401"), "{:?}", report[0].detail);
+
+        let missing = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&missing)
+            .await;
+        Mock::given(method("HEAD"))
+            .and(path("/v1"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&missing)
+            .await;
+        let report =
+            run_providers_doctor(&compat_config(&format!("{}/v1", missing.uri())), &secrets).await;
+        assert!(report[0].ok, "{:?}", report[0].detail);
+        assert!(report[0].detail.contains("404"), "{:?}", report[0].detail);
+    }
+
+    #[tokio::test]
+    async fn ollama_doctor_prints_the_pull_command_when_the_model_is_missing() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/tags"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "models": [] })))
+            .mount(&server)
+            .await;
+        let mut cfg = UserConfig::default();
+        cfg.providers.insert(
+            "ollama".into(),
+            crate::config::ProviderDef {
+                kind: ProviderKind::Ollama,
+                base_url: Some(server.uri()),
+                model: Some("gpt-oss:20b".into()),
+                api_key: None,
+                reasoning_effort: None,
+                max_context_tokens: None,
+                max_output_tokens: None,
+            },
+        );
+        let report = run_providers_doctor(&cfg, &MapSecretProvider::new()).await;
+        assert!(report[0].reachable);
+        assert!(!report[0].ok);
+        assert!(
+            report[0].detail.contains("ollama pull gpt-oss:20b"),
+            "{:?}",
+            report[0].detail
+        );
+    }
 }

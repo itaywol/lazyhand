@@ -1,10 +1,16 @@
+mod file;
+mod keychain;
+mod paths;
 mod provider;
 mod redactor;
 mod secret;
+mod store;
 
-pub use provider::{EnvSecretProvider, MapSecretProvider, SecretProvider};
+pub use paths::{CONFIG_DIR_ENV, credentials_path, user_config_dir, user_config_path};
+pub use provider::{ChainSecretProvider, EnvSecretProvider, MapSecretProvider, SecretProvider};
 pub use redactor::Redactor;
 pub use secret::{Secret, SecretError, SecretFormat, SecretName, SecretRef};
+pub use store::{StoredAt, delete_secret, store_secret};
 
 #[cfg(test)]
 mod tests {
@@ -47,5 +53,42 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn env_wins_over_credentials_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("credentials.toml");
+        let name = SecretName::new("LAZYHAND_TEST_CHAIN_ENV_WINS");
+        let file_secret = Secret::new("from-file");
+        crate::file::upsert(&path, &name, &file_secret).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "credentials file mode {mode:#o}");
+        }
+        let on_disk = std::fs::read_to_string(&path).unwrap();
+        assert!(on_disk.contains("from-file"));
+        assert!(!format!("{file_secret:?}").contains("from-file"));
+
+        let chain = ChainSecretProvider::from_layers(vec![
+            Box::new(EnvSecretProvider),
+            Box::new(crate::file::FileSecretProvider::at(&path)),
+        ]);
+        assert_eq!(chain.locate(&name).await.as_deref(), Some("file"));
+        assert_eq!(chain.resolve(&name).await.unwrap().expose(), "from-file");
+
+        // SAFETY: this test owns the variable name and removes it before returning.
+        unsafe { std::env::set_var(name.as_str(), "from-env") };
+        assert_eq!(chain.locate(&name).await.as_deref(), Some("env"));
+        let resolved = chain.resolve(&name).await.unwrap();
+        assert_eq!(resolved.expose(), "from-env");
+        assert_eq!(format!("{resolved}"), "[redacted]");
+        unsafe { std::env::remove_var(name.as_str()) };
+
+        crate::file::remove_key(&path, &name).unwrap();
+        assert!(!path.exists());
+        assert!(chain.resolve(&name).await.is_err());
     }
 }

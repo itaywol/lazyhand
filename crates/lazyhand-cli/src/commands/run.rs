@@ -12,10 +12,9 @@ use lazyhand_runtime::{
     DEFAULT_DEBOUNCE_MS, DryRunStubs, GrantPersistCallback, RunMode, RunOptions, RunResult,
     RunStatus, Runtime, start_debounced_watcher,
 };
-use lazyhand_secrets::EnvSecretProvider;
 use lazyhand_telemetry::{
     EventSink, EventsTarget, JsonlEventSink, OtelGuard, TraceTarget, TtyProgressSink,
-    format_trace_tree, init_otlp_tracer, init_stdout_otel_tracer,
+    format_trace_summary_line, format_trace_tree, init_otlp_tracer, init_stdout_otel_tracer,
 };
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -23,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 use crate::commands::{grants, require_sole_input, resolve_run_invocation};
 use crate::inputs::parse_cli_inputs;
 use crate::runtime_setup::{
-    build_provider_registry, resolve_run_approval_channel, spawn_ctrl_c_token,
+    build_provider_registry, host_secrets, resolve_run_approval_channel, spawn_ctrl_c_token,
 };
 use crate::trace_io::{default_last_trace_path, write_spans_jsonl};
 use crate::watch;
@@ -242,7 +241,7 @@ async fn execute_single_run(
         Some(p) => DryRunStubs::load(p).map_err(|e| anyhow::anyhow!(e))?,
         None => DryRunStubs::default(),
     };
-    let secrets = Arc::new(EnvSecretProvider);
+    let secrets = host_secrets();
     let providers = build_provider_registry(
         dir,
         &pkg,
@@ -311,6 +310,11 @@ async fn execute_single_run(
         && let Some(error) = &result.error
     {
         eprintln!("{error}");
+        if args.output == RunOutput::Text
+            && let Some(hint) = provider_error_hint(error)
+        {
+            eprintln!("{hint}");
+        }
     }
     if !prompt_grants && !jsonl_stdout && !result.recorded_grants.is_empty() {
         eprintln!(
@@ -352,6 +356,20 @@ fn assemble_inputs(
     let mut raw = raw_inputs.to_vec();
     raw.push(format!("{name}={value}"));
     parse_cli_inputs(&raw, pkg)
+}
+
+pub(crate) fn provider_error_hint(error: &str) -> Option<&'static str> {
+    if error.contains("call cancelled") {
+        return None;
+    }
+    if error.contains("no model provider is configured") || error.contains("unknown provider alias")
+    {
+        return Some("hint: run `lazyhand init` to configure a provider");
+    }
+    if error.contains("provider `") {
+        return Some("hint: run `lazyhand providers doctor`");
+    }
+    None
 }
 
 fn cli_input_sets(item: &str, name: &str) -> bool {
@@ -403,6 +421,8 @@ fn write_run_summary(result: &RunResult, to_stderr: bool, output: RunOutput) -> 
         }
     }
     lines.push_str(&serde_json::to_string_pretty(&result.outputs)?);
+    lines.push('\n');
+    lines.push_str(&format_trace_summary_line(&result.spans));
     lines.push('\n');
     if to_stderr {
         eprint!("{lines}");
@@ -465,5 +485,29 @@ mod tests {
             missing.to_string().contains("--input name=value"),
             "{missing}"
         );
+    }
+
+    #[test]
+    fn provider_errors_hint_at_init_or_doctor() {
+        assert_eq!(
+            provider_error_hint(
+                "unknown provider alias `nope`; add [providers.nope] to lazyhand.toml"
+            ),
+            Some("hint: run `lazyhand init` to configure a provider")
+        );
+        assert_eq!(
+            provider_error_hint("no model provider is configured; set providers.default"),
+            Some("hint: run `lazyhand init` to configure a provider")
+        );
+        assert_eq!(
+            provider_error_hint("provider `openai` returned HTTP 401: unauthorized"),
+            Some("hint: run `lazyhand providers doctor`")
+        );
+        assert_eq!(
+            provider_error_hint("provider `ollama` HTTP error: connection refused"),
+            Some("hint: run `lazyhand providers doctor`")
+        );
+        assert!(provider_error_hint("lua-trace-boom").is_none());
+        assert!(provider_error_hint("provider `ollama` call cancelled").is_none());
     }
 }
