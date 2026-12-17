@@ -109,7 +109,7 @@ jobs:
             throw 'prerelease fallback message was not printed'
           }
           foreach ($step in @('lazyhand init', 'lazyhand new my-workflows', 'cd my-workflows', 'lazyhand run "check git status"')) {
-            if (-not (Select-String -Path install-default.out -Pattern ([regex]::Escape($step)) -SimpleMatch -Quiet)) {
+            if (-not (Select-String -Path install-default.out -Pattern $step -SimpleMatch -Quiet)) {
               throw "installer next step was not printed: $step"
             }
           }
