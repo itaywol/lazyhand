@@ -22,8 +22,8 @@ use lazyhand_policy::{
     RequestOutcome, Verdict,
 };
 use lazyhand_providers::ProviderRegistry;
-use lazyhand_secrets::{SecretProvider, SecretRef};
-use lazyhand_telemetry::{ActiveSpan, SpanStatus, TraceRecorder};
+use lazyhand_secrets::{Redactor, SecretProvider, SecretRef};
+use lazyhand_telemetry::{ActiveSpan, SpanStatus, TraceRecorder, redact_json_value};
 use mlua::{Lua, MetaMethod, Table, UserData, UserDataMethods, Value as LuaValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
@@ -62,6 +62,21 @@ pub struct CallCounts {
     pub fs_read: u32,
     pub fs_write: u32,
     pub mcp: u32,
+    pub agent: u32,
+    pub harness: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CallRecord {
+    pub capability: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<JsonValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inputs: Option<JsonValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -100,11 +115,47 @@ pub struct TestMockState {
     pub(crate) mcp_tools: Mutex<Vec<mcp::McpToolFixture>>,
     pub(crate) mcp_calls: Mutex<Vec<mcp::McpCallFixture>>,
     pub calls: Mutex<CallCounts>,
+    pub history: Mutex<Vec<CallRecord>>,
+    allow_real: Mutex<HashSet<String>>,
 }
 
 impl TestMockState {
     pub fn reset_calls(&self) {
         *self.calls.lock().unwrap() = CallCounts::default();
+        self.history.lock().unwrap().clear();
+    }
+
+    pub fn reset_allow_real(&self) {
+        self.allow_real.lock().unwrap().clear();
+    }
+
+    pub fn set_allow_real(&self, cap: &str, enabled: bool) {
+        let mut allow = self.allow_real.lock().unwrap();
+        if enabled {
+            allow.insert(cap.to_string());
+        } else {
+            allow.remove(cap);
+        }
+    }
+
+    pub fn allows_real(&self, cap: &str) -> bool {
+        self.allow_real.lock().unwrap().contains(cap)
+    }
+
+    pub fn record(&self, redactor: &Redactor, mut entry: CallRecord) {
+        if let Some(target) = entry.target.take() {
+            entry.target = Some(redactor.redact(&target));
+        }
+        if let Some(prompt) = entry.prompt.take() {
+            entry.prompt = Some(redactor.redact(&prompt));
+        }
+        if let Some(args) = entry.args.take() {
+            entry.args = Some(redact_json_value(redactor, args));
+        }
+        if let Some(inputs) = entry.inputs.take() {
+            entry.inputs = Some(redact_json_value(redactor, inputs));
+        }
+        self.history.lock().unwrap().push(entry);
     }
 
     pub fn introspect_mock(&self) -> IntrospectMock {

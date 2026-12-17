@@ -83,6 +83,23 @@ async fn run_child(
     };
     let mut span = opened.span;
 
+    if let Some(mocks) = &cx.test_mocks {
+        mocks.calls.lock().unwrap().harness += 1;
+        let inputs_json = match &inputs {
+            Some(LuaValue::Nil) | None => None,
+            Some(value) => lua.from_value::<JsonValue>(value.clone()).ok(),
+        };
+        mocks.record(
+            cx.trace.redactor(),
+            crate::capabilities::CallRecord {
+                capability: "harness.run".into(),
+                target: Some(target.to_string()),
+                inputs: inputs_json,
+                ..Default::default()
+            },
+        );
+    }
+
     if cx.mode == crate::engine::RunMode::Test
         && let Some(stub) = cx.test_mocks.as_ref().and_then(|m| m.match_harness(target))
     {

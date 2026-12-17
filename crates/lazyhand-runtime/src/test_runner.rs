@@ -6,8 +6,8 @@ use indexmap::IndexMap;
 use lazyhand_format::{HarnessPackage, Question, Workspace};
 use lazyhand_policy::{ApprovalOutcome, ApprovalScript, ScriptRule, ScriptedChannel};
 use lazyhand_providers::{
-    AgentMessage, AgentRole, AgentToolCall, AgentTurn, Answer, MockProvider, ProviderRegistry,
-    TurnFinish, Usage,
+    AgentMessage, AgentRole, AgentScriptStep, AgentToolCall, AgentTurn, Answer, MockProvider,
+    ProviderRegistry, TurnFinish, Usage,
 };
 use lazyhand_secrets::SecretProvider;
 use mlua::chunk::ChunkMode;
@@ -77,7 +77,9 @@ impl TestHarnessState {
         *self.mocks.introspect.lock().unwrap() = crate::capabilities::IntrospectMock::default();
         *self.mocks.drafts.lock().unwrap() = crate::capabilities::DraftsMock::default();
         self.judge_mock.clear_agent_scripts();
+        self.judge_mock.clear_responses();
         self.mocks.reset_calls();
+        self.mocks.reset_allow_real();
         *self.approval_script.lock().unwrap() = ApprovalScript::default();
     }
 }
@@ -225,55 +227,21 @@ fn register_mock_bridges(
         "__lh_test_mock_judge",
         lua.create_function(move |lua, (prompt_name, answers_tbl): (String, Table)| {
             let tpl = prompts.get(&prompt_name);
-            let mut answers = IndexMap::new();
-            for pair in answers_tbl.pairs::<String, Table>() {
-                let (qname, atbl) = pair?;
-                let val: JsonValue = lua.from_value(atbl.get::<LuaValue>("value")?)?;
-                let prob: Option<f64> = atbl.get("probability")?;
-                let probs_val: LuaValue = atbl.get("probabilities")?;
-
-                let q_type = tpl.and_then(|t| t.meta.questions.get(&qname));
-                let ans = match (q_type, &val) {
-                    (Some(Question::Noul { .. }), JsonValue::Bool(b))
-                    | (None, JsonValue::Bool(b)) => Answer::Noul {
-                        value: *b,
-                        probability: prob,
-                    },
-                    (Some(Question::Noul { .. }), other) => {
-                        return Err(mlua::Error::RuntimeError(format!(
-                            "t.mock.judge(`{prompt_name}`): noul question `{qname}` requires a boolean `value` (use `true` or `false`, got {other})"
-                        )));
-                    }
-                    (Some(Question::Score { .. }), _) | (None, JsonValue::Number(_)) => {
-                        let probs: Option<Vec<f64>> = match probs_val {
-                            LuaValue::Nil => None,
-                            v => lua.from_value(v).ok(),
-                        };
-                        Answer::Score {
-                            value: val.as_f64().unwrap_or(0.0),
-                            probabilities: probs,
-                        }
-                    }
-                    _ => {
-                        let probs: Option<IndexMap<String, f64>> = match probs_val {
-                            LuaValue::Nil => None,
-                            v => lua.from_value(v).ok(),
-                        };
-                        Answer::Choice {
-                            value: val
-                                .as_str()
-                                .map(String::from)
-                                .unwrap_or_else(|| val.to_string()),
-                            probabilities: probs,
-                        }
-                    }
-                };
-                answers.insert(qname, ans);
+            if is_answer_list(&answers_tbl)? {
+                let mut responses = Vec::new();
+                for entry in answers_tbl.sequence_values::<Table>() {
+                    let entry = entry?;
+                    let answers = parse_answer_map(lua, &prompt_name, tpl, &entry)?;
+                    responses.push(MockProvider::simple_response("mock-test", answers));
+                }
+                jm.set_sequenced_responses(prompt_name, responses);
+            } else {
+                let answers = parse_answer_map(lua, &prompt_name, tpl, &answers_tbl)?;
+                jm.set_sticky_response(
+                    prompt_name,
+                    MockProvider::simple_response("mock-test", answers),
+                );
             }
-            jm.set_sticky_response(
-                prompt_name,
-                MockProvider::simple_response("mock-test", answers),
-            );
             Ok(())
         })?,
     )?;
@@ -308,11 +276,31 @@ fn register_mock_bridges(
     )?;
 
     let jm = Arc::clone(&state.judge_mock);
+    let agent_prompts = pkg.prompts.clone();
     lua.globals().set(
         "__lh_test_mock_agent",
         lua.create_function(move |lua, (prompt_name, script): (String, Table)| {
-            let turns = parse_agent_turns(lua, &script)?;
-            jm.set_agent_script(prompt_name, turns);
+            if !agent_prompts.contains_key(&prompt_name) {
+                return Err(mlua::Error::RuntimeError(format!(
+                    "t.mock.agent(`{prompt_name}`): unknown prompt `{prompt_name}`"
+                )));
+            }
+            let steps = parse_agent_turns(lua, &prompt_name, &script)?;
+            jm.set_agent_script_steps(prompt_name, steps);
+            Ok(())
+        })?,
+    )?;
+
+    let m = Arc::clone(&state.mocks);
+    lua.globals().set(
+        "__lh_test_mock_allow_real",
+        lua.create_function(move |_, (cap, enabled): (String, Option<bool>)| {
+            if cap != "shell" && cap != "http" {
+                return Err(mlua::Error::RuntimeError(format!(
+                    "t.mock.allow_real cap must be \"shell\" or \"http\", got `{cap}`"
+                )));
+            }
+            m.set_allow_real(&cap, enabled.unwrap_or(true));
             Ok(())
         })?,
     )?;
@@ -544,22 +532,27 @@ fn register_run_bridge(
                     )
                     .await
                     .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
-                if run_res.status == RunStatus::Error {
-                    return Err(mlua::Error::RuntimeError(
-                        run_res
-                            .error
-                            .clone()
-                            .unwrap_or_else(|| "harness failed".into()),
-                    ));
-                }
 
                 *sb_clone.lock().unwrap() = Some(sandbox);
 
                 let calls = m_clone.calls.lock().unwrap().clone();
+                let history = m_clone.history.lock().unwrap().clone();
                 let res_tbl = lua.create_table()?;
                 res_tbl.set("outputs", lua.to_value(&run_res.outputs)?)?;
                 res_tbl.set("calls", lua.to_value(&calls)?)?;
                 res_tbl.set("trace", lua.to_value(&run_res.spans)?)?;
+                res_tbl.set("checks", lua.to_value(&run_res.checks)?)?;
+                res_tbl.set("history", lua.to_value(&history)?)?;
+                if run_res.status == RunStatus::Error {
+                    res_tbl.set("failed", true)?;
+                    res_tbl.set(
+                        "error",
+                        run_res
+                            .error
+                            .clone()
+                            .unwrap_or_else(|| "harness failed".into()),
+                    )?;
+                }
                 Ok(res_tbl)
             }
         })?,
@@ -581,13 +574,99 @@ fn optional_json_list(lua: &Lua, script: &Table, key: &str) -> mlua::Result<Vec<
     }
 }
 
-fn parse_agent_turns(lua: &Lua, script: &Table) -> mlua::Result<Vec<AgentTurn>> {
+fn is_answer_list(tbl: &Table) -> mlua::Result<bool> {
+    let len = tbl.raw_len();
+    if len == 0 {
+        return Ok(false);
+    }
+    let mut count = 0usize;
+    for pair in tbl.pairs::<LuaValue, LuaValue>() {
+        let (key, _) = pair?;
+        match key {
+            LuaValue::Integer(i) if i >= 1 && i as usize <= len => count += 1,
+            _ => return Ok(false),
+        }
+    }
+    Ok(count == len)
+}
+
+fn parse_answer_map(
+    lua: &Lua,
+    prompt_name: &str,
+    tpl: Option<&lazyhand_format::PromptTemplate>,
+    answers_tbl: &Table,
+) -> mlua::Result<IndexMap<String, Answer>> {
+    let mut answers = IndexMap::new();
+    for pair in answers_tbl.pairs::<String, Table>() {
+        let (qname, atbl) = pair?;
+        if let Some(tpl) = tpl
+            && !tpl.meta.questions.contains_key(&qname)
+        {
+            return Err(mlua::Error::RuntimeError(format!(
+                "t.mock.judge(`{prompt_name}`): unknown question `{qname}`"
+            )));
+        }
+        let val: JsonValue = lua.from_value(atbl.get::<LuaValue>("value")?)?;
+        let prob: Option<f64> = atbl.get("probability")?;
+        let probs_val: LuaValue = atbl.get("probabilities")?;
+
+        let q_type = tpl.and_then(|t| t.meta.questions.get(&qname));
+        let ans = match (q_type, &val) {
+            (Some(Question::Noul { .. }), JsonValue::Bool(b)) | (None, JsonValue::Bool(b)) => {
+                Answer::Noul {
+                    value: *b,
+                    probability: prob,
+                }
+            }
+            (Some(Question::Noul { .. }), other) => {
+                return Err(mlua::Error::RuntimeError(format!(
+                    "t.mock.judge(`{prompt_name}`): noul question `{qname}` requires a boolean `value` (use `true` or `false`, got {other})"
+                )));
+            }
+            (Some(Question::Score { .. }), _) | (None, JsonValue::Number(_)) => {
+                let probs: Option<Vec<f64>> = match probs_val {
+                    LuaValue::Nil => None,
+                    v => lua.from_value(v).ok(),
+                };
+                Answer::Score {
+                    value: val.as_f64().unwrap_or(0.0),
+                    probabilities: probs,
+                }
+            }
+            _ => {
+                let probs: Option<IndexMap<String, f64>> = match probs_val {
+                    LuaValue::Nil => None,
+                    v => lua.from_value(v).ok(),
+                };
+                Answer::Choice {
+                    value: val
+                        .as_str()
+                        .map(String::from)
+                        .unwrap_or_else(|| val.to_string()),
+                    probabilities: probs,
+                }
+            }
+        };
+        answers.insert(qname, ans);
+    }
+    Ok(answers)
+}
+
+fn parse_agent_turns(
+    lua: &Lua,
+    prompt_name: &str,
+    script: &Table,
+) -> mlua::Result<Vec<AgentScriptStep>> {
     let Some(turns_tbl) = script.get::<Option<Table>>("turns")? else {
         return Ok(Vec::new());
     };
     let mut turns = Vec::new();
     for entry in turns_tbl.sequence_values::<Table>() {
         let entry = entry?;
+        if let Some(message) = entry.get::<Option<String>>("error")? {
+            turns.push(AgentScriptStep::Error(message));
+            continue;
+        }
         let content = match entry.get::<LuaValue>("content")? {
             LuaValue::Nil => String::new(),
             LuaValue::String(text) => text.to_str()?.to_string(),
@@ -626,12 +705,18 @@ fn parse_agent_turns(lua: &Lua, script: &Table) -> mlua::Result<Vec<AgentTurn>> 
             .and_then(|tbl| tbl.get::<Option<u64>>("output_tokens").ok())
             .flatten()
             .unwrap_or(1);
-        let finish = if tool_calls.is_empty() {
-            TurnFinish::Stop
-        } else {
-            TurnFinish::ToolCalls
+        let finish = match entry.get::<Option<String>>("finish")?.as_deref() {
+            None if tool_calls.is_empty() => TurnFinish::Stop,
+            None => TurnFinish::ToolCalls,
+            Some("stop") => TurnFinish::Stop,
+            Some("length") => TurnFinish::Length,
+            Some(other) => {
+                return Err(mlua::Error::RuntimeError(format!(
+                    "t.mock.agent(`{prompt_name}`): finish must be \"stop\" or \"length\", got `{other}`"
+                )));
+            }
         };
-        turns.push(AgentTurn {
+        turns.push(AgentScriptStep::Turn(AgentTurn {
             message: AgentMessage {
                 role: AgentRole::Assistant,
                 content,
@@ -650,7 +735,7 @@ fn parse_agent_turns(lua: &Lua, script: &Table) -> mlua::Result<Vec<AgentTurn>> 
             },
             model: "mock-agent".into(),
             reasoning: None,
-        });
+        }));
     }
     Ok(turns)
 }

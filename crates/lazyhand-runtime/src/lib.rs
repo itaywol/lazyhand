@@ -1490,6 +1490,16 @@ providers:
         assert_eq!(invalid.outputs["stop_reason"], json!("invalid_output"));
         assert_eq!(invalid.outputs["turns_used"], json!(2));
         assert!(invalid.outputs["artifact"].is_null());
+        let validation_error = invalid.outputs["validation_error"].as_str().unwrap();
+        assert!(
+            validation_error.contains("JSON schema validation failed"),
+            "{validation_error}"
+        );
+        assert!(
+            !validation_error.contains("SECRET_TASK_VALUE"),
+            "{validation_error}"
+        );
+        assert!(res.outputs.get("validation_error").is_none());
 
         let mut bad = agent_stop("{}");
         bad.usage.cost = Some(0.0);
@@ -2906,6 +2916,247 @@ end
             .unwrap();
         assert_eq!(suite.cases.len(), 2);
         assert!(suite.all_passed(), "{:?}", suite.cases);
+    }
+
+    #[tokio::test]
+    async fn test_helpers_cover_failures_mocks_and_schema_validation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let manifest = r#"
+schema: lazyhand/1
+name: dx
+version: 0.1.0
+inputs:
+  op: { type: string, required: true }
+  note: { type: string }
+limits:
+  timeout: 30s
+  folders:
+    read: ["./"]
+    write: ["./work"]
+  hosts: ["example.com"]
+  max_agent_steps: 4
+  max_agent_tokens: 4096
+grants:
+  - action: shell.run
+    when: { program: ["echo"] }
+  - action: http.request
+    when: { host: ["example.com"] }
+  - action: fs.read
+    when: { path_within: ["./"] }
+  - action: fs.write
+    when: { path_within: ["./work"] }
+  - action: judge.call
+providers:
+  default: mock
+  allow: [mock]
+"#;
+        let ask = r#"---
+name: ask
+inputs:
+  note: { type: string, default: "" }
+questions:
+  ok:
+    type: noul
+    instructions: ok?
+---
+{{ note }}
+"#;
+        let worker = r#"---
+name: worker
+inputs:
+  note: { type: string }
+output:
+  type: object
+  additionalProperties: false
+  required: [note]
+  properties:
+    note: { type: string }
+---
+{{ note }}
+"#;
+        let lua = r#"
+function harness.main(inputs)
+  if inputs.op == "shell" then
+    local sh = shell.run { program = "echo", args = { inputs.note or "hi" } }
+    return { out = sh.stdout }
+  end
+  if inputs.op == "http" then
+    http.request { url = "https://example.com/x" }
+    return {}
+  end
+  if inputs.op == "agent" then
+    return agent.run("worker", { inputs = { note = inputs.note or "" } })
+  end
+  if inputs.op == "judges" then
+    local a = judge { prompt = "ask", inputs = { note = "a" } }
+    local b = judge { prompt = "ask", inputs = { note = "b" } }
+    local c = judge { prompt = "ask", inputs = { note = "c" } }
+    return { a = a.ok.value, b = b.ok.value, c = c.ok.value }
+  end
+  if inputs.op == "secret" then
+    sensitive("super-secret-token")
+    shell.run { program = "echo", args = { "super-secret-token" } }
+    return { ok = true }
+  end
+  if inputs.op == "check" then
+    check.record("ready", false, { why = "nope" })
+    error("boom")
+  end
+  if inputs.op == "fs" then
+    fs.write("./work/a.txt", inputs.note or "x")
+    return { text = fs.read("./work/a.txt") }
+  end
+  error("unknown op")
+end
+"#;
+        let test_src = r#"
+local t = require("lazyhand.test")
+
+t.test("json.validate reports every schema error and rejects a bad schema", function()
+  local schema = {
+    type = "object",
+    required = json.array({ "a", "b" }),
+    properties = { a = { type = "string" }, b = { type = "string" } },
+  }
+  t.expect(json.validate({ a = "x", b = "y" }, schema)):is_true()
+  t.expect(json.validate(json.null, { type = "null" })):is_true()
+  t.expect(json.validate(json.array(), { type = "array" })):is_true()
+  local ok, errors = json.validate({}, schema)
+  t.expect(ok):is_false()
+  t.expect(errors[1]):not_nil()
+  t.expect(errors[2]):not_nil()
+  local bad, bad_errors = json.validate({}, { type = "array" })
+  t.expect(bad):is_false()
+  t.expect(bad_errors[1]):contains("json.array()")
+  t.expect(function()
+    json.validate(1, { type = "not-a-real-type" })
+  end):fails_with("schema")
+end)
+
+t.test("fails_with returns the error and rejects a non-function", function()
+  local err = t.expect(function()
+    local fault = { kind = "limit", message = "hit max_tokens" }
+    setmetatable(fault, { __tostring = function(self) return self.message end })
+    error(fault)
+  end):fails_with("max_tokens")
+  t.expect(err.kind):equals("limit")
+  t.expect(function() t.expect(1):fails_with("x") end):fails_with("fails_with expects a function")
+  t.expect(function() t.expect(function() end):fails_with("x") end):fails_with("expected call to fail, but it succeeded")
+end)
+
+t.test("invalid_output carries validation_error and a finished run omits it", function()
+  t.mock.agent("worker", { turns = { { content = { note = 1 } }, { content = { note = 1 } } } })
+  local invalid = t.run({ op = "agent", note = "hello" })
+  t.expect(invalid.stop_reason):equals("invalid_output")
+  t.expect(invalid.validation_error):contains("JSON schema validation failed")
+  t.expect(t.calls.agent):equals(1)
+  t.expect(#t.spans("lazyhand.agent")):equals(1)
+
+  t.mock.agent("worker", { turns = { { content = { note = "ok" } } } })
+  local done = t.run({ op = "agent", note = "hello" })
+  t.expect(done.stop_reason):equals("finished")
+  t.expect(done.validation_error):is_nil()
+  t.expect(done.artifact.note):equals("ok")
+end)
+
+t.test("length and provider errors use the real agent paths and keep the trace", function()
+  t.mock.agent("worker", { turns = { { finish = "length", content = "cut" } } })
+  t.expect(function()
+    t.run({ op = "agent", note = "hello" })
+  end):fails_with("max_tokens")
+  t.expect(t.calls.agent):equals(1)
+  t.expect(#t.spans("lazyhand.agent")):equals(1)
+  t.expect(t.history[1].capability):equals("agent")
+  t.expect(t.history[1].prompt):equals("worker")
+
+  t.mock.agent("worker", { turns = { { error = "backend down" } } })
+  t.expect(function()
+    t.run({ op = "agent", note = "hello" })
+  end):fails_with("backend down")
+  t.expect(#t.checks):equals(0)
+end)
+
+t.test("unmocked shell and http fail, allow_real opts out, and history is redacted", function()
+  t.expect(function()
+    t.run({ op = "shell", note = "hi" })
+  end):fails_with("no shell mock for `echo`")
+  t.expect(t.calls.shell):equals(1)
+  t.expect(t.history[1].capability):equals("shell")
+
+  t.expect(function()
+    t.run({ op = "http" })
+  end):fails_with("no http mock for GET https://example.com/x")
+  t.expect(t.calls.http):equals(1)
+
+  t.mock.allow_real("shell", true)
+  local out = t.run({ op = "shell", note = "hi" })
+  t.expect(out.out):contains("hi")
+  t.mock.allow_real("shell", false)
+
+  t.expect(function()
+    t.run({ op = "secret" })
+  end):fails_with("no shell mock")
+  local encoded = json.encode(t.history)
+  t.expect(encoded):contains("[sensitive]")
+  t.expect(string.find(encoded, "super-secret-token", 1, true)):is_nil()
+end)
+
+t.test("sequenced judge answers repeat the last entry and unknown keys fail", function()
+  t.mock.judge("ask", {
+    { ok = { value = true } },
+    { ok = { value = false } },
+  })
+  local out = t.run({ op = "judges" })
+  t.expect(out.a):is_true()
+  t.expect(out.b):is_false()
+  t.expect(out.c):is_false()
+  t.expect(t.calls.judge):equals(3)
+  t.expect(t.history[1].capability):equals("judge")
+  t.expect(t.history[1].prompt):equals("ask")
+
+  t.expect(function()
+    t.mock.judge("ask", { nope = { value = true } })
+  end):fails_with("unknown question")
+  t.expect(function()
+    t.mock.agent("missing", { turns = {} })
+  end):fails_with("unknown prompt")
+end)
+
+t.test("a failed run keeps checks and fs history", function()
+  t.expect(function()
+    t.run({ op = "check" })
+  end):fails_with("boom")
+  t.expect(t.checks[1].name):equals("ready")
+  t.expect(t.checks[1].passed):is_false()
+
+  local wrote = t.run({ op = "fs", note = "saved" })
+  t.expect(wrote.text):equals("saved")
+  t.expect(t.calls.fs_write):equals(1)
+  t.expect(t.calls.fs_read):equals(1)
+  t.expect(t.history[1].capability):equals("fs.write")
+  t.expect(t.history[2].capability):equals("fs.read")
+end)
+"#;
+        let pkg = write_harness(
+            tmp.path(),
+            manifest,
+            lua,
+            &[("ask.md", ask), ("worker.md", worker)],
+            &[("tests/dx.test.lua", test_src)],
+        );
+        let suite = run_lua_tests(&pkg, Arc::new(MapSecretProvider::new()))
+            .await
+            .unwrap();
+        assert!(
+            suite.all_passed(),
+            "{:?}",
+            suite
+                .cases
+                .iter()
+                .filter(|case| !case.passed)
+                .map(|case| format!("{}: {}", case.name, case.error.as_deref().unwrap_or("")))
+                .collect::<Vec<_>>()
+        );
     }
 
     #[tokio::test]

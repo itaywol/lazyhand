@@ -11,9 +11,13 @@ M.calls = {
   fs_read = 0,
   fs_write = 0,
   mcp = 0,
+  agent = 0,
+  harness = 0,
 }
 
 M.trace = {}
+M.checks = {}
+M.history = {}
 
 M.mock = {}
 
@@ -53,6 +57,11 @@ function M.mock.mcp(script)
   __lh_test_mock_mcp(script or {})
 end
 
+function M.mock.allow_real(cap, enabled)
+  if enabled == nil then enabled = true end
+  __lh_test_mock_allow_real(cap, enabled)
+end
+
 function M.fixture(rel_path)
   return __lh_test_fixture(rel_path)
 end
@@ -70,7 +79,22 @@ function M.run(inputs)
   local res = __lh_test_run(inputs or {})
   M.calls = res.calls
   M.trace = res.trace
+  M.checks = res.checks or {}
+  M.history = res.history or {}
+  if res.failed then
+    error(res.error or "harness failed", 0)
+  end
   return res.outputs
+end
+
+function M.spans(name)
+  local out = {}
+  for _, span in ipairs(M.trace) do
+    if span.name == name then
+      out[#out + 1] = span
+    end
+  end
+  return out
 end
 
 local function deep_equal(a, b)
@@ -138,6 +162,20 @@ function M.expect(actual)
       error("expected non-nil value, got nil", 2)
     end
     return self
+  end
+
+  function exp:fails_with(substr)
+    if type(actual) ~= "function" then
+      error("fails_with expects a function", 2)
+    end
+    local ok, err = pcall(actual)
+    if ok then
+      error("expected call to fail, but it succeeded", 2)
+    end
+    if substr ~= nil and not string.find(tostring(err), substr, 1, true) then
+      error(string.format("expected error containing %q, got %q", substr, tostring(err)), 2)
+    end
+    return err
   end
 
   return exp

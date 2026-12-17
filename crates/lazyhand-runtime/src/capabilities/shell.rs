@@ -84,6 +84,15 @@ impl Capability for ShellCapability {
                         && let Some(m) = &cx.test_mocks
                     {
                         m.calls.lock().unwrap().shell += 1;
+                        m.record(
+                            cx.trace.redactor(),
+                            crate::capabilities::CallRecord {
+                                capability: "shell".into(),
+                                target: Some(program_raw.clone()),
+                                args: Some(json!(args)),
+                                ..Default::default()
+                            },
+                        );
                         if let Some(stub) = m.match_shell(&program_raw, &args) {
                             span.set_attr("exit_code", json!(stub.exit_code));
                             span.set_attr("mocked", json!(true));
@@ -94,6 +103,12 @@ impl Capability for ShellCapability {
                                 stub.stdout,
                                 stub.stderr,
                             );
+                        }
+                        if !m.allows_real("shell") {
+                            span.set_status(SpanStatus::Error);
+                            return Err(mlua::Error::RuntimeError(format!(
+                                "no shell mock for `{program_raw}`"
+                            )));
                         }
                     }
 

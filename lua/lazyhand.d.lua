@@ -127,6 +127,15 @@ function json.encode(value) end
 ---@return any
 function json.decode(text) end
 
+--- Validate `value` against a JSON Schema.
+--- Returns `true`, or `false` and a list of errors. Raises when `schema` is not a valid JSON Schema.
+--- `value` uses the same conversion as `json.encode`.
+---@param value any
+---@param schema table
+---@return boolean ok
+---@return string[]? errors
+function json.validate(value, schema) end
+
 ---@param tbl? table
 ---@return any[]
 function json.array(tbl) end
@@ -295,6 +304,8 @@ function step(name, fn) end
 ---@field turns_used integer Model replies, not tool calls.
 ---@field usage AgentUsage
 ---@field stop_reason "finished"|"timeout"|"cancelled"|"invalid_output"
+--- Redacted schema error from the last invalid reply. Present only for `invalid_output`.
+---@field validation_error? string
 
 ---@class LazyhandAgent
 agent = {}
@@ -403,3 +414,137 @@ function drafts.check(name) end
 ---@param name string
 ---@return DraftTestResult
 function drafts.test(name) end
+
+---@class LazyhandTestCalls
+---@field judge integer
+---@field shell integer
+---@field http integer
+---@field approvals integer
+---@field fs_read integer
+---@field fs_write integer
+---@field mcp integer
+---@field agent integer
+---@field harness integer
+
+---@class LazyhandTestCall
+---@field capability "judge"|"agent"|"shell"|"http"|"mcp.call"|"harness.run"|"fs.read"|"fs.write"
+---@field target? string
+---@field args? any
+---@field inputs? any
+---@field prompt? string
+
+---@class LazyhandAgentTurn
+---@field content? any
+---@field tool_calls? { name: string, arguments?: table, id?: string }[]
+---@field usage? AgentUsage
+--- `"length"` takes the real `max_tokens` limit fault. `"stop"` ends the turn.
+---@field finish? "stop"|"length"
+--- Fail this turn as a provider error.
+---@field error? string
+
+---@class LazyhandTestMock
+local LazyhandTestMock = {}
+
+--- Sticky when `answers` is a map of question answers.
+--- A list of maps is consumed one call at a time; the last entry repeats.
+--- Unknown question keys error when `prompt` exists. `noul` values must be boolean.
+---@param prompt string
+---@param answers table
+function LazyhandTestMock.judge(prompt, answers) end
+
+---@param matcher { program: string, args?: string[] }
+---@param result { exit_code?: integer, stdout?: string, stderr?: string }
+function LazyhandTestMock.shell(matcher, result) end
+
+---@param matcher { method?: string, url?: string }
+---@param result { status?: integer, headers?: table<string, string>, body?: string }
+function LazyhandTestMock.http(matcher, result) end
+
+---@param matcher { target?: string }
+---@param result table
+function LazyhandTestMock.harness(matcher, result) end
+
+--- Errors when `prompt` does not exist.
+---@param prompt string
+---@param script { turns?: LazyhandAgentTurn[] }
+function LazyhandTestMock.agent(prompt, script) end
+
+---@param script table
+function LazyhandTestMock.introspect(script) end
+
+---@param script table
+function LazyhandTestMock.drafts(script) end
+
+---@param script table
+function LazyhandTestMock.mcp(script) end
+
+---@param rules table<string, string>
+function LazyhandTestMock.approvals(rules) end
+
+--- Opt out of the strict unmocked `shell` or `http` failure for this test.
+--- `enabled` defaults to true. The flag resets between tests.
+---@param cap "shell"|"http"
+---@param enabled? boolean
+function LazyhandTestMock.allow_real(cap, enabled) end
+
+---@class LazyhandTestExpect
+local LazyhandTestExpect = {}
+
+---@param expected any
+---@return LazyhandTestExpect
+function LazyhandTestExpect:equals(expected) end
+
+---@param expected any
+---@return LazyhandTestExpect
+function LazyhandTestExpect:not_equals(expected) end
+
+---@param substr string
+---@return LazyhandTestExpect
+function LazyhandTestExpect:contains(substr) end
+
+---@return LazyhandTestExpect
+function LazyhandTestExpect:is_true() end
+
+---@return LazyhandTestExpect
+function LazyhandTestExpect:is_false() end
+
+---@return LazyhandTestExpect
+function LazyhandTestExpect:is_nil() end
+
+---@return LazyhandTestExpect
+function LazyhandTestExpect:not_nil() end
+
+--- Call the function. Fail if it succeeds, or if `substr` is given and the error text does not contain it.
+--- Returns the error object.
+---@param substr? string
+---@return any err
+function LazyhandTestExpect:fails_with(substr) end
+
+---@class LazyhandTest
+---@field calls LazyhandTestCalls
+---@field trace table[]
+---@field checks { name: string, passed: boolean, details: any }[]
+---@field history LazyhandTestCall[]
+---@field mock LazyhandTestMock
+local LazyhandTest = {}
+
+---@param inputs? table
+---@return table outputs
+function LazyhandTest.run(inputs) end
+
+---@param actual any
+---@return LazyhandTestExpect
+function LazyhandTest.expect(actual) end
+
+--- Spans from the last `t.run` whose `name` matches, in trace order.
+---@param name string
+---@return table[]
+function LazyhandTest.spans(name) end
+
+---@param name string
+---@param fn fun()
+function LazyhandTest.test(name, fn) end
+
+---@param rel_path string
+---@return string
+function LazyhandTest.fixture(rel_path) end

@@ -13,7 +13,10 @@ use crate::overlay::apply_overrides;
 use crate::prompt::PromptTemplate;
 use crate::yaml::parse_manifest_yaml;
 
-pub use scanner::{ScannedJudgeCall, scan_judge_calls, scan_require_calls, scan_shell_programs};
+pub use scanner::{
+    ScannedAgentCall, ScannedJudgeCall, scan_agent_calls, scan_judge_calls, scan_require_calls,
+    scan_shell_programs,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LuaSource {
@@ -100,6 +103,9 @@ impl HarnessPackage {
         for (file_path, src) in files {
             for call in scan_judge_calls(&src) {
                 self.check_judge_call(&file_path, &call, &mut diags);
+            }
+            for call in scan_agent_calls(&src) {
+                self.check_agent_call(&file_path, &call, &mut diags);
             }
             for (prog, line) in scan_shell_programs(&src) {
                 if !self.is_program_covered(&prog) {
@@ -257,6 +263,68 @@ impl HarnessPackage {
                     "judge.missing_input",
                     format!(
                         "judge() for prompt `{}` is missing required input `{decl_name}`; pass `{decl_name} = ...` in `inputs` or set a default in `prompts/{}.md`",
+                        call.prompt, call.prompt
+                    ),
+                ));
+            }
+        }
+    }
+
+    fn check_agent_call(
+        &self,
+        file_path: &Utf8Path,
+        call: &ScannedAgentCall,
+        diags: &mut Vec<Diagnostic>,
+    ) {
+        let Some(prompt) = self.prompts.get(&call.prompt) else {
+            diags.push(Diagnostic::error(
+                SourceLocation::with_pos(file_path.to_path_buf(), call.line, 1),
+                "agent.unknown_prompt",
+                format!(
+                    "agent.run() references unknown prompt `{}` (available: {:?}); create `prompts/{}.md` with `name: {}` in front matter",
+                    call.prompt,
+                    self.prompts.keys().collect::<Vec<_>>(),
+                    call.prompt,
+                    call.prompt
+                ),
+            ));
+            return;
+        };
+
+        if !prompt.meta.questions.is_empty() && prompt.meta.output.is_none() {
+            diags.push(Diagnostic::warning(
+                SourceLocation::with_pos(file_path.to_path_buf(), call.line, 1),
+                "agent.judge_prompt",
+                format!(
+                    "agent.run() for prompt `{}` targets a judge prompt (declares `questions` and no `output`); use `judge()` or add an `output` JSON Schema in `prompts/{}.md`",
+                    call.prompt, call.prompt
+                ),
+            ));
+        }
+
+        let Some(keys) = &call.input_keys else {
+            return;
+        };
+
+        for k in keys {
+            if !prompt.meta.inputs.contains_key(k) {
+                diags.push(Diagnostic::error(
+                    SourceLocation::with_pos(file_path.to_path_buf(), call.line, 1),
+                    "agent.unknown_input",
+                    format!(
+                        "agent.run() for prompt `{}` passes undeclared input `{k}`; declare `{k}` under `inputs:` in `prompts/{}.md` or remove it from the call",
+                        call.prompt, call.prompt
+                    ),
+                ));
+            }
+        }
+        for (decl_name, spec) in &prompt.meta.inputs {
+            if spec.default.is_none() && !keys.contains(decl_name) {
+                diags.push(Diagnostic::error(
+                    SourceLocation::with_pos(file_path.to_path_buf(), call.line, 1),
+                    "agent.missing_input",
+                    format!(
+                        "agent.run() for prompt `{}` is missing required input `{decl_name}`; pass `{decl_name} = ...` in `inputs` or set a default in `prompts/{}.md`",
                         call.prompt, call.prompt
                     ),
                 ));

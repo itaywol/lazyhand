@@ -12,7 +12,7 @@ mod types;
 
 pub use agent::{
     AgentBackend, AgentCompletion, AgentMessage, AgentRole, AgentToolCall, AgentTurn,
-    ToolDefinition, TurnFinish, ensure_json_schema, parse_validated_json,
+    ToolDefinition, TurnFinish, ensure_json_schema, parse_validated_json, schema_validation_errors,
 };
 pub use chat_schema::{
     build_chat_system_prompt, build_questions_json_schema, parse_chat_structured_answers,
@@ -22,7 +22,9 @@ pub use config::{
     resolve_ollama_env_url,
 };
 pub use doctor::{DoctorEntry, run_providers_doctor};
-pub use mock::{MockProvider, RecordedFixture, RecordingProvider, fixture_filename};
+pub use mock::{
+    AgentScriptStep, MockProvider, RecordedFixture, RecordingProvider, fixture_filename,
+};
 pub use ollama::{OllamaProvider, wsl_ollama_hints};
 pub use openai_compat::OpenAiCompatProvider;
 pub use registry::{ProviderRegistry, extract_host_from_url};

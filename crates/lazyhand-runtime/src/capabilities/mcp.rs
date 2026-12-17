@@ -355,6 +355,15 @@ async fn invoke_call(
         let _ = cx.mcp.register_secrets(server, cx.trace.redactor()).await;
         if let Some(mocks) = &cx.test_mocks {
             mocks.calls.lock().unwrap().mcp += 1;
+            mocks.record(
+                cx.trace.redactor(),
+                crate::capabilities::CallRecord {
+                    capability: "mcp.call".into(),
+                    target: Some(format!("{server}.{tool}")),
+                    args: Some(args.clone()),
+                    ..Default::default()
+                },
+            );
             return mock_call(cx, mocks, server, tool).await;
         }
         return Err(McpFail::Message(format!(

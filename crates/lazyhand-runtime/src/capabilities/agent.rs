@@ -264,6 +264,21 @@ async fn run_agent(
         estimate_text(&json!(tools).to_string())
     };
 
+    if let Some(mocks) = &cx.test_mocks {
+        mocks.calls.lock().unwrap().agent += 1;
+        mocks.record(
+            cx.trace.redactor(),
+            crate::capabilities::CallRecord {
+                capability: "agent".into(),
+                prompt: Some(prompt_id.to_string()),
+                inputs: Some(
+                    serde_json::to_value(&rendered.sanitized_inputs).unwrap_or(JsonValue::Null),
+                ),
+                ..Default::default()
+            },
+        );
+    }
+
     for step in 0..limits.max_steps {
         if cx.cancel.is_cancelled() {
             stop_reason = "cancelled".into();
@@ -401,6 +416,7 @@ async fn run_agent(
                         last_validation_err = Some(err);
                     }
                     Err(err) => {
+                        last_validation_err = Some(err.clone());
                         stop_reason = "invalid_output".into();
                         span.set_attr("validation_error", json!(err));
                         span.set_status(SpanStatus::Error);
@@ -458,6 +474,11 @@ async fn run_agent(
     out.set("steps", lua.to_value(&steps)?)?;
     out.set("turns_used", turns_used)?;
     out.set("usage", lua.to_value(&usage)?)?;
+    if stop_reason == "invalid_output"
+        && let Some(err) = &last_validation_err
+    {
+        out.set("validation_error", cx.trace.redactor().redact(err))?;
+    }
     out.set("stop_reason", stop_reason)?;
     Ok(out)
 }

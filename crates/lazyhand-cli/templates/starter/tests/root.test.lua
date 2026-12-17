@@ -239,6 +239,39 @@ t.test("repairs a failing draft before succeeding", function()
   t.expect(out.next_step):contains("lazyhand harness promote pr-summary")
 end)
 
+t.test("recovers writes when evolve hits a length limit", function()
+  t.mock.introspect({
+    workspace = { harnesses = { { name = "root", path = ".", version = "0.1.0", graph = {} } } },
+    spec = { lazyhand_version = "0.1.0", capabilities = {}, manifest = {} },
+  })
+  t.mock.judge("route", {
+    intent = { value = "build", probability = 0.95 },
+    matches = { value = false, probability = 0.99 },
+  })
+  mock_evolution({
+    turns = {
+      {
+        finish = "length",
+        content = {
+          created = true,
+          slugs = { "limited" },
+          parent = "limited",
+          summary = "cut off",
+        },
+      },
+    },
+  })
+  t.mock.drafts({
+    check = { ok = true, errors = {}, warnings = {} },
+    test = { ok = true, passed = 1, failed = 0, cases = {} },
+  })
+
+  local out = t.run({ task = "build a workflow that stays within a token limit" })
+  t.expect(out.draft_created):equals("limited")
+  t.expect(out.result.summary):contains("Validated files recovered after")
+  t.expect(out.result.summary):contains("max_tokens")
+end)
+
 t.test("fails visibly when draft validation still fails after two repairs", function()
   t.mock.introspect({
     workspace = { harnesses = { { name = "root", path = ".", version = "0.1.0", graph = {} } } },
@@ -286,9 +319,9 @@ t.test("fails visibly when draft validation still fails after two repairs", func
     },
   })
 
-  local ok, err = pcall(t.run, { task = "we need a workflow that checks releases" })
-  t.expect(ok):is_false()
-  t.expect(tostring(err)):contains("draft validation failed after 2 repair(s)")
+  local err = t.expect(function()
+    t.run({ task = "we need a workflow that checks releases" })
+  end):fails_with("draft validation failed after 2 repair(s)")
   t.expect(tostring(err)):contains("broken-flow")
 end)
 
@@ -433,39 +466,37 @@ t.test("repairs a semantic failure against the original criteria and reviews new
   t.expect(out.draft_created):equals("report")
   local order = {}
   local reviews = 0
-  for _, span in ipairs(t.trace) do
-    if span.name == "lazyhand.agent" then
-      local name = span.attributes["prompt.name"]
-      local context = span.attributes.context
-      order[#order + 1] = name
-      if name ~= "evolve" then
-        t.expect(#span.attributes.allow):equals(0)
-      end
-      if name ~= "criteria" then
-        t.expect(context.criteria.edge):equals("Do not invent missing facts")
-      end
-      if name == "acceptance" then
-        reviews = reviews + 1
-        t.expect(context.files.report["harness.lua"]):equals("-- revision " .. reviews)
-      elseif name == "evolve" and context.repair then
-        t.expect(context.repair.failures[1].acceptance.evidence):equals("Invents missing ratings")
-        t.expect(context.repair.files["_drafts/report/harness.lua"]):equals("-- revision 1")
-      end
+  for _, span in ipairs(t.spans("lazyhand.agent")) do
+    local name = span.attributes["prompt.name"]
+    local context = span.attributes.context
+    order[#order + 1] = name
+    if name ~= "evolve" then
+      t.expect(#span.attributes.allow):equals(0)
+    end
+    if name ~= "criteria" then
+      t.expect(context.criteria.edge):equals("Do not invent missing facts")
+    end
+    if name == "acceptance" then
+      reviews = reviews + 1
+      t.expect(context.files.report["harness.lua"]):equals("-- revision " .. reviews)
+    elseif name == "evolve" and context.repair then
+      t.expect(context.repair.failures[1].acceptance.evidence):equals("Invents missing ratings")
+      t.expect(context.repair.files["_drafts/report/harness.lua"]):equals("-- revision 1")
     end
   end
   t.expect(table.concat(order, ",")):equals("criteria,evolve,acceptance,evolve,acceptance")
 end)
 
 t.test("fails visibly when semantic repairs are exhausted", function()
-  local ok, err = pcall(review_report, { rejected, rejected, rejected })
-  t.expect(ok):is_false()
-  t.expect(tostring(err)):contains("after 2 repair(s)")
+  local err = t.expect(function()
+    review_report({ rejected, rejected, rejected })
+  end):fails_with("after 2 repair(s)")
   t.expect(tostring(err)):contains("Invents missing ratings")
 end)
 
 t.test("does not accept malformed review results", function()
   local invalid = { content = { contract = true, typical = true, edge = true } }
-  local ok, err = pcall(review_report, { invalid, invalid })
-  t.expect(ok):is_false()
-  t.expect(tostring(err)):contains("acceptance stopped without a result: invalid_output")
+  t.expect(function()
+    review_report({ invalid, invalid })
+  end):fails_with("acceptance stopped without a result: invalid_output")
 end)

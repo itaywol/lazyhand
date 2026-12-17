@@ -59,8 +59,8 @@ const DOCS: &[CapabilityDoc] = &[
     ),
     doc(
         "agent.run",
-        "agent.run(prompt_id, { inputs?, context?, allow?, max_steps?, max_tokens? }) -> { artifact, steps, turns_used, usage, stop_reason }",
-        "not a grant; grant tools separately, opts.allow only narrows access; mcp.* exposes mcp.search and mcp.call; raises limit fault on max_steps/max_tokens",
+        "agent.run(prompt_id, { inputs?, context?, allow?, max_steps?, max_tokens? }) -> { artifact, steps, turns_used, usage, stop_reason, validation_error? }",
+        "not a grant; grant tools separately, opts.allow only narrows access; mcp.* exposes mcp.search and mcp.call; raises limit fault on max_steps/max_tokens; validation_error is set only for invalid_output",
         None,
     ),
     doc(
@@ -145,6 +145,12 @@ const DOCS: &[CapabilityDoc] = &[
         "json.encode",
         "json.encode(value) -> string",
         "encode Lua value to JSON string",
+        None,
+    ),
+    doc(
+        "json.validate",
+        "json.validate(value, schema) -> true | false, errors",
+        "pure JSON Schema check using the same conversion as json.encode; raises only when schema itself is invalid",
         None,
     ),
     doc(

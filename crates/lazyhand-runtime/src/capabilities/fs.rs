@@ -130,6 +130,14 @@ impl Capability for FsCapability {
 
                     if let Some(m) = &cx.test_mocks {
                         m.calls.lock().unwrap().fs_read += 1;
+                        m.record(
+                            cx.trace.redactor(),
+                            crate::capabilities::CallRecord {
+                                capability: "fs.read".into(),
+                                target: Some(path.clone()),
+                                ..Default::default()
+                            },
+                        );
                     }
 
                     let bytes = tokio::fs::read(&resolved).await.map_err(|e| {
@@ -202,6 +210,14 @@ impl Capability for FsCapability {
 
                     if let Some(m) = &cx.test_mocks {
                         m.calls.lock().unwrap().fs_write += 1;
+                        m.record(
+                            cx.trace.redactor(),
+                            crate::capabilities::CallRecord {
+                                capability: "fs.write".into(),
+                                target: Some(path.clone()),
+                                ..Default::default()
+                            },
+                        );
                     }
 
                     if cx.mode == RunMode::DryRun {
