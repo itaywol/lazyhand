@@ -94,7 +94,7 @@ questions:
 ---
 Review: {{ text }}"#
             .into(),
-        "Tool-free agent.run example (prompts/pick.md, manifest.yaml, harness.lua; see test_api for tests). Use your provider alias.".into(),
+        "Tool-free agent.run example (prompts/pick.md, manifest.yaml, harness.lua; see test_api for tests). Set providers.default to the workspace alias from introspect.policy().".into(),
         r#"---
 name: pick
 inputs: { notes: { type: array, required: true } }
@@ -111,21 +111,14 @@ Copy urgent notes verbatim and explain your choice even if none: {{ notes }}"#
         r#"schema: lazyhand/1
 name: pick
 version: 0.1.0
-providers: { default: ollama, allow: [ollama] }
+providers: { default: alias, allow: [alias] }
 inputs: { notes: { type: array, required: true } }
 outputs: { urgent: { type: array }, reason: { type: string } }"#
             .into(),
         r#"function harness.main(inputs)
-  local allowed = {}
-  for _, note in ipairs(inputs.notes) do allowed[note] = true end
   local result = agent.run("pick", { inputs = { notes = inputs.notes } })
   if result.stop_reason ~= "finished" then error("pick: " .. tostring(result.stop_reason)) end
-  local out = result.artifact
-  if not out.reason:match("%S") then error("blank reason") end
-  for _, note in ipairs(out.urgent) do
-    if not allowed[note] then error("unknown note") end
-  end
-  return out
+  return result.artifact
 end"#
             .into(),
     ]);
@@ -153,11 +146,10 @@ t.test("keeps empty arrays", function()
   t.expect(json.encode(out.urgent)):equals("[]")
   t.expect(out.reason):equals("none")
 end)
-t.test("rejects invented notes", function()
-  mock({ "other" }, "urgent")
-  local ok, err = pcall(t.run, { notes = { "original" } })
-  t.expect(ok):is_false()
-  t.expect(tostring(err)):contains("unknown note")
+t.test("returns the model reason", function()
+  mock({ "original" }, "kept")
+  local out = t.run({ notes = { "original" } })
+  t.expect(out.reason):equals("kept")
 end)"#.into(),
     ]
 }

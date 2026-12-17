@@ -311,6 +311,11 @@ impl PolicyEngine {
         &self.default_channel
     }
 
+    pub fn matches_grant(&self, grant: &GrantSpec, action: &Action) -> bool {
+        kind_covers(grant.action, action)
+            && matcher::CompiledWhen::compile(&grant.when, &self.resolver).matches(action)
+    }
+
     /// Ask the approval channel for a call the standing grants do not cover.
     /// An explicit deny rule is not elevated.
     pub async fn elevate(
@@ -757,7 +762,10 @@ fn harness_script_path(root: &Path, script: &str) -> Result<PathBuf, String> {
 fn is_introspect_method(kind: ActionKind) -> bool {
     matches!(
         kind,
-        ActionKind::IntrospectRun | ActionKind::IntrospectSpec | ActionKind::IntrospectWorkspace
+        ActionKind::IntrospectRun
+            | ActionKind::IntrospectSpec
+            | ActionKind::IntrospectWorkspace
+            | ActionKind::IntrospectPolicy
     )
 }
 

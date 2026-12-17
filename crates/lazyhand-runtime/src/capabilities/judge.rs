@@ -27,7 +27,11 @@ impl Capability for JudgeCapability {
                     .get::<Option<String>>("provider")?
                     .or_else(|| cx.provider_override.clone())
                     .or_else(|| cx.effective.providers.default.clone())
-                    .unwrap_or_else(|| "ollama".into());
+                    .ok_or_else(|| {
+                        mlua::Error::RuntimeError(
+                            lazyhand_providers::missing_provider_message().into(),
+                        )
+                    })?;
 
                 if !cx.effective.providers.allow.is_empty()
                     && !cx.effective.providers.allow.contains(&provider_alias)

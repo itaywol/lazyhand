@@ -9,7 +9,14 @@ use serde_json::{Value as JsonValue, json};
 use crate::capabilities::{Capability, CapabilityCx, CheckRecord, SecretHandle, SensitiveValue};
 
 pub(crate) fn register_json(lua: &Lua) -> mlua::Result<()> {
+    let null = lua.null();
     let tbl = lua.create_table()?;
+    tbl.set("null", null.clone())?;
+    let is_null = null.clone();
+    tbl.set(
+        "is_null",
+        lua.create_function(move |_, value: LuaValue| Ok(value.is_nil() || value == is_null))?,
+    )?;
     tbl.set(
         "encode",
         lua.create_function(|lua, val: LuaValue| {

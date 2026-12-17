@@ -246,6 +246,7 @@ mod tests {
                                 effective: EffectiveConfig::from_manifest(&pkg.manifest),
                                 spans: vec![],
                                 error: Some("cancelled".into()),
+                                error_detail: None,
                                 recorded_grants: vec![],
                             });
                         }
@@ -258,6 +259,7 @@ mod tests {
                             effective: EffectiveConfig::from_manifest(&pkg.manifest),
                             spans: vec![],
                             error: None,
+                            error_detail: None,
                             recorded_grants: vec![],
                         })
                     }

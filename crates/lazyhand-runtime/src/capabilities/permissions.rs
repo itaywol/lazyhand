@@ -184,7 +184,11 @@ fn parse_requested_action(
             let target: String = opts.get("target")?;
             Action::HarnessRun { target }
         }
-        "introspect" | "introspect.run" | "introspect.spec" | "introspect.workspace" => {
+        "introspect"
+        | "introspect.run"
+        | "introspect.spec"
+        | "introspect.workspace"
+        | "introspect.policy" => {
             let method = action_str
                 .strip_prefix("introspect.")
                 .unwrap_or("*")

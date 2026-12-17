@@ -272,6 +272,8 @@ pub enum ActionKind {
     IntrospectSpec,
     #[serde(rename = "introspect.workspace")]
     IntrospectWorkspace,
+    #[serde(rename = "introspect.policy")]
+    IntrospectPolicy,
     #[serde(rename = "drafts.write")]
     DraftsWrite,
     #[serde(rename = "drafts.check")]
@@ -306,6 +308,7 @@ impl std::fmt::Display for ActionKind {
             ActionKind::IntrospectRun => "introspect.run",
             ActionKind::IntrospectSpec => "introspect.spec",
             ActionKind::IntrospectWorkspace => "introspect.workspace",
+            ActionKind::IntrospectPolicy => "introspect.policy",
             ActionKind::DraftsWrite => "drafts.write",
             ActionKind::DraftsCheck => "drafts.check",
             ActionKind::DraftsTest => "drafts.test",

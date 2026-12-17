@@ -27,6 +27,7 @@ limits:
 
 grants:
   - action: introspect
+  - action: introspect.policy
   - action: drafts.write
   - action: drafts.check
   - action: drafts.test

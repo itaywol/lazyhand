@@ -71,6 +71,8 @@ pub struct RunResult {
     pub effective: EffectiveConfig,
     pub spans: Vec<SpanRecord>,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_detail: Option<JsonValue>,
     /// Grants approved or proposed during this run, including nested harnesses.
     pub recorded_grants: Vec<RecordedGrant>,
 }
@@ -337,6 +339,7 @@ impl Runtime {
             ),
             mcp_state: Mutex::new(crate::capabilities::mcp::McpState::default()),
             pending_fault: Mutex::new(None),
+            raised_detail: Mutex::new(None),
             protected_roots: {
                 let mut roots = opts.protected_roots.clone();
                 let own = pkg.root.as_std_path().to_path_buf();
@@ -442,6 +445,7 @@ impl Runtime {
                     effective: (*effective).clone(),
                     spans: trace.spans(),
                     error: None,
+                    error_detail: None,
                     recorded_grants,
                 })
             }
@@ -458,6 +462,7 @@ impl Runtime {
                     effective: (*effective).clone(),
                     spans: trace.spans(),
                     error: Some("run cancelled".into()),
+                    error_detail: None,
                     recorded_grants,
                 })
             }
@@ -479,6 +484,7 @@ impl Runtime {
                     effective: (*effective).clone(),
                     spans: trace.spans(),
                     error: Some(message),
+                    error_detail: cx.raised_detail.lock().unwrap().clone(),
                     recorded_grants,
                 })
             }
@@ -703,6 +709,9 @@ fn validate_inputs(
                 spec.param_type
             )));
         }
+        if let Some(message) = max_chars_error("input", name, spec.max_chars, &val) {
+            return Err(RuntimeError::InputValidation(message));
+        }
 
         if let Some(s) = val.as_str() {
             if spec.sensitive {
@@ -722,6 +731,18 @@ fn validate_inputs(
         string_map,
         sensitive_values,
     })
+}
+
+fn max_chars_error(
+    side: &str,
+    name: &str,
+    limit: Option<usize>,
+    value: &JsonValue,
+) -> Option<String> {
+    let limit = limit?;
+    let text = value.as_str()?;
+    let actual = text.chars().count();
+    (actual > limit).then(|| format!("{side} `{name}` exceeds max_chars ({actual} > {limit})"))
 }
 
 fn validate_outputs(
@@ -745,6 +766,9 @@ fn validate_outputs(
                     "output `{name}` does not match declared type {:?}",
                     spec.param_type
                 )));
+            }
+            if let Some(message) = max_chars_error("output", name, spec.max_chars, val) {
+                return Err(RuntimeError::OutputValidation(message));
             }
             if spec.sensitive
                 && let Some(s) = val.as_str()

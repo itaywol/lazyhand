@@ -100,6 +100,12 @@ const DOCS: &[CapabilityDoc] = &[
         Some("introspect.workspace"),
     ),
     doc(
+        "introspect.policy",
+        "introspect.policy() -> { grants, approvals, limits, providers, mcp }",
+        "effective grants, approval rules and channel, limits, providers, and mcp allowlist; no secret values",
+        Some("introspect.policy"),
+    ),
+    doc(
         "drafts.write",
         "drafts.write(name, path, content) -> boolean",
         "writes one file under _drafts/<name>/; allowed paths are manifest.yaml, harness.lua, workflow.lua, prompts/*.md, and tests/*.lua",
@@ -107,7 +113,7 @@ const DOCS: &[CapabilityDoc] = &[
     ),
     doc(
         "drafts.check",
-        "drafts.check(name) -> { ok, errors, warnings }",
+        "drafts.check(name) -> { ok, loadable, errors, warnings }",
         "static check of _drafts/<name>/ (manifest, prompts, Lua syntax)",
         Some("drafts.check"),
     ),
@@ -151,6 +157,12 @@ const DOCS: &[CapabilityDoc] = &[
         "json.array",
         "json.array(tbl?) -> array",
         "mark a Lua table (default empty) so json.encode and mocks emit [] instead of {}",
+        None,
+    ),
+    doc(
+        "json.null",
+        "json.null",
+        "sentinel for JSON null; json.decode(\"null\") returns it and json.encode emits null. json.is_null is true for nil and json.null",
         None,
     ),
     doc(

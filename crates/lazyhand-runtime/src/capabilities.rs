@@ -78,6 +78,8 @@ pub struct IntrospectMock {
     pub spec: Option<JsonValue>,
     #[serde(default)]
     pub workspace: Option<JsonValue>,
+    #[serde(default)]
+    pub policy: Option<JsonValue>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -255,6 +257,7 @@ pub(crate) struct CapabilityCx {
     pub(crate) mcp: lazyhand_mcp::McpHub,
     pub(crate) mcp_state: Mutex<mcp::McpState>,
     pub(crate) pending_fault: Mutex<Option<fault::Fault>>,
+    pub(crate) raised_detail: Mutex<Option<serde_json::Value>>,
 }
 
 impl CapabilityCx {

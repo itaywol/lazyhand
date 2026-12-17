@@ -2991,4 +2991,354 @@ end)
         assert!(err.contains("empty Lua table"), "{err}");
         assert!(err.contains("json.array()"), "{err}");
     }
+
+    #[tokio::test]
+    async fn json_null_round_trips_and_nil_stays_nil() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lua = r#"
+function harness.main()
+  local encoded = json.encode({ present = json.null, also = json.decode("null") })
+  return {
+    same = json.null == json.decode("null"),
+    encoded = encoded,
+    null_is_null = json.is_null(json.null),
+    decoded_is_null = json.is_null(json.decode("null")),
+    nil_is_null = json.is_null(nil),
+    false_is_null = json.is_null(false),
+    nil_encoded = json.encode(nil),
+  }
+end
+"#;
+        let pkg = write_harness(
+            tmp.path(),
+            "schema: lazyhand/1\nname: nulls\nversion: 0.1.0\nproviders:\n  default: mock\n",
+            lua,
+            &[],
+            &[],
+        );
+        let res = Runtime::new(ProviderRegistry::new(), Arc::new(MapSecretProvider::new()))
+            .run(&pkg, RunOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(res.status, RunStatus::Ok, "{:?}", res.error);
+        assert_eq!(res.outputs["same"], json!(true));
+        assert_eq!(res.outputs["null_is_null"], json!(true));
+        assert_eq!(res.outputs["decoded_is_null"], json!(true));
+        assert_eq!(res.outputs["nil_is_null"], json!(true));
+        assert_eq!(res.outputs["false_is_null"], json!(false));
+        assert_eq!(res.outputs["nil_encoded"], json!("null"));
+        let encoded = res.outputs["encoded"].as_str().unwrap();
+        assert!(encoded.contains("\"present\":null"), "{encoded}");
+        assert!(encoded.contains("\"also\":null"), "{encoded}");
+    }
+
+    #[tokio::test]
+    async fn manifest_max_chars_rejects_long_strings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let manifest = r#"
+schema: lazyhand/1
+name: capped
+version: 0.1.0
+inputs:
+  note: { type: string, max_chars: 4 }
+outputs:
+  echo: { type: string, max_chars: 4 }
+providers:
+  default: mock
+"#;
+        let pkg = write_harness(
+            tmp.path(),
+            manifest,
+            "function harness.main(inputs) return { echo = inputs.note } end\n",
+            &[],
+            &[],
+        );
+        let rt = Runtime::new(ProviderRegistry::new(), Arc::new(MapSecretProvider::new()));
+        let too_long = rt
+            .run(
+                &pkg,
+                RunOptions {
+                    inputs: IndexMap::from([("note".into(), json!("abcde"))]),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            too_long
+                .to_string()
+                .contains("input `note` exceeds max_chars (5 > 4)"),
+            "{too_long}"
+        );
+        let out = rt
+            .run(
+                &pkg,
+                RunOptions {
+                    inputs: IndexMap::from([("note".into(), json!("abcd"))]),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.outputs["echo"], json!("abcd"));
+        let long_out = write_harness(
+            tmp.path(),
+            manifest,
+            "function harness.main() return { echo = 'abcde' } end\n",
+            &[],
+            &[],
+        );
+        let rejected = rt.run(&long_out, RunOptions::default()).await.unwrap_err();
+        assert!(
+            rejected
+                .to_string()
+                .contains("output `echo` exceeds max_chars (5 > 4)"),
+            "{rejected}"
+        );
+    }
+
+    #[tokio::test]
+    async fn limit_fault_carries_the_partial_agent_result() {
+        let tmp = tempfile::tempdir().unwrap();
+        let prompt = r#"---
+name: worker
+output:
+  type: object
+  additionalProperties: false
+  required: [summary]
+  properties:
+    summary: { type: string }
+---
+Work.
+"#;
+        let lua = r#"
+function harness.main()
+  local ok, err = pcall(agent.run, "worker", { allow = { "fs.read" }, max_steps = 1 })
+  return {
+    ok = ok,
+    kind = err.kind,
+    stop_reason = err.stop_reason,
+    steps = err.steps and #err.steps or 0,
+    tool = err.steps and err.steps[1] and err.steps[1].tool or "",
+    has_usage = err.usage ~= nil,
+    has_budget = err.token_budget ~= nil,
+    has_span = type(err.span_id) == "string",
+  }
+end
+"#;
+        let pkg = write_harness(
+            tmp.path(),
+            "schema: lazyhand/1\nname: partial\nversion: 0.1.0\ngrants:\n  - action: fs.read\n    when: { path_within: [\"./\"] }\nproviders:\n  default: mock\n",
+            lua,
+            &[("worker.md", prompt)],
+            &[],
+        );
+        std::fs::write(tmp.path().join("note.txt"), "hi").unwrap();
+        let mock = Arc::new(MockProvider::new("mock"));
+        mock.set_agent_script(
+            "worker",
+            vec![agent_tool("fs.read", json!({ "path": "./note.txt" }))],
+        );
+        let mut reg = ProviderRegistry::new();
+        reg.register("mock", mock);
+        let res = Runtime::new(reg, Arc::new(MapSecretProvider::new()))
+            .run(&pkg, RunOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(res.status, RunStatus::Ok, "{:?}", res.error);
+        assert_eq!(res.outputs["ok"], json!(false));
+        assert_eq!(res.outputs["kind"], json!("limit"));
+        assert_eq!(res.outputs["stop_reason"], json!("max_steps"));
+        assert_eq!(res.outputs["steps"], json!(1));
+        assert_eq!(res.outputs["tool"], json!("fs.read"));
+        assert_eq!(res.outputs["has_usage"], json!(true));
+        assert_eq!(res.outputs["has_budget"], json!(true));
+        assert_eq!(res.outputs["has_span"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn agent_allow_grants_narrow_and_block_elevation() {
+        let prompt = r#"---
+name: investigate
+inputs:
+  task: { type: string }
+output:
+  type: object
+  additionalProperties: false
+  required: [summary]
+  properties:
+    summary: { type: string }
+---
+Task: {{ task }}
+"#;
+        let lua = r#"
+function harness.main(inputs)
+  return agent.run("investigate", {
+    inputs = { task = inputs.task },
+    allow = inputs.allow,
+    max_steps = 4,
+  })
+end
+"#;
+        let manifest = r#"
+schema: lazyhand/1
+name: narrow
+version: 0.1.0
+inputs:
+  task: { type: string, required: true }
+  allow: { type: any }
+limits:
+  folders:
+    read: ["./"]
+approvals:
+  default_channel: terminal
+  channels:
+    terminal: { type: terminal, timeout: 5s }
+  rules:
+    - action: fs.read
+providers:
+  default: mock
+  allow: [mock]
+"#;
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("work")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("other")).unwrap();
+        std::fs::write(tmp.path().join("work").join("ok.txt"), "yes").unwrap();
+        std::fs::write(tmp.path().join("other").join("no.txt"), "no").unwrap();
+        let pkg = write_harness(
+            tmp.path(),
+            manifest,
+            lua,
+            &[("investigate.md", prompt)],
+            &[],
+        );
+        let allow = json!([
+            { "action": "fs.read", "when": { "path_within": ["./work"] } }
+        ]);
+        let mock = Arc::new(MockProvider::new("mock"));
+        mock.set_agent_script(
+            "investigate",
+            vec![
+                agent_tool("fs.read", json!({ "path": "./other/no.txt" })),
+                agent_tool("fs.read", json!({ "path": "./work/ok.txt" })),
+                agent_stop("{\"summary\":\"done\"}"),
+            ],
+        );
+        let mut reg = ProviderRegistry::new();
+        reg.register("mock", Arc::clone(&mock) as _);
+        let asks = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let res = Runtime::new(reg, Arc::new(MapSecretProvider::new()))
+            .run(
+                &pkg,
+                RunOptions {
+                    inputs: IndexMap::from([
+                        ("task".into(), json!("read")),
+                        ("allow".into(), allow),
+                    ]),
+                    approval_channel: Some(Arc::new(CountingRunChannel {
+                        asks: Arc::clone(&asks),
+                    })),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status, RunStatus::Ok, "{:?}", res.error);
+        assert_eq!(res.outputs["steps"][0]["ok"], json!(false));
+        assert!(
+            res.outputs["steps"][0]["result"]["error"]
+                .as_str()
+                .unwrap()
+                .contains("outside the narrowed agent allow"),
+            "{}",
+            res.outputs["steps"][0]
+        );
+        assert_eq!(res.outputs["steps"][1]["ok"], json!(true));
+        assert_eq!(res.outputs["steps"][1]["result"], json!("yes"));
+        assert_eq!(asks.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let widen = Runtime::new(
+            {
+                let mut reg = ProviderRegistry::new();
+                let mock = Arc::new(MockProvider::new("mock"));
+                mock.set_agent_script("investigate", vec![agent_stop("{\"summary\":\"x\"}")]);
+                reg.register("mock", mock);
+                reg
+            },
+            Arc::new(MapSecretProvider::new()),
+        )
+        .run(
+            &pkg,
+            RunOptions {
+                inputs: IndexMap::from([
+                    ("task".into(), json!("read")),
+                    (
+                        "allow".into(),
+                        json!([{ "action": "shell.run", "when": { "program": ["echo"] } }]),
+                    ),
+                ]),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(widen.status, RunStatus::Error);
+        let widen_err = widen.error.unwrap_or_default();
+        assert!(
+            widen_err.contains("widens the parent policy"),
+            "{widen_err}"
+        );
+
+        let granted = write_harness(
+            tmp.path(),
+            r#"
+schema: lazyhand/1
+name: narrow
+version: 0.1.0
+inputs:
+  task: { type: string, required: true }
+  allow: { type: any }
+grants:
+  - action: fs.read
+    when: { path_within: ["./work"] }
+providers:
+  default: mock
+  allow: [mock]
+"#,
+            lua,
+            &[("investigate.md", prompt)],
+            &[],
+        );
+        let overlap = Runtime::new(
+            {
+                let mut reg = ProviderRegistry::new();
+                let mock = Arc::new(MockProvider::new("mock"));
+                mock.set_agent_script("investigate", vec![agent_stop("{\"summary\":\"x\"}")]);
+                reg.register("mock", mock);
+                reg
+            },
+            Arc::new(MapSecretProvider::new()),
+        )
+        .run(
+            &granted,
+            RunOptions {
+                inputs: IndexMap::from([
+                    ("task".into(), json!("read")),
+                    (
+                        "allow".into(),
+                        json!([{ "action": "fs.read", "when": { "path_within": ["./missing"] } }]),
+                    ),
+                ]),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(overlap.status, RunStatus::Error);
+        let overlap_err = overlap.error.unwrap_or_default();
+        assert!(
+            overlap_err.contains("does not overlap the parent policy"),
+            "{overlap_err}"
+        );
+    }
 }

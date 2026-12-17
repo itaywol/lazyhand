@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
 use lazyhand_policy::{Action, LimitError, PermissionError};
-use mlua::{AnyUserData, Function, Lua, MultiValue, Table, UserData, Value as LuaValue};
+use mlua::{
+    AnyUserData, Function, Lua, LuaSerdeExt, MultiValue, Table, UserData, Value as LuaValue,
+};
+use serde_json::Value as JsonValue;
 
 use crate::capabilities::CapabilityCx;
 
@@ -10,6 +13,7 @@ pub(crate) const KIND_TIMEOUT: &str = "timeout";
 pub(crate) const KIND_LIMIT: &str = "limit";
 pub(crate) const KIND_CAPABILITY: &str = "capability_error";
 pub(crate) const KIND_CHILD: &str = "child_failed";
+pub(crate) const KIND_DRIFT: &str = "mcp.drift";
 
 const FAULT_FIELDS: &[(&str, bool)] = &[
     ("kind", true),
@@ -17,6 +21,12 @@ const FAULT_FIELDS: &[(&str, bool)] = &[
     ("target", false),
     ("span_id", false),
     ("run_id", false),
+    ("stop_reason", false),
+    ("steps", false),
+    ("usage", false),
+    ("artifact", false),
+    ("token_budget", false),
+    ("detail", false),
 ];
 
 pub(crate) struct Fault {
@@ -25,6 +35,12 @@ pub(crate) struct Fault {
     pub target: Option<String>,
     pub span_id: Option<String>,
     pub run_id: Option<String>,
+    pub detail: Option<JsonValue>,
+    pub stop_reason: Option<String>,
+    pub steps: Option<JsonValue>,
+    pub usage: Option<JsonValue>,
+    pub artifact: Option<JsonValue>,
+    pub token_budget: Option<JsonValue>,
 }
 
 pub(crate) fn fault_table_shape() -> String {
@@ -59,6 +75,22 @@ struct RaiseSentinel;
 impl UserData for RaiseSentinel {}
 
 impl Fault {
+    pub(crate) fn bare(kind: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+            target: None,
+            span_id: None,
+            run_id: None,
+            detail: None,
+            stop_reason: None,
+            steps: None,
+            usage: None,
+            artifact: None,
+            token_budget: None,
+        }
+    }
+
     pub(crate) fn from_permission(
         err: &PermissionError,
         action: &Action,
@@ -73,21 +105,17 @@ impl Fault {
             PermissionError::Limit(_) => KIND_LIMIT,
         };
         Self {
-            kind,
-            message: err.to_string(),
             target: Some(action.target_summary()),
             span_id: Some(span_id.to_string()),
             run_id: Some(run_id.to_string()),
+            ..Self::bare(kind, err.to_string())
         }
     }
 
     fn fallback(raw: &str, run_id: &str) -> Self {
         Self {
-            kind: KIND_CAPABILITY,
-            message: plain_message(raw),
-            target: None,
-            span_id: None,
             run_id: Some(run_id.to_string()),
+            ..Self::bare(KIND_CAPABILITY, plain_message(raw))
         }
     }
 
@@ -98,6 +126,20 @@ impl Fault {
         set_opt(&table, "target", self.target)?;
         set_opt(&table, "span_id", self.span_id)?;
         set_opt(&table, "run_id", self.run_id)?;
+        set_opt(&table, "stop_reason", self.stop_reason)?;
+        set_json(lua, &table, "steps", self.steps)?;
+        set_json(lua, &table, "usage", self.usage)?;
+        set_json(lua, &table, "artifact", self.artifact)?;
+        set_json(lua, &table, "token_budget", self.token_budget)?;
+        if self.kind == KIND_DRIFT {
+            if let Some(detail) = self.detail.as_ref().and_then(JsonValue::as_object) {
+                for (key, value) in detail {
+                    table.set(key.as_str(), lua.to_value(value)?)?;
+                }
+            }
+        } else {
+            set_json(lua, &table, "detail", self.detail)?;
+        }
         let meta = lua.create_table()?;
         let message = self.message;
         meta.set(
@@ -112,6 +154,7 @@ impl Fault {
 impl CapabilityCx {
     pub(crate) fn fail(&self, fault: Fault) -> mlua::Error {
         let message = fault.message.clone();
+        *self.raised_detail.lock().unwrap() = fault.detail.clone();
         *self.pending_fault.lock().unwrap() = Some(fault);
         mlua::Error::RuntimeError(message)
     }
@@ -129,6 +172,7 @@ pub(crate) fn install_fault_guards(lua: &Lua, cx: &Arc<CapabilityCx>) -> mlua::R
     }
     wrap_table(lua, cx, &sentinel, "agent", Some("run"))?;
     wrap_table(lua, cx, &sentinel, "harness", Some("run"))?;
+    wrap_table(lua, cx, &sentinel, "mcp", Some("call"))?;
     if let Some(judge) = lua.globals().get::<Option<Function>>("judge")? {
         lua.globals().set(
             "judge",
@@ -209,6 +253,13 @@ end
 fn set_opt(table: &Table, key: &str, value: Option<String>) -> mlua::Result<()> {
     if let Some(value) = value {
         table.set(key, value)?;
+    }
+    Ok(())
+}
+
+fn set_json(lua: &Lua, table: &Table, key: &str, value: Option<JsonValue>) -> mlua::Result<()> {
+    if let Some(value) = value {
+        table.set(key, lua.to_value(&value)?)?;
     }
     Ok(())
 }
