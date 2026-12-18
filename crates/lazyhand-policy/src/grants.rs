@@ -23,6 +23,8 @@ pub struct RecordedGrant {
     pub source: GrantRecordSource,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<ApprovalScope>,
+    #[serde(skip)]
+    pub persist: Option<crate::PersistTarget>,
     pub harness: String,
     pub harness_dir: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]

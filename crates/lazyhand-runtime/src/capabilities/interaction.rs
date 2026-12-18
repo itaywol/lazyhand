@@ -1,0 +1,257 @@
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use lazyhand_policy::{
+    ApprovalDecision, ApprovalOutcome, InputKind, InputSpec, InputStatus, InteractionChannel,
+    InteractionPayload, InteractionRequest, InteractionResponse, PolicyEngine,
+};
+use lazyhand_secrets::Redactor;
+use lazyhand_telemetry::{ActiveSpan, EventKind, SpanStatus, TraceRecorder, redact_json_value};
+use serde_json::{Value, json};
+
+use super::builtins::STEP_ID;
+
+pub(crate) fn prepare_prompts(policy: &mut PolicyEngine, trace: TraceRecorder) {
+    policy.set_channel_adapter(move |channel| {
+        Arc::new(ObservedChannel {
+            trace: trace.clone(),
+            channel,
+        })
+    });
+}
+
+struct ObservedChannel {
+    trace: TraceRecorder,
+    channel: Arc<dyn InteractionChannel>,
+}
+
+#[async_trait::async_trait]
+impl InteractionChannel for ObservedChannel {
+    fn id(&self) -> &str {
+        self.channel.id()
+    }
+
+    async fn request(
+        &self,
+        mut req: InteractionRequest,
+        deadline: Duration,
+    ) -> InteractionResponse {
+        let redactor = self.trace.redactor();
+        req.step_id = STEP_ID.try_with(|s| redactor.redact(s)).ok();
+        let mut data = json!({
+            "v": req.v,
+            "request_id": req.request_id,
+            "run_id": req.run_id,
+            "step_id": req.step_id,
+            "deadline_ms": req.deadline_ms,
+            "channel": self.id(),
+        });
+        let spec = match &mut req.payload {
+            InteractionPayload::Approval {
+                request,
+                allow_persist,
+            } => {
+                data["kind"] = json!("approval");
+                data["reason"] = json!(request.reason);
+                if let Some(action) = &request.action {
+                    data["action"] = json!(action.kind().to_string());
+                    data["target"] = json!(action.target_summary());
+                }
+                request.reason = redactor.redact(&request.reason);
+                request.details = redact_json_value(redactor, request.details.take());
+                if !self.channel.matches_raw_target()
+                    && let Some(action) = request.action.take()
+                {
+                    let Some(display) = serde_json::to_value(&action)
+                        .ok()
+                        .and_then(|v| serde_json::from_value(redact_json_value(redactor, v)).ok())
+                    else {
+                        return ApprovalDecision::once(ApprovalOutcome::Unavailable).into();
+                    };
+                    *allow_persist &= action == display;
+                    request.action = Some(display);
+                }
+                data["allow_persist"] = json!(allow_persist);
+                None
+            }
+            InteractionPayload::UserInput { prompt, input } => {
+                data["kind"] = json!("user_input");
+                data["prompt"] = json!(prompt);
+                data["type"] = json!(input.kind);
+                data["secret"] = json!(input.secret);
+                let original = input.clone();
+                *prompt = redactor.redact(prompt);
+                for (index, option) in input.options.iter_mut().enumerate() {
+                    *option = choice_label(redactor, input.secret, index, option);
+                }
+                input.default = input.default.take().map(|v| {
+                    if input.secret || redact_json_value(redactor, v.clone()) != v {
+                        Value::Null
+                    } else {
+                        v
+                    }
+                });
+                Some(original)
+            }
+        };
+        let allow_persist = matches!(
+            &req.payload,
+            InteractionPayload::Approval {
+                allow_persist: true,
+                ..
+            }
+        );
+        let mut pending = Pending::start(&self.trace, data, deadline);
+        let result = tokio::time::timeout(deadline, self.channel.request(req, deadline)).await;
+        let response = match (spec, result) {
+            (Some(input), Ok(InteractionResponse::UserInput { status, value })) => {
+                resolve_input(redactor, &input, status, value)
+            }
+            (Some(_), Err(_)) => InteractionResponse::unanswered(InputStatus::Timeout),
+            (Some(_), _) => InteractionResponse::unanswered(InputStatus::Unavailable),
+            (
+                None,
+                Ok(InteractionResponse::Approval {
+                    outcome,
+                    scope,
+                    persist,
+                }),
+            ) => {
+                let save = outcome == ApprovalOutcome::Approved && allow_persist;
+                InteractionResponse::Approval {
+                    outcome,
+                    scope,
+                    persist: persist.filter(|_| save),
+                }
+            }
+            (None, Err(_)) => ApprovalDecision::once(ApprovalOutcome::Timeout).into(),
+            (None, _) => ApprovalDecision::once(ApprovalOutcome::Unavailable).into(),
+        };
+        pending.finish(&response);
+        response
+    }
+}
+
+fn choice_label(redactor: &Redactor, secret: bool, index: usize, option: &str) -> String {
+    if secret || redactor.redact(option) != option {
+        format!("Option {}", index + 1)
+    } else {
+        option.to_owned()
+    }
+}
+
+fn resolve_input(
+    redactor: &Redactor,
+    input: &InputSpec,
+    status: InputStatus,
+    value: Value,
+) -> InteractionResponse {
+    let value = match status {
+        InputStatus::Answered if input.kind == InputKind::Choice && !value.is_null() => input
+            .options
+            .iter()
+            .enumerate()
+            .find_map(|(index, option)| {
+                (value == choice_label(redactor, input.secret, index, option))
+                    .then(|| json!(option))
+            })
+            .unwrap_or(value),
+        InputStatus::Answered if !value.is_null() => value,
+        InputStatus::Answered => input.default.clone().unwrap_or_default(),
+        InputStatus::Unavailable if input.fallback_default => {
+            input.default.clone().unwrap_or_default()
+        }
+        _ => return InteractionResponse::unanswered(status),
+    };
+    if !input.accepts(&value) {
+        return InteractionResponse::unanswered(InputStatus::Unavailable);
+    }
+    if input.secret {
+        match &value {
+            Value::String(text) => redactor.register_sensitive(text),
+            Value::Bool(flag) => redactor.register_sensitive(if *flag { "true" } else { "false" }),
+            _ => {}
+        }
+    }
+    InteractionResponse::UserInput {
+        status: InputStatus::Answered,
+        value,
+    }
+}
+
+struct Pending<'a> {
+    trace: &'a TraceRecorder,
+    span: Option<ActiveSpan>,
+    data: Value,
+    start: Instant,
+    deadline: Duration,
+}
+
+impl<'a> Pending<'a> {
+    fn start(trace: &'a TraceRecorder, data: Value, deadline: Duration) -> Self {
+        let span = trace.start_span(
+            "lazyhand.interaction",
+            data.as_object().unwrap().clone().into_iter().collect(),
+        );
+        trace.emit_at(
+            EventKind::InteractionRequested,
+            span.span_id(),
+            span.parent_span_id(),
+            data.clone(),
+        );
+        Self {
+            trace,
+            span: Some(span),
+            data,
+            start: Instant::now(),
+            deadline,
+        }
+    }
+
+    fn finish(&mut self, response: &InteractionResponse) {
+        match response {
+            InteractionResponse::Approval {
+                outcome,
+                scope,
+                persist,
+            } => {
+                self.data["outcome"] = json!(outcome);
+                self.data["scope"] = json!(scope.as_str());
+                self.data["persist"] = json!(persist);
+                self.data["status"] = json!(outcome);
+            }
+            InteractionResponse::UserInput { status, .. } => self.data["status"] = json!(status),
+        }
+        self.emit_resolved();
+    }
+
+    fn emit_resolved(&mut self) {
+        if let Some(mut span) = self.span.take() {
+            self.data["wait_ms"] = json!(self.start.elapsed().as_millis());
+            span.set_attr("status", self.data["status"].clone());
+            if self.data["status"] == "cancelled" {
+                span.set_status(SpanStatus::Cancelled);
+            }
+            self.trace.emit_at(
+                EventKind::InteractionResolved,
+                span.span_id(),
+                span.parent_span_id(),
+                self.data.take(),
+            );
+            span.finish();
+        }
+    }
+}
+
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        if self.span.is_some() {
+            self.data["status"] = json!(if self.start.elapsed() >= self.deadline {
+                "timeout"
+            } else {
+                "cancelled"
+            });
+            self.emit_resolved();
+        }
+    }
+}

@@ -124,6 +124,12 @@ const DOCS: &[CapabilityDoc] = &[
         Some("drafts.test"),
     ),
     doc(
+        "input.ask",
+        "input.ask({ prompt, type?, options?, default?, fallback_default?, secret?, timeout? }) -> { status, value? }",
+        "ask for text (default), confirm (boolean), or choice (one of options); statuses: answered, cancelled, timeout, unavailable. No grant required. Without a channel only fallback_default=true uses default. Secret answers are masked and redacted. Timeout is seconds or a duration such as '30s'.",
+        None,
+    ),
+    doc(
         "permissions.request",
         "permissions.request({ action, ... }) -> { status }",
         "request approval for the specified action; not itself a grant",
@@ -183,7 +189,12 @@ const DOCS: &[CapabilityDoc] = &[
         "record a check",
         None,
     ),
-    doc("step", "step(name, fn) -> T", "named step", None),
+    doc(
+        "step",
+        "step(name, fn) -> T",
+        "named step; place consecutive --- comments immediately above the call: first line is the graph label, subsequent lines are the description, and --- @group Name sets the group. The literal name remains the step ID.",
+        None,
+    ),
     doc(
         "sensitive",
         "sensitive(value) -> userdata",

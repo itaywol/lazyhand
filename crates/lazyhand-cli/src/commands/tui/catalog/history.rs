@@ -1,0 +1,85 @@
+use std::path::PathBuf;
+
+use anyhow::Result;
+use lazyhand_format::HarnessPackage;
+use lazyhand_telemetry::{TraceRecorder, format_trace_summary_line};
+
+use crate::trace_io::default_last_trace_path;
+
+use super::Catalog;
+
+pub struct Run {
+    pub path: PathBuf,
+    pub label: String,
+    pub summary: String,
+    pub error: Option<String>,
+}
+
+impl Catalog {
+    pub fn history(&self, pkg: &HarnessPackage, limit: usize) -> Result<Vec<Run>> {
+        let expected = pkg.trace_path(self.workspace.as_ref());
+        let mut paths = vec![];
+        if let Some(ws) = &self.workspace {
+            let dir = ws.runs_dir();
+            if dir.exists() {
+                for entry in std::fs::read_dir(dir)? {
+                    let entry = entry?;
+                    let path = entry.path();
+                    if path.extension().is_some_and(|e| e == "jsonl")
+                        && entry.file_type()?.is_file()
+                    {
+                        paths.push(path);
+                    }
+                }
+                paths.sort_by_cached_key(|p| {
+                    std::cmp::Reverse(p.metadata().and_then(|m| m.modified()).ok())
+                });
+            }
+        } else {
+            paths.push(default_last_trace_path());
+        }
+        let mut runs = vec![];
+        for path in paths {
+            let Ok(spans) = TraceRecorder::read_jsonl(&path) else {
+                continue;
+            };
+            let Some(root) = spans
+                .iter()
+                .find(|s| s.parent_span_id.is_none() && s.name == "lazyhand.run")
+            else {
+                continue;
+            };
+            let attrs = &root.attributes;
+            if attrs.get("harness.name").and_then(|v| v.as_str())
+                != Some(pkg.manifest.name.as_str())
+            {
+                continue;
+            }
+            let path_attr = attrs.get("harness.path").and_then(|v| v.as_str());
+            if path_attr != Some(expected.as_str()) && !(expected == "." && path_attr.is_none()) {
+                continue;
+            }
+            let label = format!(
+                "{}  {:?}  {}",
+                root.start_time
+                    .with_timezone(&chrono::Local)
+                    .format("%b %d %H:%M"),
+                root.status,
+                path.file_stem().unwrap_or_default().to_string_lossy()
+            );
+            runs.push(Run {
+                label,
+                path,
+                summary: format_trace_summary_line(&spans),
+                error: attrs
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+            });
+            if runs.len() >= limit {
+                break;
+            }
+        }
+        Ok(runs)
+    }
+}

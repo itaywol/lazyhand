@@ -12,7 +12,7 @@ use lazyhand_providers::{
     TurnFinish, Usage, build_questions_json_schema, ensure_json_schema,
     parse_chat_structured_answers, parse_validated_json,
 };
-use lazyhand_telemetry::{SpanStatus, redact_json_value};
+use lazyhand_telemetry::{EventKind, SpanStatus, redact_json_value};
 use mlua::{Function, Lua, LuaSerdeExt, Table, Value as LuaValue};
 use serde_json::{Value as JsonValue, json};
 
@@ -330,6 +330,18 @@ async fn run_agent(
             turns_used += 1;
             span.set_attr("turns_used", json!(turns_used));
             span.set_attr("usage", json!(usage));
+            cx.trace.emit(
+                EventKind::AgentTurn,
+                json!({
+                    "turn": turns_used,
+                    "prompt": prompt_id,
+                    "provider": provider_alias,
+                    "model": reply.as_ref().map_or(model.as_str(), |turn| turn.model.as_str()),
+                    "finish": reply.as_ref().map(|turn| json!(turn.finish)).unwrap_or(json!("error")),
+                    "tool_calls": reply.as_ref().map_or(0, |turn| turn.message.tool_calls.len()),
+                }),
+            );
+            cx.trace.emit(EventKind::UsageUpdated, json!(reported));
         }
         let turn = match reply {
             Ok(turn) => {

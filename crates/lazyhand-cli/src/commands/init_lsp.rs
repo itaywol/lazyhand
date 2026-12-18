@@ -25,7 +25,7 @@ pub(crate) fn lsp_files() -> Result<Vec<(&'static str, String)>> {
             "checkThirdParty": false
         },
         "diagnostics": {
-            "globals": ["harness", "fs", "shell", "http", "json", "judge", "permissions", "secrets", "log", "check", "step", "sensitive", "agent", "introspect", "drafts", "mcp"]
+            "globals": ["harness", "fs", "shell", "http", "json", "judge", "permissions", "input", "secrets", "log", "check", "step", "sensitive", "agent", "introspect", "drafts", "mcp"]
         }
     });
     let schema = generate_manifest_schema();

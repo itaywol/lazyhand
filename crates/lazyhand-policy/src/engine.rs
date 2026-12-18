@@ -15,12 +15,16 @@ use thiserror::Error;
 
 use crate::action::Action;
 use crate::approval::{
-    ApprovalChannel, ApprovalDecision, ApprovalKind, ApprovalOutcome, ApprovalRequest,
-    ApprovalScope, AutoChannel, ScriptedChannel, TerminalChannel,
+    ApprovalDecision, ApprovalKind, ApprovalOutcome, ApprovalRequest, ApprovalScope, AutoChannel,
+    ScriptedChannel, TerminalChannel,
 };
 use crate::grants::{GrantRecordSource, RecordedGrant, action_to_grant};
 use crate::limits::{AccessMode, HostEnforcer, LimitEnforcer, LimitError};
 use crate::resolver::PathResolver;
+use crate::{
+    InteractionChannel as ApprovalChannel, InteractionPayload, InteractionRequest,
+    InteractionResponse,
+};
 
 use matcher::{CompiledGrant, CompiledRule, CompiledWhen};
 
@@ -84,6 +88,9 @@ struct ChannelEntry {
     timeout: Duration,
 }
 
+type ChannelAdapter =
+    Box<dyn Fn(Arc<dyn ApprovalChannel>) -> Arc<dyn ApprovalChannel> + Send + Sync>;
+
 pub struct PolicyEngine {
     resolver: PathResolver,
     grants: Vec<CompiledGrant>,
@@ -92,6 +99,8 @@ pub struct PolicyEngine {
     default_channel: String,
     channels: HashMap<String, ChannelEntry>,
     override_channel: Option<Arc<dyn ApprovalChannel>>,
+    channel_adapter: Option<ChannelAdapter>,
+    allow_persist: bool,
     enforcer: Arc<dyn LimitEnforcer>,
     /// Parent sandbox checked even when an approval would bypass the child enforcer.
     sandbox: Option<Arc<dyn LimitEnforcer>>,
@@ -175,6 +184,8 @@ impl PolicyEngine {
             default_channel,
             channels,
             override_channel,
+            channel_adapter: None,
+            allow_persist: false,
             enforcer,
             sandbox: None,
             approval_tag: Mutex::new(None),
@@ -238,6 +249,7 @@ impl PolicyEngine {
             reason: reason.into(),
             source: GrantRecordSource::Proposal,
             scope: None,
+            persist: None,
             harness: self.harness_name.clone(),
             harness_dir: self.harness_dir.clone(),
             run_id: run_id.to_string(),
@@ -263,6 +275,41 @@ impl PolicyEngine {
     ) {
         self.channels
             .insert(name.into(), ChannelEntry { channel, timeout });
+    }
+
+    /// Replace terminal I/O only. Names (including "terminal") are user-defined.
+    pub fn replace_terminal_channel(&mut self, channel: Arc<dyn ApprovalChannel>) {
+        for candidate in self
+            .override_channel
+            .iter_mut()
+            .chain(self.channels.values_mut().map(|entry| &mut entry.channel))
+        {
+            if candidate.is_terminal() {
+                *candidate = Arc::clone(&channel);
+            }
+        }
+    }
+
+    pub fn set_channel_adapter(
+        &mut self,
+        adapter: impl Fn(Arc<dyn ApprovalChannel>) -> Arc<dyn ApprovalChannel> + Send + Sync + 'static,
+    ) {
+        self.channel_adapter = Some(Box::new(adapter));
+    }
+
+    pub fn set_allow_persist(&mut self, allow: bool) {
+        self.allow_persist = allow;
+    }
+
+    /// Input uses the attached UI even when an approval override automates decisions.
+    pub fn input_channel(
+        &self,
+        terminal: Option<Arc<dyn ApprovalChannel>>,
+    ) -> Arc<dyn ApprovalChannel> {
+        match terminal {
+            Some(channel) => self.adapt(channel),
+            None => self.resolve_channel(&self.default_channel).0,
+        }
     }
 
     /// Whether the parent policy can ever authorize `kind` (a grant or ask rule).
@@ -337,7 +384,7 @@ impl PolicyEngine {
         if decision.outcome == ApprovalOutcome::Approved {
             let scope = decision.scope;
             self.remember_approval(action.clone(), scope);
-            let recorded = self.record_approval(&action, scope, reason, run_id);
+            let recorded = self.record_approval(&action, decision, reason, run_id);
             Ok(AuthRecord {
                 verdict: Verdict::Ask {
                     rule: "agent-elevation".into(),
@@ -472,12 +519,22 @@ impl PolicyEngine {
             .get(channel_name)
             .map_or(Duration::from_secs(120), |c| c.timeout);
 
-        if let Some(ov) = &self.override_channel {
-            return (Arc::clone(ov), timeout);
-        }
-        match self.channels.get(channel_name) {
-            Some(entry) => (Arc::clone(&entry.channel), entry.timeout),
-            None => (Arc::new(AutoChannel::deny()), timeout),
+        let channel = self
+            .override_channel
+            .clone()
+            .or_else(|| {
+                self.channels
+                    .get(channel_name)
+                    .map(|entry| Arc::clone(&entry.channel))
+            })
+            .unwrap_or_else(|| Arc::new(AutoChannel::deny()));
+        (self.adapt(channel), timeout)
+    }
+
+    fn adapt(&self, channel: Arc<dyn ApprovalChannel>) -> Arc<dyn ApprovalChannel> {
+        match &self.channel_adapter {
+            Some(adapter) => adapter(channel),
+            None => channel,
         }
     }
 
@@ -495,15 +552,36 @@ impl PolicyEngine {
             Action::Custom { .. } => ApprovalKind::Custom,
             _ => ApprovalKind::Action,
         };
-        let req = ApprovalRequest {
+        let request = ApprovalRequest {
             kind,
             action: Some(action.clone()),
             reason,
             run_id: run_id.to_string(),
             details,
         };
+        let allow_persist = self.allow_persist && !matches!(action, Action::DisableStrictMode);
+        let req = InteractionRequest::new(
+            run_id,
+            InteractionPayload::Approval {
+                request,
+                allow_persist,
+            },
+            timeout,
+        );
         let started = Instant::now();
-        let decision = ch.ask(req, timeout).await;
+        let decision = match tokio::time::timeout(timeout, ch.request(req, timeout)).await {
+            Ok(InteractionResponse::Approval {
+                outcome,
+                scope,
+                persist,
+            }) => ApprovalDecision {
+                outcome,
+                scope,
+                persist: if allow_persist { persist } else { None },
+            },
+            Ok(_) => ApprovalDecision::once(ApprovalOutcome::Unavailable),
+            Err(_) => ApprovalDecision::once(ApprovalOutcome::Timeout),
+        };
         (
             ch.id().to_string(),
             decision,
@@ -521,15 +599,17 @@ impl PolicyEngine {
     fn record_approval(
         &self,
         action: &Action,
-        scope: ApprovalScope,
+        decision: ApprovalDecision,
         reason: &str,
         run_id: &str,
     ) -> RecordedGrant {
+        let scope = decision.scope;
         let recorded = RecordedGrant {
             grant: action_to_grant(action, scope, self.resolver.base_dir()),
             reason: reason.to_string(),
             source: GrantRecordSource::Approval,
             scope: Some(scope),
+            persist: decision.persist,
             harness: self.harness_name.clone(),
             harness_dir: self.harness_dir.clone(),
             run_id: run_id.to_string(),
@@ -572,7 +652,7 @@ impl PolicyEngine {
                     if decision.scope == ApprovalScope::Run {
                         self.remember_approval(action.clone(), ApprovalScope::Run);
                     }
-                    let recorded = self.record_approval(&action, decision.scope, reason, run_id);
+                    let recorded = self.record_approval(&action, decision, reason, run_id);
                     Ok(AuthRecord {
                         verdict,
                         channel_used: Some(ch_id),
@@ -644,7 +724,12 @@ impl PolicyEngine {
                     };
                 let recorded = (decision.outcome == ApprovalOutcome::Approved).then(|| {
                     self.remember_approval(req.action.clone(), scope);
-                    self.record_approval(&req.action, scope, &reason, run_id)
+                    self.record_approval(
+                        &req.action,
+                        ApprovalDecision { scope, ..decision },
+                        &reason,
+                        run_id,
+                    )
                 });
                 (
                     decision.outcome,

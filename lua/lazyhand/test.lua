@@ -8,6 +8,7 @@ M.calls = {
   shell = 0,
   http = 0,
   approvals = 0,
+  input = 0,
   fs_read = 0,
   fs_write = 0,
   mcp = 0,
@@ -35,6 +36,10 @@ end
 
 function M.mock.approvals(rules)
   __lh_test_mock_approvals(rules)
+end
+
+function M.mock.input(answers)
+  __lh_test_mock_input(answers)
 end
 
 function M.mock.harness(matcher, result)

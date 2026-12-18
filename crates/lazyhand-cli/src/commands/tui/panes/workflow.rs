@@ -1,0 +1,412 @@
+mod canvas;
+mod layout;
+mod navigation;
+
+use lazyhand_format::{EdgeKind, GraphView, NodeKind, WorkflowGraph};
+use lazyhand_telemetry::{GraphProjector, GraphSnapshot, NodeSnapshot, NodeStatus, WorkflowEvent};
+use ratatui::prelude::*;
+
+use self::layout::Scene;
+use self::navigation::Navigation;
+use super::super::modals::Sheet;
+use super::super::theme::*;
+use super::Viewport;
+
+pub(in super::super) struct Workflow {
+    projector: Option<GraphProjector>,
+    view: GraphView,
+    collapsed: bool,
+    scroll: Viewport,
+    nav: Navigation,
+    cached: Option<(GraphView, GraphSnapshot)>,
+}
+
+impl Default for Workflow {
+    fn default() -> Self {
+        Self {
+            projector: None,
+            view: GraphView::Steps,
+            collapsed: false,
+            scroll: Viewport::default(),
+            nav: Navigation::default(),
+            cached: None,
+        }
+    }
+}
+
+impl Workflow {
+    pub fn reset(&mut self, graph: Option<WorkflowGraph>) {
+        self.projector = graph.map(GraphProjector::new);
+        self.scroll = Viewport::default();
+        self.nav.reset();
+        self.cached = None;
+    }
+
+    pub fn apply(&mut self, event: &WorkflowEvent) {
+        if let Some(projector) = &mut self.projector {
+            projector.apply(event);
+            self.cached = None;
+        }
+    }
+
+    pub fn snapshot(&mut self) -> Option<GraphSnapshot> {
+        if self
+            .cached
+            .as_ref()
+            .is_none_or(|(view, _)| *view != self.view)
+        {
+            let snap = self.projector.as_ref()?.snapshot(self.view);
+            self.cached = Some((self.view, snap));
+        }
+        self.cached.as_ref().map(|(_, snap)| snap.clone())
+    }
+
+    pub fn toggle_view(&mut self) {
+        self.view = match self.view {
+            GraphView::Steps => GraphView::Detailed,
+            GraphView::Detailed => GraphView::Steps,
+        };
+        self.nav.reset();
+        self.scroll.follow();
+        self.cached = None;
+    }
+
+    pub fn toggle_children(&mut self) {
+        if self.canvas()
+            && let Some(graph) = self.snapshot()
+        {
+            let scene = Scene::topology(&graph, false);
+            let roots = scene.cards.iter().enumerate().filter(|(_, c)| c.depth == 0);
+            let selected = if self.collapsed {
+                roots
+                    .map(|(index, _)| index)
+                    .nth(self.nav.selected)
+                    .unwrap_or_default()
+            } else {
+                roots
+                    .take_while(|(index, _)| *index <= self.nav.selected)
+                    .count()
+                    .saturating_sub(1)
+            };
+            self.nav.reanchor(selected);
+        } else {
+            self.nav.reset();
+        }
+        self.collapsed = !self.collapsed;
+        self.scroll.follow();
+    }
+
+    pub fn canvas(&self) -> bool {
+        self.nav.visible && !self.nav.list
+    }
+
+    pub fn fits_canvas(&self) -> bool {
+        self.nav.visible
+    }
+
+    pub fn toggle_canvas(&mut self) {
+        self.nav.list = !self.nav.list;
+        self.follow();
+    }
+
+    pub fn follow(&mut self) {
+        self.nav.follow();
+        self.scroll.follow();
+    }
+
+    pub fn select(&mut self, dx: i16, dy: i16) {
+        if self.canvas() {
+            self.nav.select(dx, dy);
+        } else {
+            self.scroll.lines(dx + dy);
+        }
+    }
+
+    pub fn pan(&mut self, dx: i16, dy: i16) {
+        self.nav.pan(dx, dy);
+    }
+
+    pub fn zoom(&mut self, more: bool) {
+        self.nav.zoom(more);
+    }
+
+    pub fn page(&mut self, delta: i16) {
+        if self.canvas() {
+            self.nav.page(delta);
+        } else {
+            self.scroll.pages(delta);
+        }
+    }
+
+    pub fn inspect(&mut self) {
+        self.nav.pan(0, 0);
+    }
+
+    pub fn sheet(&self, graph: &GraphSnapshot) -> Option<Sheet> {
+        let scene = Scene::topology(graph, self.collapsed);
+        let card = scene.cards.get(self.nav.selected)?;
+        let n = card.node;
+        let node = &n.node;
+        let mut rows = vec![Line::from(node.label.clone()).bold()];
+        if let Some(desc) = node.meta.get("description").and_then(|v| v.as_str()) {
+            rows.push(Line::from(desc.to_owned()));
+        }
+        if let Some(detail) = &n.active_detail {
+            rows.push(Line::from(detail.clone()).fg(ATTENTION));
+        }
+        rows.push(Line::from(metrics(n)).fg(ACCENT));
+        rows.push(
+            Line::from(format!(
+                "{} · {}:{}",
+                card.harness, node.file, node.line_start
+            ))
+            .fg(MUTED),
+        );
+        let title = node
+            .meta
+            .get("group")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Node details");
+        Some(Sheet::new(title, rows, 0, ACCENT))
+    }
+
+    pub fn draw(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        graph: Option<&GraphSnapshot>,
+        spin: char,
+        focused: bool,
+    ) {
+        let border = if focused { ACCENT } else { BORDER };
+        self.nav.visible = area.width >= 50 && area.height >= 12 && graph.is_some();
+        if self.canvas()
+            && let Some(graph) = graph
+        {
+            let mut block = panel(format!("Workflow · {:?} · Canvas", self.view), border);
+            let inner = block.inner(area);
+            let scene = Scene::new(
+                graph,
+                self.view,
+                self.collapsed,
+                self.nav.scale,
+                inner.width.into(),
+            );
+            self.nav.position(&scene, inner);
+            if let Some(card) = scene.cards.get(self.nav.selected) {
+                let n = card.node;
+                let note = match n.status {
+                    NodeStatus::Running => format!(
+                        "{}  {}",
+                        metrics(n),
+                        n.active_detail.as_deref().unwrap_or_default()
+                    ),
+                    NodeStatus::WaitingApproval => "Waiting for approval".into(),
+                    NodeStatus::WaitingInput => "Waiting for input".into(),
+                    _ if focused && inner.width >= 58 => {
+                        "Enter inspect   +/- scale   c list".into()
+                    }
+                    _ if focused => "Enter inspect".into(),
+                    _ => String::new(),
+                };
+                if !note.is_empty() {
+                    block = block.title_bottom(Line::from(format!(" {note} ")).fg(ACCENT));
+                }
+            }
+            if scene.size.y > inner.height as usize || scene.size.x > inner.width as usize {
+                let range = format!(" {} / {} ", self.nav.selected + 1, scene.cards.len());
+                block = block.title_bottom(Line::from(range).right_aligned().fg(MUTED));
+            }
+            frame.render_widget(block, area);
+            canvas::paint(
+                frame,
+                inner,
+                &scene,
+                self.nav.offset,
+                focused.then_some(self.nav.selected),
+                self.nav.scale,
+                spin,
+            );
+            return;
+        }
+        let mut lines = vec![];
+        let mut focus = 0;
+        if let Some(graph) = graph {
+            nodes(
+                graph,
+                &mut lines,
+                &mut focus,
+                0,
+                self.collapsed,
+                spin,
+                self.view,
+            );
+        }
+        let title = format!(
+            "Workflow · {:?} {}",
+            self.view,
+            if self.collapsed { "▸" } else { "▾" }
+        );
+        let mut block = panel(title, border);
+        if focused && self.fits_canvas() {
+            block = block.title_bottom(Line::from(" ↑↓ scroll   c canvas ").fg(ACCENT));
+        }
+        self.scroll.draw(frame, area, block, lines, focus);
+    }
+}
+
+fn status_icon(status: NodeStatus, spin: char) -> (char, Color) {
+    use NodeStatus::*;
+    match status {
+        Pending => ('○', MUTED),
+        Running => (spin, ACCENT),
+        WaitingInput | WaitingApproval => ('?', ATTENTION),
+        Ok => ('✓', SUCCESS),
+        Error => ('✗', ERROR),
+        Skipped => ('·', BORDER),
+    }
+}
+
+fn metrics(n: &NodeSnapshot) -> String {
+    let mut line = n.status.as_str().replace('_', " ");
+    if n.status == NodeStatus::Running {
+        if let Some(start) = n.started_at_ms {
+            let elapsed = (chrono::Utc::now().timestamp_millis() as u64).saturating_sub(start);
+            line.push_str(&format!("  {:.1}s", elapsed as f64 / 1000.0));
+        }
+    } else if n.started_at_ms.is_some() {
+        line.push_str(&format!("  {}ms", n.duration_ms));
+    }
+    if n.usage.tokens() > 0 {
+        line.push_str(&format!("  {} tok", n.usage.tokens()));
+    }
+    if let Some(cost) = n.usage.cost {
+        line.push_str(&format!("  ${cost:.4}"));
+    }
+    line
+}
+
+fn label(
+    n: &NodeSnapshot,
+    harness: &str,
+    depth: usize,
+    view: GraphView,
+    collapsed: bool,
+) -> String {
+    let mut name = match (view, n.node.kind) {
+        (GraphView::Steps, NodeKind::Entry) => "Start".to_owned(),
+        (GraphView::Steps, NodeKind::Exit) if depth > 0 => format!("Return · {harness}"),
+        (GraphView::Steps, NodeKind::Exit) => "Finish".to_owned(),
+        (GraphView::Steps, NodeKind::Subharness) => n
+            .subgraph
+            .as_ref()
+            .map_or_else(|| n.node.label.clone(), |child| child.harness.clone()),
+        (_, NodeKind::Entry) if depth > 0 => harness.to_owned(),
+        _ => n.node.label.clone(),
+    };
+    if n.subgraph.is_some() {
+        name.push_str(if collapsed { " ▸" } else { " ▾" });
+    }
+    name
+}
+
+fn nodes(
+    graph: &GraphSnapshot,
+    lines: &mut Vec<Line<'static>>,
+    focus: &mut usize,
+    depth: usize,
+    collapsed: bool,
+    spin: char,
+    view: GraphView,
+) {
+    use NodeStatus::*;
+    let indent = "  │".repeat(depth);
+    let mut group = None;
+    for n in &graph.nodes {
+        if view == GraphView::Steps
+            && depth > 0
+            && matches!(n.node.kind, NodeKind::Entry | NodeKind::Exit)
+            && !matches!(n.status, Error | WaitingApproval | WaitingInput)
+        {
+            continue;
+        }
+        let new_group = n.node.meta.get("group").and_then(|g| g.as_str());
+        if new_group.is_some() && group != new_group {
+            lines.push(
+                Line::from(format!("{indent}  {}", new_group.unwrap_or_default()))
+                    .fg(MUTED)
+                    .bold(),
+            );
+            group = new_group;
+        }
+        let (icon, color) = status_icon(n.status, spin);
+        if matches!(n.status, Running | WaitingInput | WaitingApproval | Error)
+            && n.node.kind != NodeKind::Exit
+        {
+            *focus = lines.len();
+        }
+        let branch = match n.node.kind {
+            NodeKind::Entry => "╭─",
+            NodeKind::Exit => "╰─",
+            _ if view == GraphView::Steps => "├─",
+            _ => match graph
+                .edges
+                .iter()
+                .find(|edge| edge.to == n.node.id)
+                .map(|e| e.kind)
+            {
+                Some(EdgeKind::True) => "├─ [yes]",
+                Some(EdgeKind::False) => "├─ [no]",
+                Some(EdgeKind::LoopBody) => "├─ ↻",
+                Some(EdgeKind::LoopExit) => "├─ ↳",
+                _ => "├─",
+            },
+        };
+        let label = label(n, &graph.harness, depth, view, collapsed);
+        let mut suffix = match n.status {
+            Pending => String::new(),
+            Skipped
+                if matches!(
+                    n.node.kind,
+                    NodeKind::Branch | NodeKind::Return | NodeKind::Loop
+                ) =>
+            {
+                String::new()
+            }
+            Skipped => "  skipped".into(),
+            WaitingApproval => "  approval".into(),
+            WaitingInput => "  input".into(),
+            Running => format!(
+                "  {:.1}s",
+                (chrono::Utc::now().timestamp_millis() as u64)
+                    .saturating_sub(n.started_at_ms.unwrap_or_default()) as f64
+                    / 1000.0
+            ),
+            _ if view == GraphView::Steps || n.duration_ms == 0 => String::new(),
+            _ => format!("  {}ms", n.duration_ms),
+        };
+        if view == GraphView::Detailed && n.usage.tokens() > 0 {
+            suffix.push_str(&format!("  {} tok", n.usage.tokens()));
+        }
+        lines.push(Line::from(vec![
+            format!("{indent}{branch} ").fg(BORDER),
+            format!("{icon} ").fg(color),
+            label.fg(if n.status == Pending {
+                Color::Reset
+            } else {
+                color
+            }),
+            suffix.fg(MUTED),
+        ]));
+        if let Some(detail) = &n.active_detail
+            && !matches!(n.status, WaitingInput | WaitingApproval)
+            && (collapsed || n.subgraph.is_none())
+            && detail != &n.node.label
+        {
+            lines.push(Line::from(format!("{indent}│   ↳ {detail}")).fg(ATTENTION));
+        }
+        if !collapsed && let Some(child) = &n.subgraph {
+            nodes(child, lines, focus, depth + 1, collapsed, spin, view);
+        }
+    }
+}

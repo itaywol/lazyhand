@@ -466,6 +466,108 @@ end
 }
 
 #[test]
+fn cli_graph_expands_nested_events_and_saved_spans() {
+    let h = TempHarness::builder()
+        .manifest(
+            r#"schema: lazyhand/1
+name: parent
+version: 0.1.0
+inputs:
+  token: { type: string, required: true, sensitive: true }
+limits:
+  folders:
+    read: ["./"]
+grants:
+  - action: harness.run
+    when: { target: ["./sub"] }
+"#,
+        )
+        .lua(
+            r#"print("loading")
+function harness.main(inputs)
+  return step("run_child", function()
+    print("token", inputs.token)
+    local answer = harness.run("./sub", {})
+    assert(answer.status == "ok", answer.error)
+    return { ok = answer.status == "ok" }
+  end)
+end
+"#,
+        )
+        .file(
+            "sub/manifest.yaml",
+            "schema: lazyhand/1\nname: sub\nversion: 0.1.0\n",
+        )
+        .file(
+            "sub/harness.lua",
+            "function harness.main()\n  return step('inner', function() return {} end)\nend\n",
+        )
+        .build();
+    let cli = |args: &[&str]| {
+        let output = AssertCommand::new(lazyhand_bin())
+            .current_dir(h.root())
+            .args(args)
+            .assert()
+            .success();
+        let stdout = String::from_utf8(output.get_output().stdout.clone()).unwrap();
+        assert!(!stdout.contains("SECRET_TOKEN"));
+        stdout
+    };
+    let json = cli(&["run", "--input", "token=SECRET_TOKEN", "--output", "json"]);
+    assert_eq!(json.trim(), "{\"ok\":true}");
+    let events = cli(&[
+        "run",
+        "--input",
+        "token=SECRET_TOKEN",
+        "--events",
+        "jsonl",
+        "--events-flow",
+    ]);
+    std::fs::write(h.root().join("events.jsonl"), &events).unwrap();
+    let stream = lazyhand_telemetry::read_events(&h.root().join("events.jsonl")).unwrap();
+    let printed: Vec<_> = stream
+        .iter()
+        .filter(|e| e.event == "output.message")
+        .map(|e| e.data["message"].as_str().unwrap())
+        .collect();
+    assert_eq!(printed, ["loading", "token\t[sensitive]"]);
+    let child_run = stream
+        .iter()
+        .find(|e| e.event == "run.started" && e.data["harness"] == "sub")
+        .unwrap();
+    assert!(
+        stream
+            .iter()
+            .any(|e| e.event == "flow.line" && e.run_id == child_run.run_id)
+    );
+    let graph: serde_json::Value =
+        serde_json::from_str(&cli(&["graph", "--expand", "--view", "steps"])).unwrap();
+    assert!(graph.get("schema").is_none());
+    assert_eq!(graph["nodes"][2]["subgraph"]["harness"], "sub");
+    for trace in ["events.jsonl", "last"] {
+        let mut args = vec![
+            "graph",
+            "--expand",
+            "--view",
+            "steps",
+            "--from-trace",
+            trace,
+        ];
+        let graph: serde_json::Value = serde_json::from_str(&cli(&args)).unwrap();
+        assert_eq!(graph["schema"], "lazyhand.graph/1");
+        assert_eq!(graph["nodes"][1]["status"], "ok");
+        let caller = &graph["nodes"][2];
+        assert_eq!(caller["kind"], "subharness");
+        assert_eq!(caller["status"], "ok");
+        assert_eq!(caller["subgraph"]["nodes"][1]["status"], "ok");
+        args.extend(["--format", "mermaid"]);
+        let diagram = cli(&args);
+        assert!(diagram.contains("subgraph "));
+        assert!(diagram.contains("Inner · ok"), "{diagram}");
+    }
+}
+
+#[test]
 fn cli_grants_apply_writes_overrides_and_manifest() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(

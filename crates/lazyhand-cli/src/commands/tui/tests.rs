@@ -1,0 +1,576 @@
+use std::time::Duration;
+
+use lazyhand_policy::{
+    Action, ApprovalKind, ApprovalRequest, ApprovalScope, InputSpec, InputStatus,
+    InteractionRequest, InteractionResponse, PersistTarget,
+};
+use ratatui::{Terminal, backend::TestBackend};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use super::modals::Prompt;
+use super::*;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use lazyhand_policy::{InputKind, InteractionPayload};
+use tokio::sync::oneshot;
+
+fn fixture() -> (TempDir, App) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(
+        root.join("lazyhand.toml"),
+        "[workspace]\nharnesses = ['.', 'harnesses/*']",
+    )
+    .unwrap();
+    for (dir, name) in [
+        (".", "first"),
+        ("harnesses/second", "second"),
+        ("_drafts/demo", "demo"),
+    ] {
+        let dir = root.join(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("manifest.yaml"), format!(
+            "schema: lazyhand/1\nname: {name}\nversion: 1.0.0\ninputs:\n  note: {{ type: string }}\n  pin: {{ type: string, sensitive: true }}\n"
+        )).unwrap();
+        std::fs::write(
+            dir.join("harness.lua"),
+            r#"function harness.main()
+  --- Collect data
+  step("collect", function() return fs.read("data.txt") end)
+end"#,
+        )
+        .unwrap();
+    }
+    let app = App::new(Catalog::discover(root).unwrap(), None);
+    (tmp, app)
+}
+
+fn render(app: &mut App, width: u16, height: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(|frame| ui::draw(frame, app)).unwrap();
+    terminal
+        .backend()
+        .buffer()
+        .content
+        .chunks(width.into())
+        .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn press(app: &mut App, key: KeyCode) {
+    send(app, KeyEvent::new(key, KeyModifiers::NONE));
+}
+
+fn send(app: &mut App, key: KeyEvent) {
+    if let Some(action) = keymap::resolve(app, key) {
+        app.dispatch(action).unwrap();
+    }
+}
+
+fn prompt(app: &mut App, payload: InteractionPayload) -> oneshot::Receiver<InteractionResponse> {
+    let (reply, rx) = oneshot::channel();
+    app.overlay = Some(app::Overlay::Prompt(Box::new(Prompt::new(
+        InteractionRequest::new("run", payload, Duration::from_secs(60)),
+        reply,
+    ))));
+    rx
+}
+
+#[test]
+fn workspace_views_and_neutral_runner_picker() {
+    use KeyCode::*;
+    let (_tmp, mut app) = fixture();
+    let wide = render(&mut app, 120, 30);
+    for text in ["Harnesses", "◇ demo", "Collect data", "Steps", "Ctrl+P"] {
+        assert!(wide.contains(text), "{wide}");
+    }
+    assert!(!wide.contains("data.txt"));
+    press(&mut app, Char('g'));
+    let narrow = render(&mut app, 56, 24);
+    assert!(
+        narrow.contains("Detailed") && narrow.contains("fs.read"),
+        "{narrow}"
+    );
+    press(&mut app, Char('w'));
+    assert!(render(&mut app, 56, 24).contains("demo  ·  draft"));
+    press(&mut app, Esc);
+    press(&mut app, Char('x'));
+    assert!(render(&mut app, 80, 20).contains("another harness"));
+    press(&mut app, Enter);
+    press(&mut app, Enter);
+    assert_eq!(app.catalog.selected().unwrap().name, "second");
+    assert_eq!(app.inputs.editor().unwrap().as_str(), "first");
+    press(&mut app, Tab);
+    app.paste("secret-pin");
+    assert!(!render(&mut app, 56, 24).contains("secret-pin"));
+    render(&mut app, 8, 3);
+}
+
+#[test]
+fn reordered_manifest_keeps_form_values_bound_to_their_names() {
+    let (_tmp, mut app) = fixture();
+    press(&mut app, KeyCode::Enter);
+    app.paste("release");
+    press(&mut app, KeyCode::Tab);
+    app.paste("1234");
+    let mut reloaded = app.catalog.selected().unwrap().load().unwrap();
+    reloaded.manifest.inputs.reverse();
+    let inputs = app.inputs.parse(&reloaded).unwrap();
+    assert_eq!(inputs["note"], "release");
+    assert_eq!(inputs["pin"], "1234");
+}
+
+#[test]
+fn overview_keeps_configuration_in_the_inspector_and_inputs_in_the_form() {
+    use KeyCode::*;
+    let (tmp, mut app) = fixture();
+    let home = render(&mut app, 160, 28);
+    for hidden in [
+        "0 tok",
+        "provider",
+        "Strict",
+        "Grants",
+        "run history",
+        "inspector",
+        "note  ",
+        "page up",
+    ] {
+        assert!(!home.contains(hidden), "{home}");
+    }
+    assert!(!home.contains(tmp.path().to_str().unwrap()));
+    press(&mut app, Enter);
+    assert!(render(&mut app, 70, 22).contains("note"));
+    app.paste("unfinished");
+    press(&mut app, Esc);
+    let pages = catalog::inspect(app.pkg.as_ref().unwrap(), &app.catalog, Some("local")).unwrap();
+    app.overlay = Some(app::Overlay::Document(panes::Document::inspector(pages)));
+    let overview = render(&mut app, 120, 24);
+    assert!(overview.contains("Workspace") && !overview.contains("Selected provider:"));
+    assert!(!overview.contains("Harnesses") && !overview.contains("Workflow ·"));
+    press(&mut app, Tab);
+    let models = render(&mut app, 52, 20);
+    assert!(models.contains("Selected provider: local") && models.contains("Configured providers"));
+    press(&mut app, Right);
+    let access = render(&mut app, 52, 20);
+    assert!(access.contains("Inspector · Permissions") && access.contains("Overlays:"));
+    assert!(!access.contains(": null"));
+    press(&mut app, BackTab);
+    assert!(render(&mut app, 52, 20).contains("Inspector · Models"));
+    press(&mut app, Esc);
+    press(&mut app, Enter);
+    assert_eq!(app.inputs.editor().unwrap().as_str(), "unfinished");
+}
+
+#[test]
+fn run_details_reveal_diagnostics_and_full_output_without_hiding_failures() {
+    use KeyCode::*;
+    use lazyhand_telemetry::{EventKind::*, WorkflowEvent};
+    let (_tmp, mut app) = fixture();
+    for (event, data) in [
+        (RunStarted, json!({"inputs": {"path":"report.md"}})),
+        (LogEmitted, json!({"level":"debug","message":"diagnostic"})),
+        (OutputMessage, json!({"message":"Report ready"})),
+        (
+            CheckRecorded,
+            json!({"passed":false, "name":"validation failed"}),
+        ),
+        (
+            RunFinished,
+            json!({"outputs":{"title":"March","rows":[{"id":"row-123"}]}}),
+        ),
+    ] {
+        app.activity.event(&WorkflowEvent {
+            event,
+            data,
+            v: 1,
+            seq: 0,
+            ts_ms: 0,
+            parent_span_id: None,
+            run_id: "run".into(),
+            trace_id: "trace".into(),
+            span_id: "root".into(),
+        });
+    }
+    for replay in [false, true] {
+        app.view.replay = replay;
+        if replay {
+            app.view.focus = layout::Focus::Workflow;
+        }
+        let focus = app.view.focus;
+        let summary = render(&mut app, 132, 32);
+        for visible in ["Report ready", "March", "validation failed", "run details"] {
+            assert!(summary.contains(visible), "{summary}");
+        }
+        assert_eq!(summary.contains("Harnesses"), !replay);
+        for hidden in ["diagnostic", "report.md", "row-123"] {
+            assert!(!summary.contains(hidden));
+        }
+        press(&mut app, Char('v'));
+        let detail = render(&mut app, 132, 32);
+        for visible in [
+            "Run details",
+            "diagnostic",
+            "report.md",
+            "row-123",
+            "Workflow ·",
+        ] {
+            assert!(detail.contains(visible), "{detail}");
+        }
+        press(&mut app, Esc);
+        assert_eq!(app.view.replay, replay);
+        assert_eq!(app.view.focus, focus);
+        assert!(!render(&mut app, 132, 32).contains("diagnostic"));
+    }
+}
+
+#[test]
+fn palette_filters_available_actions_and_editors_own_the_keyboard() {
+    use KeyCode::*;
+    let (_tmp, mut app) = fixture();
+    let palette = KeyEvent::new(Char('p'), KeyModifiers::CONTROL);
+    send(&mut app, palette);
+    for c in "detailed".chars() {
+        press(&mut app, Char(c));
+    }
+    let screen = render(&mut app, 100, 26);
+    assert!(screen.contains("Commands") && screen.contains("steps / detailed"));
+    press(&mut app, Enter);
+    assert!(render(&mut app, 100, 26).contains("Workflow · Detailed"));
+    for key in [Char('?'), Char('~'), Down, Enter] {
+        press(&mut app, key);
+    }
+    assert!(render(&mut app, 80, 24).contains("No matching commands"));
+    press(&mut app, Esc);
+    press(&mut app, Enter);
+    send(&mut app, palette);
+    app.paste("α界");
+    for key in [Left, Backspace, Char('?'), Char('q'), Char('g'), Char(']')] {
+        press(&mut app, key);
+    }
+    assert_eq!(app.inputs.editor().unwrap().as_str(), "?qg]界");
+    assert!(app.picker().is_none());
+    assert!(render(&mut app, 100, 26).contains("Workflow · Detailed"));
+}
+
+#[test]
+fn split_resizes_in_both_orientations_and_survives_zoom() {
+    use KeyCode::*;
+    let (_tmp, mut app) = fixture();
+    let split = |app: &mut App, width| {
+        let text = render(app, width, 32);
+        let (row, line) = text
+            .lines()
+            .enumerate()
+            .find(|(_, s)| s.contains("Workflow ·"))
+            .unwrap();
+        (row, line.find("Workflow ·").unwrap())
+    };
+    let wide = split(&mut app, 140);
+    let narrow = split(&mut app, 60);
+    for _ in 0..3 {
+        press(&mut app, Char(']'));
+    }
+    let resized = split(&mut app, 140);
+    assert!(resized.1 > wide.1 && split(&mut app, 60).0 > narrow.0);
+    press(&mut app, Char('z'));
+    let graph = render(&mut app, 140, 32);
+    assert!(graph.contains("Workflow ·") && !graph.contains("Activity"));
+    press(&mut app, Tab);
+    assert!(!render(&mut app, 140, 32).contains("Workflow ·"));
+    press(&mut app, Esc);
+    assert_eq!(split(&mut app, 140), resized);
+    press(&mut app, Char('b'));
+    assert!(!render(&mut app, 140, 32).contains("Harnesses"));
+}
+
+#[test]
+fn canvas_draws_forks_joins_and_back_edges_and_inspects_the_selected_branch() {
+    use KeyCode::*;
+    let (tmp, mut app) = fixture();
+    std::fs::write(
+        tmp.path().join("harness.lua"),
+        r#"function harness.main()
+  step("choose", function() end)
+  if ready then
+    step("accept", function() end)
+  else
+    --- Revise
+    --- Ask the author for changes.
+    --- @group Review
+    step("revise", function() end)
+  end
+  step("combine", function() end)
+  while more do step("retry", function() end) end
+  step("save", function() end)
+end"#,
+    )
+    .unwrap();
+    app.reload().unwrap();
+    press(&mut app, Char('z'));
+    let graph = render(&mut app, 110, 45);
+    for item in ["Canvas", "▼ yes", "▼ no", "┴", "┬", "↻", "Save"] {
+        assert!(graph.contains(item), "missing {item}\n{graph}");
+    }
+    assert!(
+        graph
+            .lines()
+            .any(|s| s.contains("Accept") && s.contains("Revise")),
+        "{graph}"
+    );
+    for key in [Down, Right, Enter] {
+        press(&mut app, key);
+    }
+    let detail = render(&mut app, 110, 35);
+    for item in [
+        "▶ ○ Revise",
+        "Review",
+        "Ask the author",
+        "harness.lua:9",
+        "pending",
+    ] {
+        assert!(detail.contains(item), "{detail}");
+    }
+    press(&mut app, Char('c'));
+    assert!(matches!(app.overlay, Some(app::Overlay::Node(_))) && app.live.is_none());
+    press(&mut app, Esc);
+    press(&mut app, Char('+'));
+    let expanded = render(&mut app, 110, 45);
+    assert!(expanded.contains("pending") && !expanded.contains("Ask the author"));
+    assert!(expanded.contains("▶ ○ Revise") && expanded.contains("○ Accept"));
+    press(&mut app, Char('c'));
+    let list = render(&mut app, 110, 45);
+    assert!(!list.contains("Canvas") && list.contains("├─ ○ Revise"));
+    assert!(list.contains("c canvas"));
+    press(&mut app, Char('c'));
+    assert!(render(&mut app, 110, 45).contains("○ Accept"));
+    assert!(!render(&mut app, 42, 22).contains("Canvas"));
+    assert!(render(&mut app, 110, 45).contains("Canvas"));
+}
+
+#[test]
+fn canvas_expands_scoped_child_ids_and_resumes_at_the_parent() {
+    use KeyCode::*;
+    let (tmp, mut app) = fixture();
+    std::fs::write(
+        tmp.path().join("harness.lua"),
+        r#"function harness.main()
+  step("call", function() harness.run("second") end)
+  step("resume", function() end)
+end"#,
+    )
+    .unwrap();
+    app.reload().unwrap();
+    press(&mut app, Char('z'));
+    let expanded = render(&mut app, 100, 40);
+    let mut previous = 0;
+    for item in [
+        "Call",
+        "second ▾",
+        "Collect data",
+        "Return · second",
+        "Resume",
+        "Finish",
+    ] {
+        let pos = expanded
+            .find(item)
+            .unwrap_or_else(|| panic!("{item}\n{expanded}"));
+        assert!(pos > previous);
+        previous = pos;
+    }
+    assert_eq!(expanded.matches('▼').count(), 6);
+    assert!(expanded.contains("┊ │ ○ Collect data"));
+    press(&mut app, Down);
+    press(&mut app, Down);
+    assert!(render(&mut app, 100, 40).contains("▶ ○ Collect data"));
+    press(&mut app, Char(' '));
+    let folded = render(&mut app, 100, 40);
+    assert!(folded.contains("▶ ○ second ▸") && !folded.contains("Collect data"));
+    assert_eq!(folded.matches('▼').count(), 4);
+    press(&mut app, Down);
+    press(&mut app, Char(' '));
+    assert!(render(&mut app, 100, 40).contains("▶ ○ Resume"));
+}
+
+#[test]
+fn canvas_tracks_live_waits_until_navigation_then_resumes_on_end() {
+    use KeyCode::*;
+    use lazyhand_telemetry::{EventKind::*, WorkflowEvent};
+    let (tmp, mut app) = fixture();
+    let body = (0..12)
+        .map(|n| format!("  step(\"stage_{n}\", function() end)\n"))
+        .collect::<String>();
+    std::fs::write(
+        tmp.path().join("harness.lua"),
+        format!("function harness.main()\n{body}end"),
+    )
+    .unwrap();
+    app.reload().unwrap();
+    press(&mut app, Char('z'));
+    let top = render(&mut app, 88, 18);
+    assert!(top.contains("Stage 0") && !top.contains("Stage 10"));
+    for (event, span, parent, data) in [
+        (RunStarted, "root", None, json!({})),
+        (
+            StepStarted,
+            "step",
+            Some("root"),
+            json!({"name":"stage_10"}),
+        ),
+        (
+            InteractionRequested,
+            "ask",
+            Some("step"),
+            json!({"kind":"user_input"}),
+        ),
+    ] {
+        app.workflow.apply(&WorkflowEvent {
+            v: 1,
+            seq: 1,
+            trace_id: "trace".into(),
+            ts_ms: 1,
+            run_id: "run".into(),
+            event,
+            span_id: span.into(),
+            parent_span_id: parent.map(str::to_owned),
+            data,
+        });
+    }
+    let active = render(&mut app, 88, 18);
+    assert!(
+        active.contains("? Stage 10") && active.contains("Waiting for input"),
+        "{active}"
+    );
+    press(&mut app, PageUp);
+    let manual = render(&mut app, 88, 18);
+    assert!(!manual.contains("Stage 10"));
+    assert_eq!(manual, render(&mut app, 88, 18));
+    press(&mut app, End);
+    assert!(render(&mut app, 88, 18).contains("? Stage 10"));
+}
+
+#[test]
+fn focused_graph_pages_through_wrapped_labels_without_switching_harnesses() {
+    use KeyCode::*;
+    let (tmp, mut app) = fixture();
+    let body = (0..12).map(|n| format!(
+        "  --- Long workflow label that needs a second line to show marker{n}\n  step(\"s{n}\", function() end)\n"
+    )).collect::<String>();
+    std::fs::write(
+        tmp.path().join("harness.lua"),
+        format!("function harness.main()\n{body}end"),
+    )
+    .unwrap();
+    app.reload().unwrap();
+    press(&mut app, BackTab);
+    let start = render(&mut app, 48, 24);
+    assert!(start.contains("marker0") && start.contains("1–"), "{start}");
+    press(&mut app, Down);
+    for _ in 0..8 {
+        press(&mut app, PageDown);
+    }
+    let end = render(&mut app, 48, 24);
+    assert!(
+        end.contains("marker11") && !end.contains("marker0"),
+        "{end}"
+    );
+    assert_eq!(app.catalog.selected().unwrap().name, "first");
+    press(&mut app, End);
+    assert!(render(&mut app, 48, 24).contains("marker0"));
+}
+
+#[test]
+fn approval_shows_exact_target_and_only_persists_when_offered() {
+    let (_tmp, mut app) = fixture();
+    for allowed in [true, false] {
+        let mut rx = prompt(
+            &mut app,
+            InteractionPayload::Approval {
+                request: ApprovalRequest {
+                    kind: ApprovalKind::Action,
+                    action: Some(Action::FsRead {
+                        path: "data/example.txt".into(),
+                    }),
+                    reason: "Read report".into(),
+                    run_id: "run".into(),
+                    details: Value::Null,
+                },
+                allow_persist: allowed,
+            },
+        );
+        let text = render(&mut app, 94, 24);
+        assert!(
+            text.contains("fs.read") && text.contains("data/example.txt"),
+            "{text}"
+        );
+        assert_eq!(text.contains("[o] overrides"), allowed);
+        assert!(!text.contains("PgDn"));
+        app.paste("yaom");
+        press(&mut app, KeyCode::Char('?'));
+        press(&mut app, KeyCode::Char('g'));
+        assert!(app.picker().is_none());
+        let narrow = render(&mut app, 54, 24);
+        assert!(narrow.contains("Workflow · Steps") && narrow.contains("data/example.txt"));
+        send(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL),
+        );
+        assert!(rx.try_recv().is_err());
+        press(&mut app, KeyCode::Char('o'));
+        if !allowed {
+            assert!(rx.try_recv().is_err());
+            press(&mut app, KeyCode::Char('a'));
+        }
+        let InteractionResponse::Approval { scope, persist, .. } = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(scope, ApprovalScope::Run);
+        assert_eq!(persist, allowed.then_some(PersistTarget::Overrides));
+    }
+}
+
+#[test]
+fn input_prompts_mask_text_select_choices_and_cancel() {
+    use KeyCode::*;
+    let (_tmp, mut app) = fixture();
+    for (kind, key, expected) in [
+        (InputKind::Text, Enter, json!("private")),
+        (InputKind::Choice, Enter, json!("two")),
+        (InputKind::Confirm, Char('n'), json!(false)),
+        (InputKind::Text, Esc, Value::Null),
+    ] {
+        let mut rx = prompt(
+            &mut app,
+            InteractionPayload::UserInput {
+                prompt: "Your answer?".into(),
+                input: InputSpec {
+                    kind,
+                    secret: kind == InputKind::Text,
+                    default: None,
+                    options: vec!["one".into(), "two".into()],
+                    fallback_default: false,
+                },
+            },
+        );
+        app.paste("private");
+        press(&mut app, Down);
+        let text = render(&mut app, 48, 17);
+        assert!(
+            text.contains("Your answer?") && !text.contains("private"),
+            "{text}"
+        );
+        press(&mut app, key);
+        let InteractionResponse::UserInput { status, value } = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            status,
+            if key == Esc {
+                InputStatus::Cancelled
+            } else {
+                InputStatus::Answered
+            }
+        );
+        assert_eq!(value, expected);
+    }
+}

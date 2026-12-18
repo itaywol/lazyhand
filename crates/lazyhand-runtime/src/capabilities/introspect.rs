@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use lazyhand_format::{HarnessPackage, WorkspaceMember, api_spec_section, build_workflow_graph};
 use lazyhand_policy::Action;
-use lazyhand_telemetry::{SpanStatus, redact_json_value};
+use lazyhand_telemetry::{EventKind, SpanStatus, redact_json_value};
 use mlua::{Lua, LuaSerdeExt};
 use serde_json::{Value as JsonValue, json};
 
@@ -143,12 +143,12 @@ fn live_run(cx: &CapabilityCx) -> JsonValue {
         .collect();
     let agent_ends: Vec<_> = events
         .iter()
-        .filter(|event| event.event == "agent.end")
+        .filter(|event| event.event == EventKind::AgentEnd)
         .map(|event| event.data.clone())
         .collect();
     let grants: Vec<_> = events
         .iter()
-        .filter(|event| event.event == "grant.proposed")
+        .filter(|event| event.event == EventKind::GrantProposed)
         .map(|event| event.data.clone())
         .collect();
     let steps: Vec<_> = agent_ends

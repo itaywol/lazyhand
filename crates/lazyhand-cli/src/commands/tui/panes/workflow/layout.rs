@@ -1,0 +1,358 @@
+use std::collections::HashMap;
+
+use lazyhand_format::{EdgeKind, GraphView, NodeKind};
+use lazyhand_telemetry::{GraphSnapshot, NodeSnapshot, NodeStatus};
+use ratatui::text::Line;
+
+use super::label;
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Scale {
+    Compact,
+    #[default]
+    Normal,
+    Expanded,
+}
+
+#[derive(Default, Clone, Copy, Debug)]
+pub(super) struct Point {
+    pub x: usize,
+    pub y: usize,
+}
+
+pub(super) struct Card<'a> {
+    pub node: &'a NodeSnapshot,
+    pub harness: &'a str,
+    pub depth: usize,
+    pub center: Point,
+    pub width: usize,
+    pub height: usize,
+    pub text: Vec<String>,
+}
+
+impl Card<'_> {
+    pub fn top(&self) -> usize {
+        self.center.y - self.height / 2
+    }
+
+    pub fn bottom(&self) -> usize {
+        self.top() + self.height - 1
+    }
+}
+
+pub(super) struct Link {
+    pub from: usize,
+    pub to: usize,
+    pub kind: EdgeKind,
+    pub lane: Option<usize>,
+    pub bend: usize,
+    pub arrival: usize,
+    pub highlighted: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Scene<'a> {
+    pub cards: Vec<Card<'a>>,
+    pub links: Vec<Link>,
+    pub size: Point,
+}
+
+impl<'a> Scene<'a> {
+    pub fn topology(graph: &'a GraphSnapshot, folded: bool) -> Self {
+        let mut scene = Self::default();
+        scene.append(graph, None, 0, folded);
+        scene
+    }
+
+    pub fn new(
+        graph: &'a GraphSnapshot,
+        view: GraphView,
+        folded: bool,
+        scale: Scale,
+        width: usize,
+    ) -> Self {
+        let mut scene = Self::topology(graph, folded);
+        scene.place(view, folded, scale, width);
+        scene
+    }
+
+    // IDs are local to a harness. An expanded call shares its card with the child's entry.
+    fn append(
+        &mut self,
+        graph: &'a GraphSnapshot,
+        caller: Option<usize>,
+        depth: usize,
+        folded: bool,
+    ) -> Option<usize> {
+        let mut ports = HashMap::new();
+        let mut exit = None;
+        for node in &graph.nodes {
+            if node.node.kind == NodeKind::Entry
+                && let Some(index) = caller
+            {
+                ports.insert(&node.node.id, (index, index));
+                continue;
+            }
+            let index = self.cards.len();
+            self.cards.push(Card {
+                node,
+                harness: &graph.harness,
+                depth,
+                center: Point::default(),
+                width: 0,
+                height: 0,
+                text: vec![],
+            });
+            if node.node.kind == NodeKind::Exit {
+                exit = Some(index);
+            }
+            let mut end = index;
+            if !folded && let Some(child) = &node.subgraph {
+                end = self
+                    .append(child, Some(index), depth + 1, folded)
+                    .unwrap_or(index);
+            }
+            ports.insert(&node.node.id, (index, end));
+        }
+        let mut routes = HashMap::new();
+        for edge in &graph.edges {
+            if let (Some(&(_, from)), Some(&(to, _))) = (ports.get(&edge.from), ports.get(&edge.to))
+            {
+                if let Some(&index) = routes.get(&(from, to)) {
+                    let existing: &mut Link = &mut self.links[index];
+                    if existing.kind != edge.kind {
+                        existing.kind = EdgeKind::Next;
+                    }
+                    continue;
+                }
+                routes.insert((from, to), self.links.len());
+                self.links.push(Link {
+                    from,
+                    to,
+                    kind: edge.kind,
+                    lane: None,
+                    bend: 1,
+                    arrival: 2,
+                    highlighted: false,
+                });
+            }
+        }
+        exit
+    }
+
+    fn layers(&mut self) -> (Vec<usize>, Vec<Vec<usize>>) {
+        let n = self.cards.len();
+        let mut rank = vec![0; n];
+        let mut incoming = vec![vec![]; n];
+        let mut taken = vec![0; n];
+        let seen = |i: usize| {
+            !matches!(
+                self.cards[i].node.status,
+                NodeStatus::Pending | NodeStatus::Skipped
+            )
+        };
+        for link in &self.links {
+            if link.from < link.to {
+                incoming[link.to].push(link.from);
+                if seen(link.to) {
+                    taken[link.from] += 1;
+                }
+            }
+        }
+        // The format emits nodes in source order, with back edges returning to earlier nodes.
+        let mut rows: Vec<Vec<usize>> = vec![];
+        for (i, parents) in incoming.iter().enumerate() {
+            let level = parents.iter().map(|&p| rank[p] + 1).max().unwrap_or(0);
+            rank[i] = level;
+            if level == rows.len() {
+                rows.push(vec![]);
+            }
+            rows[level].push(i);
+        }
+        for link in &mut self.links {
+            link.highlighted =
+                seen(link.from) && seen(link.to) && taken[link.from] == 1 && link.from < link.to;
+        }
+        (rank, rows)
+    }
+
+    fn allocate_lanes(&mut self, rank: &[usize], rows: &[Vec<usize>]) -> (usize, Vec<bool>) {
+        let mut left = Vec::new();
+        let mut right = Vec::new();
+        let mut sides = vec![false; self.cards.len()];
+        for row in rows {
+            for &index in row.iter().take(row.len() / 2) {
+                sides[index] = true;
+            }
+        }
+        for link in &mut self.links {
+            let (a, b) = (rank[link.from], rank[link.to]);
+            if b != a + 1 {
+                let tracks = if b <= a || sides[link.from] {
+                    &mut left
+                } else {
+                    &mut right
+                };
+                let track = tracks
+                    .iter()
+                    .position(|&(last, dest)| last < a.min(b) || dest == link.to)
+                    .unwrap_or(tracks.len());
+                if track == tracks.len() {
+                    tracks.push((0, link.to));
+                }
+                tracks[track] = (tracks[track].0.max(a.max(b)), link.to);
+                link.lane = Some(track);
+            }
+        }
+        (1 + 2 * left.len().max(right.len()), sides)
+    }
+
+    fn place(&mut self, view: GraphView, folded: bool, scale: Scale, width: usize) {
+        let (rank, rows) = self.layers();
+        let (margin, sides) = self.allocate_lanes(&rank, &rows);
+        let columns = rows.iter().map(Vec::len).max().unwrap_or(1);
+        let available = width.saturating_sub(2 * margin + 3 * (columns - 1)) / columns;
+        let card_width = match scale {
+            Scale::Compact => (available.saturating_sub(1) | 1).clamp(15, 31),
+            Scale::Normal => (available.saturating_sub(1) | 1).clamp(17, 31),
+            Scale::Expanded => 39,
+        };
+        let pitch = card_width + 3;
+        let total = (columns - 1) * pitch + card_width + 2 * margin;
+        for row in &rows {
+            let first = (total - (row.len() - 1) * pitch) / 2;
+            for (column, &index) in row.iter().enumerate() {
+                self.cards[index].center.x = first + column * pitch;
+            }
+        }
+        let mut rails = vec![Rails::default(); rows.len() + 1];
+        for link in &mut self.links {
+            if let Some(lane) = &mut link.lane {
+                let offset = 1 + *lane * 2;
+                *lane = if rank[link.to] <= rank[link.from] || sides[link.from] {
+                    offset
+                } else {
+                    total - 1 - offset
+                };
+            }
+            let (x, dest) = (self.cards[link.from].center.x, self.cards[link.to].center.x);
+            let bend = link.lane.unwrap_or(dest);
+            if x != bend {
+                link.bend = 1 + rails[rank[link.from] + 1].outgoing(x, bend);
+            }
+            if let Some(lane) = link.lane {
+                link.arrival = 2 + rails[rank[link.to]].incoming(dest, lane);
+            }
+        }
+        let mut y = 0;
+        for (level, row) in rows.iter().enumerate() {
+            y += rails[level].height();
+            let mut height = 1;
+            for &index in row {
+                let card = &mut self.cards[index];
+                let terminal = matches!(card.node.node.kind, NodeKind::Entry | NodeKind::Exit);
+                let name = label(card.node, card.harness, card.depth, view, folded);
+                card.width = card_width - 4 * card.depth.min(2).min((card_width - 15) / 4);
+                card.text = wrap(
+                    &name,
+                    card.width
+                        - if terminal || scale == Scale::Compact {
+                            2
+                        } else {
+                            6
+                        },
+                    if terminal || scale == Scale::Compact {
+                        1
+                    } else if card.width < 21 {
+                        3
+                    } else {
+                        2
+                    },
+                );
+                card.height = if terminal || scale == Scale::Compact {
+                    1
+                } else {
+                    2 + card.text.len() + usize::from(scale == Scale::Expanded)
+                };
+                height = height.max(card.height);
+            }
+            for &index in row {
+                let card = &mut self.cards[index];
+                card.center.y = y + height / 2;
+                card.height = height;
+            }
+            y += height;
+        }
+        self.size = Point {
+            x: total,
+            y: y + rails[rows.len()].height(),
+        };
+    }
+}
+
+#[derive(Default, Clone)]
+struct Rails {
+    departures: Vec<Vec<(usize, usize)>>,
+    arrivals: Vec<Vec<(usize, usize)>>,
+}
+
+impl Rails {
+    fn outgoing(&mut self, x: usize, end: usize) -> usize {
+        Self::reserve(&mut self.departures, x, end)
+    }
+
+    fn incoming(&mut self, x: usize, end: usize) -> usize {
+        Self::reserve(&mut self.arrivals, x, end)
+    }
+
+    fn reserve(tracks: &mut Vec<Vec<(usize, usize)>>, x: usize, end: usize) -> usize {
+        let index = tracks
+            .iter()
+            .position(|track| {
+                track.iter().all(|&(a, b)| {
+                    x == a || end == b || x.max(end) < a.min(b) || x.min(end) > a.max(b)
+                })
+            })
+            .unwrap_or(tracks.len());
+        if index == tracks.len() {
+            tracks.push(vec![]);
+        }
+        tracks[index].push((x, end));
+        index
+    }
+
+    fn height(&self) -> usize {
+        let tracks = self.departures.len() + self.arrivals.len();
+        if tracks == 0 { 1 } else { (tracks + 1).max(3) }
+    }
+}
+
+fn wrap(text: &str, width: usize, lines: usize) -> Vec<String> {
+    let mut rest = text.trim();
+    let mut result = Vec::new();
+    while Line::from(rest).width() > width {
+        let last = result.len() + 1 == lines;
+        let limit = width - usize::from(last);
+        let mut end = 0;
+        for (i, ch) in rest.char_indices() {
+            let next = i + ch.len_utf8();
+            if Line::from(&rest[..next]).width() > limit {
+                break;
+            }
+            end = next;
+        }
+        if last {
+            result.push(format!("{}…", rest[..end].trim_end()));
+            return result;
+        }
+        let split = if rest[end..].starts_with(' ') {
+            end
+        } else {
+            rest[..end].rfind(' ').unwrap_or(end)
+        };
+        result.push(rest[..split].to_owned());
+        rest = rest[split..].trim_start();
+    }
+    result.push(rest.to_owned());
+    result
+}

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use lazyhand_secrets::{SecretName, SecretRef};
-use lazyhand_telemetry::SpanStatus;
+use lazyhand_telemetry::{EventKind, SpanStatus};
 use mlua::{AnyUserData, Lua, LuaSerdeExt, Table, Value as LuaValue};
 use serde_json::{Value as JsonValue, json};
 
@@ -93,6 +93,24 @@ pub(super) struct LogCapability;
 
 impl Capability for LogCapability {
     fn register(&self, lua: &Lua, cx: Arc<CapabilityCx>) -> mlua::Result<()> {
+        let trace = cx.trace.clone();
+        lua.globals().set(
+            "print",
+            lua.create_function(move |lua, values: mlua::MultiValue| {
+                let tostring = lua.globals().get::<mlua::Function>("tostring")?;
+                let parts = values
+                    .into_iter()
+                    .map(|value| tostring.call::<String>(value))
+                    .collect::<mlua::Result<Vec<_>>>()?;
+                trace
+                    .start_span(
+                        "lazyhand.output",
+                        BTreeMap::from([("message".into(), json!(parts.join("\t")))]),
+                    )
+                    .finish();
+                Ok(())
+            })?,
+        )?;
         let tbl = lua.create_table()?;
 
         for level in ["info", "warn", "error", "debug"] {
@@ -182,7 +200,7 @@ impl Capability for CheckCapability {
                         details: details.clone(),
                     });
                     cx_c.trace.emit(
-                        "check.recorded",
+                        EventKind::CheckRecorded,
                         json!({
                             "name": name,
                             "passed": passed,
@@ -208,6 +226,10 @@ impl Capability for CheckCapability {
 
 pub(super) struct StepCapability;
 
+tokio::task_local! {
+    pub(super) static STEP_ID: String;
+}
+
 impl Capability for StepCapability {
     fn register(&self, lua: &Lua, cx: Arc<CapabilityCx>) -> mlua::Result<()> {
         let cx_st = Arc::clone(&cx);
@@ -219,10 +241,15 @@ impl Capability for StepCapability {
                         "lazyhand.step",
                         BTreeMap::from([("step.name".into(), json!(name))]),
                     );
-                    let res = func.call_async::<mlua::MultiValue>(()).await;
-                    if res.is_err() {
-                        span.set_status(SpanStatus::Error);
-                    }
+                    span.set_status(SpanStatus::Cancelled);
+                    let res = STEP_ID
+                        .scope(name, func.call_async::<mlua::MultiValue>(()))
+                        .await;
+                    span.set_status(if res.is_err() {
+                        SpanStatus::Error
+                    } else {
+                        SpanStatus::Ok
+                    });
                     span.finish();
                     res
                 }

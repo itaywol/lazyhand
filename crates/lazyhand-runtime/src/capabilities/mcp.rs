@@ -4,7 +4,7 @@ use std::sync::Arc;
 use lazyhand_format::{McpAllow, mcp_permits};
 use lazyhand_mcp::{DriftClass, McpHub, McpToolInfo, ToolResponse, classify, read_lock};
 use lazyhand_policy::Action;
-use lazyhand_telemetry::{SpanStatus, redact_json_value};
+use lazyhand_telemetry::{EventKind, SpanStatus, redact_json_value};
 use mlua::{Lua, LuaSerdeExt, Value as LuaValue};
 use serde_json::{Value as JsonValue, json};
 
@@ -596,7 +596,7 @@ fn note_warning(
     }
     drop(state);
     cx.trace.emit(
-        "mcp.drift.warning",
+        EventKind::McpDriftWarning,
         drift_body(server, tool, "additive", reason, locked, live),
     );
 }
@@ -616,7 +616,7 @@ fn note_drift(
     state.broken.insert(key, body.clone());
     drop(state);
     if fresh {
-        cx.trace.emit("mcp.drift", body.clone());
+        cx.trace.emit(EventKind::McpDrift, body.clone());
     }
     McpFail::Drift(body)
 }

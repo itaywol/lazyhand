@@ -24,11 +24,13 @@ lua54 = ["lazyhand-runtime/lua54", "lazyhand-testkit/lua54"]
 
 [dependencies]
 anyhow.workspace = true
+async-trait.workspace = true
 camino.workspace = true
 chrono.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
 cliclack.workspace = true
+crossterm = "0.29.0"
 dirs.workspace = true
 indexmap.workspace = true
 lazyhand-format.workspace = true
@@ -38,10 +40,13 @@ lazyhand-providers.workspace = true
 lazyhand-runtime = { workspace = true, default-features = false }
 lazyhand-secrets.workspace = true
 lazyhand-telemetry.workspace = true
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "unstable-rendered-line-info"] }
 rustyline.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+shlex = "2.0.1"
+similar = "3.3.0"
 tokio.workspace = true
 tokio-util.workspace = true
 which.workspace = true

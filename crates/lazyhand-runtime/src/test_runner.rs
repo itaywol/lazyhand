@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use indexmap::IndexMap;
 use lazyhand_format::{HarnessPackage, Question, Workspace};
-use lazyhand_policy::{ApprovalOutcome, ApprovalScript, ScriptRule, ScriptedChannel};
+use lazyhand_policy::{ApprovalOutcome, ApprovalScript, InputStatus, ScriptRule, ScriptedChannel};
 use lazyhand_providers::{
     AgentMessage, AgentRole, AgentScriptStep, AgentToolCall, AgentTurn, Answer, MockProvider,
     ProviderRegistry, TurnFinish, Usage,
@@ -69,6 +69,7 @@ impl TestHarnessState {
     }
 
     fn reset_case(&self) {
+        self.mocks.inputs.lock().unwrap().clear();
         self.mocks.shell_mocks.lock().unwrap().clear();
         self.mocks.http_mocks.lock().unwrap().clear();
         self.mocks.harness_mocks.lock().unwrap().clear();
@@ -378,6 +379,23 @@ fn register_mock_bridges(
         })?,
     )?;
 
+    let m = Arc::clone(&state.mocks);
+    lua.globals().set(
+        "__lh_test_mock_input",
+        lua.create_function(move |lua, value: LuaValue| {
+            let answers = match lua.from_value::<JsonValue>(value)? {
+                JsonValue::Array(answers) => answers,
+                one => vec![one],
+            };
+            let inputs = answers
+                .into_iter()
+                .map(mock_input)
+                .collect::<mlua::Result<Vec<_>>>()?;
+            m.inputs.lock().unwrap().extend(inputs);
+            Ok(())
+        })?,
+    )?;
+
     let app = Arc::clone(&state.approval_script);
     lua.globals().set(
         "__lh_test_mock_approvals",
@@ -406,6 +424,26 @@ fn register_mock_bridges(
     )?;
 
     Ok(())
+}
+
+fn mock_input(mut answer: JsonValue) -> mlua::Result<(InputStatus, JsonValue)> {
+    let status = if let Some(obj) = answer.as_object_mut() {
+        let status = obj
+            .remove("status")
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|_| mlua::Error::runtime("t.mock.input: invalid status"))?;
+        answer = obj.remove("value").unwrap_or_default();
+        status.unwrap_or(InputStatus::Answered)
+    } else {
+        InputStatus::Answered
+    };
+    if status == InputStatus::Answered && !answer.is_string() && !answer.is_boolean() {
+        return Err(mlua::Error::runtime(
+            "t.mock.input: expected a string or boolean answer",
+        ));
+    }
+    Ok((status, answer))
 }
 
 fn resolve_sandbox_path(base: &Path, rel: &str) -> PathBuf {
@@ -513,7 +551,9 @@ fn register_run_bridge(
 
                 let script = app_clone.lock().unwrap().clone();
                 let channel = Arc::new(
-                    ScriptedChannel::from_script(script).map_err(mlua::Error::RuntimeError)?,
+                    ScriptedChannel::from_script(script)
+                        .map_err(mlua::Error::RuntimeError)?
+                        .with_inputs(m_clone.inputs.lock().unwrap().clone()),
                 );
 
                 let rt = Runtime::new(reg, sec_clone);

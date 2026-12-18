@@ -22,13 +22,16 @@ lazyhand setup lsp
 
 # List workspace harness members (name + relative path)
 lazyhand harness list
+lazyhand tui [path]
 
 # Target any harness by path, workspace member name, or omit when inside a harness directory
 lazyhand check [target]
 lazyhand test [target]
 lazyhand run [target] [value]
 lazyhand run [target] --input key=value
+lazyhand run [target] --no-tui
 lazyhand graph [target]
+lazyhand graph [target] --view steps --expand --from-trace last
 lazyhand repl [target]
 lazyhand init-lsp [target]
 
@@ -75,6 +78,46 @@ promote_to = "harnesses"         # destination for `lazyhand harness promote <na
 When `[workspace].harnesses` is omitted, workspaces default to `harnesses/*`. Promoting a draft outside the configured globs appends its path to `[workspace].harnesses`.
 
 `lazyhand harness promote <name>` also promotes `_drafts/` callees named by literal `harness.run` calls in that draft. It checks and tests every draft in the set, asks once, then moves them. A callee that is already a workspace member is left in place.
+
+## Interactive workspace
+
+Run `lazyhand` or `lazyhand tui [path]` in a terminal. Lazyhand walks up to the nearest `lazyhand.toml` and selects the enclosing member or draft. A standalone harness opens on its own. `lazyhand run [target]` opens the input form on a TTY; `--tui` requests that view explicitly. Use `--no-tui` for a direct run. A supplied input, pipes, `--output json`, `--events jsonl`, stepping, hot reload, and console trace output keep the line-oriented CLI. `lazyhand repl` remains a separate dry-run evaluator.
+
+- **Ctrl-P** or **?** opens the command palette while browsing, running or replaying. Type to filter the available actions, then press **Enter** to choose. **Esc** closes the current layer.
+- **↑/↓** selects a harness while browsing. **w** opens the workspace list, including on narrow terminals. **Enter** edits inputs or starts a zero-input run. In a form, **Tab** changes fields; **Enter** on the last field runs. Text fields take shortcut characters literally.
+- **Tab** and **Shift-Tab** cycle focus. **z** zooms the focused pane (workflow by default); **Esc** restores the split. **[** gives more space to the workflow and **]** to activity. The sidebar hides during runs and replay by default; **b** overrides its visibility on wide terminals. Narrow terminals stack the panes.
+- Activity shows messages, warnings, failures and a compact result preview. **v** switches to Run details for redacted inputs, diagnostic logs, checks, approvals and full JSON results. **Esc** returns to the summary. **g** switches the graph between steps and detailed nodes with timings and token counts; **Space** folds child graphs.
+- Workflow opens as a node canvas when its pane is at least 50 columns wide and 12 rows tall. Smaller panes use a list. **c** switches between canvas and list when both fit. The same graph is available before a run, live and in replay. Edges show possible paths, not a record of every loop iteration.
+- Focus the canvas with **Tab** or maximize it with **z** from the browser. **↑/↓** selects a row and **←/→** selects a sibling. **Enter** inspects the selected node's description, source and run metrics. **+** and **-** switch between compact, normal and expanded nodes. Pan with uppercase **H/J/K/L** (left/down/up/right).
+- **PgUp/PgDn** pages the focused pane (activity by default). In list mode **←/→** scrolls the graph. **End** resumes automatic following after manual navigation. **Ctrl-C** cancels the run; pressing it again or while idle exits.
+- **i** opens the inspector. Use **Tab** or **←/→** to browse Overview, Models, Permissions, Limits and Runs. **h** lists recorded runs for this harness; **Enter** projects one onto the current source without executing it. Replay starts with the graph focused. **Esc** leaves replay.
+- **e** opens source or manifest in `$VISUAL` or `$EDITOR` and reloads on return. **x** selects another harness and the input to prefill with this harness's name or path. Review and edit the form before running it.
+- **d** reviews a selected draft and its dependencies against their promotion destinations. **a** requests promotion after review, **n** requests deletion of the selected draft only. Both need a separate **y** confirmation. **r** reloads, **q** quits.
+
+The TUI replaces terminal prompts, not policy. When asked, **y** approves once, **a** approves for this run, **n** denies. When available, **o** or **m** approves for the run and saves a grant to `overrides/` or `manifest.yaml` on completion. Existing grants run silently. Deny and scripted channels still apply.
+
+## Steps and replay
+
+```lua
+function harness.main()
+  --- Choose a destination
+  --- Ask where to deliver the result.
+  --- @group Delivery
+  return step("choose_destination", function()
+    local reply = input.ask {
+      prompt = "Destination?", type = "choice", options = {"local", "archive"},
+      default = "local", fallback_default = true, timeout = "30s",
+    }
+    return { status = reply.status, destination = reply.value }
+  end)
+end
+```
+
+Place contiguous `---` lines immediately above the statement calling `step(id, fn)`. The first plain line labels the step, further lines describe it, and `@group` groups related steps. Without a label `choose_destination` becomes “Choose destination”. Use literal IDs to match live events; dynamic IDs can still have static labels.
+
+`lazyhand graph` defaults to the detailed static graph (`v: 1`). `--view steps` keeps steps and harness calls, falling back to individual actions when there are no steps. `--expand` adds statically resolvable child graphs. `--from-trace last` reads `.lazyhand/last-trace.jsonl`; a path accepts either `runs/*.jsonl` span records or `--events file:...` event streams. The `lazyhand.graph/1` snapshot shows status, elapsed time, nested activity and usage. `--format mermaid` also accepts these options.
+
+`input.ask` accepts `text` (default), `confirm`, or `choice` with string `options`. Its status is `answered`, `cancelled`, `timeout`, or `unavailable`. Only an answer has a value. `secret = true` hides text and registers it for redaction. A default is used without an interactive channel only with `fallback_default = true`; cancellation and timeout do not select it. This is not a grantable host action. In Lua tests use `t.mock.input("local")` or queue responses with `t.mock.input({"local", false, {status = "cancelled"}})`.
 
 ## Approvals
 

@@ -16,6 +16,7 @@ use crate::commands::setup::SetupArgs;
 use crate::commands::spec::SpecArgs;
 use crate::commands::test::TestArgs;
 use crate::commands::trace::TraceArgs;
+use crate::commands::tui::TuiArgs;
 
 #[derive(Parser)]
 #[command(
@@ -45,7 +46,10 @@ pub(crate) enum Commands {
     /// Validate manifest.yaml, prompts, require() modules, and Lua syntax without executing the harness.
     Check(CheckArgs),
 
-    /// Write a static control-flow graph of harness.main.
+    /// Explore workspace harnesses, run workflows, and review drafts and traces.
+    Tui(TuiArgs),
+
+    /// Write a workflow graph, optionally projected from a recorded run.
     Graph(GraphArgs),
 
     /// Run a harness package.

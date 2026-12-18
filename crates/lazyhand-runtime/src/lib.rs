@@ -100,6 +100,8 @@ fn mcp_lock_diagnostics(pkg: &lazyhand_format::HarnessPackage) -> Vec<lazyhand_f
 
 #[cfg(test)]
 mod tests {
+    mod interactions;
+
     use std::io::IsTerminal;
     use std::sync::Arc;
     use std::time::Duration;
@@ -857,6 +859,37 @@ end
             .unwrap();
         assert_eq!(judge.attributes["usage.cost"], json!(0.0));
         assert!(judge_done.data.get("duration_ms").is_some());
+        let path = tmp.path().join("spans.jsonl");
+        lazyhand_telemetry::write_spans_jsonl(&path, &res.spans).unwrap();
+        let replay = lazyhand_telemetry::read_events(&path).unwrap();
+        let interaction = replay
+            .iter()
+            .find(|e| e.event == "interaction.requested")
+            .unwrap();
+        assert_eq!(
+            interaction.parent_span_id.as_ref(),
+            Some(&requested.span_id)
+        );
+        assert_eq!(interaction.run_id, res.run_id);
+        for stream in [&events, &replay] {
+            let mut projector = lazyhand_telemetry::GraphProjector::new(
+                lazyhand_format::build_workflow_graph(&pkg).unwrap(),
+            );
+            for event in stream {
+                projector.apply(event);
+                if event.event == "interaction.requested" {
+                    let snapshot = projector.snapshot(lazyhand_format::GraphView::Steps);
+                    assert_eq!(
+                        snapshot.nodes[1].status,
+                        lazyhand_telemetry::NodeStatus::WaitingApproval
+                    );
+                }
+            }
+            let snapshot = projector.snapshot(lazyhand_format::GraphView::Steps);
+            assert_eq!(snapshot.nodes[1].status, lazyhand_telemetry::NodeStatus::Ok);
+            assert_eq!(snapshot.nodes[1].usage.reasoning_tokens, 13);
+            assert_eq!(snapshot.nodes[1].usage, snapshot.usage);
+        }
         assert!(events.iter().any(|e| e.event == "judge.started"));
         assert!(events.iter().any(|e| {
             e.event == "check.recorded"
@@ -1372,6 +1405,31 @@ providers:
             .find(|event| event.event == "agent.start")
             .expect("agent.start");
         assert_eq!(agent_start.data["prompt"], json!("investigate"));
+        let mut projector = lazyhand_telemetry::GraphProjector::new(
+            lazyhand_format::build_workflow_graph(&pkg).unwrap(),
+        );
+        let mut turns = 0;
+        let mut deltas = 0;
+        for event in &events {
+            projector.apply(event);
+            if event.event == "agent.turn" {
+                turns += 1;
+                assert_eq!(event.data["turn"], turns);
+                let snapshot = projector.snapshot(lazyhand_format::GraphView::Steps);
+                let agent = &snapshot.nodes[1];
+                assert_eq!(agent.status, lazyhand_telemetry::NodeStatus::Running);
+                assert_eq!(agent.active_detail, Some(format!("agent turn {turns}")));
+            }
+            if event.event == "usage.updated" {
+                deltas += 1;
+                assert_eq!(event.parent_span_id.as_ref(), Some(&agent_start.span_id));
+            }
+        }
+        assert_eq!((turns, deltas), (2, 2));
+        let snapshot = projector.snapshot(lazyhand_format::GraphView::Steps);
+        assert_eq!(snapshot.usage.input_tokens, 4);
+        assert_eq!(snapshot.usage.cost, Some(0.375));
+        assert_eq!(snapshot.nodes[1].usage, snapshot.usage);
         assert!(events.iter().any(|event| event.event == "agent.end"
             && event.span_id == agent_start.span_id
             && event.data["turns_used"] == 2
@@ -1969,13 +2027,13 @@ end)
             "counting-run"
         }
 
-        async fn ask(
+        async fn request(
             &self,
-            _req: lazyhand_policy::ApprovalRequest,
+            _req: lazyhand_policy::InteractionRequest,
             _deadline: std::time::Duration,
-        ) -> lazyhand_policy::ApprovalDecision {
+        ) -> lazyhand_policy::InteractionResponse {
             self.asks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            lazyhand_policy::ApprovalDecision::approved(lazyhand_policy::ApprovalScope::Run)
+            lazyhand_policy::ApprovalDecision::approved(lazyhand_policy::ApprovalScope::Run).into()
         }
     }
 

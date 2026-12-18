@@ -163,6 +163,28 @@ function json.is_null(value) end
 ---@return table<string, JudgeAnswer>
 function judge(opts) end
 
+---@alias LazyhandInputStatus "answered"|"cancelled"|"timeout"|"unavailable"
+---@class LazyhandInputResult
+---@field status LazyhandInputStatus
+---@field value? string|boolean Present only for answered requests.
+
+---@class LazyhandInputArgs
+---@field prompt string
+---@field type? "text"|"confirm"|"choice" Defaults to text.
+---@field options? string[] Required for choice.
+---@field default? string|boolean Must match type and choices.
+---@field fallback_default? boolean Use default when the channel is unavailable.
+---@field secret? boolean Mask input and redact the answer from telemetry.
+---@field timeout? number|string Seconds or a duration such as "30s".
+
+---@class LazyhandInput
+input = {}
+
+--- Ask for input, including in strict mode. Does not require or grant permission.
+---@param opts LazyhandInputArgs
+---@return LazyhandInputResult
+function input.ask(opts) end
+
 ---@class PermissionRequestArgs
 ---@field action string
 ---@field path? string
@@ -268,6 +290,9 @@ check = {}
 function check.record(name, passed, details) end
 
 --- Group work under a named `lazyhand.step` telemetry span.
+--- Use consecutive `---` comments immediately before the call for the graph:
+--- first plain line = label, remaining lines = description, `--- @group Name` = group.
+--- The literal step name remains its ID.
 ---@generic T
 ---@param name string
 ---@param fn fun(): T
@@ -420,6 +445,7 @@ function drafts.test(name) end
 ---@field shell integer
 ---@field http integer
 ---@field approvals integer
+---@field input integer
 ---@field fs_read integer
 ---@field fs_write integer
 ---@field mcp integer
@@ -427,7 +453,7 @@ function drafts.test(name) end
 ---@field harness integer
 
 ---@class LazyhandTestCall
----@field capability "judge"|"agent"|"shell"|"http"|"mcp.call"|"harness.run"|"fs.read"|"fs.write"
+---@field capability "judge"|"agent"|"shell"|"http"|"mcp.call"|"harness.run"|"fs.read"|"fs.write"|"input.ask"
 ---@field target? string
 ---@field args? any
 ---@field inputs? any
@@ -480,6 +506,12 @@ function LazyhandTestMock.mcp(script) end
 
 ---@param rules table<string, string>
 function LazyhandTestMock.approvals(rules) end
+
+---@alias LazyhandMockAnswer string|boolean|LazyhandInputResult
+--- Queue answers to input.ask, replayed from the start for each t.run.
+--- Exhausted or absent mocks return unavailable.
+---@param answers LazyhandMockAnswer|LazyhandMockAnswer[]
+function LazyhandTestMock.input(answers) end
 
 --- Opt out of the strict unmocked `shell` or `http` failure for this test.
 --- `enabled` defaults to true. The flag resets between tests.

@@ -46,6 +46,7 @@ pub(crate) async fn execute(args: ReplArgs) -> Result<ExitCode> {
     )?;
     let rt = Runtime::new(providers, secrets);
     let session = rt.build_repl_session(&pkg, args.provider, Some(approval_channel))?;
+    session.trace().add_sink(Arc::new(super::run::PlainOutput));
 
     println!(
         "Lazyhand REPL for `{}` (dry-run mode, strict={}). Type :help or :quit.",

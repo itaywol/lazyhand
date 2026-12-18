@@ -15,6 +15,7 @@ pub(crate) mod setup;
 pub(crate) mod spec;
 pub(crate) mod test;
 pub(crate) mod trace;
+pub(crate) mod tui;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -174,6 +175,7 @@ pub(crate) async fn dispatch(command: Commands) -> Result<ExitCode> {
         Commands::Setup(args) => setup::execute(args),
         Commands::Check(args) => check::execute(args).await,
         Commands::Graph(args) => graph::execute(args),
+        Commands::Tui(args) => tui::execute(args),
         Commands::Run(args) => run::execute(args).await,
         Commands::Test(args) => test::execute(args).await,
         Commands::Trace(args) => trace::execute(args),

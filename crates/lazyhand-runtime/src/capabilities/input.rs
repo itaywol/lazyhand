@@ -1,0 +1,127 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use lazyhand_policy::{
+    InputKind, InputSpec, InputStatus, InteractionPayload, InteractionRequest, InteractionResponse,
+};
+use mlua::{Lua, LuaSerdeExt, Table, Value as LuaValue};
+use serde::Deserialize;
+use serde_json::Value;
+
+use super::{CallRecord, Capability, CapabilityCx};
+
+pub(super) struct InputCapability;
+
+#[derive(Deserialize)]
+struct Options {
+    prompt: String,
+    #[serde(rename = "type")]
+    kind: Option<InputKind>,
+    #[serde(default)]
+    options: Vec<String>,
+    default: Option<Value>,
+    #[serde(default)]
+    fallback_default: bool,
+    #[serde(default)]
+    secret: bool,
+    timeout: Option<Value>,
+}
+
+impl Capability for InputCapability {
+    fn register(&self, lua: &Lua, cx: Arc<CapabilityCx>) -> mlua::Result<()> {
+        let input = lua.create_table()?;
+        input.set(
+            "ask",
+            lua.create_async_function(move |lua, opts: Table| {
+                let cx = Arc::clone(&cx);
+                async move {
+                    let opts = lua
+                        .from_value::<Options>(LuaValue::Table(opts))
+                        .map_err(|e| mlua::Error::RuntimeError(format!("input.ask: {e}")))?;
+                    ask(&lua, &cx, opts).await
+                }
+            })?,
+        )?;
+        lua.globals().set("input", input)
+    }
+}
+
+async fn ask(lua: &Lua, cx: &CapabilityCx, opts: Options) -> mlua::Result<Table> {
+    if opts.prompt.trim().is_empty() {
+        return Err(mlua::Error::runtime(
+            "input.ask requires a non-empty prompt",
+        ));
+    }
+    let input = InputSpec {
+        kind: opts.kind.unwrap_or(InputKind::Text),
+        options: opts.options,
+        default: opts.default,
+        fallback_default: opts.fallback_default,
+        secret: opts.secret,
+    };
+    if input.kind == InputKind::Choice && input.options.is_empty() {
+        return Err(mlua::Error::runtime(
+            "input.ask choice requires non-empty options",
+        ));
+    }
+    if input.kind != InputKind::Choice && !input.options.is_empty() {
+        return Err(mlua::Error::runtime(
+            "input.ask options require type 'choice'",
+        ));
+    }
+    if let Some(default) = &input.default {
+        if !input.accepts(default) {
+            return Err(mlua::Error::runtime(
+                "input.ask default must match type and options",
+            ));
+        }
+        if input.secret
+            && let Some(text) = default.as_str()
+        {
+            cx.trace.redactor().register_sensitive(text);
+        }
+    }
+    let channel = cx.policy.input_channel(cx.terminal_channel.clone());
+    let limit = cx.effective.limits.timeout.as_duration();
+    let timeout = match opts.timeout {
+        None => limit,
+        Some(Value::String(text)) => humantime::parse_duration(&text)
+            .map_err(|_| mlua::Error::runtime("input.ask timeout must be a duration"))?,
+        Some(number) => number
+            .as_f64()
+            .and_then(|n| Duration::try_from_secs_f64(n).ok())
+            .ok_or_else(|| {
+                mlua::Error::runtime("input.ask timeout must be non-negative seconds or a duration")
+            })?,
+    }
+    .min(limit);
+    cx.check_step("input.ask", &opts.prompt)?;
+    if let Some(mocks) = &cx.test_mocks {
+        mocks.calls.lock().unwrap().input += 1;
+        mocks.record(
+            cx.trace.redactor(),
+            CallRecord {
+                capability: "input.ask".into(),
+                prompt: Some(opts.prompt.clone()),
+                ..Default::default()
+            },
+        );
+    }
+    let payload = InteractionPayload::UserInput {
+        prompt: opts.prompt,
+        input,
+    };
+    let req = InteractionRequest::new(&cx.run_id, payload, timeout);
+    let InteractionResponse::UserInput { status, value } = channel.request(req, timeout).await
+    else {
+        return Err(mlua::Error::runtime(
+            "input.ask received an approval response",
+        ));
+    };
+    let result = lua.create_table()?;
+    result.set("status", lua.to_value(&status)?)?;
+    if status == InputStatus::Answered {
+        result.set("value", lua.to_value(&value)?)?;
+    }
+    Ok(result)
+}

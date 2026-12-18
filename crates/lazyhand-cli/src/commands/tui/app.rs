@@ -1,0 +1,280 @@
+mod actions;
+
+use std::path::PathBuf;
+use std::time::Instant;
+
+use anyhow::{Context, Result, ensure};
+use lazyhand_format::HarnessPackage;
+use lazyhand_telemetry::{EventKind, WorkflowEvent};
+use tokio::sync::{mpsc::error::TryRecvError, oneshot};
+
+use super::{
+    catalog::{Catalog, Run},
+    layout::View,
+    modals::{Menu, Picker, Prompt},
+    panes::{Activity, Document, Inputs, Workflow},
+    session::{Live, Update},
+};
+use crate::commands::{graph, run::RunArgs};
+
+pub(super) enum Effect {
+    None,
+    Quit,
+    Edit(PathBuf),
+}
+
+pub(super) enum Loaded {
+    Document(Document),
+    Runs(Vec<Run>),
+    Promoted(PathBuf),
+}
+
+pub(super) enum Overlay {
+    Prompt(Box<Prompt>),
+    Picker(Picker),
+    Document(Document),
+    Node(super::panes::Viewport),
+}
+
+pub(super) struct App {
+    pub catalog: Catalog,
+    pub args: RunArgs,
+    pub pkg: Option<HarnessPackage>,
+    pub workflow: Workflow,
+    pub activity: Activity,
+    pub inputs: Inputs,
+    pub view: View,
+    pub overlay: Option<Overlay>,
+    pub loading: Option<oneshot::Receiver<Result<Loaded>>>,
+    pub live: Option<Live>,
+    pub status: String,
+    pub notice: String,
+    pub clock: Instant,
+}
+
+impl App {
+    pub(super) fn new(catalog: Catalog, args: Option<RunArgs>) -> Self {
+        let focus = args.is_some();
+        let mut app = Self {
+            catalog,
+            args: args.unwrap_or_else(|| RunArgs {
+                trace: "none".into(),
+                events: "none".into(),
+                ..Default::default()
+            }),
+            pkg: None,
+            workflow: Workflow::default(),
+            activity: Activity::default(),
+            inputs: Inputs::default(),
+            view: View::default(),
+            overlay: None,
+            loading: None,
+            live: None,
+            status: String::new(),
+            notice: String::new(),
+            clock: Instant::now(),
+        };
+        app.select(app.catalog.index);
+        if focus && app.inputs.has_fields() {
+            app.inputs.focus();
+        }
+        app
+    }
+
+    fn select(&mut self, index: usize) {
+        self.catalog.index = index;
+        self.inputs = Inputs::default();
+        if matches!(self.overlay, Some(Overlay::Document(_))) {
+            self.overlay = None;
+        }
+        self.notice.clear();
+        self.activity = Activity::default();
+        self.view.reset();
+        self.status = "Ready".into();
+        self.pkg = None;
+        self.workflow.reset(None);
+        match self.catalog.selected().and_then(|item| item.load()) {
+            Ok(pkg) => {
+                self.inputs = Inputs::new(&pkg);
+                match graph::load_graph(&pkg, true) {
+                    Ok(graph) => self.workflow.reset(Some(graph)),
+                    Err(err) => self.notice = err.to_string(),
+                }
+                self.pkg = Some(pkg);
+            }
+            Err(err) => self.notice = err.to_string(),
+        }
+    }
+
+    pub(super) fn reload(&mut self) -> Result<()> {
+        let start = self
+            .catalog
+            .selected()
+            .map_or(&self.catalog.root, |i| &i.dir);
+        self.catalog = Catalog::discover(if start.exists() {
+            start
+        } else {
+            &self.catalog.root
+        })?;
+        self.select(self.catalog.index);
+        Ok(())
+    }
+
+    fn load(&mut self, f: impl FnOnce() -> Result<Loaded> + Send + 'static) {
+        let (tx, rx) = oneshot::channel();
+        self.loading = Some(rx);
+        tokio::task::spawn_blocking(move || {
+            let _ = tx.send(f());
+        });
+    }
+
+    pub(super) fn tick(&mut self) {
+        if let Some(rx) = &mut self.loading {
+            match rx.try_recv() {
+                Err(oneshot::error::TryRecvError::Empty) => return,
+                result => {
+                    self.loading = None;
+                    match result.context("workspace job interrupted").and_then(|r| r) {
+                        Ok(Loaded::Document(doc)) => self.overlay = Some(Overlay::Document(doc)),
+                        Ok(Loaded::Runs(runs)) => self.show(Menu::Runs(runs)),
+                        Ok(Loaded::Promoted(dir)) => match Catalog::discover(&dir) {
+                            Ok(c) => {
+                                self.catalog = c;
+                                self.select(self.catalog.index);
+                                self.notice = "Draft promoted".into();
+                            }
+                            Err(e) => self.notice = e.to_string(),
+                        },
+                        Err(e) => self.notice = format!("{e:#}"),
+                    }
+                }
+            }
+        }
+        if matches!(
+            &self.overlay,
+            Some(Overlay::Prompt(prompt)) if prompt.reply.is_closed()
+        ) {
+            self.overlay = None;
+        }
+        for _ in 0..512 {
+            let Some(live) = self.live.as_mut() else {
+                break;
+            };
+            match live.updates.try_recv() {
+                Ok(Update::Event(event)) => self.event(&event),
+                Ok(Update::Prompt(request, reply)) => {
+                    if !reply.is_closed() && !live.cancel.is_cancelled() {
+                        self.overlay =
+                            Some(Overlay::Prompt(Box::new(Prompt::new(*request, reply))));
+                        break;
+                    }
+                }
+                Ok(Update::Done(result)) => {
+                    self.live = None;
+                    if matches!(self.overlay, Some(Overlay::Prompt(_))) {
+                        self.overlay = None;
+                    }
+                    match result {
+                        Ok((status, error)) => {
+                            self.status = format!("{status:?}");
+                            if let Some(error) = error {
+                                self.activity.error(error);
+                            }
+                        }
+                        Err(e) => {
+                            self.status = "Error".into();
+                            self.activity.error(format!("{e:#}"));
+                        }
+                    }
+                    self.refresh_members();
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.live = None;
+                    if matches!(self.overlay, Some(Overlay::Prompt(_))) {
+                        self.overlay = None;
+                    }
+                    self.status = "Interrupted".into();
+                }
+            }
+        }
+    }
+
+    fn refresh_members(&mut self) {
+        if let Ok(item) = self.catalog.selected()
+            && let Ok(catalog) = Catalog::discover(&item.dir)
+            && catalog
+                .selected()
+                .is_ok_and(|updated| updated.dir == item.dir)
+        {
+            self.catalog = catalog;
+        }
+    }
+
+    fn event(&mut self, event: &WorkflowEvent) {
+        self.workflow.apply(event);
+        if event.event == EventKind::RunFinished && event.parent_span_id.is_none() {
+            self.status = event.data["status"].as_str().unwrap_or("Finished").into();
+        }
+        self.activity.event(event);
+    }
+
+    fn start(&mut self) -> Result<()> {
+        let pkg = self.catalog.selected()?.load()?;
+        ensure!(
+            self.pkg
+                .as_ref()
+                .is_some_and(|old| old.manifest.inputs == pkg.manifest.inputs),
+            "Inputs changed · Esc then r to reload"
+        );
+        let inputs = self.inputs.parse(&pkg)?;
+        self.workflow.reset(Some(graph::load_graph(&pkg, true)?));
+        self.view.close_details();
+        self.activity.scroll(false).follow();
+        self.activity.scroll(true).follow();
+        self.notice.clear();
+        self.inputs = Inputs::new(&pkg);
+        self.status = "Running".into();
+        self.live = Some(Live::start(self.args.clone(), pkg, inputs));
+        Ok(())
+    }
+
+    fn show(&mut self, menu: Menu) {
+        self.overlay = Some(Overlay::Picker(Picker::new(menu)));
+    }
+
+    pub(super) fn prompt(&self) -> Option<&Prompt> {
+        match &self.overlay {
+            Some(Overlay::Prompt(prompt)) => Some(prompt),
+            _ => None,
+        }
+    }
+
+    pub(super) fn prompt_mut(&mut self) -> Option<&mut Prompt> {
+        match &mut self.overlay {
+            Some(Overlay::Prompt(prompt)) => Some(prompt),
+            _ => None,
+        }
+    }
+
+    pub(super) fn picker(&self) -> Option<&Picker> {
+        match &self.overlay {
+            Some(Overlay::Picker(picker)) => Some(picker),
+            _ => None,
+        }
+    }
+
+    pub(super) fn doc(&self) -> Option<&Document> {
+        match &self.overlay {
+            Some(Overlay::Document(doc)) => Some(doc),
+            _ => None,
+        }
+    }
+
+    pub(super) fn doc_mut(&mut self) -> Option<&mut Document> {
+        match &mut self.overlay {
+            Some(Overlay::Document(doc)) => Some(doc),
+            _ => None,
+        }
+    }
+}

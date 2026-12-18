@@ -1,5 +1,4 @@
 use std::collections::VecDeque;
-use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -10,6 +9,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::action::Action;
+use crate::interaction::{
+    InputStatus, InteractionChannel, InteractionPayload, InteractionRequest, InteractionResponse,
+    PersistTarget,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -70,6 +73,7 @@ impl ApprovalScope {
 pub struct ApprovalDecision {
     pub outcome: ApprovalOutcome,
     pub scope: ApprovalScope,
+    pub persist: Option<PersistTarget>,
 }
 
 impl ApprovalDecision {
@@ -77,6 +81,7 @@ impl ApprovalDecision {
         Self {
             outcome,
             scope: ApprovalScope::Once,
+            persist: None,
         }
     }
 
@@ -84,6 +89,7 @@ impl ApprovalDecision {
         Self {
             outcome: ApprovalOutcome::Approved,
             scope,
+            persist: None,
         }
     }
 }
@@ -106,12 +112,6 @@ pub struct ApprovalRequest {
     pub details: Value,
 }
 
-#[async_trait]
-pub trait ApprovalChannel: Send + Sync {
-    fn id(&self) -> &str;
-    async fn ask(&self, req: ApprovalRequest, deadline: Duration) -> ApprovalDecision;
-}
-
 /// Terminal prompt: `[y]es once`, `[a]lways` for this run, `[n]o`.
 /// Non-interactive stdin is denied immediately.
 #[derive(Debug, Clone)]
@@ -132,44 +132,18 @@ impl Default for TerminalChannel {
 }
 
 #[async_trait]
-impl ApprovalChannel for TerminalChannel {
+impl InteractionChannel for TerminalChannel {
     fn id(&self) -> &str {
         &self.id
     }
 
-    async fn ask(&self, req: ApprovalRequest, deadline: Duration) -> ApprovalDecision {
-        if !std::io::stdin().is_terminal() {
-            return ApprovalDecision::once(ApprovalOutcome::Denied);
-        }
-
-        let summary = match &req.action {
-            Some(a) => format!("{} ({})", a.kind(), a.target_summary()),
-            None => format!("{:?}", req.kind),
-        };
-        let prompt = format!(
-            "[lazyhand approval] Allow {summary}?\n  Reason: {}\n  [y]es once / [a]lways (this run) / [n]o: ",
-            req.reason
-        );
-
-        let handle = tokio::task::spawn_blocking(move || read_terminal_decision(&prompt));
-
-        match tokio::time::timeout(deadline, handle).await {
-            Err(_) => ApprovalDecision::once(ApprovalOutcome::Timeout),
-            Ok(Err(_)) => ApprovalDecision::once(ApprovalOutcome::Unavailable),
-            Ok(Ok(decision)) => decision,
-        }
+    fn is_terminal(&self) -> bool {
+        true
     }
-}
 
-fn read_terminal_decision(prompt: &str) -> ApprovalDecision {
-    let mut err = std::io::stderr();
-    let _ = write!(err, "{prompt}");
-    let _ = err.flush();
-    let mut line = String::new();
-    if std::io::stdin().read_line(&mut line).is_err() {
-        return ApprovalDecision::once(ApprovalOutcome::Denied);
+    async fn request(&self, req: InteractionRequest, deadline: Duration) -> InteractionResponse {
+        crate::terminal::request(req.payload, deadline).await
     }
-    parse_approval_choice(&line)
 }
 
 /// Automatic channel: always returns a fixed decision (`--approve deny` or `--approve allow`).
@@ -203,13 +177,18 @@ impl AutoChannel {
 }
 
 #[async_trait]
-impl ApprovalChannel for AutoChannel {
+impl InteractionChannel for AutoChannel {
     fn id(&self) -> &str {
         &self.id
     }
 
-    async fn ask(&self, _req: ApprovalRequest, _deadline: Duration) -> ApprovalDecision {
-        ApprovalDecision::once(self.outcome)
+    async fn request(&self, req: InteractionRequest, _deadline: Duration) -> InteractionResponse {
+        match req.payload {
+            InteractionPayload::Approval { .. } => ApprovalDecision::once(self.outcome).into(),
+            InteractionPayload::UserInput { .. } => {
+                InteractionResponse::unanswered(InputStatus::Unavailable)
+            }
+        }
     }
 }
 
@@ -239,6 +218,7 @@ struct CompiledScriptRule {
 pub struct ScriptedChannel {
     id: String,
     queue: Mutex<VecDeque<ApprovalOutcome>>,
+    inputs: Mutex<VecDeque<(InputStatus, Value)>>,
     rules: Vec<CompiledScriptRule>,
     default: ApprovalOutcome,
 }
@@ -248,6 +228,7 @@ impl ScriptedChannel {
         Self {
             id: "scripted".into(),
             queue: Mutex::new(outcomes.into_iter().collect()),
+            inputs: Mutex::default(),
             rules: Vec::new(),
             default: ApprovalOutcome::Denied,
         }
@@ -257,6 +238,7 @@ impl ScriptedChannel {
         Ok(Self {
             id: "scripted".into(),
             queue: Mutex::new(VecDeque::new()),
+            inputs: Mutex::default(),
             rules: compile_script_rules(script.rules)?,
             default: script.default,
         })
@@ -278,6 +260,11 @@ impl ScriptedChannel {
             .map_err(|e| e.to_string())?
         };
         Self::from_script(script)
+    }
+
+    pub fn with_inputs(mut self, inputs: impl IntoIterator<Item = (InputStatus, Value)>) -> Self {
+        self.inputs = Mutex::new(inputs.into_iter().collect());
+        self
     }
 
     pub(crate) fn with_id(mut self, id: impl Into<String>) -> Self {
@@ -326,22 +313,35 @@ fn script_rule_matches(rule: &CompiledScriptRule, action: &Action) -> bool {
 }
 
 #[async_trait]
-impl ApprovalChannel for ScriptedChannel {
+impl InteractionChannel for ScriptedChannel {
     fn id(&self) -> &str {
         &self.id
     }
 
-    async fn ask(&self, req: ApprovalRequest, _deadline: Duration) -> ApprovalDecision {
+    fn matches_raw_target(&self) -> bool {
+        true
+    }
+
+    async fn request(&self, req: InteractionRequest, _deadline: Duration) -> InteractionResponse {
+        let InteractionPayload::Approval { request, .. } = req.payload else {
+            let (status, value) = self
+                .inputs
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or((InputStatus::Unavailable, Value::Null));
+            return InteractionResponse::UserInput { status, value };
+        };
         if let Some(next) = self.queue.lock().unwrap().pop_front() {
-            return ApprovalDecision::once(next);
+            return ApprovalDecision::once(next).into();
         }
-        if let Some(action) = &req.action {
+        if let Some(action) = &request.action {
             for rule in &self.rules {
                 if script_rule_matches(rule, action) {
-                    return ApprovalDecision::once(rule.outcome);
+                    return ApprovalDecision::once(rule.outcome).into();
                 }
             }
         }
-        ApprovalDecision::once(self.default)
+        ApprovalDecision::once(self.default).into()
     }
 }
