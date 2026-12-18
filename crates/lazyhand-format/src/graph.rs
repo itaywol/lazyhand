@@ -1,11 +1,15 @@
 //! Static control-flow graph of `harness.main`.
 
+use std::collections::{HashMap, HashSet};
+
+use camino::{Utf8Path, Utf8PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tree_sitter::{Node, Parser, Tree};
 
 use crate::error::{FormatError, SourceLocation};
 use crate::package::HarnessPackage;
+use crate::{Workspace, is_logical_harness_name, mentions_drafts, path_is_drafts};
 
 /// JSON document version written on every [`WorkflowGraph`].
 pub const WORKFLOW_GRAPH_VERSION: u32 = 1;
@@ -38,6 +42,9 @@ pub struct GraphNode {
     /// Last source line, 1-based inclusive.
     pub line_end: usize,
     pub meta: Map<String, Value>,
+    /// Resolved `harness.run` target in an expanded graph.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subgraph: Option<Box<WorkflowGraph>>,
 }
 
 /// How control enters or leaves a node.
@@ -50,6 +57,8 @@ pub enum NodeKind {
     Capability,
     Judge,
     Permission,
+    /// `step(id, fn)`. `meta.id` is present only for a literal ID.
+    /// `meta.label`, `meta.description` and `meta.group` come from LuaDoc.
     Step,
     Check,
     Return,
@@ -58,6 +67,31 @@ pub enum NodeKind {
     Subharness,
     /// An `agent.run` call. `meta.prompt_id` is the prompt, and `meta.allow` when it is a static list.
     Agent,
+}
+
+/// Detail level for workflow nodes.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GraphView {
+    Steps,
+    #[default]
+    Detailed,
+}
+
+impl NodeKind {
+    pub fn visible_in(self, view: GraphView) -> bool {
+        match self {
+            Self::Entry | Self::Exit | Self::Step | Self::Subharness => true,
+            Self::Branch
+            | Self::Loop
+            | Self::Return
+            | Self::Check
+            | Self::Capability
+            | Self::Judge
+            | Self::Permission
+            | Self::Agent => view == GraphView::Detailed,
+        }
+    }
 }
 
 /// Directed edge between two nodes.
@@ -69,7 +103,7 @@ pub struct GraphEdge {
 }
 
 /// Why control follows an edge.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EdgeKind {
     Next,
@@ -94,28 +128,99 @@ impl EdgeKind {
 }
 
 impl WorkflowGraph {
+    /// Keep source IDs and reconnect visible nodes across hidden paths.
+    pub fn filtered(&self, view: GraphView) -> Self {
+        let mut graph = self.clone();
+        if view == GraphView::Steps {
+            graph.filter_steps();
+        }
+        graph
+    }
+
+    fn filter_steps(&mut self) {
+        let node_count = self.nodes.len();
+        let fallback = !self.nodes.iter().any(|node| node.kind == NodeKind::Step);
+        self.nodes.retain_mut(|node| {
+            if let Some(child) = &mut node.subgraph {
+                child.filter_steps();
+            }
+            if fallback && let Some(label) = fallback_label(node) {
+                node.label = label;
+                return true;
+            }
+            node.kind.visible_in(GraphView::Steps)
+        });
+        if self.nodes.len() == node_count {
+            return;
+        }
+        let visible: HashSet<_> = self.nodes.iter().map(|node| node.id.as_str()).collect();
+        let edges = std::mem::take(&mut self.edges);
+        let mut outgoing: HashMap<_, Vec<_>> = HashMap::new();
+        for edge in &edges {
+            outgoing.entry(&edge.from).or_default().push(&edge.to);
+        }
+        let mut visited = HashSet::new();
+        for edge in &edges {
+            if !visible.contains(edge.from.as_str()) {
+                continue;
+            }
+            let mut pending = vec![&edge.to];
+            while let Some(to) = pending.pop() {
+                if !visited.insert((&edge.from, to, edge.kind)) {
+                    continue;
+                }
+                if visible.contains(to.as_str()) {
+                    self.edges.push(GraphEdge {
+                        from: edge.from.clone(),
+                        to: to.clone(),
+                        kind: edge.kind,
+                    });
+                } else if let Some(next) = outgoing.get(to) {
+                    pending.extend(next.iter().rev());
+                }
+            }
+        }
+    }
+
     /// Render a Mermaid `flowchart TD` diagram.
     ///
     /// Branches are diamonds, loops are stadiums, and `true` / `false` / loop edges are labeled.
     pub fn to_mermaid(&self) -> String {
         let mut out = String::from("flowchart TD\n");
+        self.write_mermaid(&mut out, "");
+        out
+    }
+
+    fn write_mermaid(&self, out: &mut String, prefix: &str) {
         for node in &self.nodes {
-            out.push_str(&mermaid_node(node));
-            out.push('\n');
+            let id = format!("{prefix}{}", node.id);
+            if let Some(child) = &node.subgraph {
+                out.push_str(&format!(
+                    "  subgraph {id}[\"{}\"]\n",
+                    mermaid_label(&node.label)
+                ));
+                child.write_mermaid(out, &format!("{id}_"));
+                out.push_str("  end\n");
+            } else {
+                out.push_str(&mermaid_node(node, &id));
+                out.push('\n');
+            }
         }
         for edge in &self.edges {
             if edge.kind == EdgeKind::Next {
-                out.push_str(&format!("  {} --> {}\n", edge.from, edge.to));
+                out.push_str(&format!(
+                    "  {prefix}{} --> {prefix}{}\n",
+                    edge.from, edge.to
+                ));
             } else {
                 out.push_str(&format!(
-                    "  {} -->|{}| {}\n",
+                    "  {prefix}{} -->|{}| {prefix}{}\n",
                     edge.from,
                     edge.kind.as_str(),
                     edge.to
                 ));
             }
         }
-        out
     }
 }
 
@@ -128,7 +233,8 @@ pub fn build_workflow_graph(pkg: &HarnessPackage) -> Result<WorkflowGraph, Forma
         .ok_or_else(|| graph_err(&file, 1, "harness.lua must define `function harness.main`"))?;
     let mut builder = Builder {
         src,
-        file: file.clone(),
+        file,
+        docs: step_docs(src, tree.root_node()),
         nodes: Vec::new(),
         edges: Vec::new(),
     };
@@ -142,9 +248,132 @@ pub fn build_workflow_graph(pkg: &HarnessPackage) -> Result<WorkflowGraph, Forma
     })
 }
 
-fn mermaid_node(node: &GraphNode) -> String {
+/// Recursively expand statically resolvable child harnesses without executing Lua.
+pub fn build_expanded_workflow_graph(pkg: &HarnessPackage) -> Result<WorkflowGraph, FormatError> {
+    let root = pkg
+        .root
+        .canonicalize_utf8()
+        .unwrap_or_else(|_| pkg.root.clone());
+    let workspace = Workspace::discover(root.as_std_path());
+    let mut graph = build_workflow_graph(pkg)?;
+    expand_children(&mut graph, workspace.as_ref(), &mut vec![root]);
+    Ok(graph)
+}
+
+fn expand_children(
+    graph: &mut WorkflowGraph,
+    workspace: Option<&Workspace>,
+    stack: &mut Vec<Utf8PathBuf>,
+) {
+    const MAX_CHILD_DEPTH: usize = 8;
+    if stack.len() > MAX_CHILD_DEPTH {
+        return;
+    }
+    for node in &mut graph.nodes {
+        if node.kind != NodeKind::Subharness {
+            continue;
+        }
+        let Some(target) = node.meta.get("target").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(dir) = child_dir(stack.last().unwrap(), workspace, target.trim()) else {
+            continue;
+        };
+        if stack.contains(&dir) {
+            continue;
+        }
+        let Ok(mut child) = HarnessPackage::load(&dir).and_then(|pkg| build_workflow_graph(&pkg))
+        else {
+            continue;
+        };
+        stack.push(dir);
+        expand_children(&mut child, workspace, stack);
+        stack.pop();
+        node.subgraph = Some(Box::new(child));
+    }
+}
+
+fn child_dir(
+    parent: &Utf8Path,
+    workspace: Option<&Workspace>,
+    target: &str,
+) -> Option<Utf8PathBuf> {
+    if target.is_empty() || mentions_drafts(target) || Utf8Path::new(target).is_absolute() {
+        return None;
+    }
+    let (dir, boundary) = if is_logical_harness_name(target) {
+        let workspace = workspace?;
+        let member = workspace.find_member(target).ok()??;
+        (
+            Utf8PathBuf::from_path_buf(member.dir).ok()?,
+            workspace.root.as_path(),
+        )
+    } else {
+        (parent.join(target), parent)
+    };
+    let dir = dir.canonicalize_utf8().ok()?;
+    (dir.starts_with(boundary) && !path_is_drafts(dir.as_std_path())).then_some(dir)
+}
+
+fn fallback_label(node: &GraphNode) -> Option<String> {
+    let key = match node.kind {
+        NodeKind::Agent => "prompt_id",
+        NodeKind::Judge => "prompt",
+        NodeKind::Subharness => "target",
+        NodeKind::Permission | NodeKind::Capability => "action",
+        _ => return None,
+    };
+    let id = node
+        .meta
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or(&node.label);
+    Some(truncate(humanize(id.trim_start_matches("./"))))
+}
+
+fn humanize(id: &str) -> String {
+    let label = id.replace(['_', '-', '.'], " ");
+    let mut chars = label.trim().chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+        None => id.to_owned(),
+    }
+}
+
+fn step_docs<'a>(src: &'a str, root: Node<'_>) -> HashMap<usize, Vec<&'a str>> {
+    let mut docs = HashMap::new();
+    let mut lines = Vec::new();
+    let mut offset = 0;
+    for (row, line) in src.split_inclusive('\n').enumerate() {
+        let trimmed = line.trim_start();
+        let start = offset + line.len() - trimmed.len();
+        offset += line.len();
+        if let Some(doc) = trimmed.strip_prefix("---")
+            && !doc.starts_with('-')
+            && root
+                .named_descendant_for_byte_range(start, start + 3)
+                .is_some_and(|node| node.kind() == "comment")
+        {
+            lines.push(doc.trim());
+        } else if !lines.is_empty() {
+            docs.insert(row, std::mem::take(&mut lines));
+        }
+    }
+    docs
+}
+
+fn statement_row(mut node: Node<'_>) -> usize {
+    while let Some(parent) = node.parent() {
+        if parent.kind() == "block" {
+            break;
+        }
+        node = parent;
+    }
+    node.start_position().row
+}
+
+fn mermaid_node(node: &GraphNode, id: &str) -> String {
     let label = mermaid_label(&node.label);
-    let id = &node.id;
     match node.kind {
         NodeKind::Branch => format!("  {id}{{\"{label}\"}}"),
         NodeKind::Loop => format!("  {id}([\"{label}\"])"),
@@ -297,6 +526,7 @@ struct Chain {
 struct Builder<'a> {
     src: &'a str,
     file: String,
+    docs: HashMap<usize, Vec<&'a str>>,
     nodes: Vec<GraphNode>,
     edges: Vec<GraphEdge>,
 }
@@ -382,7 +612,7 @@ impl<'a> Builder<'a> {
         let pre = self.chain(&collect_calls(cond, self.src), incoming);
         let id = self.add(
             NodeKind::Branch,
-            self.opened_label(stmt, "consequence", " then"),
+            self.opened_label(stmt, "condition"),
             line_span(stmt).0,
             line_span(stmt).1,
         );
@@ -454,7 +684,7 @@ impl<'a> Builder<'a> {
         let (start, end) = line_span(alt);
         let id = self.add(
             NodeKind::Branch,
-            self.opened_label(alt, "consequence", " then"),
+            self.opened_label(alt, "condition"),
             start,
             end,
         );
@@ -481,7 +711,7 @@ impl<'a> Builder<'a> {
         let (start, end) = line_span(stmt);
         let loop_id = self.add(
             NodeKind::Loop,
-            self.opened_label(stmt, "body", " do"),
+            self.opened_label(stmt, "condition"),
             start,
             end,
         );
@@ -507,7 +737,7 @@ impl<'a> Builder<'a> {
         let (start, end) = line_span(stmt);
         let loop_id = self.add(
             NodeKind::Loop,
-            self.opened_label(stmt, "body", " do"),
+            self.opened_label(stmt, "clause"),
             start,
             end,
         );
@@ -634,17 +864,18 @@ impl<'a> Builder<'a> {
             };
         }
         let mut entry = None;
-        let mut returns = Vec::new();
         let mut breaks = Vec::new();
         for call in calls {
-            let Some(info) = describe_call(*call, self.src) else {
+            let Some(mut info) = describe_call(*call, self.src) else {
                 continue;
             };
+            if info.kind == NodeKind::Step {
+                let docs = self.docs.remove(&statement_row(*call)).unwrap_or_default();
+                info.annotate_step(&docs);
+            }
             let (start, end) = line_span(*call);
             let id = self.add(info.kind, info.label, start, end);
-            if let Some(node) = self.nodes.iter_mut().find(|node| node.id == id) {
-                node.meta = info.meta;
-            }
+            self.nodes.last_mut().unwrap().meta = info.meta;
             if entry.is_none() {
                 entry = Some(id.clone());
             }
@@ -659,9 +890,10 @@ impl<'a> Builder<'a> {
                         kind: EdgeKind::Next,
                     }],
                 );
-                returns.extend(inner.returns);
                 breaks.extend(inner.breaks);
                 incoming = inner.fall;
+                // A callback return resumes the caller of step, not the harness exit.
+                incoming.extend(inner.returns);
                 continue;
             }
             incoming = vec![EdgeEnd {
@@ -673,8 +905,8 @@ impl<'a> Builder<'a> {
             entry,
             exits: Exits {
                 fall: incoming,
-                returns,
                 breaks,
+                ..Exits::default()
             },
         }
     }
@@ -689,6 +921,7 @@ impl<'a> Builder<'a> {
             line_start,
             line_end: line_end.max(line_start),
             meta: Map::new(),
+            subgraph: None,
         });
         id
     }
@@ -714,27 +947,11 @@ impl<'a> Builder<'a> {
         });
     }
 
-    fn opened_label(&self, stmt: Node<'_>, body_field: &str, suffix: &str) -> String {
-        let body = stmt.child_by_field_name(body_field);
-        let end = body
-            .map(|body| body.start_byte())
-            .unwrap_or(stmt.end_byte());
-        let start = stmt.start_byte();
-        let raw = self.src.get(start..end.max(start)).unwrap_or("");
-        let mut label = compact(raw);
-        if body.is_none()
-            && let Some(rest) = label.strip_suffix(" end")
-        {
-            label = rest.to_string();
-        }
-        if let Some(rest) = label.strip_suffix(suffix) {
-            label = rest.to_string();
-        }
-        if label.is_empty() {
-            stmt.kind().trim_end_matches("_statement").to_string()
-        } else {
-            label
-        }
+    fn opened_label(&self, stmt: Node<'_>, field: &str) -> String {
+        let Some(header) = stmt.child_by_field_name(field) else {
+            return stmt.kind().trim_end_matches("_statement").to_string();
+        };
+        compact(&self.src[stmt.start_byte()..header.end_byte()])
     }
 
     fn cover_gaps(&mut self, start: usize, end: usize) {
@@ -769,6 +986,28 @@ struct CallInfo {
     kind: NodeKind,
     label: String,
     meta: Map<String, Value>,
+}
+
+impl CallInfo {
+    fn annotate_step(&mut self, docs: &[&str]) {
+        let mut plain = docs
+            .iter()
+            .copied()
+            .filter(|line| !line.is_empty() && !line.starts_with('@'));
+        if let Some(label) = plain.next() {
+            self.label = label.to_owned();
+        }
+        insert_str(&mut self.meta, "label", &self.label);
+        let description = plain.collect::<Vec<_>>().join("\n");
+        if !description.is_empty() {
+            insert_str(&mut self.meta, "description", &description);
+        }
+        if let Some(group) = docs.iter().find_map(|line| line.strip_prefix("@group "))
+            && !group.trim().is_empty()
+        {
+            insert_str(&mut self.meta, "group", group.trim());
+        }
+    }
 }
 
 fn describe_call(call: Node<'_>, src: &str) -> Option<CallInfo> {
@@ -842,6 +1081,15 @@ fn describe_call(call: Node<'_>, src: &str) -> Option<CallInfo> {
             }
             (NodeKind::Capability, with_detail("http.request", url))
         }
+        ("input", Some("ask")) => {
+            insert_str(&mut meta, "capability", "input");
+            insert_str(&mut meta, "action", "input.ask");
+            let prompt = arg_table(call).and_then(|table| table_string_field(table, "prompt", src));
+            if let Some(prompt) = &prompt {
+                insert_str(&mut meta, "prompt", prompt);
+            }
+            (NodeKind::Capability, with_detail("input.ask", prompt))
+        }
         ("judge", None) => {
             let prompt = arg_table(call).and_then(|table| table_string_field(table, "prompt", src));
             if let Some(prompt) = &prompt {
@@ -890,8 +1138,14 @@ fn describe_call(call: Node<'_>, src: &str) -> Option<CallInfo> {
             let name = first_string_arg(call, src);
             if let Some(name) = &name {
                 insert_str(&mut meta, "name", name);
+                insert_str(&mut meta, "id", name);
             }
-            (NodeKind::Step, with_detail("step", name))
+            (
+                NodeKind::Step,
+                name.as_deref()
+                    .map(humanize)
+                    .unwrap_or_else(|| "step".into()),
+            )
         }
         ("check", Some("record")) => {
             let name = first_string_arg(call, src);
@@ -1205,7 +1459,7 @@ end
                 ("n10", NodeKind::Check, "check.record more"),
                 ("n11", NodeKind::Loop, "repeat until done"),
                 ("n12", NodeKind::Permission, "permissions.request fs.write"),
-                ("n13", NodeKind::Step, "step wrap"),
+                ("n13", NodeKind::Step, "Wrap"),
                 ("n14", NodeKind::Capability, "fs.read in.txt"),
                 ("n15", NodeKind::Return, "return { status = \"ok\" }"),
                 ("n16", NodeKind::Exit, "exit"),
@@ -1317,6 +1571,235 @@ end
     }
 
     #[test]
+    fn step_labels_use_only_adjacent_luadoc_on_the_calling_statement() {
+        let graph = graph_of(
+            r#"function harness.main()
+  --- Not a step
+  local route = judge { prompt = "route" }
+  --- Choose a workflow
+  --- Match this task.
+  --- @group Routing
+  --- Use the best candidate.
+  local match =
+    step("route_task", function() end)
+  -- Not a label
+  step("route_task", function() end)
+  --- Too far away
+
+  step("explore_task", function() end)
+  local note = [[
+  --- Not a comment]]
+  step("save_note", function() end)
+  if route then
+    --- Publish results
+    return step(route.id, function() end)
+  end
+end"#,
+        );
+        assert_eq!(graph.nodes[1].label, "judge route");
+        let step = &graph.nodes[2];
+        assert_eq!(step.label, "Choose a workflow");
+        assert_eq!(step.meta["label"], step.label);
+        assert_eq!(step.meta["id"], "route_task");
+        assert_eq!(
+            step.meta["description"],
+            "Match this task.\nUse the best candidate."
+        );
+        assert_eq!(step.meta["group"], "Routing");
+        assert_eq!(step.line_start, 9);
+        assert_eq!(graph.nodes[3].label, "Route task");
+        assert_eq!(graph.nodes[4].label, "Explore task");
+        assert_eq!(graph.nodes[5].label, "Save note");
+        assert_eq!(graph.nodes[6].label, "if route");
+        assert_eq!(graph.nodes[7].label, "Publish results");
+        assert!(!graph.nodes[7].meta.contains_key("id"));
+        assert!(graph.to_mermaid().contains("Choose a workflow"));
+    }
+
+    #[test]
+    fn steps_reconnect_alternatives_and_cycles_without_duplicate_edges() {
+        let graph = graph_of(
+            r#"function harness.main()
+  step("start", function()
+    agent.run("work")
+    judge { prompt = "rate" }
+    fs.read("input")
+  end)
+  while waiting do check.record("busy", true) end
+  if ready then
+    harness.run("child")
+  else
+    permissions.request { action = "fs.write" }
+  end
+  step("finish", function() end)
+end"#,
+        );
+        assert_eq!(graph.filtered(GraphView::Detailed), graph);
+        let steps = graph.filtered(GraphView::Steps);
+        assert_eq!(
+            steps.nodes.iter().map(|node| node.kind).collect::<Vec<_>>(),
+            [
+                NodeKind::Entry,
+                NodeKind::Step,
+                NodeKind::Subharness,
+                NodeKind::Step,
+                NodeKind::Exit
+            ]
+        );
+        let edges: Vec<_> = steps
+            .edges
+            .iter()
+            .map(|edge| (edge.from.as_str(), edge.to.as_str()))
+            .collect();
+        assert_eq!(
+            edges,
+            [
+                ("n1", "n2"),
+                ("n2", "n9"),
+                ("n2", "n11"),
+                ("n9", "n11"),
+                ("n11", "n12")
+            ]
+        );
+    }
+
+    #[test]
+    fn step_free_graph_falls_back_to_humanized_action_nodes() {
+        let graph = graph_of(
+            r#"function harness.main()
+  agent.run("read_issue")
+  judge { prompt = "rank-issues" }
+  harness.run("prepare_reply")
+  permissions.request { action = "fs.write" }
+  check.record("done", true)
+  return fs.read("reply")
+end"#,
+        )
+        .filtered(GraphView::Steps);
+        assert_eq!(
+            graph
+                .nodes
+                .iter()
+                .map(|node| node.label.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "harness.main",
+                "Read issue",
+                "Rank issues",
+                "Prepare reply",
+                "Fs write",
+                "Fs read",
+                "exit"
+            ]
+        );
+        assert_eq!(graph.edges.len(), graph.nodes.len() - 1);
+    }
+
+    #[test]
+    fn nested_step_returns_resume_the_enclosing_block() {
+        let graph = graph_of(
+            r#"function harness.main()
+  step("outer", function()
+    step("inner", function()
+      return harness.run("child")
+    end)
+    return judge { prompt = "review" }
+  end)
+  check.record("complete", true)
+end"#,
+        );
+        assert_eq!(
+            graph.nodes.iter().map(|n| n.kind).collect::<Vec<_>>(),
+            [
+                NodeKind::Entry,
+                NodeKind::Step,
+                NodeKind::Step,
+                NodeKind::Subharness,
+                NodeKind::Return,
+                NodeKind::Judge,
+                NodeKind::Return,
+                NodeKind::Check,
+                NodeKind::Exit
+            ]
+        );
+        assert_eq!(graph.edges.len(), graph.nodes.len() - 1);
+        for (pair, edge) in graph.nodes.windows(2).zip(&graph.edges) {
+            assert_eq!(edge.from, pair[0].id);
+            assert_eq!(edge.to, pair[1].id);
+        }
+    }
+
+    #[test]
+    fn expansion_resolves_nested_step_children_and_stops_at_cycles() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = Utf8Path::from_path(tmp.path()).unwrap();
+        std::fs::write(
+            root.join("lazyhand.toml"),
+            "[workspace]\nharnesses = ['.', 'harnesses/*']\n",
+        )
+        .unwrap();
+        for (path, name, body) in [
+            (
+                ".",
+                "root",
+                r#"
+                step("delegate", function()
+                  return harness.run("child")
+                end)
+                harness.run(inputs.target)
+                harness.run("missing")
+                harness.run("./_drafts/draft")
+            "#,
+            ),
+            (
+                "harnesses/child",
+                "child",
+                r#"
+                step("submit", function() return harness.run("./nested") end)
+            "#,
+            ),
+            (
+                "harnesses/child/nested",
+                "nested",
+                r#"
+                agent.run("inspect_issue")
+                harness.run("root")
+            "#,
+            ),
+            ("_drafts/draft", "draft", "return {}"),
+        ] {
+            let dir = root.join(path);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("manifest.yaml"),
+                format!("schema: lazyhand/1\nname: {name}\nversion: 0.1.0\n"),
+            )
+            .unwrap();
+            std::fs::write(
+                dir.join("harness.lua"),
+                format!("function harness.main(inputs)\n{body}\nend"),
+            )
+            .unwrap();
+        }
+        let pkg = HarnessPackage::load(root).unwrap();
+        let plain = build_workflow_graph(&pkg).unwrap();
+        assert!(!serde_json::to_string(&plain).unwrap().contains("subgraph"));
+        let graph = build_expanded_workflow_graph(&pkg)
+            .unwrap()
+            .filtered(GraphView::Steps);
+        let child = graph.nodes[2].subgraph.as_ref().unwrap();
+        assert_eq!(child.harness, "child");
+        assert!(graph.nodes[3..].iter().all(|node| node.subgraph.is_none()));
+        let nested = child.nodes[2].subgraph.as_ref().unwrap();
+        assert_eq!(nested.harness, "nested");
+        assert_eq!(nested.nodes[1].label, "Inspect issue");
+        assert!(nested.nodes[2].subgraph.is_none());
+        let mermaid = graph.to_mermaid();
+        assert!(mermaid.contains("subgraph n3["));
+        assert!(mermaid.contains("n3_n3_n1 --> n3_n3_n2"));
+    }
+
+    #[test]
     fn harness_run_is_a_subharness_node() {
         let graph = graph_of(
             r#"function harness.main(inputs)
@@ -1389,6 +1872,26 @@ end
         assert!(dynamic_node.meta.get("prompt_id").is_none());
         assert!(dynamic_node.meta.get("allow").is_none());
         assert_eq!(dynamic_node.label, "agent.run");
+    }
+
+    #[test]
+    fn input_requests_are_capabilities_without_values_or_defaults() {
+        let graph = graph_of(
+            r#"function harness.main(inputs)
+  local reply = input.ask { prompt = "Your name?", secret = true, default = "hidden" }
+  input.ask({ prompt = inputs.question })
+end"#,
+        );
+        let first = &graph.nodes[1];
+        assert_eq!(first.kind, NodeKind::Capability);
+        assert_eq!(first.label, "input.ask Your name?");
+        assert_eq!(first.meta["capability"], "input");
+        assert_eq!(first.meta["action"], "input.ask");
+        assert_eq!(first.meta["prompt"], "Your name?");
+        assert!(!first.meta.contains_key("default"));
+        assert_eq!(graph.nodes[2].label, "input.ask");
+        assert!(!graph.nodes[2].meta.contains_key("prompt"));
+        assert_eq!(graph.filtered(GraphView::Steps).nodes.len(), 4);
     }
 
     #[test]
