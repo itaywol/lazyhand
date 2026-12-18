@@ -18,7 +18,12 @@ pub(super) struct Sheet {
 }
 
 impl Sheet {
-    fn new(title: impl Into<String>, rows: Vec<Line<'static>>, focus: usize, color: Color) -> Self {
+    pub(super) fn new(
+        title: impl Into<String>,
+        rows: Vec<Line<'static>>,
+        focus: usize,
+        color: Color,
+    ) -> Self {
         Self {
             title: title.into(),
             rows,

@@ -157,6 +157,7 @@ impl App {
                 Ok(Update::Prompt(request, reply)) => {
                     if !reply.is_closed() && !live.cancel.is_cancelled() {
                         self.picker = None;
+                        self.workflow.inspection = None;
                         self.prompt = Some(Box::new(Prompt::new(*request, reply)));
                         break;
                     }

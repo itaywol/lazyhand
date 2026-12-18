@@ -23,6 +23,10 @@ pub(super) enum Action {
     Resize(i16),
     Sidebar,
     Graph,
+    Canvas,
+    InspectNode,
+    Pan(i16, i16),
+    Scale(bool),
     Fold,
     Follow,
     GraphLine(i16),
@@ -89,6 +93,9 @@ pub(super) fn bindings(app: &App) -> Vec<Binding> {
         keys.extend(pages);
         return keys;
     }
+    if app.workflow.inspection.is_some() {
+        return vec![back, pages[0], pages[1]];
+    }
     if let Some(picker) = &app.picker {
         if matches!(picker.menu, Menu::Confirm { .. }) {
             return vec![
@@ -153,7 +160,7 @@ pub(super) fn hints(app: &App) -> Vec<Binding> {
         keys.retain(|key| {
             matches!(
                 key.action,
-                Run | Back | Review | Details | Commands | FocusNext
+                Run | Back | Review | Details | Commands | FocusNext | InspectNode
             )
         });
         keys.truncate(3);
@@ -211,6 +218,7 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
     let mut keys = vec![];
     let live = app.live.is_some();
     let browse = !live && !app.view.replay;
+    let canvas = app.view.focus == Focus::Workflow && app.workflow.canvas();
     let draft = app.catalog.selected().is_ok_and(|item| item.draft);
     if app.view.zoom {
         keys.push(bind(Esc, Back, "restore split"));
@@ -221,7 +229,9 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
     } else if app.view.focus != Focus::Browse && !live {
         keys.push(bind(Esc, Back, "browse"));
     }
-    if browse && app.pkg.is_some() {
+    if canvas {
+        keys.push(bind(Enter, InspectNode, "inspect node"));
+    } else if browse && app.pkg.is_some() {
         keys.push(bind(
             Enter,
             Run,
@@ -259,6 +269,7 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
             },
         ),
         bind(Char('g'), Graph, "steps / detailed"),
+        bind(Char('c'), Canvas, "canvas / list"),
     ]);
     if browse && app.catalog.workspace.is_some() {
         keys.push(bind(Char('w'), Harnesses, "harnesses"));
@@ -275,7 +286,20 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
         bind(Char(' '), Fold, "fold / expand children"),
         bind(BackTab, FocusPrevious, "previous pane"),
     ]);
-    if app.view.focus == Focus::Browse && browse && app.catalog.items.len() > 1 {
+    if canvas {
+        keys.extend([
+            bind(Up, Line(-1), "node above"),
+            bind(Down, Line(1), "node below"),
+            bind(Left, GraphLine(-1), "node left"),
+            bind(Right, GraphLine(1), "node right"),
+            bind(Char('+'), Scale(true), "zoom in"),
+            bind(Char('-'), Scale(false), "zoom out"),
+            bind(Char('H'), Pan(-6, 0), "pan left"),
+            bind(Char('L'), Pan(6, 0), "pan right"),
+            bind(Char('K'), Pan(0, -3), "pan up"),
+            bind(Char('J'), Pan(0, 3), "pan down"),
+        ]);
+    } else if app.view.focus == Focus::Browse && browse && app.catalog.items.len() > 1 {
         keys.extend([
             bind(Up, Switch(false), "previous harness"),
             bind(Down, Switch(true), "next harness"),
@@ -286,7 +310,7 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
             bind(Down, Line(1), "scroll down"),
         ]);
     }
-    if !app.view.zoom || app.view.focus == Focus::Workflow {
+    if !canvas && (!app.view.zoom || app.view.focus == Focus::Workflow) {
         keys.extend([
             bind(Left, GraphLine(-1), "graph up"),
             bind(Right, GraphLine(1), "graph down"),

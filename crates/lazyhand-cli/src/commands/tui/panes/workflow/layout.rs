@@ -1,0 +1,264 @@
+use std::collections::HashMap;
+
+use lazyhand_format::{EdgeKind, GraphView, NodeKind};
+use lazyhand_telemetry::{GraphSnapshot, NodeSnapshot, NodeStatus};
+use ratatui::text::Line;
+
+use super::label;
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Scale {
+    Compact,
+    #[default]
+    Normal,
+    Expanded,
+}
+
+#[derive(Default, Clone, Copy, Debug)]
+pub(super) struct Point {
+    pub x: usize,
+    pub y: usize,
+}
+
+pub(super) struct Card<'a> {
+    pub node: &'a NodeSnapshot,
+    pub harness: &'a str,
+    pub depth: usize,
+    pub center: Point,
+    pub width: usize,
+    pub height: usize,
+    pub text: Vec<String>,
+}
+
+impl Card<'_> {
+    pub fn top(&self) -> usize {
+        self.center.y - self.height / 2
+    }
+
+    pub fn bottom(&self) -> usize {
+        self.top() + self.height - 1
+    }
+}
+
+pub(super) struct Link {
+    pub from: usize,
+    pub to: usize,
+    pub kind: EdgeKind,
+    pub lane: Option<usize>,
+    pub highlighted: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Scene<'a> {
+    pub cards: Vec<Card<'a>>,
+    pub links: Vec<Link>,
+    pub size: Point,
+}
+
+impl<'a> Scene<'a> {
+    pub fn new(
+        graph: &'a GraphSnapshot,
+        view: GraphView,
+        folded: bool,
+        scale: Scale,
+        width: usize,
+    ) -> Self {
+        let mut scene = Self::default();
+        scene.append(graph, None, 0, folded);
+        scene.place(view, folded, scale, width);
+        scene
+    }
+
+    // IDs are local to a harness. An expanded call shares its card with the child's entry.
+    fn append(
+        &mut self,
+        graph: &'a GraphSnapshot,
+        caller: Option<usize>,
+        depth: usize,
+        folded: bool,
+    ) -> Option<usize> {
+        let mut ports = HashMap::new();
+        let mut exit = None;
+        for node in &graph.nodes {
+            if node.node.kind == NodeKind::Entry
+                && let Some(index) = caller
+            {
+                ports.insert(&node.node.id, (index, index));
+                continue;
+            }
+            let index = self.cards.len();
+            self.cards.push(Card {
+                node,
+                harness: &graph.harness,
+                depth,
+                center: Point::default(),
+                width: 0,
+                height: 0,
+                text: vec![],
+            });
+            if node.node.kind == NodeKind::Exit {
+                exit = Some(index);
+            }
+            let mut end = index;
+            if !folded && let Some(child) = &node.subgraph {
+                end = self
+                    .append(child, Some(index), depth + 1, folded)
+                    .unwrap_or(index);
+            }
+            ports.insert(&node.node.id, (index, end));
+        }
+        for edge in &graph.edges {
+            if let (Some(&(_, from)), Some(&(to, _))) = (ports.get(&edge.from), ports.get(&edge.to))
+            {
+                self.links.push(Link {
+                    from,
+                    to,
+                    kind: edge.kind,
+                    lane: None,
+                    highlighted: false,
+                });
+            }
+        }
+        exit
+    }
+
+    fn place(&mut self, view: GraphView, folded: bool, scale: Scale, width: usize) {
+        let n = self.cards.len();
+        let mut rank = vec![0; n];
+        let mut incoming = vec![vec![]; n];
+        let mut taken = vec![0; n];
+        let seen = |i: usize| {
+            !matches!(
+                self.cards[i].node.status,
+                NodeStatus::Pending | NodeStatus::Skipped
+            )
+        };
+        for link in &self.links {
+            if link.from < link.to {
+                incoming[link.to].push(link.from);
+                if seen(link.to) {
+                    taken[link.from] += 1;
+                }
+            }
+        }
+        // The format emits nodes in source order, with back edges returning to earlier nodes.
+        let mut rows: Vec<Vec<usize>> = vec![];
+        for (i, parents) in incoming.iter().enumerate() {
+            let level = parents.iter().map(|&p| rank[p] + 1).max().unwrap_or(0);
+            rank[i] = level;
+            if level == rows.len() {
+                rows.push(vec![]);
+            }
+            rows[level].push(i);
+        }
+        let mut left = vec![];
+        let mut right = vec![];
+        let mut gaps = vec![1; rows.len() + 1];
+        for link in &mut self.links {
+            let (a, b) = (rank[link.from], rank[link.to]);
+            link.highlighted = seen(link.from) && seen(link.to) && taken[link.from] == 1 && a < b;
+            if b != a + 1 {
+                let tracks = if b <= a { &mut left } else { &mut right };
+                let track = tracks
+                    .iter()
+                    .position(|&last| last < a.min(b))
+                    .unwrap_or(tracks.len());
+                if track == tracks.len() {
+                    tracks.push(0);
+                }
+                tracks[track] = a.max(b);
+                link.lane = Some(track);
+                gaps[a + 1] = 3;
+                gaps[b] = 3;
+            } else if rows[a].len() > 1 || rows[b].len() > 1 || link.kind != EdgeKind::Next {
+                gaps[b] = 3;
+            }
+        }
+        let margin = 2 + 2 * left.len().max(right.len());
+        let columns = rows.iter().map(Vec::len).max().unwrap_or(1);
+        let available = width.saturating_sub(2 * margin + 3 * (columns - 1)) / columns;
+        let card_width = match scale {
+            Scale::Compact => 17,
+            Scale::Normal => available.clamp(19, 31) | 1,
+            Scale::Expanded => 39,
+        };
+        let pitch = card_width + 3;
+        let total = (columns - 1) * pitch + card_width + 2 * margin;
+        let mut y = 0;
+        for (level, row) in rows.iter().enumerate() {
+            y += gaps[level];
+            let mut height = 1;
+            for &index in row {
+                let card = &mut self.cards[index];
+                let terminal = matches!(card.node.node.kind, NodeKind::Entry | NodeKind::Exit);
+                let name = label(card.node, card.harness, card.depth, view, folded);
+                card.width = card_width;
+                card.text = wrap(
+                    &name,
+                    card_width - 6,
+                    if terminal || scale == Scale::Compact {
+                        1
+                    } else {
+                        2
+                    },
+                );
+                card.height = if terminal || scale == Scale::Compact {
+                    1
+                } else {
+                    2 + card.text.len() + usize::from(scale == Scale::Expanded)
+                };
+                height = height.max(card.height);
+            }
+            let first = (total - (row.len() - 1) * pitch) / 2;
+            for (column, &index) in row.iter().enumerate() {
+                let card = &mut self.cards[index];
+                card.center = Point {
+                    x: first + column * pitch,
+                    y: y + height / 2,
+                };
+                card.height = height;
+            }
+            y += height;
+        }
+        self.size = Point {
+            x: total,
+            y: y + gaps[rows.len()],
+        };
+        for link in &mut self.links {
+            if let Some(lane) = &mut link.lane {
+                let offset = 1 + *lane * 2;
+                *lane = if link.to <= link.from {
+                    offset
+                } else {
+                    total - 1 - offset
+                };
+            }
+        }
+    }
+}
+
+fn wrap(text: &str, width: usize, lines: usize) -> Vec<String> {
+    let mut rest = text.trim();
+    let mut result = Vec::new();
+    while Line::from(rest).width() > width {
+        let last = result.len() + 1 == lines;
+        let limit = width - usize::from(last);
+        let mut end = 0;
+        for (i, ch) in rest.char_indices() {
+            let next = i + ch.len_utf8();
+            if Line::from(&rest[..next]).width() > limit {
+                break;
+            }
+            end = next;
+        }
+        if last {
+            result.push(format!("{}…", rest[..end].trim_end()));
+            return result;
+        }
+        let split = rest[..end].rfind(' ').unwrap_or(end);
+        result.push(rest[..split].to_owned());
+        rest = rest[split..].trim_start();
+    }
+    result.push(rest.to_owned());
+    result
+}

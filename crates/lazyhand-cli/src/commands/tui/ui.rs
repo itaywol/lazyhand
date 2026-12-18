@@ -18,11 +18,13 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
         app.catalog.workspace.is_some() && app.doc.is_none(),
         app.live.is_some(),
     );
+    let graph = app.workflow.snapshot();
     let sheet = app
         .prompt
         .as_ref()
         .map(|p| p.sheet(width))
-        .or_else(|| app.picker.as_ref().map(|p| p.sheet(&app.catalog, width)));
+        .or_else(|| app.picker.as_ref().map(|p| p.sheet(&app.catalog, width)))
+        .or_else(|| graph.as_ref().and_then(|g| app.workflow.sheet(g)));
     let dock_height = if let Some(sheet) = &sheet {
         sheet.desired_height(width)
     } else if app.inputs.editing() {
@@ -37,7 +39,6 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
         footer.line_count(area.width).clamp(1, 3) as u16,
         dock_height,
     );
-    let graph = app.workflow.snapshot();
     header(frame, app, &regions, graph.as_ref(), spin);
     if let Some(sidebar) = regions.sidebar {
         panes::sidebar(frame, sidebar, &app.catalog);
@@ -71,7 +72,12 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     }
     if let Some(sheet) = sheet {
         let mut auto = panes::Viewport::default();
-        let scroll = app.prompt.as_mut().map_or(&mut auto, |p| &mut p.scroll);
+        let scroll = app
+            .prompt
+            .as_mut()
+            .map(|p| &mut p.scroll)
+            .or(app.workflow.inspection.as_mut())
+            .unwrap_or(&mut auto);
         sheet.draw(frame, regions.dock, scroll);
         if scroll.scrollable() && app.prompt.is_some() {
             footer = hints(app, area.width, true);

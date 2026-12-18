@@ -1,0 +1,238 @@
+use lazyhand_format::EdgeKind;
+use lazyhand_telemetry::NodeStatus;
+use ratatui::{prelude::*, widgets::Paragraph};
+
+use super::super::super::theme::*;
+use super::layout::{Card, Point, Scale, Scene};
+use super::status_icon;
+
+#[derive(Default)]
+struct Wire {
+    mask: usize,
+    lit: bool,
+    arrow: bool,
+}
+
+struct Surface<'a, 'b> {
+    frame: &'a mut Frame<'b>,
+    area: Rect,
+    offset: Point,
+    wires: Vec<Wire>,
+}
+
+impl Surface<'_, '_> {
+    fn text(&mut self, x: usize, y: usize, width: usize, line: Line) {
+        let Some(row) = y.checked_sub(self.offset.y) else {
+            return;
+        };
+        let skip = self.offset.x.saturating_sub(x);
+        let col = x.saturating_sub(self.offset.x);
+        if row >= self.area.height as usize || col >= self.area.width as usize || skip >= width {
+            return;
+        }
+        let visible = (width - skip).min(self.area.width as usize - col);
+        self.frame.render_widget(
+            Paragraph::new(line).scroll((0, skip as u16)),
+            Rect::new(
+                self.area.x + col as u16,
+                self.area.y + row as u16,
+                visible as u16,
+                1,
+            ),
+        );
+    }
+
+    fn wire(&mut self, x: usize, y: usize) -> Option<&mut Wire> {
+        let x = x.checked_sub(self.offset.x)?;
+        let y = y.checked_sub(self.offset.y)?;
+        let width = self.area.width as usize;
+        if x >= width || y >= self.area.height as usize {
+            return None;
+        }
+        Some(&mut self.wires[y * width + x])
+    }
+
+    fn horizontal(&mut self, x1: usize, x2: usize, y: usize, lit: bool) {
+        let (a, b) = (x1.min(x2), x1.max(x2));
+        for x in a.max(self.offset.x)..=b.min(self.offset.x + self.area.width as usize) {
+            if let Some(w) = self.wire(x, y) {
+                w.mask |= usize::from(x > a) | (usize::from(x < b) << 1);
+                w.lit |= lit;
+            }
+        }
+    }
+
+    fn vertical(&mut self, x: usize, y1: usize, y2: usize, lit: bool) {
+        let (a, b) = (y1.min(y2), y1.max(y2));
+        for y in a.max(self.offset.y)..=b.min(self.offset.y + self.area.height as usize) {
+            if let Some(w) = self.wire(x, y) {
+                w.mask |= (usize::from(y > a) << 2) | (usize::from(y < b) << 3);
+                w.lit |= lit;
+            }
+        }
+    }
+
+    fn edges(&mut self, scene: &Scene) {
+        for link in &scene.links {
+            let from = &scene.cards[link.from];
+            let to = &scene.cards[link.to];
+            let (x, y) = (from.center.x, from.bottom());
+            let (end, top) = (to.center.x, to.top());
+            let lit = link.highlighted;
+            let bend = y + 1;
+            self.vertical(x, y, bend, lit);
+            if let Some(lane) = link.lane {
+                self.horizontal(x, lane, bend, lit);
+                self.vertical(lane, bend, top - 2, lit);
+                self.horizontal(lane, end, top - 2, lit);
+                self.vertical(end, top - 2, top, lit);
+            } else {
+                self.horizontal(x, end, bend, lit);
+                self.vertical(end, bend, top, lit);
+            }
+            if let Some(w) = self.wire(end, top - 1) {
+                w.arrow = true;
+            }
+        }
+        const LINES: [&str; 16] = [
+            " ", "─", "─", "─", "│", "╯", "╰", "┴", "│", "╮", "╭", "┬", "│", "┤", "├", "┼",
+        ];
+        for (i, w) in self.wires.iter().enumerate() {
+            if w.mask == 0 {
+                continue;
+            }
+            let width = self.area.width as usize;
+            let col = self.area.x + (i % width) as u16;
+            let row = self.area.y + (i / width) as u16;
+            let glyph = if w.arrow { "▼" } else { LINES[w.mask] };
+            self.frame.buffer_mut().set_stringn(
+                col,
+                row,
+                glyph,
+                1,
+                Style::new().fg(if w.lit { SUCCESS } else { MUTED }),
+            );
+        }
+        for link in &scene.links {
+            let name = match link.kind {
+                EdgeKind::Next => continue,
+                EdgeKind::True => "yes",
+                EdgeKind::False => "no",
+                EdgeKind::LoopBody => "loop",
+                EdgeKind::LoopExit => "exit",
+                EdgeKind::LoopBack => "↻",
+            };
+            let to = &scene.cards[link.to];
+            let (x, y) = match link.lane {
+                Some(lane) if link.to <= link.from => (lane, to.center.y),
+                Some(lane) => (lane, scene.cards[link.from].bottom() + 2),
+                None => (to.center.x + 2, to.top() - 1),
+            };
+            self.text(
+                x,
+                y,
+                name.len(),
+                Line::from(name).fg(if link.highlighted { SUCCESS } else { MUTED }),
+            );
+        }
+    }
+
+    fn card(&mut self, card: &Card, selected: bool, scale: Scale, spin: char) {
+        let (icon, color) = status_icon(card.node.status, spin);
+        let active = matches!(
+            card.node.status,
+            NodeStatus::Running
+                | NodeStatus::WaitingInput
+                | NodeStatus::WaitingApproval
+                | NodeStatus::Error
+        );
+        let border = if active {
+            color
+        } else if selected {
+            ACCENT
+        } else if card.node.status == NodeStatus::Pending {
+            BORDER
+        } else {
+            color
+        };
+        let x = card.center.x - card.width / 2;
+        let w = card.width;
+        let top = card.top();
+        if card.height == 1 {
+            let text = format!("{icon} {}", card.text[0]);
+            let pad = (w - Line::from(text.as_str()).width()) / 2;
+            let line = if selected {
+                Line::from(text).fg(ACCENT).bg(SELECTION).bold()
+            } else {
+                Line::from(text).fg(color)
+            };
+            self.text(x + pad, top, w - pad, line);
+            return;
+        }
+        let bar = "─".repeat(w - 2);
+        self.text(x, top, w, Line::from(format!("╭{bar}╮")).fg(border));
+        self.text(
+            x,
+            card.bottom(),
+            w,
+            Line::from(format!("╰{bar}╯")).fg(border),
+        );
+        for row in 0..card.height - 2 {
+            let y = top + 1 + row;
+            let mut line = if let Some(text) = card.text.get(row) {
+                let prefix = if row == 0 {
+                    format!(" {icon} ")
+                } else {
+                    "   ".into()
+                };
+                let label = if card.node.status == NodeStatus::Skipped {
+                    text.as_str().fg(MUTED)
+                } else {
+                    text.as_str().into()
+                };
+                Line::from(vec![prefix.fg(color).bold(), label])
+            } else if scale == Scale::Expanded && y == card.bottom() - 1 {
+                Line::from(format!("   {}", super::metrics(card.node))).fg(MUTED)
+            } else {
+                Line::default()
+            };
+            let pad = (w - 2).saturating_sub(line.width());
+            line.spans.push(" ".repeat(pad).into());
+            if selected {
+                line = line.bg(SELECTION).bold();
+            }
+            self.text(x, y, 1, Line::from("│").fg(border));
+            self.text(x + 1, y, w - 2, line);
+            self.text(x + w - 1, y, 1, Line::from("│").fg(border));
+        }
+    }
+}
+
+pub(super) fn paint(
+    frame: &mut Frame,
+    area: Rect,
+    scene: &Scene,
+    offset: Point,
+    selected: Option<usize>,
+    scale: Scale,
+    spin: char,
+) {
+    let mut area = area;
+    area.x += (area.width as usize).saturating_sub(scene.size.x) as u16 / 2;
+    area.width = scene.size.x.min(area.width as usize) as u16;
+    let wires = std::iter::repeat_with(Wire::default)
+        .take(area.width as usize * area.height as usize)
+        .collect();
+    let mut surface = Surface {
+        frame,
+        area,
+        offset,
+        wires,
+    };
+    surface.edges(scene);
+    for (i, card) in scene.cards.iter().enumerate() {
+        if card.bottom() >= offset.y && card.top() < offset.y + area.height as usize {
+            surface.card(card, selected == Some(i), scale, spin);
+        }
+    }
+}

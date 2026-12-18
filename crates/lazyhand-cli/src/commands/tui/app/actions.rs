@@ -34,6 +34,7 @@ impl App {
                 live.cancel.cancel();
                 self.prompt = None;
                 self.picker = None;
+                self.workflow.inspection = None;
                 self.status = "Cancelling".into();
                 return Ok(Effect::None);
             }
@@ -48,6 +49,12 @@ impl App {
                 && let Some(prompt) = self.prompt.take()
             {
                 let _ = prompt.reply.send(answer);
+            }
+        } else if let Some(scroll) = &mut self.workflow.inspection {
+            match action {
+                Back => self.workflow.inspection = None,
+                Page(delta) => scroll.pages(delta),
+                _ => {}
             }
         } else if let Some(mut picker) = self.picker.take() {
             match action {
@@ -86,8 +93,6 @@ impl App {
     fn scroll(&mut self) -> &mut Viewport {
         if let Some(doc) = &mut self.doc {
             &mut doc.scroll
-        } else if self.view.focus == Focus::Workflow {
-            &mut self.workflow.scroll
         } else {
             self.activity.scroll(self.view.showing_details())
         }
@@ -117,12 +122,26 @@ impl App {
             Sidebar => self.view.toggle_sidebar(self.live.is_some()),
             Details => self.view.toggle_details(),
             Graph => self.workflow.toggle_view(),
+            Canvas => self.workflow.toggle_canvas(),
+            InspectNode => self.workflow.inspect(),
+            Scale(more) => self.workflow.zoom(more),
+            Pan(x, y) => self.workflow.pan(x, y),
             Fold => self.workflow.toggle_children(),
-            GraphLine(n) => self.workflow.scroll.lines(n),
+            GraphLine(n) if self.workflow.canvas() && self.view.focus != Focus::Workflow => {
+                self.view.focus = Focus::Workflow;
+                self.workflow.select(0, n);
+            }
+            GraphLine(n) => self.workflow.select(n, 0),
+            Line(n) if self.doc.is_none() && self.view.focus == Focus::Workflow => {
+                self.workflow.select(0, n)
+            }
+            Page(n) if self.doc.is_none() && self.view.focus == Focus::Workflow => {
+                self.workflow.page(n)
+            }
             Line(n) => self.scroll().lines(n),
             Page(n) => self.scroll().pages(n),
             Follow => {
-                self.workflow.scroll.follow();
+                self.workflow.follow();
                 self.activity.scroll(self.view.showing_details()).follow();
             }
             _ if self.live.is_some() => {}
