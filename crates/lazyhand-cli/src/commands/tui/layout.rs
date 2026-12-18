@@ -17,6 +17,7 @@ pub(super) struct View {
     pub zoom: bool,
     sidebar: Option<bool>,
     pub replay: bool,
+    before_details: Option<Focus>,
     split_delta: i16,
 }
 
@@ -25,6 +26,26 @@ impl View {
         self.focus = Focus::Browse;
         self.zoom = false;
         self.replay = false;
+        self.before_details = None;
+    }
+
+    pub fn showing_details(&self) -> bool {
+        self.before_details.is_some()
+    }
+
+    pub fn close_details(&mut self) {
+        if let Some(previous) = self.before_details.take() {
+            self.focus = previous;
+        }
+    }
+
+    pub fn toggle_details(&mut self) {
+        if self.showing_details() {
+            self.close_details();
+        } else {
+            self.before_details = Some(self.focus);
+            self.focus = Focus::Activity;
+        }
     }
 
     pub fn cycle(&mut self, forward: bool, running: bool) {

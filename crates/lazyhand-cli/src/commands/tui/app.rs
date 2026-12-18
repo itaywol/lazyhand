@@ -217,8 +217,9 @@ impl App {
         );
         let inputs = self.inputs.parse(&pkg)?;
         self.workflow.reset(Some(graph::load_graph(&pkg, true)?));
-        self.activity.detailed = false;
-        self.activity.scroll().follow();
+        self.view.close_details();
+        self.activity.scroll(false).follow();
+        self.activity.scroll(true).follow();
         self.notice.clear();
         self.inputs = Inputs::new(&pkg);
         self.status = "Running".into();

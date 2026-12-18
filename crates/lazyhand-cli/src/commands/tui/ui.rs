@@ -56,6 +56,7 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
                 regions.activity,
                 app.pkg.as_ref(),
                 focus == Focus::Activity,
+                app.view.showing_details(),
             );
         }
         if regions.workflow.width > 0 {

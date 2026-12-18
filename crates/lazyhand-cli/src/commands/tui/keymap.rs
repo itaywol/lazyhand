@@ -214,7 +214,7 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
     let draft = app.catalog.selected().is_ok_and(|item| item.draft);
     if app.view.zoom {
         keys.push(bind(Esc, Back, "restore split"));
-    } else if app.activity.detailed {
+    } else if app.view.showing_details() {
         keys.push(bind(Esc, Back, "close details"));
     } else if app.view.replay {
         keys.push(bind(Esc, Back, "leave replay"));
@@ -240,7 +240,7 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
         keys.push(bind(
             Char('v'),
             Details,
-            if app.activity.detailed {
+            if app.view.showing_details() {
                 "show summary"
             } else {
                 "run details"

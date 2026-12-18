@@ -132,10 +132,11 @@ fn overview_keeps_configuration_in_the_inspector_and_inputs_in_the_form() {
     let pages = catalog::inspect(app.pkg.as_ref().unwrap(), &app.catalog, Some("local")).unwrap();
     app.doc = Some(panes::Document::inspector(pages));
     let overview = render(&mut app, 120, 24);
-    assert!(overview.contains("Workspace") && !overview.contains("Active provider:"));
+    assert!(overview.contains("Workspace") && !overview.contains("Selected provider:"));
     assert!(!overview.contains("Harnesses") && !overview.contains("Workflow ·"));
     press(&mut app, Tab);
-    assert!(render(&mut app, 52, 20).contains("Active provider: local"));
+    let models = render(&mut app, 52, 20);
+    assert!(models.contains("Selected provider: local") && models.contains("Configured providers"));
     press(&mut app, Right);
     let access = render(&mut app, 52, 20);
     assert!(access.contains("Inspector · Permissions") && access.contains("Overlays:"));
@@ -179,6 +180,10 @@ fn run_details_reveal_diagnostics_and_full_output_without_hiding_failures() {
     }
     for replay in [false, true] {
         app.view.replay = replay;
+        if replay {
+            app.view.focus = layout::Focus::Workflow;
+        }
+        let focus = app.view.focus;
         let summary = render(&mut app, 132, 32);
         for visible in ["Report ready", "March", "validation failed", "run details"] {
             assert!(summary.contains(visible), "{summary}");
@@ -200,6 +205,7 @@ fn run_details_reveal_diagnostics_and_full_output_without_hiding_failures() {
         }
         press(&mut app, Esc);
         assert_eq!(app.view.replay, replay);
+        assert_eq!(app.view.focus, focus);
         assert!(!render(&mut app, 132, 32).contains("diagnostic"));
     }
 }

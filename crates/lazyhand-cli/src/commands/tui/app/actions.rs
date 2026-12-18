@@ -89,7 +89,7 @@ impl App {
         } else if self.view.focus == Focus::Workflow {
             &mut self.workflow.scroll
         } else {
-            self.activity.scroll()
+            self.activity.scroll(self.view.showing_details())
         }
     }
 
@@ -103,7 +103,7 @@ impl App {
                 }
             }
             Back if self.view.zoom => self.view.zoom = false,
-            Back if self.activity.detailed => self.activity.detailed = false,
+            Back if self.view.showing_details() => self.view.close_details(),
             Back if self.view.replay => self.select(self.catalog.index),
             Back => self.view.focus = Focus::Browse,
             Commands => {
@@ -115,10 +115,7 @@ impl App {
             Zoom => self.view.toggle_zoom(),
             Resize(delta) => self.view.resize(delta),
             Sidebar => self.view.toggle_sidebar(self.live.is_some()),
-            Details => {
-                self.activity.detailed = !self.activity.detailed;
-                self.view.focus = Focus::Activity;
-            }
+            Details => self.view.toggle_details(),
             Graph => self.workflow.toggle_view(),
             Fold => self.workflow.toggle_children(),
             GraphLine(n) => self.workflow.scroll.lines(n),
@@ -126,7 +123,7 @@ impl App {
             Page(n) => self.scroll().pages(n),
             Follow => {
                 self.workflow.scroll.follow();
-                self.activity.scroll().follow();
+                self.activity.scroll(self.view.showing_details()).follow();
             }
             _ if self.live.is_some() => {}
             Quit => return Ok(Effect::Quit),
@@ -247,6 +244,7 @@ impl App {
                     .reset(Some(graph::load_graph(&item.load()?, true)?));
                 self.activity = Default::default();
                 self.activity.detail(run.label.clone());
+                self.view.close_details();
                 self.view.replay = true;
                 self.view.focus = Focus::Workflow;
                 for event in &events {

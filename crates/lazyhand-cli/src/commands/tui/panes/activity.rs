@@ -11,7 +11,6 @@ pub(in super::super) struct Activity {
     summary_scroll: Viewport,
     detail_scroll: Viewport,
     entries: Vec<Entry>,
-    pub detailed: bool,
 }
 
 enum Entry {
@@ -22,8 +21,8 @@ enum Entry {
 }
 
 impl Activity {
-    pub fn scroll(&mut self) -> &mut Viewport {
-        if self.detailed {
+    pub fn scroll(&mut self, detailed: bool) -> &mut Viewport {
+        if detailed {
             &mut self.detail_scroll
         } else {
             &mut self.summary_scroll
@@ -93,6 +92,7 @@ impl Activity {
         area: Rect,
         pkg: Option<&HarnessPackage>,
         focused: bool,
+        detailed: bool,
     ) {
         let mut lines = vec![];
         let title = if !self.has_run() {
@@ -109,7 +109,7 @@ impl Activity {
         } else {
             for entry in &self.entries {
                 let (text, color) = match entry {
-                    Entry::Detail(_) if !self.detailed => continue,
+                    Entry::Detail(_) if !detailed => continue,
                     Entry::Detail(text) => (text, MUTED),
                     Entry::Message(text) => (text, Color::Reset),
                     Entry::Error(text) => (text, ERROR),
@@ -118,7 +118,7 @@ impl Activity {
                             lines.push(Line::default());
                         }
                         lines.push(Line::from("Result").fg(ACCENT).bold());
-                        (if self.detailed { json } else { preview }, Color::Reset)
+                        (if detailed { json } else { preview }, Color::Reset)
                     }
                 };
                 lines.extend(text.lines().map(|s| Line::from(s).fg(color)));
@@ -126,15 +126,11 @@ impl Activity {
             if lines.is_empty() {
                 lines.push(Line::from("No output yet").fg(MUTED));
             }
-            if self.detailed {
-                "Run details"
-            } else {
-                "Activity"
-            }
+            if detailed { "Run details" } else { "Activity" }
         };
         let border = if focused { ACCENT } else { BORDER };
         let anchor = if self.has_run() { usize::MAX } else { 0 };
-        let scroll = if self.detailed {
+        let scroll = if detailed {
             &mut self.detail_scroll
         } else {
             &mut self.summary_scroll

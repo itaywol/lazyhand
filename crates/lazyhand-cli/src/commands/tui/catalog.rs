@@ -201,7 +201,7 @@ pub(super) fn inspect(
         .or(m.providers.default.as_deref())
         .unwrap_or("none");
     let mut models = format!(
-        "Active provider: {active}\nAllow: {:?}\n\n",
+        "Selected provider: {active}\nAllow: {:?}\n\nConfigured providers\n",
         m.providers.allow
     );
     match UserConfig::load_with_defaults(Some(pkg.root.as_std_path())) {
