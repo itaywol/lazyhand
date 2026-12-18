@@ -162,71 +162,86 @@ pub(super) struct Run {
     pub error: Option<String>,
 }
 
-pub(super) fn provider(pkg: &HarnessPackage, alias: Option<&str>) -> String {
-    let Some(alias) = alias.or(pkg.manifest.providers.default.as_deref()) else {
-        return "no default provider".into();
-    };
-    let model = UserConfig::load_with_defaults(Some(pkg.root.as_std_path()))
-        .ok()
-        .and_then(|(cfg, _)| cfg.providers.get(alias)?.model.clone());
-    model.map_or_else(|| alias.into(), |m| format!("{alias} / {m}"))
-}
-
 pub(super) fn inspect(
     pkg: &HarnessPackage,
     catalog: &Catalog,
-    active_provider: &str,
-) -> Result<String> {
+    provider: Option<&str>,
+) -> Result<Vec<(&'static str, String)>> {
     let m = &pkg.manifest;
-    let mut out = format!(
-        "{}  v{}  ·  {}\n{}\n\nProviders  ·  {active_provider}\n",
+    let overview = format!(
+        "{}  v{}\n{}\n\nHarness    {}\nWorkspace  {}\nLazyhand   v{}\n\nInputs     {}\nOutputs    {}\nStrict     {}",
         m.name,
         m.version,
+        m.description.as_deref().unwrap_or_default(),
         pkg.root,
-        m.description.as_deref().unwrap_or_default()
+        catalog.root.display(),
+        env!("CARGO_PKG_VERSION"),
+        m.inputs.len(),
+        m.outputs.len(),
+        m.strict
     );
-    let (cfg, _) =
-        UserConfig::load_with_defaults(Some(pkg.root.as_std_path())).map_err(anyhow::Error::msg)?;
-    for (name, def) in cfg.providers {
-        writeln!(
-            out,
-            "  {name}  {:?}  {}",
-            def.kind,
-            def.model.as_deref().unwrap_or("default model")
-        )?;
+    let active = provider
+        .or(m.providers.default.as_deref())
+        .unwrap_or("none");
+    let mut models = format!(
+        "Active provider: {active}\nAllow: {:?}\n\n",
+        m.providers.allow
+    );
+    match UserConfig::load_with_defaults(Some(pkg.root.as_std_path())) {
+        Ok((cfg, _)) => {
+            for (name, def) in cfg.providers {
+                writeln!(
+                    models,
+                    "{name}  {:?}  {}",
+                    def.kind,
+                    def.model.as_deref().unwrap_or("default model")
+                )?;
+            }
+        }
+        Err(err) => writeln!(models, "{err}")?,
     }
-    writeln!(
-        out,
-        "  Allow: {:?}\n\nGrants  ·  {} overlays",
-        m.providers.allow,
+    let mut access = format!(
+        "{} grants  ·  {} overlays\n",
+        m.grants.len(),
         pkg.overlay_paths.len()
-    )?;
+    );
     for path in &pkg.overlay_paths {
-        writeln!(out, "  {path}")?;
+        writeln!(access, "  {path}")?;
     }
     for grant in &m.grants {
-        writeln!(out, "  {}", format_grant(grant))?;
-    }
-    writeln!(out, "\nRecent runs")?;
-    for run in catalog.history(&m.name, 5)? {
-        writeln!(out, "  {}\n  {}", run.label, run.summary)?;
+        writeln!(access, "  {}", format_grant(grant))?;
     }
     if let Some(ws) = &catalog.workspace {
         writeln!(
-            out,
+            access,
             "\nWorkspace approvals: {:?}",
             ws.approvals().map_err(anyhow::Error::msg)?.channel
         )?;
     }
     writeln!(
-        out,
-        "\nManifest + overlays  ·  strict: {}\nApprovals\n{}\nMCP\n{}\nLimits\n{}",
-        m.strict,
-        serde_json::to_string_pretty(&m.approvals)?,
-        serde_json::to_string_pretty(&m.mcp)?,
-        serde_json::to_string_pretty(&m.limits)?
+        access,
+        "\nApprovals\n{}",
+        serde_json::to_string_pretty(&m.approvals)?
     )?;
-    Ok(out)
+    let limits = format!(
+        "Limits\n{}\n\nMCP\n{}",
+        serde_json::to_string_pretty(&m.limits)?,
+        serde_json::to_string_pretty(&m.mcp)?
+    );
+    let mut runs = String::new();
+    for run in catalog.history(&m.name, 5)? {
+        writeln!(runs, "{}\n{}\n", run.label, run.summary)?;
+    }
+    if runs.is_empty() {
+        runs.push_str("No recorded runs");
+    }
+    Ok(vec![
+        ("Overview", overview),
+        ("Models", models),
+        ("Permissions", access),
+        ("Limits", limits),
+        ("Runs", runs),
+    ])
 }
 
 #[cfg(test)]

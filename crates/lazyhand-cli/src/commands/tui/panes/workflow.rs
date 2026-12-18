@@ -63,7 +63,15 @@ impl Workflow {
         let mut lines = vec![];
         let mut focus = 0;
         if let Some(graph) = graph {
-            nodes(graph, &mut lines, &mut focus, 0, self.collapsed, spin);
+            nodes(
+                graph,
+                &mut lines,
+                &mut focus,
+                0,
+                self.collapsed,
+                spin,
+                self.view,
+            );
         }
         let title = format!(
             "Workflow · {:?} {}",
@@ -83,6 +91,7 @@ fn nodes(
     depth: usize,
     collapsed: bool,
     spin: char,
+    view: GraphView,
 ) {
     use NodeStatus::*;
     let indent = "  │".repeat(depth);
@@ -152,9 +161,10 @@ fn nodes(
                     .saturating_sub(n.started_at_ms.unwrap_or_default()) as f64
                     / 1000.0
             ),
+            _ if view == GraphView::Steps || n.duration_ms == 0 => String::new(),
             _ => format!("  {}ms", n.duration_ms),
         };
-        if n.usage.tokens() > 0 {
+        if view == GraphView::Detailed && n.usage.tokens() > 0 {
             suffix.push_str(&format!("  {} tok", n.usage.tokens()));
         }
         lines.push(Line::from(vec![
@@ -168,13 +178,14 @@ fn nodes(
             suffix.fg(MUTED),
         ]));
         if let Some(detail) = &n.active_detail
+            && !matches!(n.status, WaitingInput | WaitingApproval)
             && (collapsed || n.subgraph.is_none())
             && detail != &n.node.label
         {
             lines.push(Line::from(format!("{indent}│   ↳ {detail}")).fg(ATTENTION));
         }
         if !collapsed && let Some(child) = &n.subgraph {
-            nodes(child, lines, focus, depth + 1, collapsed, spin);
+            nodes(child, lines, focus, depth + 1, collapsed, spin, view);
         }
     }
 }

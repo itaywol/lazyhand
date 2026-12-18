@@ -32,6 +32,7 @@ pub(super) enum Action {
     Harnesses,
     Reload,
     Inspector,
+    Details,
     History,
     EditFile,
     Target,
@@ -72,7 +73,7 @@ fn bind(key: KeyCode, action: Action, label: &'static str) -> Binding {
 
 pub(super) fn bindings(app: &App) -> Vec<Binding> {
     use Action::*;
-    use KeyCode::{BackTab, Char, Down, Enter, Esc, PageDown, PageUp, Tab, Up};
+    use KeyCode::{BackTab, Char, Down, Enter, Esc, Left, PageDown, PageUp, Right, Tab, Up};
     let back = bind(Esc, Back, "back");
     let arrows = [bind(Up, Previous, "previous"), bind(Down, Next, "next")];
     let pages = [
@@ -116,10 +117,17 @@ pub(super) fn bindings(app: &App) -> Vec<Binding> {
     }
     if let Some(doc) = &app.doc {
         let mut keys = vec![back];
-        if doc.review {
+        if doc.review().is_some() {
             keys.extend([
                 bind(Char('a'), Promote, "approve"),
                 bind(Char('n'), Discard, "discard"),
+            ]);
+        } else {
+            keys.extend([
+                bind(Tab, Next, "next tab"),
+                bind(BackTab, Previous, "previous tab"),
+                bind(Right, Next, "next tab"),
+                bind(Left, Previous, "previous tab"),
             ]);
         }
         keys.extend([
@@ -131,6 +139,26 @@ pub(super) fn bindings(app: &App) -> Vec<Binding> {
         return keys;
     }
     navigation(app, pages)
+}
+
+pub(super) fn hints(app: &App) -> Vec<Binding> {
+    use Action::*;
+    let mut keys = bindings(app);
+    if app.prompt.is_some() || app.picker.is_some() {
+        return keys;
+    }
+    if app.doc.is_some() || app.inputs.editing() {
+        keys.truncate(3);
+    } else {
+        keys.retain(|key| {
+            matches!(
+                key.action,
+                Run | Back | Review | Details | Commands | FocusNext
+            )
+        });
+        keys.truncate(3);
+    }
+    keys
 }
 
 fn prompt_bindings(payload: &InteractionPayload) -> Vec<Binding> {
@@ -186,6 +214,8 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
     let draft = app.catalog.selected().is_ok_and(|item| item.draft);
     if app.view.zoom {
         keys.push(bind(Esc, Back, "restore split"));
+    } else if app.activity.detailed {
+        keys.push(bind(Esc, Back, "close details"));
     } else if app.view.replay {
         keys.push(bind(Esc, Back, "leave replay"));
     } else if app.view.focus != Focus::Browse && !live {
@@ -201,12 +231,23 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
                 "run"
             },
         ));
-        if draft {
-            keys.push(bind(Char('d'), Review, "review draft"));
-        }
+    }
+    keys.push(bind(Char('?'), Commands, "commands"));
+    if draft && browse {
+        keys.push(bind(Char('d'), Review, "review draft"));
+    }
+    if app.activity.has_run() {
+        keys.push(bind(
+            Char('v'),
+            Details,
+            if app.activity.detailed {
+                "show summary"
+            } else {
+                "run details"
+            },
+        ));
     }
     keys.extend([
-        bind(Char('?'), Commands, "commands"),
         bind(Tab, FocusNext, "focus pane"),
         bind(
             Char('z'),

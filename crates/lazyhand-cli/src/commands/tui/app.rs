@@ -9,7 +9,7 @@ use lazyhand_telemetry::{EventKind, WorkflowEvent};
 use tokio::sync::{mpsc::error::TryRecvError, oneshot};
 
 use super::{
-    catalog::{self, Catalog, Run},
+    catalog::{Catalog, Run},
     layout::View,
     modals::{Menu, Picker, Prompt},
     panes::{Activity, Document, Inputs, Workflow},
@@ -33,7 +33,6 @@ pub(super) struct App {
     pub catalog: Catalog,
     pub args: RunArgs,
     pub pkg: Option<HarnessPackage>,
-    pub provider: String,
     pub workflow: Workflow,
     pub activity: Activity,
     pub inputs: Inputs,
@@ -59,7 +58,6 @@ impl App {
                 ..Default::default()
             }),
             pkg: None,
-            provider: String::new(),
             workflow: Workflow::default(),
             activity: Activity::default(),
             inputs: Inputs::default(),
@@ -88,12 +86,10 @@ impl App {
         self.activity = Activity::default();
         self.view.reset();
         self.status = "Ready".into();
-        self.provider.clear();
         self.pkg = None;
         self.workflow.reset(None);
         match self.catalog.selected().and_then(|item| item.load()) {
             Ok(pkg) => {
-                self.provider = catalog::provider(&pkg, self.args.provider.as_deref());
                 self.inputs = Inputs::new(&pkg);
                 match graph::load_graph(&pkg, true) {
                     Ok(graph) => self.workflow.reset(Some(graph)),
@@ -172,12 +168,12 @@ impl App {
                         Ok((status, error)) => {
                             self.status = format!("{status:?}");
                             if let Some(error) = error {
-                                self.activity.push(error);
+                                self.activity.error(error);
                             }
                         }
                         Err(e) => {
                             self.status = "Error".into();
-                            self.activity.push(format!("{e:#}"));
+                            self.activity.error(format!("{e:#}"));
                         }
                     }
                     self.refresh_members();
@@ -221,7 +217,8 @@ impl App {
         );
         let inputs = self.inputs.parse(&pkg)?;
         self.workflow.reset(Some(graph::load_graph(&pkg, true)?));
-        self.activity.scroll.follow();
+        self.activity.detailed = false;
+        self.activity.scroll().follow();
         self.notice.clear();
         self.inputs = Inputs::new(&pkg);
         self.status = "Running".into();

@@ -13,9 +13,11 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     let spin = SPINNER[(app.clock.elapsed().as_millis() / 90) as usize % SPINNER.len()];
     let mut footer = hints(app, area.width, false);
-    let width = app
-        .view
-        .content_width(area.width, app.catalog.workspace.is_some());
+    let width = app.view.content_width(
+        area.width,
+        app.catalog.workspace.is_some() && app.doc.is_none(),
+        app.live.is_some(),
+    );
     let sheet = app
         .prompt
         .as_ref()
@@ -23,10 +25,10 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
         .or_else(|| app.picker.as_ref().map(|p| p.sheet(&app.catalog, width)));
     let dock_height = if let Some(sheet) = &sheet {
         sheet.desired_height(width)
-    } else if app.doc.is_some() || app.view.replay || app.live.is_some() || app.pkg.is_none() {
-        0
-    } else {
+    } else if app.inputs.editing() {
         app.inputs.desired_height()
+    } else {
+        0
     };
     let regions = Regions::new(
         area,
@@ -92,7 +94,7 @@ fn hints(app: &App, width: u16, prompt_scrollable: bool) -> Paragraph<'static> {
     if app.live.is_some() && !prompt {
         line.spans.push(" ^C cancel  ".fg(ATTENTION));
     }
-    for binding in keymap::bindings(app) {
+    for binding in keymap::hints(app) {
         if prompt && !prompt_scrollable && matches!(binding.action, Action::Page(_)) {
             continue;
         }
@@ -107,7 +109,7 @@ fn hints(app: &App, width: u16, prompt_scrollable: bool) -> Paragraph<'static> {
         let text = format!(" {key} {}  ", binding.label);
         let optional = !prompt || matches!(binding.action, Action::Page(_));
         if optional && line.width() + Line::from(text.as_str()).width() > width.into() {
-            break;
+            continue;
         }
         line.spans.push(
             format!(" {key} ")
@@ -127,8 +129,6 @@ fn header(
     spin: char,
 ) {
     let header = regions.header;
-    let bar = regions.status;
-
     let current = app.catalog.selected().ok();
     let name = current.map_or("No harness", |item| &item.name);
     let draft = current.is_some_and(|i| i.draft);
@@ -145,24 +145,14 @@ fn header(
     if app.view.replay {
         head.push("  REPLAY".fg(ATTENTION));
     }
-    let context = format!(
-        "   {}   ·   v{}",
-        app.catalog.root.display(),
-        env!("CARGO_PKG_VERSION")
-    );
-    if head.iter().map(Span::width).sum::<usize>() + Line::from(context.as_str()).width()
-        <= header.width.into()
-    {
-        head.push(context.fg(MUTED));
-    }
-    frame.render_widget(Line::from(head), header);
     let status = if app.loading.is_some() {
         format!("{spin} Loading")
     } else if let Some(live) = &app.live {
-        let state = app
-            .prompt
-            .as_ref()
-            .map_or(app.status.as_str(), |p| p.title());
+        let state = if app.prompt.is_some() {
+            "Waiting"
+        } else {
+            &app.status
+        };
         format!(
             "{spin} {state}  {:.1}s",
             live.started.elapsed().as_secs_f32()
@@ -170,24 +160,37 @@ fn header(
     } else {
         app.status.clone()
     };
-    let usage = graph
-        .map(|g| {
-            let cost = g.usage.cost.map_or("—".into(), |c| format!("${c:.4}"));
-            format!("  ·  {} tok  ·  {cost}", g.usage.tokens())
-        })
-        .unwrap_or_default();
-    frame.render_widget(
-        Line::from(vec![
-            format!(" {status}").fg(if app.prompt.is_some() {
-                ATTENTION
-            } else if status.to_lowercase().contains("error") {
-                ERROR
-            } else {
-                ACCENT
-            }),
-            usage.fg(MUTED),
-            format!("  ·  {}", app.provider).fg(MUTED),
-        ]),
-        bar,
-    );
+    let color = if app.prompt.is_some() {
+        ATTENTION
+    } else if status.to_lowercase().contains("error") {
+        ERROR
+    } else {
+        ACCENT
+    };
+    let mut metrics = String::new();
+    if let Some(graph) = graph {
+        if graph.usage.tokens() > 0 {
+            metrics.push_str(&format!("{} tok   ", graph.usage.tokens()));
+        }
+        if let Some(cost) = graph.usage.cost {
+            metrics.push_str(&format!("${cost:.4}   "));
+        }
+    }
+    let width = usize::from(header.width);
+    let status = format!("{status} ").fg(color);
+    let remaining = width.saturating_sub(status.width() + 1);
+    let name_width = head.iter().map(Span::width).sum::<usize>();
+    if name_width + metrics.len() > remaining {
+        metrics.clear();
+    }
+    if name_width > remaining {
+        head.remove(0);
+    }
+    let [identity, info] = Layout::horizontal([
+        Constraint::Min(0),
+        Constraint::Length((status.width() + metrics.len()) as u16),
+    ])
+    .areas(header);
+    frame.render_widget(Line::from(head), identity);
+    frame.render_widget(Line::from(vec![metrics.fg(MUTED), status]), info);
 }

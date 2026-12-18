@@ -15,7 +15,7 @@ pub(super) enum Focus {
 pub(super) struct View {
     pub focus: Focus,
     pub zoom: bool,
-    pub hide_sidebar: bool,
+    sidebar: Option<bool>,
     pub replay: bool,
     split_delta: i16,
 }
@@ -49,8 +49,20 @@ impl View {
         self.split_delta = (self.split_delta + delta).clamp(-15, 15);
     }
 
-    pub fn content_width(&self, width: u16, workspace: bool) -> u16 {
-        if workspace && !self.hide_sidebar && !self.zoom && width >= SIDEBAR_WIDTH + SPLIT_WIDTH {
+    fn sidebar_visible(&self, running: bool) -> bool {
+        self.sidebar.unwrap_or(!running && !self.replay)
+    }
+
+    pub fn toggle_sidebar(&mut self, running: bool) {
+        self.sidebar = Some(!self.sidebar_visible(running));
+    }
+
+    pub fn content_width(&self, width: u16, workspace: bool, running: bool) -> u16 {
+        if workspace
+            && self.sidebar_visible(running)
+            && !self.zoom
+            && width >= SIDEBAR_WIDTH + SPLIT_WIDTH
+        {
             width - SIDEBAR_WIDTH
         } else {
             width
@@ -78,7 +90,6 @@ impl View {
 
 pub(super) struct Regions {
     pub header: Rect,
-    pub status: Rect,
     pub sidebar: Option<Rect>,
     pub main: Rect,
     pub activity: Rect,
@@ -95,8 +106,8 @@ impl Regions {
         hints_height: u16,
         dock_height: u16,
     ) -> Self {
-        let [header, status, body, hints] =
-            Layout::vertical([Length(1), Length(1), Min(0), Length(hints_height)]).areas(area);
+        let [header, body, hints] =
+            Layout::vertical([Length(1), Min(0), Length(hints_height)]).areas(area);
         let (sidebar, content) = if content_width < body.width {
             let [side, rest] = Layout::horizontal([Min(0), Length(content_width)]).areas(body);
             (Some(side), rest)
@@ -108,7 +119,6 @@ impl Regions {
         let [activity, workflow] = view.split(main);
         Self {
             header,
-            status,
             sidebar,
             main,
             activity,

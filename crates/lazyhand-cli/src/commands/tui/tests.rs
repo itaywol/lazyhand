@@ -108,6 +108,102 @@ fn workspace_views_and_neutral_runner_picker() {
 }
 
 #[test]
+fn overview_keeps_configuration_in_the_inspector_and_inputs_in_the_form() {
+    use KeyCode::*;
+    let (tmp, mut app) = fixture();
+    let home = render(&mut app, 160, 28);
+    for hidden in [
+        "0 tok",
+        "provider",
+        "Strict",
+        "Grants",
+        "run history",
+        "inspector",
+        "note  ",
+        "page up",
+    ] {
+        assert!(!home.contains(hidden), "{home}");
+    }
+    assert!(!home.contains(tmp.path().to_str().unwrap()));
+    press(&mut app, Enter);
+    assert!(render(&mut app, 70, 22).contains("note"));
+    app.paste("unfinished");
+    press(&mut app, Esc);
+    let pages = catalog::inspect(app.pkg.as_ref().unwrap(), &app.catalog, Some("local")).unwrap();
+    app.doc = Some(panes::Document::inspector(pages));
+    let overview = render(&mut app, 120, 24);
+    assert!(overview.contains("Workspace") && !overview.contains("Active provider:"));
+    assert!(!overview.contains("Harnesses") && !overview.contains("Workflow ·"));
+    press(&mut app, Tab);
+    assert!(render(&mut app, 52, 20).contains("Active provider: local"));
+    press(&mut app, Right);
+    let access = render(&mut app, 52, 20);
+    assert!(access.contains("Inspector · Permissions") && access.contains("overlays"));
+    press(&mut app, BackTab);
+    assert!(render(&mut app, 52, 20).contains("Inspector · Models"));
+    press(&mut app, Esc);
+    press(&mut app, Enter);
+    assert_eq!(app.inputs.editor().unwrap().as_str(), "unfinished");
+}
+
+#[test]
+fn run_details_reveal_diagnostics_and_full_output_without_hiding_failures() {
+    use KeyCode::*;
+    use lazyhand_telemetry::{EventKind::*, WorkflowEvent};
+    let (_tmp, mut app) = fixture();
+    for (event, data) in [
+        (RunStarted, json!({"inputs": {"path":"report.md"}})),
+        (LogEmitted, json!({"level":"debug","message":"diagnostic"})),
+        (OutputMessage, json!({"message":"Report ready"})),
+        (
+            CheckRecorded,
+            json!({"passed":false, "name":"validation failed"}),
+        ),
+        (
+            RunFinished,
+            json!({"outputs":{"title":"March","rows":[{"id":"row-123"}]}}),
+        ),
+    ] {
+        app.activity.event(&WorkflowEvent {
+            event,
+            data,
+            v: 1,
+            seq: 0,
+            ts_ms: 0,
+            parent_span_id: None,
+            run_id: "run".into(),
+            trace_id: "trace".into(),
+            span_id: "root".into(),
+        });
+    }
+    for replay in [false, true] {
+        app.view.replay = replay;
+        let summary = render(&mut app, 132, 32);
+        for visible in ["Report ready", "March", "validation failed", "run details"] {
+            assert!(summary.contains(visible), "{summary}");
+        }
+        assert_eq!(summary.contains("Harnesses"), !replay);
+        for hidden in ["diagnostic", "report.md", "row-123"] {
+            assert!(!summary.contains(hidden));
+        }
+        press(&mut app, Char('v'));
+        let detail = render(&mut app, 132, 32);
+        for visible in [
+            "Run details",
+            "diagnostic",
+            "report.md",
+            "row-123",
+            "Workflow ·",
+        ] {
+            assert!(detail.contains(visible), "{detail}");
+        }
+        press(&mut app, Esc);
+        assert_eq!(app.view.replay, replay);
+        assert!(!render(&mut app, 132, 32).contains("diagnostic"));
+    }
+}
+
+#[test]
 fn palette_filters_available_actions_and_editors_own_the_keyboard() {
     use KeyCode::*;
     let (_tmp, mut app) = fixture();

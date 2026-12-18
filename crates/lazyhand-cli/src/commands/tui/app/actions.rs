@@ -89,7 +89,7 @@ impl App {
         } else if self.view.focus == Focus::Workflow {
             &mut self.workflow.scroll
         } else {
-            &mut self.activity.scroll
+            self.activity.scroll()
         }
     }
 
@@ -97,7 +97,13 @@ impl App {
         use Action::*;
         match action {
             Back if self.doc.is_some() => self.doc = None,
+            Next | Previous if self.doc.is_some() => {
+                if let Some(doc) = &mut self.doc {
+                    doc.switch(action == Next);
+                }
+            }
             Back if self.view.zoom => self.view.zoom = false,
+            Back if self.activity.detailed => self.activity.detailed = false,
             Back if self.view.replay => self.select(self.catalog.index),
             Back => self.view.focus = Focus::Browse,
             Commands => {
@@ -108,7 +114,11 @@ impl App {
             FocusNext | FocusPrevious => self.view.cycle(action == FocusNext, self.live.is_some()),
             Zoom => self.view.toggle_zoom(),
             Resize(delta) => self.view.resize(delta),
-            Sidebar => self.view.hide_sidebar = !self.view.hide_sidebar,
+            Sidebar => self.view.toggle_sidebar(self.live.is_some()),
+            Details => {
+                self.activity.detailed = !self.activity.detailed;
+                self.view.focus = Focus::Activity;
+            }
             Graph => self.workflow.toggle_view(),
             Fold => self.workflow.toggle_children(),
             GraphLine(n) => self.workflow.scroll.lines(n),
@@ -116,7 +126,7 @@ impl App {
             Page(n) => self.scroll().pages(n),
             Follow => {
                 self.workflow.scroll.follow();
-                self.activity.scroll.follow();
+                self.activity.scroll().follow();
             }
             _ if self.live.is_some() => {}
             Quit => return Ok(Effect::Quit),
@@ -149,22 +159,22 @@ impl App {
                 let ws = self.catalog.workspace.clone().context("not a workspace")?;
                 let dir = item.dir.clone();
                 self.load(move || {
-                    Ok(Loaded::Document(Document::new(
-                        drafts::review(&ws, &dir)?,
-                        true,
-                    )))
+                    Ok(Loaded::Document(Document::draft(drafts::review(
+                        &ws, &dir,
+                    )?)))
                 });
             }
             Inspector | History => {
                 let pkg = self.catalog.selected()?.load()?;
                 let catalog = Catalog::discover(pkg.root.as_std_path())?;
-                let provider = self.provider.clone();
+                let provider = self.args.provider.clone();
                 self.load(move || {
                     if action == Inspector {
-                        Ok(Loaded::Document(Document::new(
-                            catalog::inspect(&pkg, &catalog, &provider)?,
-                            false,
-                        )))
+                        Ok(Loaded::Document(Document::inspector(catalog::inspect(
+                            &pkg,
+                            &catalog,
+                            provider.as_deref(),
+                        )?)))
                     } else {
                         let runs = catalog.history(&pkg.manifest.name, usize::MAX)?;
                         ensure!(!runs.is_empty(), "No saved runs for {}", pkg.manifest.name);
@@ -236,22 +246,27 @@ impl App {
                 self.workflow
                     .reset(Some(graph::load_graph(&item.load()?, true)?));
                 self.activity = Default::default();
-                self.activity.push(run.label.clone());
+                self.activity.detail(run.label.clone());
                 self.view.replay = true;
                 self.view.focus = Focus::Workflow;
                 for event in &events {
                     self.event(event);
                 }
                 if let Some(error) = &run.error {
-                    self.activity.push(error.clone());
+                    self.activity.error(error.clone());
                 }
-                self.activity.push(run.summary.clone());
+                self.activity.detail(run.summary.clone());
             }
             Menu::Confirm { promote } => {
                 let ws = self.catalog.workspace.clone().context("not a workspace")?;
                 let dir = item.dir.clone();
                 if promote {
-                    let reviewed = self.doc.as_ref().context("review required")?.body.clone();
+                    let reviewed = self
+                        .doc
+                        .as_ref()
+                        .and_then(Document::review)
+                        .context("review required")?
+                        .to_owned();
                     self.load(move || {
                         ensure!(
                             drafts::review(&ws, &dir)? == reviewed,

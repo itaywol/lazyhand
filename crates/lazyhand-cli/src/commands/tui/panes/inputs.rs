@@ -112,12 +112,9 @@ impl Inputs {
                 focused,
             ));
         }
-        if rows.is_empty() {
-            rows.push(Line::from("  No inputs required").fg(MUTED));
-        }
         let offset =
             (self.field.unwrap_or(0) + 1).saturating_sub(area.height.saturating_sub(2) as usize);
-        let block = panel("Input", if self.field.is_some() { ACCENT } else { BORDER });
+        let block = panel("Input", ACCENT);
         frame.render_widget(
             Paragraph::new(rows).scroll((offset as u16, 0)).block(block),
             area,
