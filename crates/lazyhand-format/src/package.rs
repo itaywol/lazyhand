@@ -133,6 +133,15 @@ impl HarnessPackage {
         }
     }
 
+    /// Workspace-relative harness path used in run traces, or `.` outside a workspace.
+    pub fn trace_path(&self, workspace: Option<&crate::Workspace>) -> String {
+        workspace
+            .and_then(|ws| self.root.strip_prefix(&ws.root).ok())
+            .map(|rel| rel.as_str().replace('\\', "/"))
+            .filter(|rel| !rel.is_empty())
+            .unwrap_or_else(|| ".".into())
+    }
+
     /// Return `harness.lua` and every local `.lua` module statically reachable via `require`.
     pub fn required_lua_files(&self) -> Vec<Utf8PathBuf> {
         let mut visited = HashSet::new();

@@ -96,16 +96,11 @@ fn edit(path: &Path) -> Result<()> {
         .filter_map(|k| std::env::var(k).ok())
         .find(|v| !v.trim().is_empty())
         .context("Set $VISUAL or $EDITOR to edit harness files")?;
-    let mut parts = editor.split_whitespace();
-    let mut command = if Path::new(&editor).is_file() {
-        Command::new(&editor)
-    } else {
-        let mut cmd = Command::new(parts.next().context("empty editor")?);
-        cmd.args(parts);
-        cmd
-    };
+    let parts = shlex::split(&editor).context("invalid $VISUAL/$EDITOR")?;
+    let program = parts.first().context("empty editor")?;
+    let mut command = Command::new(program);
+    command.args(&parts[1..]).arg(path);
     let status = command
-        .arg(path)
         .status()
         .with_context(|| format!("cannot start {editor}"))?;
     ensure!(status.success(), "editor exited with {status}");

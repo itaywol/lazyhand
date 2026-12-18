@@ -192,7 +192,7 @@ impl App {
                             provider.as_deref(),
                         )?)))
                     } else {
-                        let runs = catalog.history(&pkg.manifest.name, usize::MAX)?;
+                        let runs = catalog.history(&pkg, usize::MAX)?;
                         ensure!(!runs.is_empty(), "No saved runs for {}", pkg.manifest.name);
                         Ok(Loaded::Runs(runs))
                     }
@@ -283,7 +283,7 @@ impl App {
                         .as_ref()
                         .and_then(Document::review)
                         .context("review required")?
-                        .to_owned();
+                        .clone();
                     self.load(move || {
                         ensure!(
                             drafts::review(&ws, &dir)? == reviewed,

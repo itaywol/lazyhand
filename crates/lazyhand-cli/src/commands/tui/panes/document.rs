@@ -1,6 +1,6 @@
 use ratatui::prelude::*;
 
-use super::super::{next, theme::*};
+use super::super::{drafts::Review, next, theme::*};
 use super::Viewport;
 
 pub(in super::super) struct Document {
@@ -9,7 +9,7 @@ pub(in super::super) struct Document {
 }
 
 enum Content {
-    Draft(String),
+    Draft(Review),
     Inspector {
         pages: Vec<(&'static str, String)>,
         page: usize,
@@ -24,16 +24,16 @@ impl Document {
         }
     }
 
-    pub fn draft(diff: String) -> Self {
+    pub fn draft(review: Review) -> Self {
         Self {
-            content: Content::Draft(diff),
+            content: Content::Draft(review),
             scroll: Viewport::default(),
         }
     }
 
-    pub fn review(&self) -> Option<&str> {
+    pub fn review(&self) -> Option<&Review> {
         match &self.content {
-            Content::Draft(diff) => Some(diff),
+            Content::Draft(review) => Some(review),
             Content::Inspector { .. } => None,
         }
     }
@@ -70,16 +70,15 @@ impl Document {
                     panel(format!("Inspector · {name}"), ACCENT)
                 }
             }
-            Content::Draft(body) => {
-                lines.extend(
-                    body.lines()
-                        .map(|line| match line.trim_start().chars().next() {
-                            Some('+') => Line::from(line).fg(SUCCESS),
-                            Some('-') => Line::from(line).fg(ERROR),
-                            Some('@') => Line::from(line).fg(ATTENTION),
-                            _ => Line::from(line),
-                        }),
-                );
+            Content::Draft(review) => {
+                lines.extend(review.text.lines().map(
+                    |line| match line.trim_start().chars().next() {
+                        Some('+') => Line::from(line).fg(SUCCESS),
+                        Some('-') => Line::from(line).fg(ERROR),
+                        Some('@') => Line::from(line).fg(ATTENTION),
+                        _ => Line::from(line),
+                    },
+                ));
                 panel("Draft review", ACCENT)
             }
         };

@@ -261,10 +261,16 @@ impl Runtime {
         }
         let policy = Arc::new(engine);
 
+        let harness_path = if opts.harness_dir.is_empty() {
+            pkg.trace_path(workspace.as_ref())
+        } else {
+            opts.harness_dir.clone()
+        };
         let mut run_span = trace.start_span(
             "lazyhand.run",
             BTreeMap::from([
                 ("harness.name".into(), json!(pkg.manifest.name)),
+                ("harness.path".into(), json!(harness_path)),
                 ("harness.version".into(), json!(pkg.manifest.version)),
                 ("run.id".into(), json!(run_id)),
                 ("run.mode".into(), json!(opts.mode.as_str())),

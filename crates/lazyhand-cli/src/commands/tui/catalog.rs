@@ -95,7 +95,8 @@ impl Catalog {
             .context("Empty workspace · create a harness with lazyhand new")
     }
 
-    pub fn history(&self, name: &str, limit: usize) -> Result<Vec<Run>> {
+    pub fn history(&self, pkg: &HarnessPackage, limit: usize) -> Result<Vec<Run>> {
+        let expected = pkg.trace_path(self.workspace.as_ref());
         let mut paths = vec![];
         if let Some(ws) = &self.workspace {
             let dir = ws.runs_dir();
@@ -127,7 +128,14 @@ impl Catalog {
             else {
                 continue;
             };
-            if root.attributes.get("harness.name").and_then(|v| v.as_str()) != Some(name) {
+            let attrs = &root.attributes;
+            if attrs.get("harness.name").and_then(|v| v.as_str())
+                != Some(pkg.manifest.name.as_str())
+            {
+                continue;
+            }
+            let path_attr = attrs.get("harness.path").and_then(|v| v.as_str());
+            if path_attr != Some(expected.as_str()) && !(expected == "." && path_attr.is_none()) {
                 continue;
             }
             let label = format!(
@@ -142,8 +150,7 @@ impl Catalog {
                 label,
                 path,
                 summary: format_trace_summary_line(&spans),
-                error: root
-                    .attributes
+                error: attrs
                     .get("error")
                     .and_then(|v| v.as_str())
                     .map(str::to_string),
@@ -240,7 +247,7 @@ pub(super) fn inspect(
         settings(&m.mcp)?
     );
     let mut runs = String::new();
-    for run in catalog.history(&m.name, 5)? {
+    for run in catalog.history(pkg, 5)? {
         writeln!(runs, "{}\n{}\n", run.label, run.summary)?;
     }
     if runs.is_empty() {

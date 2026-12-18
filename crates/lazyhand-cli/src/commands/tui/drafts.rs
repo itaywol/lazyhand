@@ -1,15 +1,30 @@
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::fs;
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use lazyhand_format::Workspace;
+use similar::{Algorithm, TextDiff};
 
 use crate::commands::harness::{self, Draft, Promotion};
+use crate::setup::sha256_hex;
 
-pub(super) fn review(ws: &Workspace, dir: &Path) -> Result<String> {
+#[derive(Clone)]
+pub(super) struct Review {
+    pub text: String,
+    fingerprint: String,
+}
+
+impl PartialEq for Review {
+    fn eq(&self, other: &Self) -> bool {
+        self.fingerprint == other.fingerprint
+    }
+}
+
+impl Eq for Review {}
+
+pub(super) fn review(ws: &Workspace, dir: &Path) -> Result<Review> {
     let name = harness::draft_name(ws, dir)?;
     let drafts = harness::promotion_set(ws, name)?;
     let dependencies = drafts
@@ -25,66 +40,62 @@ pub(super) fn review(ws: &Workspace, dir: &Path) -> Result<String> {
             dependencies.join(", ")
         }
     );
+    let mut fingerprint = String::new();
     for item in &drafts {
         writeln!(out, "\n_drafts/{} -> {}", item.name, item.dest_rel)?;
         writeln!(out, "{}", item.permissions())?;
-        file_diff(&mut out, item)?;
+        file_diff(&mut out, &mut fingerprint, item)?;
     }
-    Ok(out)
+    Ok(Review {
+        text: out,
+        fingerprint: sha256_hex(fingerprint.as_bytes()),
+    })
 }
 
 pub(super) fn promote(ws: &Workspace, dir: &Path) -> Result<PathBuf> {
     let name = harness::draft_name(ws, dir)?;
-    std::thread::scope(|scope| {
-        scope
-            .spawn(|| {
-                tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()?
-                    .block_on(harness::promote(ws, name, Promotion::Confirmed))
-            })
-            .join()
-            .map_err(|_| anyhow!("promotion worker panicked"))?
-    })
+    tokio::runtime::Handle::current().block_on(harness::promote(ws, name, Promotion::Confirmed))
 }
 
 pub(super) fn discard(ws: &Workspace, dir: &Path) -> Result<()> {
     harness::discard_draft(ws, dir)
 }
 
-fn collect_files(root: &Path, rel: &Path, files: &mut BTreeSet<PathBuf>) -> Result<()> {
-    for entry in fs::read_dir(root.join(rel))? {
-        let entry = entry?;
-        let path = rel.join(entry.file_name());
-        let kind = entry.file_type()?;
-        if kind.is_dir() {
-            collect_files(root, &path, files)?;
-        } else if kind.is_file() {
-            files.insert(path);
-        } else {
-            bail!("cannot review symlink or special file `{}`", path.display());
+fn collect_files(root: &Path) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
+    let mut files = BTreeMap::new();
+    let mut stack = vec![PathBuf::new()];
+    while let Some(rel) = stack.pop() {
+        for entry in fs::read_dir(root.join(&rel))? {
+            let entry = entry?;
+            let path = rel.join(entry.file_name());
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                stack.push(path);
+            } else if kind.is_file() {
+                files.insert(path, fs::read(entry.path())?);
+            } else {
+                bail!("cannot review symlink or special file `{}`", path.display());
+            }
         }
     }
-    Ok(())
+    Ok(files)
 }
 
-fn file_diff(out: &mut String, item: &Draft) -> Result<()> {
-    let mut old = BTreeSet::new();
-    let mut new = BTreeSet::new();
-    if item.dest.try_exists()? {
-        collect_files(&item.dest, Path::new(""), &mut old)?;
-    }
-    collect_files(&item.draft, Path::new(""), &mut new)?;
+fn file_diff(out: &mut String, fingerprint: &mut String, item: &Draft) -> Result<()> {
+    let old = if item.dest.try_exists()? {
+        collect_files(&item.dest)?
+    } else {
+        BTreeMap::new()
+    };
+    let new = collect_files(&item.draft)?;
     let start = out.len();
-    for rel in old.union(&new) {
-        let before = old
-            .contains(rel)
-            .then(|| fs::read(item.dest.join(rel)))
-            .transpose()?;
-        let after = new
-            .contains(rel)
-            .then(|| fs::read(item.draft.join(rel)))
-            .transpose()?;
+    for rel in old
+        .keys()
+        .chain(new.keys())
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        let before = old.get(rel);
+        let after = new.get(rel);
         if before == after {
             continue;
         }
@@ -103,7 +114,16 @@ fn file_diff(out: &mut String, item: &Draft) -> Result<()> {
             "/dev/null".into()
         };
         writeln!(out, "\n--- {from}\n+++ {to}")?;
-        match (text(before.as_deref()), text(after.as_deref())) {
+        writeln!(
+            fingerprint,
+            "{path}\t{}\t{}",
+            before.map(|b| sha256_hex(b)).unwrap_or_default(),
+            after.map(|b| sha256_hex(b)).unwrap_or_default()
+        )?;
+        match (
+            text(before.map(Vec::as_slice)),
+            text(after.map(Vec::as_slice)),
+        ) {
             (Some(a), Some(b)) => unified_diff(out, a, b)?,
             _ => writeln!(out, "Binary files differ")?,
         }
@@ -121,96 +141,16 @@ fn text(bytes: Option<&[u8]>) -> Option<&str> {
 }
 
 fn unified_diff(out: &mut String, before: &str, after: &str) -> Result<()> {
-    let old: Vec<_> = before.split_inclusive('\n').collect();
-    let new: Vec<_> = after.split_inclusive('\n').collect();
-    let lines = edits(&old, &new);
-    let mut hunks = Vec::<Range<usize>>::new();
-    for (i, &(mark, _)) in lines.iter().enumerate() {
-        if mark == ' ' {
-            continue;
-        }
-        let range = i.saturating_sub(3)..(i + 4).min(lines.len());
-        if let Some(prev) = hunks.last_mut()
-            && prev.end >= range.start
-        {
-            prev.end = range.end;
-        } else {
-            hunks.push(range);
-        }
-    }
-    let (mut removed, mut added) = (0, 0);
-    for range in hunks {
-        let hunk = &lines[range.clone()];
-        let old_count = hunk.iter().filter(|(mark, _)| *mark != '+').count();
-        let new_count = hunk.iter().filter(|(mark, _)| *mark != '-').count();
-        let old_start = range.start - added + usize::from(old_count > 0);
-        let new_start = range.start - removed + usize::from(new_count > 0);
-        writeln!(
-            out,
-            "@@ -{old_start},{old_count} +{new_start},{new_count} @@"
-        )?;
-        for &(mark, line) in hunk {
-            out.push(mark);
-            out.push_str(line);
-            if !line.ends_with('\n') {
-                out.push_str("\n\\ No newline at end of file\n");
-            }
-        }
-        added += hunk.len() - old_count;
-        removed += hunk.len() - new_count;
-    }
+    write!(
+        out,
+        "{}",
+        TextDiff::configure()
+            .algorithm(Algorithm::Myers)
+            .diff_lines(before, after)
+            .unified_diff()
+            .context_radius(3)
+    )?;
     Ok(())
-}
-
-fn edits<'a>(mut old: &[&'a str], mut new: &[&'a str]) -> Vec<(char, &'a str)> {
-    let mut lines = Vec::new();
-    while !old.is_empty() && old.first() == new.first() {
-        lines.push((' ', old[0]));
-        old = &old[1..];
-        new = &new[1..];
-    }
-    let suffix = old
-        .iter()
-        .rev()
-        .zip(new.iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let (old, common) = old.split_at(old.len() - suffix);
-    let new = &new[..new.len() - suffix];
-    let width = new.len() + 1;
-    let cells = (old.len() + 1).saturating_mul(width);
-    let (mut i, mut j) = (0, 0);
-    if !old.is_empty() && !new.is_empty() && cells <= 1_000_000 {
-        let mut lcs = vec![0u32; cells];
-        for i in (0..old.len()).rev() {
-            for j in (0..new.len()).rev() {
-                let k = i * width + j;
-                lcs[k] = if old[i] == new[j] {
-                    1 + lcs[k + width + 1]
-                } else {
-                    lcs[k + width].max(lcs[k + 1])
-                };
-            }
-        }
-        while i < old.len() && j < new.len() {
-            let k = i * width + j;
-            if old[i] == new[j] {
-                lines.push((' ', old[i]));
-                i += 1;
-                j += 1;
-            } else if lcs[k + width] >= lcs[k + 1] {
-                lines.push(('-', old[i]));
-                i += 1;
-            } else {
-                lines.push(('+', new[j]));
-                j += 1;
-            }
-        }
-    }
-    lines.extend(old[i..].iter().map(|&line| ('-', line)));
-    lines.extend(new[j..].iter().map(|&line| ('+', line)));
-    lines.extend(common.iter().map(|&line| (' ', line)));
-    lines
 }
 
 #[cfg(test)]
@@ -267,12 +207,33 @@ mod tests {
             "  + harness.run",
             "--- live/main/harness.lua\n+++ _drafts/main/harness.lua\n@@ -1,3 +1,3 @@",
             "-  return {}\n+  return harness.run(\"child\", {})",
-            "--- live/main/removed.txt\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-obsolete",
-            "--- /dev/null\n+++ _drafts/main/tests/new.test.lua\n@@ -0,0 +1,1 @@\n+new",
+            "--- live/main/removed.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-obsolete",
+            "--- /dev/null\n+++ _drafts/main/tests/new.test.lua\n@@ -0,0 +1 @@\n+new",
         ] {
-            assert!(diff.contains(expected), "{expected} missing from {diff}");
+            assert!(
+                diff.text.contains(expected),
+                "{expected} missing from {}",
+                diff.text
+            );
         }
         assert!(main.exists() && live.join("removed.txt").exists());
+    }
+
+    #[test]
+    fn fingerprint_ignores_display_text_and_detects_binary_changes() {
+        let (_tmp, ws) = workspace();
+        let draft = ws.draft_dir("demo");
+        package(&draft, "fs.read", "return {}");
+        fs::write(draft.join("logo.bin"), [0, 1, 2, 0]).unwrap();
+        let first = review(&ws, &draft).unwrap();
+        fs::write(draft.join("logo.bin"), [0, 1, 9, 0]).unwrap();
+        let second = review(&ws, &draft).unwrap();
+        assert_ne!(first.fingerprint, second.fingerprint);
+        assert!(first.text.contains("Binary files differ"));
+        assert_eq!(
+            first.text.lines().filter(|l| l.starts_with("@@")).count(),
+            second.text.lines().filter(|l| l.starts_with("@@")).count()
+        );
     }
 
     #[test]
@@ -342,7 +303,9 @@ mod tests {
             "require('lazyhand.test').test('fail', function() error('no') end)",
         )
         .unwrap();
-        let error = promote(&ws, &main).unwrap_err();
+        let error = harness::promote(&ws, "main", Promotion::Confirmed)
+            .await
+            .unwrap_err();
         assert!(
             error.to_string().contains("`lazyhand test` failed"),
             "{error}"
@@ -354,7 +317,12 @@ mod tests {
             "require('lazyhand.test').test('pass', function() end)",
         )
         .unwrap();
-        assert_eq!(promote(&ws, &main).unwrap(), tmp.path().join("live/main"));
+        assert_eq!(
+            harness::promote(&ws, "main", Promotion::Confirmed)
+                .await
+                .unwrap(),
+            tmp.path().join("live/main")
+        );
         assert!(!main.exists() && !child.exists());
         assert_eq!(ws.promoted_names(), ["child", "main"]);
     }
