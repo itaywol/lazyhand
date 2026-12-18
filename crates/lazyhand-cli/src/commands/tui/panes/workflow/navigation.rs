@@ -24,9 +24,14 @@ impl Navigation {
     }
 
     pub fn reset(&mut self) {
-        self.selected = 0;
-        self.positions.clear();
+        self.reanchor(0);
         self.follow();
+    }
+
+    pub fn reanchor(&mut self, selected: usize) {
+        self.selected = selected;
+        self.positions.clear();
+        self.center = true;
     }
 
     pub fn zoom(&mut self, more: bool) {

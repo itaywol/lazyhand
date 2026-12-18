@@ -125,30 +125,33 @@ impl Surface<'_, '_> {
             };
             let to = &scene.cards[link.to];
             let from = &scene.cards[link.from];
-            let (x, y) = match link.lane {
-                Some(lane) if link.to <= link.from => (lane, to.center.y),
+            let (x, y, caption) = match link.lane {
+                Some(lane) if link.to <= link.from => (lane, to.center.y, name.to_owned()),
                 Some(lane) => {
+                    let caption = format!(" {name} ");
                     let start = from.center.x.min(lane);
                     let length = from.center.x.abs_diff(lane);
-                    if length < name.len() + 4 {
+                    if length < caption.len() + 4 {
                         continue;
                     }
-                    let x = start + (length - name.len()) / 2;
+                    let x = start + (length - caption.len()) / 2;
                     let y = from.bottom() + link.bend;
-                    if !(x..x + name.len())
+                    if !(x..x + caption.len())
                         .all(|col| self.wire(col, y).is_some_and(|w| w.mask == 3))
                     {
                         continue;
                     }
-                    (x, y)
+                    (x, y, caption)
                 }
-                None => (to.center.x + 2, to.top() - 1),
+                None => (to.center.x + 2, to.top() - 1, name.to_owned()),
             };
             self.text(
                 x,
                 y,
-                name.len(),
-                Line::from(name).fg(if link.highlighted { SUCCESS } else { MUTED }),
+                caption.len(),
+                Line::from(caption)
+                    .fg(if link.highlighted { SUCCESS } else { MUTED })
+                    .bold(),
             );
         }
     }
@@ -174,10 +177,24 @@ impl Surface<'_, '_> {
         let x = card.center.x - card.width / 2;
         let w = card.width;
         let top = card.top();
+        if card.depth > 0 && x >= 2 {
+            let returning = card.node.node.kind == lazyhand_format::NodeKind::Exit;
+            for y in top.saturating_sub(1)..=card.bottom() {
+                if self.wire(x - 2, y).is_some_and(|wire| wire.mask == 0) {
+                    let marker = if returning && y == card.bottom() {
+                        "╰"
+                    } else {
+                        "┊"
+                    };
+                    self.text(x - 2, y, 1, Line::from(marker).fg(ACCENT));
+                }
+            }
+        }
         if card.height == 1 {
             let text = format!("{icon} {}", card.text[0]);
-            let pad = (w - Line::from(text.as_str()).width()) / 2;
+            let pad = (w.saturating_sub(Line::from(text.as_str()).width())) / 2;
             let line = if selected {
+                self.text(x + pad - 1, top, 1, Line::from("▶").fg(ACCENT).bold());
                 Line::from(text).fg(ACCENT).bg(SELECTION).bold()
             } else {
                 Line::from(text).fg(color)
@@ -217,7 +234,8 @@ impl Surface<'_, '_> {
             if selected {
                 line = line.bg(SELECTION).bold();
             }
-            self.text(x, y, 1, Line::from("│").fg(border));
+            let cursor = if selected && row == 0 { "▶" } else { "│" };
+            self.text(x, y, 1, Line::from(cursor).fg(border));
             self.text(x + 1, y, w - 2, line);
             self.text(x + w - 1, y, 1, Line::from("│").fg(border));
         }

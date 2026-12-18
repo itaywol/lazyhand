@@ -308,7 +308,13 @@ end"#,
         press(&mut app, key);
     }
     let detail = render(&mut app, 110, 35);
-    for item in ["Review", "Ask the author", "harness.lua:9", "pending"] {
+    for item in [
+        "▶ ○ Revise",
+        "Review",
+        "Ask the author",
+        "harness.lua:9",
+        "pending",
+    ] {
         assert!(detail.contains(item), "{detail}");
     }
     press(&mut app, Char('c'));
@@ -317,9 +323,12 @@ end"#,
     press(&mut app, Char('+'));
     let expanded = render(&mut app, 110, 45);
     assert!(expanded.contains("pending") && !expanded.contains("Ask the author"));
+    assert!(expanded.contains("▶ ○ Revise") && expanded.contains("○ Accept"));
     press(&mut app, Char('c'));
-    assert!(!render(&mut app, 110, 45).contains("Canvas"));
+    let list = render(&mut app, 110, 45);
+    assert!(!list.contains("Canvas") && list.contains("├─ ○ Revise"));
     press(&mut app, Char('c'));
+    assert!(render(&mut app, 110, 45).contains("○ Accept"));
     assert!(!render(&mut app, 42, 22).contains("Canvas"));
     assert!(render(&mut app, 110, 45).contains("Canvas"));
 }
@@ -355,10 +364,17 @@ end"#,
         previous = pos;
     }
     assert_eq!(expanded.matches('▼').count(), 6);
+    assert!(expanded.contains("┊ │ ○ Collect data"));
+    press(&mut app, Down);
+    press(&mut app, Down);
+    assert!(render(&mut app, 100, 40).contains("▶ ○ Collect data"));
     press(&mut app, Char(' '));
     let folded = render(&mut app, 100, 40);
-    assert!(folded.contains("second ▸") && !folded.contains("Collect data"));
+    assert!(folded.contains("▶ ○ second ▸") && !folded.contains("Collect data"));
     assert_eq!(folded.matches('▼').count(), 4);
+    press(&mut app, Down);
+    press(&mut app, Char(' '));
+    assert!(render(&mut app, 100, 40).contains("▶ ○ Resume"));
 }
 
 #[test]

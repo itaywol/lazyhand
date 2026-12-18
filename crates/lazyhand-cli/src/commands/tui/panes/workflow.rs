@@ -62,8 +62,27 @@ impl Workflow {
     }
 
     pub fn toggle_children(&mut self) {
+        if self.canvas()
+            && let Some(graph) = self.snapshot()
+        {
+            let scene = Scene::topology(&graph, false);
+            let roots = scene.cards.iter().enumerate().filter(|(_, c)| c.depth == 0);
+            let selected = if self.collapsed {
+                roots
+                    .map(|(index, _)| index)
+                    .nth(self.nav.selected)
+                    .unwrap_or_default()
+            } else {
+                roots
+                    .take_while(|(index, _)| *index <= self.nav.selected)
+                    .count()
+                    .saturating_sub(1)
+            };
+            self.nav.reanchor(selected);
+        } else {
+            self.nav.reset();
+        }
         self.collapsed = !self.collapsed;
-        self.nav.reset();
         self.scroll.follow();
     }
 
@@ -176,6 +195,9 @@ impl Workflow {
                     ),
                     NodeStatus::WaitingApproval => "Waiting for approval".into(),
                     NodeStatus::WaitingInput => "Waiting for input".into(),
+                    _ if focused && inner.width >= 58 => {
+                        "Enter inspect   +/- scale   c list".into()
+                    }
                     _ if focused => "Enter inspect".into(),
                     _ => String::new(),
                 };
@@ -193,7 +215,7 @@ impl Workflow {
                 inner,
                 &scene,
                 self.nav.offset,
-                focused.then_some(self.nav.selected),
+                (focused || self.inspection.is_some()).then_some(self.nav.selected),
                 self.nav.scale,
                 spin,
             );
@@ -315,14 +337,15 @@ fn nodes(
         let branch = match n.node.kind {
             NodeKind::Entry => "╭─",
             NodeKind::Exit => "╰─",
+            _ if view == GraphView::Steps => "├─",
             _ => match graph
                 .edges
                 .iter()
                 .find(|edge| edge.to == n.node.id)
                 .map(|e| e.kind)
             {
-                Some(EdgeKind::True) => "├─ yes",
-                Some(EdgeKind::False) => "├─ no",
+                Some(EdgeKind::True) => "├─ [yes]",
+                Some(EdgeKind::False) => "├─ [no]",
                 Some(EdgeKind::LoopBody) => "├─ ↻",
                 Some(EdgeKind::LoopExit) => "├─ ↳",
                 _ => "├─",

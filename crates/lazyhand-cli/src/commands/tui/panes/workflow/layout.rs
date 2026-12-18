@@ -252,13 +252,13 @@ impl<'a> Scene<'a> {
                 let card = &mut self.cards[index];
                 let terminal = matches!(card.node.node.kind, NodeKind::Entry | NodeKind::Exit);
                 let name = label(card.node, card.harness, card.depth, view, folded);
-                card.width = card_width;
+                card.width = card_width - 4 * card.depth.min(2).min((card_width - 15) / 4);
                 card.text = wrap(
                     &name,
-                    card_width - if scale == Scale::Compact { 2 } else { 6 },
+                    card.width - if scale == Scale::Compact { 2 } else { 6 },
                     if terminal || scale == Scale::Compact {
                         1
-                    } else if card_width < 21 {
+                    } else if card.width < 21 {
                         3
                     } else {
                         2
