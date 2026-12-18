@@ -2,18 +2,25 @@ mod action;
 mod approval;
 mod engine;
 mod grants;
+mod interaction;
 mod limits;
 mod resolver;
+mod terminal;
 
 pub use action::Action;
 pub use approval::{
-    ApprovalChannel, ApprovalDecision, ApprovalKind, ApprovalOutcome, ApprovalRequest,
-    ApprovalScope, ApprovalScript, AutoChannel, ScriptRule, ScriptedChannel, TerminalChannel,
+    ApprovalDecision, ApprovalKind, ApprovalOutcome, ApprovalRequest, ApprovalScope,
+    ApprovalScript, AutoChannel, ScriptRule, ScriptedChannel, TerminalChannel,
 };
 pub use engine::{
     AuthRecord, PermissionError, PermissionRequest, PolicyEngine, RequestOutcome, Verdict,
 };
 pub use grants::{GrantRecordSource, RecordedGrant, action_to_grant, constrain_grants};
+pub use interaction::{
+    INTERACTION_VERSION, InputKind, InputSpec, InputStatus, InteractionChannel,
+    InteractionChannel as ApprovalChannel, InteractionPayload, InteractionRequest,
+    InteractionResponse, PersistTarget,
+};
 pub use limits::{
     AccessMode, BoundedEnforcer, EnforcerHandle, FolderRule, HostEnforcer, LimitEnforcer,
     LimitError, narrow_limits,
@@ -202,6 +209,25 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn terminal_replacement_preserves_scripted_and_auto_overrides() {
+        let scripted = ScriptedChannel::from_queue([ApprovalOutcome::Denied]).with_id("terminal");
+        let channels: [Arc<dyn InteractionChannel>; 3] = [
+            Arc::new(scripted),
+            Arc::new(AutoChannel::deny()),
+            Arc::new(TerminalChannel::new("review")),
+        ];
+        for channel in channels {
+            let expect_prompt = channel.is_terminal();
+            let mut engine = judge_ask_engine(channel);
+            engine.replace_terminal_channel(Arc::new(AutoChannel::allow()));
+            let result = engine
+                .authorize(judge_action("p", "q"), "run", "test")
+                .await;
+            assert_eq!(result.is_ok(), expect_prompt);
+        }
+    }
+
     fn judge_ask_engine(channel: Arc<dyn ApprovalChannel>) -> PolicyEngine {
         let resolver = PathResolver::new(std::env::temp_dir(), HashMap::new());
         let enforcer = Arc::new(HostEnforcer::new(&LimitsSpec::default(), &resolver));
@@ -298,13 +324,13 @@ mod tests {
             "counting"
         }
 
-        async fn ask(
+        async fn request(
             &self,
-            _req: ApprovalRequest,
+            _req: InteractionRequest,
             _deadline: std::time::Duration,
-        ) -> ApprovalDecision {
+        ) -> InteractionResponse {
             self.asks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            self.decision
+            self.decision.into()
         }
     }
 

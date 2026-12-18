@@ -2116,10 +2116,12 @@ version = "0.1.0-beta.1"
 dependencies = [
  "async-trait",
  "camino",
+ "console",
  "dunce",
  "globset",
  "indexmap",
  "lazyhand-format",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
@@ -2200,6 +2202,7 @@ name = "lazyhand-telemetry"
 version = "0.1.0-beta.1"
 dependencies = [
  "chrono",
+ "lazyhand-format",
  "lazyhand-secrets",
  "opentelemetry",
  "opentelemetry-otlp",
