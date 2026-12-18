@@ -97,6 +97,13 @@ fn nodes(
     let indent = "  │".repeat(depth);
     let mut group = None;
     for n in &graph.nodes {
+        if view == GraphView::Steps
+            && depth > 0
+            && matches!(n.node.kind, NodeKind::Entry | NodeKind::Exit)
+            && !matches!(n.status, Error | WaitingApproval | WaitingInput)
+        {
+            continue;
+        }
         let new_group = n.node.meta.get("group").and_then(|g| g.as_str());
         if new_group.is_some() && group != new_group {
             lines.push(
@@ -135,10 +142,16 @@ fn nodes(
                 _ => "├─",
             },
         };
-        let mut label = n.node.label.clone();
-        if depth > 0 && n.node.kind == NodeKind::Entry {
-            label.clone_from(&graph.harness);
-        }
+        let mut label = match (view, n.node.kind) {
+            (GraphView::Steps, NodeKind::Entry) => "Start".to_owned(),
+            (GraphView::Steps, NodeKind::Exit) => "Finish".to_owned(),
+            (GraphView::Steps, NodeKind::Subharness) => n
+                .subgraph
+                .as_ref()
+                .map_or_else(|| n.node.label.clone(), |child| child.harness.clone()),
+            (_, NodeKind::Entry) if depth > 0 => graph.harness.clone(),
+            _ => n.node.label.clone(),
+        };
         if n.subgraph.is_some() {
             label.push_str(if collapsed { " ▸" } else { " ▾" });
         }

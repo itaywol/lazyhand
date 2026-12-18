@@ -47,11 +47,12 @@ impl Document {
 
     pub fn draw(&mut self, frame: &mut Frame, area: Rect) {
         let mut lines = Vec::new();
-        let title = match &self.content {
+        let block = match &self.content {
             Content::Inspector { pages, page } => {
                 let (name, body) = &pages[*page];
-                let title = if area.width >= 62 {
-                    lines.push(Line::from(
+                lines.extend(body.lines().map(Line::from));
+                if area.width >= 68 {
+                    panel("Inspector", ACCENT).title(Line::from(
                         pages
                             .iter()
                             .enumerate()
@@ -64,14 +65,10 @@ impl Document {
                                 }
                             })
                             .collect::<Vec<_>>(),
-                    ));
-                    lines.push(Line::default());
-                    "Inspector".to_owned()
+                    ))
                 } else {
-                    format!("Inspector · {name}")
-                };
-                lines.extend(body.lines().map(Line::from));
-                title
+                    panel(format!("Inspector · {name}"), ACCENT)
+                }
             }
             Content::Draft(body) => {
                 lines.extend(
@@ -83,10 +80,9 @@ impl Document {
                             _ => Line::from(line),
                         }),
                 );
-                "Draft review".to_owned()
+                panel("Draft review", ACCENT)
             }
         };
-        self.scroll
-            .draw(frame, area, panel(title, ACCENT), lines, 0);
+        self.scroll.draw(frame, area, block, lines, 0);
     }
 }

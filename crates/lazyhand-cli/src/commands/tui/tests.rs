@@ -138,7 +138,8 @@ fn overview_keeps_configuration_in_the_inspector_and_inputs_in_the_form() {
     assert!(render(&mut app, 52, 20).contains("Active provider: local"));
     press(&mut app, Right);
     let access = render(&mut app, 52, 20);
-    assert!(access.contains("Inspector · Permissions") && access.contains("overlays"));
+    assert!(access.contains("Inspector · Permissions") && access.contains("Overlays:"));
+    assert!(!access.contains(": null"));
     press(&mut app, BackTab);
     assert!(render(&mut app, 52, 20).contains("Inspector · Models"));
     press(&mut app, Esc);

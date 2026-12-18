@@ -6,6 +6,7 @@ use camino::Utf8Path;
 use lazyhand_format::{HarnessPackage, Workspace, format_grant, is_harness_dir};
 use lazyhand_providers::UserConfig;
 use lazyhand_telemetry::{TraceRecorder, format_trace_summary_line};
+use serde_json::Value;
 
 use crate::trace_io::default_last_trace_path;
 
@@ -162,6 +163,22 @@ pub(super) struct Run {
     pub error: Option<String>,
 }
 
+fn settings(settings: &impl serde::Serialize) -> Result<String> {
+    fn omit_unset(value: &mut Value) {
+        match value {
+            Value::Object(fields) => {
+                fields.retain(|_, field| !field.is_null());
+                fields.values_mut().for_each(omit_unset);
+            }
+            Value::Array(items) => items.iter_mut().for_each(omit_unset),
+            _ => {}
+        }
+    }
+    let mut value = serde_json::to_value(settings)?;
+    omit_unset(&mut value);
+    Ok(serde_json::to_string_pretty(&value)?)
+}
+
 pub(super) fn inspect(
     pkg: &HarnessPackage,
     catalog: &Catalog,
@@ -201,7 +218,7 @@ pub(super) fn inspect(
         Err(err) => writeln!(models, "{err}")?,
     }
     let mut access = format!(
-        "{} grants  ·  {} overlays\n",
+        "Grants: {}  ·  Overlays: {}\n",
         m.grants.len(),
         pkg.overlay_paths.len()
     );
@@ -211,22 +228,16 @@ pub(super) fn inspect(
     for grant in &m.grants {
         writeln!(access, "  {}", format_grant(grant))?;
     }
-    if let Some(ws) = &catalog.workspace {
-        writeln!(
-            access,
-            "\nWorkspace approvals: {:?}",
-            ws.approvals().map_err(anyhow::Error::msg)?.channel
-        )?;
+    if let Some(ws) = &catalog.workspace
+        && let Some(channel) = ws.approvals().map_err(anyhow::Error::msg)?.channel
+    {
+        writeln!(access, "\nWorkspace approvals: {channel:?}")?;
     }
-    writeln!(
-        access,
-        "\nApprovals\n{}",
-        serde_json::to_string_pretty(&m.approvals)?
-    )?;
+    writeln!(access, "\nApprovals\n{}", settings(&m.approvals)?)?;
     let limits = format!(
         "Limits\n{}\n\nMCP\n{}",
-        serde_json::to_string_pretty(&m.limits)?,
-        serde_json::to_string_pretty(&m.mcp)?
+        settings(&m.limits)?,
+        settings(&m.mcp)?
     );
     let mut runs = String::new();
     for run in catalog.history(&m.name, 5)? {
