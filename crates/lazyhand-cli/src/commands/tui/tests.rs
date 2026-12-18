@@ -108,6 +108,96 @@ fn workspace_views_and_neutral_runner_picker() {
 }
 
 #[test]
+fn palette_filters_available_actions_and_editors_own_the_keyboard() {
+    use KeyCode::*;
+    let (_tmp, mut app) = fixture();
+    let palette = KeyEvent::new(Char('p'), KeyModifiers::CONTROL);
+    send(&mut app, palette);
+    for c in "detailed".chars() {
+        press(&mut app, Char(c));
+    }
+    let screen = render(&mut app, 100, 26);
+    assert!(screen.contains("Commands") && screen.contains("steps / detailed"));
+    press(&mut app, Enter);
+    assert!(render(&mut app, 100, 26).contains("Workflow · Detailed"));
+    for key in [Char('?'), Char('~'), Down, Enter] {
+        press(&mut app, key);
+    }
+    assert!(render(&mut app, 80, 24).contains("No matching commands"));
+    press(&mut app, Esc);
+    press(&mut app, Enter);
+    send(&mut app, palette);
+    app.paste("α界");
+    for key in [Left, Backspace, Char('?'), Char('q'), Char('g'), Char(']')] {
+        press(&mut app, key);
+    }
+    assert_eq!(app.inputs.editor().unwrap().as_str(), "?qg]界");
+    assert!(app.picker.is_none());
+    assert!(render(&mut app, 100, 26).contains("Workflow · Detailed"));
+}
+
+#[test]
+fn split_resizes_in_both_orientations_and_survives_zoom() {
+    use KeyCode::*;
+    let (_tmp, mut app) = fixture();
+    let split = |app: &mut App, width| {
+        let text = render(app, width, 32);
+        let (row, line) = text
+            .lines()
+            .enumerate()
+            .find(|(_, s)| s.contains("Workflow ·"))
+            .unwrap();
+        (row, line.find("Workflow ·").unwrap())
+    };
+    let wide = split(&mut app, 140);
+    let narrow = split(&mut app, 60);
+    for _ in 0..3 {
+        press(&mut app, Char(']'));
+    }
+    let resized = split(&mut app, 140);
+    assert!(resized.1 > wide.1 && split(&mut app, 60).0 > narrow.0);
+    press(&mut app, Char('z'));
+    let graph = render(&mut app, 140, 32);
+    assert!(graph.contains("Workflow ·") && !graph.contains("Activity"));
+    press(&mut app, Tab);
+    assert!(!render(&mut app, 140, 32).contains("Workflow ·"));
+    press(&mut app, Esc);
+    assert_eq!(split(&mut app, 140), resized);
+    press(&mut app, Char('b'));
+    assert!(!render(&mut app, 140, 32).contains("Harnesses"));
+}
+
+#[test]
+fn focused_graph_pages_through_wrapped_labels_without_switching_harnesses() {
+    use KeyCode::*;
+    let (tmp, mut app) = fixture();
+    let body = (0..12).map(|n| format!(
+        "  --- Long workflow label that needs a second line to show marker{n}\n  step(\"s{n}\", function() end)\n"
+    )).collect::<String>();
+    std::fs::write(
+        tmp.path().join("harness.lua"),
+        format!("function harness.main()\n{body}end"),
+    )
+    .unwrap();
+    app.reload().unwrap();
+    press(&mut app, BackTab);
+    let start = render(&mut app, 48, 24);
+    assert!(start.contains("marker0") && start.contains("1–"), "{start}");
+    press(&mut app, Down);
+    for _ in 0..8 {
+        press(&mut app, PageDown);
+    }
+    let end = render(&mut app, 48, 24);
+    assert!(
+        end.contains("marker11") && !end.contains("marker0"),
+        "{end}"
+    );
+    assert_eq!(app.catalog.selected().unwrap().name, "first");
+    press(&mut app, End);
+    assert!(render(&mut app, 48, 24).contains("marker0"));
+}
+
+#[test]
 fn approval_shows_exact_target_and_only_persists_when_offered() {
     let (_tmp, mut app) = fixture();
     for allowed in [true, false] {
@@ -132,6 +222,12 @@ fn approval_shows_exact_target_and_only_persists_when_offered() {
             "{text}"
         );
         assert_eq!(text.contains("[o] overrides"), allowed);
+        app.paste("yaom");
+        press(&mut app, KeyCode::Char('?'));
+        press(&mut app, KeyCode::Char('g'));
+        assert!(app.picker.is_none());
+        let narrow = render(&mut app, 54, 24);
+        assert!(narrow.contains("Workflow · Steps") && narrow.contains("data/example.txt"));
         send(
             &mut app,
             KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL),

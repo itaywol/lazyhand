@@ -17,6 +17,7 @@ pub(super) struct View {
     pub zoom: bool,
     pub hide_sidebar: bool,
     pub replay: bool,
+    split_delta: i16,
 }
 
 impl View {
@@ -43,6 +44,36 @@ impl View {
         }
         self.zoom = !self.zoom;
     }
+
+    pub fn resize(&mut self, delta: i16) {
+        self.split_delta = (self.split_delta + delta).clamp(-15, 15);
+    }
+
+    pub fn content_width(&self, width: u16, workspace: bool) -> u16 {
+        if workspace && !self.hide_sidebar && !self.zoom && width >= SIDEBAR_WIDTH + SPLIT_WIDTH {
+            width - SIDEBAR_WIDTH
+        } else {
+            width
+        }
+    }
+
+    fn split(&self, main: Rect) -> [Rect; 2] {
+        if self.zoom {
+            return match self.focus {
+                Focus::Activity => [main, Rect::default()],
+                _ => [Rect::default(), main],
+            };
+        }
+        let stacked = main.width < SPLIT_WIDTH;
+        let activity = (if stacked { 40 } else { 48 } + self.split_delta) as u16;
+        let ratio = [Percentage(activity), Percentage(100 - activity)];
+        if stacked {
+            Layout::vertical(ratio)
+        } else {
+            Layout::horizontal(ratio)
+        }
+        .areas(main)
+    }
 }
 
 pub(super) struct Regions {
@@ -60,35 +91,21 @@ impl Regions {
     pub fn new(
         area: Rect,
         view: &View,
-        workspace: bool,
+        content_width: u16,
         hints_height: u16,
-        dock_height: impl FnOnce(u16) -> u16,
+        dock_height: u16,
     ) -> Self {
         let [header, status, body, hints] =
             Layout::vertical([Length(1), Length(1), Min(0), Length(hints_height)]).areas(area);
-        let (sidebar, content) = if workspace
-            && !view.hide_sidebar
-            && !view.zoom
-            && body.width >= SIDEBAR_WIDTH + SPLIT_WIDTH
-        {
-            let [side, rest] = Layout::horizontal([Length(SIDEBAR_WIDTH), Min(0)]).areas(body);
+        let (sidebar, content) = if content_width < body.width {
+            let [side, rest] = Layout::horizontal([Min(0), Length(content_width)]).areas(body);
             (Some(side), rest)
         } else {
             (None, body)
         };
-        let requested = dock_height(content.width);
-        let height = requested.min((body.height / 2).max(5)).min(body.height);
+        let height = dock_height.min((body.height / 2).max(5)).min(body.height);
         let [main, dock] = Layout::vertical([Min(0), Length(height)]).areas(content);
-        let [activity, workflow] = if view.zoom {
-            match view.focus {
-                Focus::Activity => [main, Rect::default()],
-                _ => [Rect::default(), main],
-            }
-        } else if main.width < SPLIT_WIDTH {
-            Layout::vertical([Percentage(40), Percentage(60)]).areas(main)
-        } else {
-            Layout::horizontal([Percentage(48), Percentage(52)]).areas(main)
-        };
+        let [activity, workflow] = view.split(main);
         Self {
             header,
             status,

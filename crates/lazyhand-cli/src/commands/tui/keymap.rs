@@ -20,6 +20,7 @@ pub(super) enum Action {
     FocusNext,
     FocusPrevious,
     Zoom,
+    Resize(i16),
     Sidebar,
     Graph,
     Fold,
@@ -70,7 +71,7 @@ fn bind(key: KeyCode, action: Action, label: &'static str) -> Binding {
 
 pub(super) fn bindings(app: &App) -> Vec<Binding> {
     use Action::*;
-    use KeyCode::{BackTab, Char, Down, End, Enter, Esc, Left, PageDown, PageUp, Right, Tab, Up};
+    use KeyCode::{BackTab, Char, Down, Enter, Esc, PageDown, PageUp, Tab, Up};
     let back = bind(Esc, Back, "back");
     let arrows = [bind(Up, Previous, "previous"), bind(Down, Next, "next")];
     let pages = [
@@ -81,44 +82,7 @@ pub(super) fn bindings(app: &App) -> Vec<Binding> {
         return vec![];
     }
     if let Some(prompt) = &app.prompt {
-        let mut keys = Vec::new();
-        match prompt.payload() {
-            InteractionPayload::Approval { allow_persist, .. } => {
-                keys.push(bind(Char('y'), Approve(ApprovalScope::Once, None), "once"));
-                keys.push(bind(
-                    Char('a'),
-                    Approve(ApprovalScope::Run, None),
-                    "this run",
-                ));
-                if *allow_persist {
-                    keys.push(bind(
-                        Char('o'),
-                        Approve(ApprovalScope::Run, Some(PersistTarget::Overrides)),
-                        "overrides",
-                    ));
-                    keys.push(bind(
-                        Char('m'),
-                        Approve(ApprovalScope::Run, Some(PersistTarget::Manifest)),
-                        "manifest",
-                    ));
-                }
-                keys.push(bind(Char('n'), Deny, "deny"));
-            }
-            InteractionPayload::UserInput { input, .. } => match input.kind {
-                InputKind::Text => keys.push(bind(Enter, Accept, "send")),
-                InputKind::Choice => {
-                    keys.extend(arrows);
-                    keys.push(bind(Enter, Accept, "choose"));
-                }
-                InputKind::Confirm => {
-                    keys.push(bind(Char('y'), Answer(true), "yes"));
-                    keys.push(bind(Char('n'), Answer(false), "no"));
-                    if input.default.is_some() {
-                        keys.push(bind(Enter, Accept, "default"));
-                    }
-                }
-            },
-        }
+        let mut keys = prompt_bindings(prompt.payload());
         keys.push(bind(Esc, Back, "cancel"));
         keys.extend(pages);
         return keys;
@@ -165,6 +129,56 @@ pub(super) fn bindings(app: &App) -> Vec<Binding> {
         keys.extend(pages);
         return keys;
     }
+    navigation(app, pages)
+}
+
+fn prompt_bindings(payload: &InteractionPayload) -> Vec<Binding> {
+    use Action::*;
+    use KeyCode::{Char, Down, Enter, Up};
+    let mut keys = Vec::new();
+    match payload {
+        InteractionPayload::Approval { allow_persist, .. } => {
+            keys.push(bind(Char('y'), Approve(ApprovalScope::Once, None), "once"));
+            keys.push(bind(
+                Char('a'),
+                Approve(ApprovalScope::Run, None),
+                "this run",
+            ));
+            if *allow_persist {
+                keys.push(bind(
+                    Char('o'),
+                    Approve(ApprovalScope::Run, Some(PersistTarget::Overrides)),
+                    "overrides",
+                ));
+                keys.push(bind(
+                    Char('m'),
+                    Approve(ApprovalScope::Run, Some(PersistTarget::Manifest)),
+                    "manifest",
+                ));
+            }
+            keys.push(bind(Char('n'), Deny, "deny"));
+        }
+        InteractionPayload::UserInput { input, .. } => match input.kind {
+            InputKind::Text => keys.push(bind(Enter, Accept, "send")),
+            InputKind::Choice => {
+                keys.extend([bind(Up, Previous, "previous"), bind(Down, Next, "next")]);
+                keys.push(bind(Enter, Accept, "choose"));
+            }
+            InputKind::Confirm => {
+                keys.push(bind(Char('y'), Answer(true), "yes"));
+                keys.push(bind(Char('n'), Answer(false), "no"));
+                if input.default.is_some() {
+                    keys.push(bind(Enter, Accept, "default"));
+                }
+            }
+        },
+    }
+    keys
+}
+
+fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
+    use Action::*;
+    use KeyCode::{BackTab, Char, Down, End, Enter, Esc, Left, Right, Tab, Up};
     let mut keys = vec![];
     let live = app.live.is_some();
     let browse = !live && !app.view.replay;
@@ -176,7 +190,7 @@ pub(super) fn bindings(app: &App) -> Vec<Binding> {
     } else if app.view.focus != Focus::Browse && !live {
         keys.push(bind(Esc, Back, "browse"));
     }
-    if browse {
+    if browse && app.pkg.is_some() {
         keys.push(bind(
             Enter,
             Run,
@@ -204,13 +218,13 @@ pub(super) fn bindings(app: &App) -> Vec<Binding> {
         ),
         bind(Char('g'), Graph, "steps / detailed"),
     ]);
-    if browse {
-        keys.extend([
-            bind(Char('w'), Harnesses, "harnesses"),
-            bind(Char('i'), Inspector, "inspector"),
-        ]);
+    if browse && app.catalog.workspace.is_some() {
+        keys.push(bind(Char('w'), Harnesses, "harnesses"));
     }
-    if !live {
+    if browse && app.pkg.is_some() {
+        keys.push(bind(Char('i'), Inspector, "inspector"));
+    }
+    if !live && app.pkg.is_some() {
         keys.push(bind(Char('h'), History, "run history"));
     }
     keys.extend(pages);
@@ -219,7 +233,7 @@ pub(super) fn bindings(app: &App) -> Vec<Binding> {
         bind(Char(' '), Fold, "fold / expand children"),
         bind(BackTab, FocusPrevious, "previous pane"),
     ]);
-    if app.view.focus == Focus::Browse && browse {
+    if app.view.focus == Focus::Browse && browse && app.catalog.items.len() > 1 {
         keys.extend([
             bind(Up, Switch(false), "previous harness"),
             bind(Down, Switch(true), "next harness"),
@@ -239,12 +253,20 @@ pub(super) fn bindings(app: &App) -> Vec<Binding> {
     if app.catalog.workspace.is_some() && !app.view.zoom {
         keys.push(bind(Char('b'), Sidebar, "toggle sidebar"));
     }
-    if browse {
+    if !app.view.zoom {
         keys.extend([
-            bind(Char('e'), EditFile, "edit source or manifest"),
-            bind(Char('x'), Target, "run another harness"),
-            bind(Char('r'), Reload, "reload workspace"),
+            bind(Char('['), Resize(-5), "grow workflow"),
+            bind(Char(']'), Resize(5), "grow activity"),
         ]);
+    }
+    if browse {
+        if !app.catalog.items.is_empty() {
+            keys.push(bind(Char('e'), EditFile, "edit source or manifest"));
+        }
+        if app.catalog.items.len() > 1 {
+            keys.push(bind(Char('x'), Target, "run another harness"));
+        }
+        keys.push(bind(Char('r'), Reload, "reload workspace"));
         if draft {
             keys.push(bind(Char('n'), Discard, "discard draft"));
         }
@@ -256,7 +278,7 @@ pub(super) fn bindings(app: &App) -> Vec<Binding> {
 }
 
 pub(super) fn resolve(app: &App, key: KeyEvent) -> Option<Action> {
-    use KeyCode::*;
+    use KeyCode::{Backspace, Char, Delete, End, Home, Left, Right};
     if key.modifiers == KeyModifiers::CONTROL && key.code == Char('c') {
         return Some(Action::Interrupt);
     }
@@ -272,6 +294,16 @@ pub(super) fn resolve(app: &App, key: KeyEvent) -> Option<Action> {
     }
     if let Some(binding) = keys.iter().find(|b| b.key == key.code) {
         return Some(binding.action);
+    }
+    let editing = if let Some(prompt) = &app.prompt {
+        prompt.accepts_text()
+    } else if let Some(picker) = &app.picker {
+        matches!(picker.menu, Menu::Commands(_))
+    } else {
+        app.inputs.editing()
+    };
+    if !editing {
+        return None;
     }
     let edit = match key.code {
         Char(c) if !c.is_control() => Edit::Type(c),

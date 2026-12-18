@@ -24,30 +24,39 @@ impl Inputs {
             field: None,
         }
     }
+
     pub fn has_fields(&self) -> bool {
         !self.fields.is_empty()
     }
-    pub fn len(&self) -> usize {
-        self.fields.len()
+
+    pub fn desired_height(&self) -> u16 {
+        self.fields.len().clamp(1, 4) as u16 + 2
     }
+
     pub fn focus(&mut self) {
         self.field = self.has_fields().then_some(0);
     }
+
     pub fn blur(&mut self) {
         self.field = None;
     }
+
     pub fn editing(&self) -> bool {
         self.field.is_some()
     }
+
     pub fn editor(&mut self) -> Option<&mut Editor> {
         self.fields.get_mut(self.field?)
     }
+
     pub fn advance(&mut self, forward: bool) {
         self.field = self.field.map(|i| next(i, self.fields.len(), forward));
     }
+
     pub fn last(&self) -> bool {
         self.field.is_none_or(|i| i + 1 == self.fields.len())
     }
+
     pub fn prefill(&mut self, index: usize, value: String) -> Result<()> {
         self.fields
             .get_mut(index)
@@ -56,6 +65,7 @@ impl Inputs {
         self.focus();
         Ok(())
     }
+
     pub fn parse(&self, pkg: &HarnessPackage) -> Result<IndexMap<String, Value>> {
         let mut raw = vec![];
         for ((name, spec), value) in pkg.manifest.inputs.iter().zip(&self.fields) {
@@ -73,6 +83,7 @@ impl Inputs {
             }
         })
     }
+
     pub fn draw(&self, frame: &mut Frame, area: Rect, pkg: &HarnessPackage) {
         let mut rows = vec![];
         for (i, ((name, spec), value)) in pkg.manifest.inputs.iter().zip(&self.fields).enumerate() {
@@ -80,7 +91,8 @@ impl Inputs {
             let mut text = value.display(
                 spec.sensitive,
                 focused,
-                area.width.saturating_sub((name.len() + 9) as u16),
+                area.width
+                    .saturating_sub((Line::from(name.as_str()).width() + 9) as u16),
             );
             if value.as_str().is_empty() {
                 let hint = match &spec.default {
@@ -90,6 +102,9 @@ impl Inputs {
                         .clone()
                         .unwrap_or_else(|| format!("{:?}", spec.param_type)),
                 };
+                if focused {
+                    text.push(' ');
+                }
                 text.push_str(&hint);
             }
             rows.push(selected(
@@ -98,7 +113,7 @@ impl Inputs {
             ));
         }
         if rows.is_empty() {
-            rows.push(Line::from("  Enter to run · no inputs").fg(MUTED));
+            rows.push(Line::from("  No inputs required").fg(MUTED));
         }
         let offset =
             (self.field.unwrap_or(0) + 1).saturating_sub(area.height.saturating_sub(2) as usize);

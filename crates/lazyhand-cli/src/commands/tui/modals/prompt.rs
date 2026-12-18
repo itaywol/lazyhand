@@ -47,9 +47,12 @@ impl Prompt {
         }
     }
 
+    pub fn accepts_text(&self) -> bool {
+        matches!(self.payload(), InteractionPayload::UserInput { input, .. } if input.kind == InputKind::Text)
+    }
+
     pub fn paste(&mut self, text: &str) {
-        if matches!(self.payload(), InteractionPayload::UserInput { input, .. } if input.kind == InputKind::Text)
-        {
+        if self.accepts_text() {
             self.text.insert(text);
             self.scroll.follow();
         }

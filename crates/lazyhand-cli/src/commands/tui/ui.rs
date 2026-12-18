@@ -13,30 +13,27 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     let spin = SPINNER[(app.clock.elapsed().as_millis() / 90) as usize % SPINNER.len()];
     let footer = hints(app, area.width);
-    let mut sheet = None;
+    let width = app
+        .view
+        .content_width(area.width, app.catalog.workspace.is_some());
+    let sheet = app
+        .prompt
+        .as_ref()
+        .map(|p| p.sheet(width))
+        .or_else(|| app.picker.as_ref().map(|p| p.sheet(&app.catalog, width)));
+    let dock_height = if let Some(sheet) = &sheet {
+        sheet.desired_height(width)
+    } else if app.doc.is_some() || app.view.replay || app.live.is_some() || app.pkg.is_none() {
+        0
+    } else {
+        app.inputs.desired_height()
+    };
     let regions = Regions::new(
         area,
         &app.view,
-        app.catalog.workspace.is_some(),
+        width,
         footer.line_count(area.width).clamp(1, 3) as u16,
-        |width| {
-            sheet = app
-                .prompt
-                .as_ref()
-                .map(|p| p.sheet(width))
-                .or_else(|| app.picker.as_ref().map(|p| p.sheet(&app.catalog, width)));
-            if let Some(sheet) = &sheet {
-                sheet.desired_height(width)
-            } else if app.doc.is_some()
-                || app.view.replay
-                || app.live.is_some()
-                || app.pkg.is_none()
-            {
-                0
-            } else {
-                app.inputs.len().clamp(1, 4) as u16 + 2
-            }
-        },
+        dock_height,
     );
     let graph = app.workflow.snapshot();
     header(frame, app, &regions, graph.as_ref(), spin);

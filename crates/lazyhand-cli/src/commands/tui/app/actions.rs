@@ -107,6 +107,7 @@ impl App {
             }
             FocusNext | FocusPrevious => self.view.cycle(action == FocusNext, self.live.is_some()),
             Zoom => self.view.toggle_zoom(),
+            Resize(delta) => self.view.resize(delta),
             Sidebar => self.view.hide_sidebar = !self.view.hide_sidebar,
             Graph => self.workflow.toggle_view(),
             Fold => self.workflow.toggle_children(),

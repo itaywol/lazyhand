@@ -33,7 +33,7 @@ impl Activity {
                 if d["passed"] == true { "✓" } else { "✗" },
                 d["name"]
             )),
-            EventKind::ApprovalResolved => Some(format!("Approval · {}", d["outcome"])),
+            EventKind::ApprovalResolved => d["outcome"].as_str().map(|s| format!("Approval · {s}")),
             _ => None,
         };
         if let Some(line) = line {
@@ -51,15 +51,32 @@ impl Activity {
         let mut lines = vec![];
         if self.lines.is_empty() {
             if let Some(pkg) = pkg {
-                lines.push(Line::from(pkg.manifest.name.as_str()).fg(ACCENT).bold());
+                let manifest = &pkg.manifest;
+                lines.push(Line::from(vec![
+                    manifest.name.as_str().fg(ACCENT).bold(),
+                    format!("  v{}", manifest.version).fg(MUTED),
+                ]));
                 if let Some(desc) = &pkg.manifest.description {
                     lines.push(Line::from(desc.as_str()));
                 }
                 if area.height >= 9 {
                     lines.push(Line::default());
-                    lines.push(Line::from("Enter  Start a run").fg(MUTED));
-                    lines.push(Line::from("    i  Inspect permissions").fg(MUTED));
-                    lines.push(Line::from("    h  Replay a past run").fg(MUTED));
+                    lines.push(
+                        Line::from(format!(
+                            "Inputs   {}    Outputs   {}",
+                            manifest.inputs.len(),
+                            manifest.outputs.len()
+                        ))
+                        .fg(MUTED),
+                    );
+                    lines.push(
+                        Line::from(format!(
+                            "Grants   {}    Strict    {}",
+                            manifest.grants.len(),
+                            if manifest.strict { "on" } else { "off" }
+                        ))
+                        .fg(MUTED),
+                    );
                 }
             } else {
                 lines.push(Line::from("No harness loaded").fg(ATTENTION));
@@ -75,7 +92,8 @@ impl Activity {
             }
         }
         let border = if focused { ACCENT } else { BORDER };
+        let anchor = if self.lines.is_empty() { 0 } else { usize::MAX };
         self.scroll
-            .draw(frame, area, panel("Activity", border), lines, usize::MAX);
+            .draw(frame, area, panel("Activity", border), lines, anchor);
     }
 }

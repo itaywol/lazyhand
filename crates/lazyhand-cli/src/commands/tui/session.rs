@@ -1,7 +1,6 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::modals::Prompt;
 use anyhow::Result;
 use async_trait::async_trait;
 use indexmap::IndexMap;
@@ -20,7 +19,10 @@ use crate::commands::run::{self, RunArgs};
 
 pub(super) enum Update {
     Event(WorkflowEvent),
-    Prompt(Box<Prompt>),
+    Prompt(
+        Box<InteractionRequest>,
+        oneshot::Sender<InteractionResponse>,
+    ),
     Done(Result<(RunStatus, Option<String>)>),
 }
 
@@ -42,9 +44,7 @@ impl InteractionChannel for Channel {
     async fn request(&self, req: InteractionRequest, deadline: Duration) -> InteractionResponse {
         let (reply, response) = oneshot::channel();
         let approval = matches!(req.payload, InteractionPayload::Approval { .. });
-        let _ = self
-            .0
-            .send(Update::Prompt(Box::new(Prompt::new(req, reply))));
+        let _ = self.0.send(Update::Prompt(Box::new(req), reply));
         let timeout = match tokio::time::timeout(deadline, response).await {
             Ok(Ok(answer)) => return answer,
             Ok(Err(_)) => false,

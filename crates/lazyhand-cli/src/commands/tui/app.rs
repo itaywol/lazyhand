@@ -158,10 +158,10 @@ impl App {
             };
             match live.updates.try_recv() {
                 Ok(Update::Event(event)) => self.event(&event),
-                Ok(Update::Prompt(prompt)) => {
-                    if !prompt.reply.is_closed() {
+                Ok(Update::Prompt(request, reply)) => {
+                    if !reply.is_closed() && !live.cancel.is_cancelled() {
                         self.picker = None;
-                        self.prompt = Some(prompt);
+                        self.prompt = Some(Box::new(Prompt::new(*request, reply)));
                         break;
                     }
                 }
