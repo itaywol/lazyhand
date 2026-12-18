@@ -81,7 +81,8 @@ def expect(marker, reply):
     deadline = time.monotonic() + 12
     while marker not in buf:
         if time.monotonic() > deadline or proc.poll() is not None:
-            raise RuntimeError((marker, re.sub(rb'\x1b\[[0-9;?]*[a-zA-Z]', b' ', buf).decode(errors='replace')[-800:]))
+            os.write(master, b'\x03\x03')
+            raise RuntimeError((marker, re.sub(rb'\x1b\[[0-9;?]*[a-zA-Z]', b' ', buf).decode(errors='replace')[:1200]))
         if select.select([master], [], [], 0.1)[0]:
             buf += os.read(master, 65536)
     assert b'neverdisplay' not in buf
@@ -90,7 +91,7 @@ def expect(marker, reply):
 expect(b'Collect', b'\r')
 if len(sys.argv) > 2:
     expect(b'Private', b'neverdisplay\r')
-    expect(b'overrides', b'o')
+    expect(b'[o]', b'o')
     expect(b'finished-reading', b'q')
 else:
     expect(b'Private', b'\x03')
