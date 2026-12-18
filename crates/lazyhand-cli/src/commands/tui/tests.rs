@@ -108,6 +108,20 @@ fn workspace_views_and_neutral_runner_picker() {
 }
 
 #[test]
+fn reordered_manifest_keeps_form_values_bound_to_their_names() {
+    let (_tmp, mut app) = fixture();
+    press(&mut app, KeyCode::Enter);
+    app.paste("release");
+    press(&mut app, KeyCode::Tab);
+    app.paste("1234");
+    let mut reloaded = app.catalog.selected().unwrap().load().unwrap();
+    reloaded.manifest.inputs.reverse();
+    let inputs = app.inputs.parse(&reloaded).unwrap();
+    assert_eq!(inputs["note"], "release");
+    assert_eq!(inputs["pin"], "1234");
+}
+
+#[test]
 fn overview_keeps_configuration_in_the_inspector_and_inputs_in_the_form() {
     use KeyCode::*;
     let (tmp, mut app) = fixture();

@@ -8,7 +8,7 @@ use serde_json::Value;
 
 #[derive(Default)]
 pub(in super::super) struct Inputs {
-    fields: Vec<Editor>,
+    fields: IndexMap<String, Editor>,
     field: Option<usize>,
 }
 
@@ -18,8 +18,8 @@ impl Inputs {
             fields: pkg
                 .manifest
                 .inputs
-                .values()
-                .map(|_| Editor::default())
+                .keys()
+                .map(|name| (name.clone(), Editor::default()))
                 .collect(),
             field: None,
         }
@@ -46,7 +46,9 @@ impl Inputs {
     }
 
     pub fn editor(&mut self) -> Option<&mut Editor> {
-        self.fields.get_mut(self.field?)
+        self.fields
+            .get_index_mut(self.field?)
+            .map(|(_, field)| field)
     }
 
     pub fn advance(&mut self, forward: bool) {
@@ -57,9 +59,9 @@ impl Inputs {
         self.field.is_none_or(|i| i + 1 == self.fields.len())
     }
 
-    pub fn prefill(&mut self, index: usize, value: String) -> Result<()> {
+    pub fn prefill(&mut self, name: &str, value: String) -> Result<()> {
         self.fields
-            .get_mut(index)
+            .get_mut(name)
             .context("inputs changed")?
             .insert(&value);
         self.focus();
@@ -68,7 +70,11 @@ impl Inputs {
 
     pub fn parse(&self, pkg: &HarnessPackage) -> Result<IndexMap<String, Value>> {
         let mut raw = vec![];
-        for ((name, spec), value) in pkg.manifest.inputs.iter().zip(&self.fields) {
+        for (name, spec) in &pkg.manifest.inputs {
+            let value = self
+                .fields
+                .get(name)
+                .context("Inputs changed · Esc then r to reload")?;
             if value.as_str().is_empty() && (spec.default.is_some() || !spec.required) {
                 continue;
             }
@@ -86,7 +92,8 @@ impl Inputs {
 
     pub fn draw(&self, frame: &mut Frame, area: Rect, pkg: &HarnessPackage) {
         let mut rows = vec![];
-        for (i, ((name, spec), value)) in pkg.manifest.inputs.iter().zip(&self.fields).enumerate() {
+        for (i, (name, value)) in self.fields.iter().enumerate() {
+            let spec = &pkg.manifest.inputs[name];
             let focused = self.field == Some(i);
             let mut text = value.display(
                 spec.sensitive,

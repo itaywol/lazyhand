@@ -243,7 +243,7 @@ impl App {
             Menu::Inputs { runner, names } => {
                 let name = &names[choice];
                 let pkg = self.catalog.items[runner].load()?;
-                let Some((i, _, spec)) = pkg.manifest.inputs.get_full(name) else {
+                let Some(spec) = pkg.manifest.inputs.get(name) else {
                     bail!("Inputs changed · reload")
                 };
                 let value = if spec.param_type == ParamType::Path {
@@ -254,7 +254,7 @@ impl App {
                     item.name.clone()
                 };
                 self.select(runner);
-                self.inputs.prefill(i, value)?;
+                self.inputs.prefill(name, value)?;
             }
             Menu::Runs(runs) => {
                 let run = &runs[choice];
