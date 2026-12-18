@@ -271,6 +271,154 @@ fn split_resizes_in_both_orientations_and_survives_zoom() {
 }
 
 #[test]
+fn canvas_draws_forks_joins_and_back_edges_and_inspects_the_selected_branch() {
+    use KeyCode::*;
+    let (tmp, mut app) = fixture();
+    std::fs::write(
+        tmp.path().join("harness.lua"),
+        r#"function harness.main()
+  step("choose", function() end)
+  if ready then
+    step("accept", function() end)
+  else
+    --- Revise
+    --- Ask the author for changes.
+    --- @group Review
+    step("revise", function() end)
+  end
+  step("combine", function() end)
+  while more do step("retry", function() end) end
+  step("save", function() end)
+end"#,
+    )
+    .unwrap();
+    app.reload().unwrap();
+    press(&mut app, Char('z'));
+    let graph = render(&mut app, 110, 45);
+    for item in ["Canvas", "▼ yes", "▼ no", "┴", "┬", "↻", "Save"] {
+        assert!(graph.contains(item), "missing {item}\n{graph}");
+    }
+    assert!(
+        graph
+            .lines()
+            .any(|s| s.contains("Accept") && s.contains("Revise")),
+        "{graph}"
+    );
+    for key in [Down, Right, Enter] {
+        press(&mut app, key);
+    }
+    let detail = render(&mut app, 110, 35);
+    for item in ["Review", "Ask the author", "harness.lua:8", "pending"] {
+        assert!(detail.contains(item), "{detail}");
+    }
+    press(&mut app, Char('c'));
+    assert!(app.workflow.inspection.is_some() && app.live.is_none());
+    press(&mut app, Esc);
+    press(&mut app, Char('+'));
+    let expanded = render(&mut app, 110, 45);
+    assert!(expanded.contains("pending") && !expanded.contains("Ask the author"));
+    press(&mut app, Char('c'));
+    assert!(!render(&mut app, 110, 45).contains("Canvas"));
+    press(&mut app, Char('c'));
+    assert!(!render(&mut app, 42, 22).contains("Canvas"));
+    assert!(render(&mut app, 110, 45).contains("Canvas"));
+}
+
+#[test]
+fn canvas_expands_scoped_child_ids_and_resumes_at_the_parent() {
+    use KeyCode::*;
+    let (tmp, mut app) = fixture();
+    std::fs::write(
+        tmp.path().join("harness.lua"),
+        r#"function harness.main()
+  step("call", function() harness.run("second") end)
+  step("resume", function() end)
+end"#,
+    )
+    .unwrap();
+    app.reload().unwrap();
+    press(&mut app, Char('z'));
+    let expanded = render(&mut app, 100, 40);
+    let mut previous = 0;
+    for item in [
+        "Call",
+        "second ▾",
+        "Collect data",
+        "Return · second",
+        "Resume",
+        "Finish",
+    ] {
+        let pos = expanded
+            .find(item)
+            .unwrap_or_else(|| panic!("{item}\n{expanded}"));
+        assert!(pos > previous);
+        previous = pos;
+    }
+    assert_eq!(expanded.matches('▼').count(), 6);
+    press(&mut app, Char(' '));
+    let folded = render(&mut app, 100, 40);
+    assert!(folded.contains("second ▸") && !folded.contains("Collect data"));
+    assert_eq!(folded.matches('▼').count(), 4);
+}
+
+#[test]
+fn canvas_tracks_live_waits_until_navigation_then_resumes_on_end() {
+    use KeyCode::*;
+    use lazyhand_telemetry::{EventKind::*, WorkflowEvent};
+    let (tmp, mut app) = fixture();
+    let body = (0..12)
+        .map(|n| format!("  step(\"stage_{n}\", function() end)\n"))
+        .collect::<String>();
+    std::fs::write(
+        tmp.path().join("harness.lua"),
+        format!("function harness.main()\n{body}end"),
+    )
+    .unwrap();
+    app.reload().unwrap();
+    press(&mut app, Char('z'));
+    let top = render(&mut app, 88, 18);
+    assert!(top.contains("Stage 0") && !top.contains("Stage 10"));
+    for (event, span, parent, data) in [
+        (RunStarted, "root", None, json!({})),
+        (
+            StepStarted,
+            "step",
+            Some("root"),
+            json!({"name":"stage_10"}),
+        ),
+        (
+            InteractionRequested,
+            "ask",
+            Some("step"),
+            json!({"kind":"user_input"}),
+        ),
+    ] {
+        app.workflow.apply(&WorkflowEvent {
+            v: 1,
+            seq: 1,
+            trace_id: "trace".into(),
+            ts_ms: 1,
+            run_id: "run".into(),
+            event,
+            span_id: span.into(),
+            parent_span_id: parent.map(str::to_owned),
+            data,
+        });
+    }
+    let active = render(&mut app, 88, 18);
+    assert!(
+        active.contains("? Stage 10") && active.contains("Waiting for input"),
+        "{active}"
+    );
+    press(&mut app, PageUp);
+    let manual = render(&mut app, 88, 18);
+    assert!(!manual.contains("Stage 10"));
+    assert_eq!(manual, render(&mut app, 88, 18));
+    press(&mut app, End);
+    assert!(render(&mut app, 88, 18).contains("? Stage 10"));
+}
+
+#[test]
 fn focused_graph_pages_through_wrapped_labels_without_switching_harnesses() {
     use KeyCode::*;
     let (tmp, mut app) = fixture();

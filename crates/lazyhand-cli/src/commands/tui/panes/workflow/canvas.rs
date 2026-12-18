@@ -83,9 +83,10 @@ impl Surface<'_, '_> {
             self.vertical(x, y, bend, lit);
             if let Some(lane) = link.lane {
                 self.horizontal(x, lane, bend, lit);
-                self.vertical(lane, bend, top - 2, lit);
-                self.horizontal(lane, end, top - 2, lit);
-                self.vertical(end, top - 2, top, lit);
+                let merge = top - link.arrival;
+                self.vertical(lane, bend, merge, lit);
+                self.horizontal(lane, end, merge, lit);
+                self.vertical(end, merge, top, lit);
             } else {
                 self.horizontal(x, end, bend, lit);
                 self.vertical(end, bend, top, lit);
@@ -132,7 +133,14 @@ impl Surface<'_, '_> {
                     if length < name.len() + 4 {
                         continue;
                     }
-                    (start + (length - name.len()) / 2, from.bottom() + link.bend)
+                    let x = start + (length - name.len()) / 2;
+                    let y = from.bottom() + link.bend;
+                    if !(x..x + name.len())
+                        .all(|col| self.wire(col, y).is_some_and(|w| w.mask == 3))
+                    {
+                        continue;
+                    }
+                    (x, y)
                 }
                 None => (to.center.x + 2, to.top() - 1),
             };

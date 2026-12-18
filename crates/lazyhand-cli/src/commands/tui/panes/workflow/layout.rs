@@ -46,6 +46,7 @@ pub(super) struct Link {
     pub kind: EdgeKind,
     pub lane: Option<usize>,
     pub bend: usize,
+    pub arrival: usize,
     pub highlighted: bool,
 }
 
@@ -108,15 +109,25 @@ impl<'a> Scene<'a> {
             }
             ports.insert(&node.node.id, (index, end));
         }
+        let mut routes = HashMap::new();
         for edge in &graph.edges {
             if let (Some(&(_, from)), Some(&(to, _))) = (ports.get(&edge.from), ports.get(&edge.to))
             {
+                if let Some(&index) = routes.get(&(from, to)) {
+                    let existing: &mut Link = &mut self.links[index];
+                    if existing.kind != edge.kind {
+                        existing.kind = EdgeKind::Next;
+                    }
+                    continue;
+                }
+                routes.insert((from, to), self.links.len());
                 self.links.push(Link {
                     from,
                     to,
                     kind: edge.kind,
                     lane: None,
                     bend: 1,
+                    arrival: 2,
                     highlighted: false,
                 });
             }
@@ -155,7 +166,6 @@ impl<'a> Scene<'a> {
         }
         let mut left = Vec::new();
         let mut right = Vec::new();
-        let mut gaps = vec![1; rows.len() + 1];
         let mut sides = vec![false; n];
         for row in &rows {
             for &index in row.iter().take(row.len() / 2) {
@@ -180,25 +190,46 @@ impl<'a> Scene<'a> {
                 }
                 tracks[track] = (tracks[track].0.max(a.max(b)), link.to);
                 link.lane = Some(track);
-                gaps[a + 1] = 3;
-                gaps[b] = 3;
-            } else if rows[a].len() > 1 || rows[b].len() > 1 || link.kind != EdgeKind::Next {
-                gaps[b] = 3;
             }
         }
         let margin = 1 + 2 * left.len().max(right.len());
         let columns = rows.iter().map(Vec::len).max().unwrap_or(1);
         let available = width.saturating_sub(2 * margin + 3 * (columns - 1)) / columns;
         let card_width = match scale {
-            Scale::Compact => 17,
+            Scale::Compact => (available.saturating_sub(1) | 1).clamp(15, 27),
             Scale::Normal => (available.saturating_sub(1) | 1).clamp(17, 31),
             Scale::Expanded => 39,
         };
         let pitch = card_width + 3;
         let total = (columns - 1) * pitch + card_width + 2 * margin;
+        for row in &rows {
+            let first = (total - (row.len() - 1) * pitch) / 2;
+            for (column, &index) in row.iter().enumerate() {
+                self.cards[index].center.x = first + column * pitch;
+            }
+        }
+        let mut rails = vec![Rails::default(); rows.len() + 1];
+        for link in &mut self.links {
+            if let Some(lane) = &mut link.lane {
+                let offset = 1 + *lane * 2;
+                *lane = if link.to <= link.from || sides[link.from] {
+                    offset
+                } else {
+                    total - 1 - offset
+                };
+            }
+            let (x, dest) = (self.cards[link.from].center.x, self.cards[link.to].center.x);
+            let bend = link.lane.unwrap_or(dest);
+            if x != bend {
+                link.bend = 1 + rails[rank[link.from] + 1].outgoing(x, bend);
+            }
+            if let Some(lane) = link.lane {
+                link.arrival = 2 + rails[rank[link.to]].incoming(dest, lane);
+            }
+        }
         let mut y = 0;
         for (level, row) in rows.iter().enumerate() {
-            y += gaps[level];
+            y += rails[level].height();
             let mut height = 1;
             for &index in row {
                 let card = &mut self.cards[index];
@@ -207,7 +238,7 @@ impl<'a> Scene<'a> {
                 card.width = card_width;
                 card.text = wrap(
                     &name,
-                    card_width - 6,
+                    card_width - if scale == Scale::Compact { 2 } else { 6 },
                     if terminal || scale == Scale::Compact {
                         1
                     } else {
@@ -221,38 +252,54 @@ impl<'a> Scene<'a> {
                 };
                 height = height.max(card.height);
             }
-            let first = (total - (row.len() - 1) * pitch) / 2;
-            for (column, &index) in row.iter().enumerate() {
+            for &index in row {
                 let card = &mut self.cards[index];
-                card.center = Point {
-                    x: first + column * pitch,
-                    y: y + height / 2,
-                };
+                card.center.y = y + height / 2;
                 card.height = height;
             }
             y += height;
         }
         self.size = Point {
             x: total,
-            y: y + gaps[rows.len()],
+            y: y + rails[rows.len()].height(),
         };
-        for link in &mut self.links {
-            if let Some(lane) = &mut link.lane {
-                let offset = 1 + *lane * 2;
-                *lane = if link.to <= link.from || sides[link.from] {
-                    offset
-                } else {
-                    total - 1 - offset
-                };
-            }
-            let x = self.cards[link.from].center.x;
-            let dest = link.lane.unwrap_or(self.cards[link.to].center.x);
-            if rows[rank[link.from]].len() > 1
-                && (x < total / 2 && dest > x || x > total / 2 && dest < x)
-            {
-                link.bend = 2;
-            }
+    }
+}
+
+#[derive(Default, Clone)]
+struct Rails {
+    departures: Vec<Vec<(usize, usize)>>,
+    arrivals: Vec<Vec<(usize, usize)>>,
+}
+
+impl Rails {
+    fn outgoing(&mut self, x: usize, end: usize) -> usize {
+        Self::reserve(&mut self.departures, x, end)
+    }
+
+    fn incoming(&mut self, x: usize, end: usize) -> usize {
+        Self::reserve(&mut self.arrivals, x, end)
+    }
+
+    fn reserve(tracks: &mut Vec<Vec<(usize, usize)>>, x: usize, end: usize) -> usize {
+        let index = tracks
+            .iter()
+            .position(|track| {
+                track.iter().all(|&(a, b)| {
+                    x == a || end == b || x.max(end) < a.min(b) || x.min(end) > a.max(b)
+                })
+            })
+            .unwrap_or(tracks.len());
+        if index == tracks.len() {
+            tracks.push(vec![]);
         }
+        tracks[index].push((x, end));
+        index
+    }
+
+    fn height(&self) -> usize {
+        let tracks = self.departures.len() + self.arrivals.len();
+        if tracks == 0 { 1 } else { (tracks + 1).max(3) }
     }
 }
 
