@@ -19,6 +19,7 @@ pub fn api_spec_value() -> Value {
             "prompt": schema_value(schemars::schema_for!(PromptMeta)),
         },
         "capabilities": capability_signatures(),
+        "test_api": lazyhand_test_lines(),
         "workspace": workspace_layout(),
     })
 }
@@ -133,6 +134,7 @@ pub fn lazyhand_test_lines() -> Vec<String> {
         "t.expect(actual):equals(v) | :not_equals(v) | :contains(s) | :is_true() | :is_false() | :is_nil() | :not_nil() | t.expect(fn):fails_with(substr?)".into(),
         "t.spans(name) -> spans from the last t.run with that name, in trace order".into(),
         "t.calls.agent and t.calls.harness count those calls. t.history is { capability, target?, args?, inputs?, prompt? } after permission checks, redacted".into(),
+        "t.mock.input(answer) — queue a string, boolean, { status, value? }, or list of answers for input.ask. Each t.run replays the queue in order; missing answers return unavailable. t.calls.input counts requests.".into(),
         "t.mock.judge(prompt, answers) — a question map is sticky; a list of maps is consumed one call at a time and the last repeats. Unknown question keys error when the prompt exists. noul value must be boolean true/false (not \"yes\"/\"no\")".into(),
         "t.mock.http({ method?, url? }, { status?, headers?, body? }) | t.mock.shell({ program, args? }, { exit_code?, stdout?, stderr? }) | t.mock.allow_real(\"shell\"|\"http\", enabled?) — unmocked shell and http fail unless allow_real".into(),
         "t.mock.harness({ target? }, result) | t.mock.agent(prompt, { turns = { { content?, tool_calls?, finish? = \"stop\"|\"length\", error? } } }) — unknown prompt errors; finish \"length\" is the max_tokens limit fault | t.mock.introspect({ run?, spec?, workspace? }) | t.mock.mcp({ tools?, calls? }) | t.mock.drafts({ check?, test? }) | t.mock.approvals({ default = ..., [action] = ... })".into(),
@@ -438,6 +440,14 @@ pub fn api_spec_markdown() -> String {
             out.push_str(" |\n");
         }
     }
+    out.push_str("\n## Lua tests\n\n");
+    for line in lazyhand_test_lines() {
+        if line.contains('\n') {
+            out.push_str(&format!("\n```lua\n{line}\n```\n"));
+        } else {
+            out.push_str(&format!("- {line}\n"));
+        }
+    }
     out.push_str("\n## Schemas\n\n");
     out.push_str("`manifest.yaml`, `overrides/*.yaml`, and `prompts/*.md` front matter are the `schemas` object in `lazyhand spec --format json`.\n");
     out
@@ -469,5 +479,27 @@ pub fn spec_document(format: &str) -> Result<String, String> {
         other => Err(format!(
             "unknown spec format `{other}`; expected `json` or `md`"
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interactions_and_step_docs_are_in_both_spec_formats() {
+        for format in ["json", "md"] {
+            let spec = spec_document(format).unwrap();
+            for needle in [
+                "input.ask",
+                "fallback_default",
+                "t.mock.input",
+                "--- @group",
+            ] {
+                assert!(spec.contains(needle), "missing {needle} in {format}");
+            }
+        }
+        let input = api_spec_section(Some("capability"), Some("input.ask")).unwrap();
+        assert!(input["grant_action"].is_null());
     }
 }
