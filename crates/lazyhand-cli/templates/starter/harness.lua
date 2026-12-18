@@ -238,12 +238,18 @@ local function evolve_job(task, outcome, drift, run)
   local test_repair_rounds = 0
   local acceptance_repair_rounds = 0
   while true do
+    --- Validate drafts
+    --- Check each draft and run its mocked tests.
+    --- @group Drafting
     local ok, failures, any_tests_ran = step("validate_drafts", function()
       return validate_drafts(slugs)
     end)
     if ok then
       local parent = state.parent or (#slugs == 1 and slugs[1])
       if not parent then error("validated multiple drafts but evolve did not identify a parent") end
+      --- Review drafts
+      --- Compare the workflow with the task and its acceptance criteria.
+      --- @group Drafting
       local failure = step("review_drafts", function()
         return review_drafts(state, task, parent)
       end)
@@ -307,51 +313,61 @@ end
 
 function harness.main(inputs)
   local drift = nil
-  local workspace = introspect.workspace()
-  local candidates = promoted_candidates(workspace)
-  local intent = "run"
-  local target = nil
-  local best_prob = -1
+  --- Route task
+  --- Decide whether to build a workflow or run an existing one.
+  --- @group Routing
+  local intent, target = step("route_task", function()
+    local workspace = introspect.workspace()
+    local candidates = promoted_candidates(workspace)
+    local intent = "run"
+    local target = nil
+    local best_prob = -1
 
-  if #candidates == 0 then
-    local verdict = judge {
-      prompt = "route",
-      inputs = {
-        task = inputs.task,
-        harness = "none",
-        summary = "{}",
-      },
-    }
-    if verdict.intent and verdict.intent.value == "build" then
-      intent = "build"
-    end
-  else
-    for _, item in ipairs(candidates) do
+    if #candidates == 0 then
       local verdict = judge {
         prompt = "route",
         inputs = {
           task = inputs.task,
-          harness = item.name,
-          summary = json.encode(item.graph or {}),
+          harness = "none",
+          summary = "{}",
         },
       }
       if verdict.intent and verdict.intent.value == "build" then
         intent = "build"
-        target = nil
-        break
       end
-      if verdict.matches and verdict.matches.value then
-        local prob = verdict.matches.probability or 1
-        if prob > best_prob then
-          target = item.name
-          best_prob = prob
+    else
+      for _, item in ipairs(candidates) do
+        local verdict = judge {
+          prompt = "route",
+          inputs = {
+            task = inputs.task,
+            harness = item.name,
+            summary = json.encode(item.graph or {}),
+          },
+        }
+        if verdict.intent and verdict.intent.value == "build" then
+          intent = "build"
+          target = nil
+          break
+        end
+        if verdict.matches and verdict.matches.value then
+          local prob = verdict.matches.probability or 1
+          if prob > best_prob then
+            target = item.name
+            best_prob = prob
+          end
         end
       end
     end
-  end
+    return intent, target
+  end)
 
   if intent == "build" then
-    local parent, artifact = evolve_job(inputs.task, nil, nil, nil)
+    --- Draft requested workflow
+    --- @group Drafting
+    local parent, artifact = step("draft_workflow", function()
+      return evolve_job(inputs.task, nil, nil, nil)
+    end)
     return {
       result = artifact,
       draft_created = parent,
@@ -362,7 +378,11 @@ function harness.main(inputs)
   end
 
   if target then
-    local ok, child = pcall(harness.run, target, { task = inputs.task })
+    --- Run matching harness
+    --- @group Execution
+    local ok, child = step("run_harness", function()
+      return pcall(harness.run, target, { task = inputs.task })
+    end)
     if ok and type(child) == "table" and child.status == "ok" then
       return {
         result = child.output,
@@ -387,11 +407,16 @@ function harness.main(inputs)
     })
   end
 
-  local explored = agent.run("explore", {
-    inputs = { task = inputs.task },
-    context = drift and { drift = drift } or nil,
-    allow = { "fs.read", "fs.list", "fs.exists", "introspect.workspace" },
-  })
+  --- Explore task
+  --- Inspect the workspace and identify reusable work.
+  --- @group Execution
+  local explored = step("explore_task", function()
+    return agent.run("explore", {
+      inputs = { task = inputs.task },
+      context = drift and { drift = drift } or nil,
+      allow = { "fs.read", "fs.list", "fs.exists", "introspect.workspace" },
+    })
+  end)
 
   if explored.stop_reason ~= "finished" then
     return {
@@ -405,12 +430,17 @@ function harness.main(inputs)
   end
 
   local trace = introspect.run()
-  local parent, _artifact = evolve_job(inputs.task, explored.artifact, drift, {
-    run_id = trace.run_id,
-    steps = trace.steps,
-    usage = trace.usage,
-    grants = trace.grants,
-  })
+  --- Draft reusable workflow
+  --- Turn the exploration results into a tested harness.
+  --- @group Drafting
+  local parent, _artifact = step("draft_from_run", function()
+    return evolve_job(inputs.task, explored.artifact, drift, {
+      run_id = trace.run_id,
+      steps = trace.steps,
+      usage = trace.usage,
+      grants = trace.grants,
+    })
+  end)
   return {
     result = explored.artifact,
     draft_created = parent,
