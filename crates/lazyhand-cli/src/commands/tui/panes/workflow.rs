@@ -16,7 +16,7 @@ pub(in super::super) struct Workflow {
     projector: Option<GraphProjector>,
     view: GraphView,
     collapsed: bool,
-    pub scroll: Viewport,
+    scroll: Viewport,
     nav: Navigation,
     pub inspection: Option<Viewport>,
 }
@@ -69,6 +69,10 @@ impl Workflow {
 
     pub fn canvas(&self) -> bool {
         self.nav.visible && !self.nav.list
+    }
+
+    pub fn fits_canvas(&self) -> bool {
+        self.nav.visible
     }
 
     pub fn toggle_canvas(&mut self) {

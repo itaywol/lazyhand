@@ -193,6 +193,24 @@ impl WorkflowGraph {
                 }
             }
         }
+        // Only a two-way split has a single decision to which yes/no can refer.
+        let mut choices = HashMap::new();
+        for edge in &self.edges {
+            let entry = choices
+                .entry(edge.from.clone())
+                .or_insert((0, false, false));
+            entry.0 += 1;
+            entry.1 |= edge.kind == EdgeKind::True;
+            entry.2 |= edge.kind == EdgeKind::False;
+        }
+        for edge in &mut self.edges {
+            let split = choices[&edge.from];
+            if (matches!(edge.kind, EdgeKind::True | EdgeKind::False) && split != (2, true, true))
+                || (matches!(edge.kind, EdgeKind::LoopExit | EdgeKind::LoopBody) && split.0 == 1)
+            {
+                edge.kind = EdgeKind::Next;
+            }
+        }
     }
 
     /// Render a Mermaid `flowchart TD` diagram.

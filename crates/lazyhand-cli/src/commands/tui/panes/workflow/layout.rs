@@ -45,6 +45,7 @@ pub(super) struct Link {
     pub to: usize,
     pub kind: EdgeKind,
     pub lane: Option<usize>,
+    pub bend: usize,
     pub highlighted: bool,
 }
 
@@ -115,6 +116,7 @@ impl<'a> Scene<'a> {
                     to,
                     kind: edge.kind,
                     lane: None,
+                    bend: 1,
                     highlighted: false,
                 });
             }
@@ -151,22 +153,32 @@ impl<'a> Scene<'a> {
             }
             rows[level].push(i);
         }
-        let mut left = vec![];
-        let mut right = vec![];
+        let mut left = Vec::new();
+        let mut right = Vec::new();
         let mut gaps = vec![1; rows.len() + 1];
+        let mut sides = vec![false; n];
+        for row in &rows {
+            for &index in row.iter().take(row.len() / 2) {
+                sides[index] = true;
+            }
+        }
         for link in &mut self.links {
             let (a, b) = (rank[link.from], rank[link.to]);
             link.highlighted = seen(link.from) && seen(link.to) && taken[link.from] == 1 && a < b;
             if b != a + 1 {
-                let tracks = if b <= a { &mut left } else { &mut right };
+                let tracks = if b <= a || sides[link.from] {
+                    &mut left
+                } else {
+                    &mut right
+                };
                 let track = tracks
                     .iter()
-                    .position(|&last| last < a.min(b))
+                    .position(|&(last, dest)| last < a.min(b) || dest == link.to)
                     .unwrap_or(tracks.len());
                 if track == tracks.len() {
-                    tracks.push(0);
+                    tracks.push((0, link.to));
                 }
-                tracks[track] = a.max(b);
+                tracks[track] = (tracks[track].0.max(a.max(b)), link.to);
                 link.lane = Some(track);
                 gaps[a + 1] = 3;
                 gaps[b] = 3;
@@ -174,12 +186,12 @@ impl<'a> Scene<'a> {
                 gaps[b] = 3;
             }
         }
-        let margin = 2 + 2 * left.len().max(right.len());
+        let margin = 1 + 2 * left.len().max(right.len());
         let columns = rows.iter().map(Vec::len).max().unwrap_or(1);
         let available = width.saturating_sub(2 * margin + 3 * (columns - 1)) / columns;
         let card_width = match scale {
             Scale::Compact => 17,
-            Scale::Normal => available.clamp(19, 31) | 1,
+            Scale::Normal => (available.saturating_sub(1) | 1).clamp(17, 31),
             Scale::Expanded => 39,
         };
         let pitch = card_width + 3;
@@ -227,11 +239,18 @@ impl<'a> Scene<'a> {
         for link in &mut self.links {
             if let Some(lane) = &mut link.lane {
                 let offset = 1 + *lane * 2;
-                *lane = if link.to <= link.from {
+                *lane = if link.to <= link.from || sides[link.from] {
                     offset
                 } else {
                     total - 1 - offset
                 };
+            }
+            let x = self.cards[link.from].center.x;
+            let dest = link.lane.unwrap_or(self.cards[link.to].center.x);
+            if rows[rank[link.from]].len() > 1
+                && (x < total / 2 && dest > x || x > total / 2 && dest < x)
+            {
+                link.bend = 2;
             }
         }
     }
@@ -255,7 +274,11 @@ fn wrap(text: &str, width: usize, lines: usize) -> Vec<String> {
             result.push(format!("{}…", rest[..end].trim_end()));
             return result;
         }
-        let split = rest[..end].rfind(' ').unwrap_or(end);
+        let split = if rest[end..].starts_with(' ') {
+            end
+        } else {
+            rest[..end].rfind(' ').unwrap_or(end)
+        };
         result.push(rest[..split].to_owned());
         rest = rest[split..].trim_start();
     }

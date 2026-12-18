@@ -154,17 +154,18 @@ pub(super) fn hints(app: &App) -> Vec<Binding> {
     if app.prompt.is_some() || app.picker.is_some() {
         return keys;
     }
-    if app.doc.is_some() || app.inputs.editing() {
-        keys.truncate(3);
-    } else {
+    if app.workflow.inspection.is_some() {
+        return keys;
+    }
+    if app.doc.is_none() && !app.inputs.editing() {
         keys.retain(|key| {
             matches!(
                 key.action,
-                Run | Back | Review | Details | Commands | FocusNext | InspectNode
+                Run | Back | Review | Details | Commands | FocusNext
             )
         });
-        keys.truncate(3);
     }
+    keys.truncate(3);
     keys
 }
 
@@ -231,7 +232,7 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
     }
     if canvas {
         keys.push(bind(Enter, InspectNode, "inspect node"));
-    } else if browse && app.pkg.is_some() {
+    } else if browse && app.pkg.is_some() && app.view.focus != Focus::Workflow {
         keys.push(bind(
             Enter,
             Run,
@@ -269,8 +270,10 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
             },
         ),
         bind(Char('g'), Graph, "steps / detailed"),
-        bind(Char('c'), Canvas, "canvas / list"),
     ]);
+    if app.workflow.fits_canvas() && (!app.view.zoom || app.view.focus == Focus::Workflow) {
+        keys.push(bind(Char('c'), Canvas, "canvas / list"));
+    }
     if browse && app.catalog.workspace.is_some() {
         keys.push(bind(Char('w'), Harnesses, "harnesses"));
     }

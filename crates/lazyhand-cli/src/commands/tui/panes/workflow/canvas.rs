@@ -79,7 +79,7 @@ impl Surface<'_, '_> {
             let (x, y) = (from.center.x, from.bottom());
             let (end, top) = (to.center.x, to.top());
             let lit = link.highlighted;
-            let bend = y + 1;
+            let bend = y + link.bend;
             self.vertical(x, y, bend, lit);
             if let Some(lane) = link.lane {
                 self.horizontal(x, lane, bend, lit);
@@ -123,9 +123,17 @@ impl Surface<'_, '_> {
                 EdgeKind::LoopBack => "↻",
             };
             let to = &scene.cards[link.to];
+            let from = &scene.cards[link.from];
             let (x, y) = match link.lane {
                 Some(lane) if link.to <= link.from => (lane, to.center.y),
-                Some(lane) => (lane, scene.cards[link.from].bottom() + 2),
+                Some(lane) => {
+                    let start = from.center.x.min(lane);
+                    let length = from.center.x.abs_diff(lane);
+                    if length < name.len() + 4 {
+                        continue;
+                    }
+                    (start + (length - name.len()) / 2, from.bottom() + link.bend)
+                }
                 None => (to.center.x + 2, to.top() - 1),
             };
             self.text(

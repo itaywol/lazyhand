@@ -79,7 +79,7 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
             .or(app.workflow.inspection.as_mut())
             .unwrap_or(&mut auto);
         sheet.draw(frame, regions.dock, scroll);
-        if scroll.scrollable() && app.prompt.is_some() {
+        if scroll.scrollable() && (app.prompt.is_some() || app.workflow.inspection.is_some()) {
             footer = hints(app, area.width, true);
         }
     } else if regions.dock.height > 0
@@ -102,7 +102,10 @@ fn hints(app: &App, width: u16, prompt_scrollable: bool) -> Paragraph<'static> {
         line.spans.push(" ^C cancel  ".fg(ATTENTION));
     }
     for binding in keymap::hints(app) {
-        if prompt && !prompt_scrollable && matches!(binding.action, Action::Page(_)) {
+        if (prompt || app.workflow.inspection.is_some())
+            && !prompt_scrollable
+            && matches!(binding.action, Action::Page(_))
+        {
             continue;
         }
         let key = binding.shortcut();
