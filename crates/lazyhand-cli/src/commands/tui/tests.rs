@@ -327,6 +327,7 @@ end"#,
     press(&mut app, Char('c'));
     let list = render(&mut app, 110, 45);
     assert!(!list.contains("Canvas") && list.contains("├─ ○ Revise"));
+    assert!(list.contains("c canvas"));
     press(&mut app, Char('c'));
     assert!(render(&mut app, 110, 45).contains("○ Accept"));
     assert!(!render(&mut app, 42, 22).contains("Canvas"));

@@ -213,7 +213,7 @@ impl<'a> Scene<'a> {
         let columns = rows.iter().map(Vec::len).max().unwrap_or(1);
         let available = width.saturating_sub(2 * margin + 3 * (columns - 1)) / columns;
         let card_width = match scale {
-            Scale::Compact => (available.saturating_sub(1) | 1).clamp(15, 27),
+            Scale::Compact => (available.saturating_sub(1) | 1).clamp(15, 31),
             Scale::Normal => (available.saturating_sub(1) | 1).clamp(17, 31),
             Scale::Expanded => 39,
         };
@@ -255,7 +255,12 @@ impl<'a> Scene<'a> {
                 card.width = card_width - 4 * card.depth.min(2).min((card_width - 15) / 4);
                 card.text = wrap(
                     &name,
-                    card.width - if scale == Scale::Compact { 2 } else { 6 },
+                    card.width
+                        - if terminal || scale == Scale::Compact {
+                            2
+                        } else {
+                            6
+                        },
                     if terminal || scale == Scale::Compact {
                         1
                     } else if card.width < 21 {

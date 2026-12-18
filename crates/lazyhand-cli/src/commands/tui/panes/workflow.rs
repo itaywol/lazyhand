@@ -239,8 +239,11 @@ impl Workflow {
             self.view,
             if self.collapsed { "▸" } else { "▾" }
         );
-        self.scroll
-            .draw(frame, area, panel(title, border), lines, focus);
+        let mut block = panel(title, border);
+        if focused && self.fits_canvas() {
+            block = block.title_bottom(Line::from(" ↑↓ scroll   c canvas ").fg(ACCENT));
+        }
+        self.scroll.draw(frame, area, block, lines, focus);
     }
 }
 
