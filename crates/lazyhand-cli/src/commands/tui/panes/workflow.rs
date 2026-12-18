@@ -116,7 +116,7 @@ impl Workflow {
 
     pub fn sheet(&self, graph: &GraphSnapshot) -> Option<Sheet> {
         self.inspection.as_ref()?;
-        let scene = Scene::new(graph, self.view, self.collapsed, self.nav.scale, 80);
+        let scene = Scene::topology(graph, self.collapsed);
         let card = scene.cards.get(self.nav.selected)?;
         let n = card.node;
         let node = &n.node;

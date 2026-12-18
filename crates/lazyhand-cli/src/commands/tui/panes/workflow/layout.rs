@@ -58,6 +58,12 @@ pub(super) struct Scene<'a> {
 }
 
 impl<'a> Scene<'a> {
+    pub fn topology(graph: &'a GraphSnapshot, folded: bool) -> Self {
+        let mut scene = Self::default();
+        scene.append(graph, None, 0, folded);
+        scene
+    }
+
     pub fn new(
         graph: &'a GraphSnapshot,
         view: GraphView,
@@ -65,8 +71,7 @@ impl<'a> Scene<'a> {
         scale: Scale,
         width: usize,
     ) -> Self {
-        let mut scene = Self::default();
-        scene.append(graph, None, 0, folded);
+        let mut scene = Self::topology(graph, folded);
         scene.place(view, folded, scale, width);
         scene
     }
@@ -135,7 +140,7 @@ impl<'a> Scene<'a> {
         exit
     }
 
-    fn place(&mut self, view: GraphView, folded: bool, scale: Scale, width: usize) {
+    fn layers(&mut self) -> (Vec<usize>, Vec<Vec<usize>>) {
         let n = self.cards.len();
         let mut rank = vec![0; n];
         let mut incoming = vec![vec![]; n];
@@ -164,17 +169,24 @@ impl<'a> Scene<'a> {
             }
             rows[level].push(i);
         }
+        for link in &mut self.links {
+            link.highlighted =
+                seen(link.from) && seen(link.to) && taken[link.from] == 1 && link.from < link.to;
+        }
+        (rank, rows)
+    }
+
+    fn allocate_lanes(&mut self, rank: &[usize], rows: &[Vec<usize>]) -> (usize, Vec<bool>) {
         let mut left = Vec::new();
         let mut right = Vec::new();
-        let mut sides = vec![false; n];
-        for row in &rows {
+        let mut sides = vec![false; self.cards.len()];
+        for row in rows {
             for &index in row.iter().take(row.len() / 2) {
                 sides[index] = true;
             }
         }
         for link in &mut self.links {
             let (a, b) = (rank[link.from], rank[link.to]);
-            link.highlighted = seen(link.from) && seen(link.to) && taken[link.from] == 1 && a < b;
             if b != a + 1 {
                 let tracks = if b <= a || sides[link.from] {
                     &mut left
@@ -192,7 +204,12 @@ impl<'a> Scene<'a> {
                 link.lane = Some(track);
             }
         }
-        let margin = 1 + 2 * left.len().max(right.len());
+        (1 + 2 * left.len().max(right.len()), sides)
+    }
+
+    fn place(&mut self, view: GraphView, folded: bool, scale: Scale, width: usize) {
+        let (rank, rows) = self.layers();
+        let (margin, sides) = self.allocate_lanes(&rank, &rows);
         let columns = rows.iter().map(Vec::len).max().unwrap_or(1);
         let available = width.saturating_sub(2 * margin + 3 * (columns - 1)) / columns;
         let card_width = match scale {
@@ -212,7 +229,7 @@ impl<'a> Scene<'a> {
         for link in &mut self.links {
             if let Some(lane) = &mut link.lane {
                 let offset = 1 + *lane * 2;
-                *lane = if link.to <= link.from || sides[link.from] {
+                *lane = if rank[link.to] <= rank[link.from] || sides[link.from] {
                     offset
                 } else {
                     total - 1 - offset
@@ -241,6 +258,8 @@ impl<'a> Scene<'a> {
                     card_width - if scale == Scale::Compact { 2 } else { 6 },
                     if terminal || scale == Scale::Compact {
                         1
+                    } else if card_width < 21 {
+                        3
                     } else {
                         2
                     },

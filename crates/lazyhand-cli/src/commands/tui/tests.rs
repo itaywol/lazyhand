@@ -308,7 +308,7 @@ end"#,
         press(&mut app, key);
     }
     let detail = render(&mut app, 110, 35);
-    for item in ["Review", "Ask the author", "harness.lua:8", "pending"] {
+    for item in ["Review", "Ask the author", "harness.lua:9", "pending"] {
         assert!(detail.contains(item), "{detail}");
     }
     press(&mut app, Char('c'));
