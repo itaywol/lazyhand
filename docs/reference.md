@@ -22,13 +22,16 @@ lazyhand setup lsp
 
 # List workspace harness members (name + relative path)
 lazyhand harness list
+lazyhand tui [path]
 
 # Target any harness by path, workspace member name, or omit when inside a harness directory
 lazyhand check [target]
 lazyhand test [target]
 lazyhand run [target] [value]
 lazyhand run [target] --input key=value
+lazyhand run [target] --no-tui
 lazyhand graph [target]
+lazyhand graph [target] --view steps --expand --from-trace last
 lazyhand repl [target]
 lazyhand init-lsp [target]
 
@@ -75,6 +78,41 @@ promote_to = "harnesses"         # destination for `lazyhand harness promote <na
 When `[workspace].harnesses` is omitted, workspaces default to `harnesses/*`. Promoting a draft outside the configured globs appends its path to `[workspace].harnesses`.
 
 `lazyhand harness promote <name>` also promotes `_drafts/` callees named by literal `harness.run` calls in that draft. It checks and tests every draft in the set, asks once, then moves them. A callee that is already a workspace member is left in place.
+
+## Interactive workspace
+
+Run `lazyhand` or `lazyhand tui [path]` in a terminal. Lazyhand walks up to the nearest `lazyhand.toml` and selects the enclosing member or draft. A standalone harness opens on its own. `lazyhand run [target]` opens the input form on a TTY; `--tui` requests that view explicitly. Use `--no-tui` for a direct run. A supplied input, pipes, `--output json`, `--events jsonl`, stepping, hot reload, and console trace output keep the line-oriented CLI. `lazyhand repl` remains a separate dry-run evaluator.
+
+- **↑/↓** selects a harness. **w** opens the list, including on narrow terminals. **Enter** edits inputs or starts a zero-input run. **Tab** changes fields; **Enter** on the last field runs. **Esc** leaves the form.
+- **g** switches between steps and detailed nodes; **Space** folds child graphs. **←/→** scrolls the graph, **PgUp/PgDn** scrolls activity, and **End** follows live activity. **Ctrl-C** cancels the run; pressing it again or while idle exits.
+- **i** inspects configuration, providers, overlays, grants and recent costs. **h** lists recorded runs for this harness; **Enter** projects one onto the current source without executing it.
+- **e** opens source or manifest in `$VISUAL` or `$EDITOR` and reloads on return. **x** selects another harness and the input to prefill with this harness's name or path. Review and edit the form before running it.
+- **d** reviews a selected draft and its dependencies against their promotion destinations. **a** confirms promotion after review, **n** requests deletion of the selected draft only. Both need a separate **y** confirmation. **r** reloads, **?** lists keys, **q** quits.
+
+The TUI replaces terminal prompts, not policy. When asked, **y** approves once, **a** approves for this run, **n** denies. When available, **o** or **m** approves for the run and saves a grant to `overrides/` or `manifest.yaml` on completion. Existing grants run silently. Deny and scripted channels still apply.
+
+## Steps and replay
+
+```lua
+function harness.main()
+  --- Choose a destination
+  --- Ask where to deliver the result.
+  --- @group Delivery
+  return step("choose_destination", function()
+    local reply = input.ask {
+      prompt = "Destination?", type = "choice", options = {"local", "archive"},
+      default = "local", fallback_default = true, timeout = "30s",
+    }
+    return { status = reply.status, destination = reply.value }
+  end)
+end
+```
+
+Place contiguous `---` lines immediately above the statement calling `step(id, fn)`. The first plain line labels the step, further lines describe it, and `@group` groups related steps. Without a label `choose_destination` becomes “Choose destination”. Use literal IDs to match live events; dynamic IDs can still have static labels.
+
+`lazyhand graph` defaults to the detailed static graph (`v: 1`). `--view steps` keeps steps and harness calls, falling back to individual actions when there are no steps. `--expand` adds statically resolvable child graphs. `--from-trace last` reads `.lazyhand/last-trace.jsonl`; a path accepts either `runs/*.jsonl` span records or `--events file:...` event streams. The `lazyhand.graph/1` snapshot shows status, elapsed time, nested activity and usage. `--format mermaid` also accepts these options.
+
+`input.ask` accepts `text` (default), `confirm`, or `choice` with string `options`. Its status is `answered`, `cancelled`, `timeout`, or `unavailable`. Only an answer has a value. `secret = true` hides text and registers it for redaction. A default is used without an interactive channel only with `fallback_default = true`; cancellation and timeout do not select it. This is not a grantable host action. In Lua tests use `t.mock.input("local")` or queue responses with `t.mock.input({"local", false, {status = "cancelled"}})`.
 
 ## Approvals
 
