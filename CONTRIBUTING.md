@@ -45,6 +45,7 @@ Start in [`crates/lazyhand-cli/src/commands/tui/`](crates/lazyhand-cli/src/comma
 
 - **Arrangement:** `layout.rs` computes regions, breakpoints, split ratios and zoom. `ui.rs` places panes in those regions. Change the default split in `View::split` without editing either pane.
 - **Appearance:** `theme.rs` defines colors, panel borders, selection, spinner and mascot. Each file in `panes/` owns its content and state. `Viewport` in `panes.rs` handles wrapping, page ranges and automatic following.
+- **Workflow:** `panes/workflow.rs` chooses canvas or list from the same projected snapshot. Inside `panes/workflow/`, change `layout.rs` for card placement and edge routing, `canvas.rs` for drawing, or `navigation.rs` for selection, panning, scale and live follow.
 - **Interaction:** `keymap.rs` maps keys to actions and supplies the footer and command palette. Add behavior in `app/actions.rs`, not in the terminal loop. `modals/` owns the docked pickers and prompts; `editor.rs` handles text editing and masking.
 - **Runtime boundary:** `session.rs` forwards events and interaction requests. `app.rs` applies updates to the panes. Keep rendering independent of the terminal backend and policy decisions out of the UI.
 
