@@ -7,7 +7,7 @@ use lazyhand_policy::Action;
 use lazyhand_providers::{
     Answer, CallContext, DecisionRequest, ProviderError, Usage, extract_host_from_url,
 };
-use lazyhand_telemetry::{ActiveSpan, SpanStatus};
+use lazyhand_telemetry::{ActiveSpan, EventKind, SpanStatus};
 use mlua::{Lua, LuaSerdeExt, Table, Value as LuaValue};
 use serde_json::{Value as JsonValue, json};
 
@@ -156,14 +156,14 @@ impl Capability for JudgeCapability {
                 let resp = provider.decide(dec_req, &call_cx).await.map_err(|e| {
                     span.set_status(SpanStatus::Error);
                     if let ProviderError::WithUsage { usage, .. } = &e {
-                        record_usage(&mut span, usage);
+                        record_usage(&cx, &mut span, usage);
                     }
                     mlua::Error::RuntimeError(cx.trace.redactor().redact(&e.to_string()))
                 })?;
 
                 span.set_attr("model", json!(resp.model));
                 span.set_attr("answers", json!(resp.answers));
-                record_usage(&mut span, &resp.usage);
+                record_usage(&cx, &mut span, &resp.usage);
                 span.finish();
 
                 answers_to_lua_table(&lua, resp.answers, &cx)
@@ -175,7 +175,8 @@ impl Capability for JudgeCapability {
     }
 }
 
-fn record_usage(span: &mut ActiveSpan, usage: &Usage) {
+fn record_usage(cx: &CapabilityCx, span: &mut ActiveSpan, usage: &Usage) {
+    cx.trace.emit(EventKind::UsageUpdated, json!(usage));
     if let Some(n) = usage.input_tokens {
         span.set_attr("usage.input_tokens", json!(n));
     }

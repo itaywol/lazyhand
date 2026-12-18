@@ -1,0 +1,349 @@
+use std::sync::Mutex;
+
+use lazyhand_policy::{
+    ApprovalScope, InputStatus, InteractionChannel, InteractionPayload, InteractionRequest,
+    InteractionResponse, PersistTarget,
+};
+use lazyhand_telemetry::{EventKind, MemoryEventSink};
+use tokio_util::sync::CancellationToken;
+
+use super::*;
+
+const BASE: &str = "schema: lazyhand/1\nname: interact\nversion: 0.1.0\n";
+
+fn runtime() -> Runtime {
+    Runtime::new(ProviderRegistry::new(), Arc::new(MapSecretProvider::new()))
+}
+
+#[tokio::test]
+async fn input_mock_queues_typed_answers_and_resets_between_cases() {
+    let root = tempfile::tempdir().unwrap();
+    let pkg = write_harness(
+        root.path(),
+        BASE,
+        r#"
+function harness.main()
+  assert(io == nil)
+  assert(not pcall(input.ask, { prompt = "invalid", type = "choice" }))
+  assert(not pcall(input.ask, { prompt = "invalid", type = "confirm", default = "yes" }))
+  local text = input.ask { prompt = "Password", secret = true }
+  if text.value then log.info(text.value) end
+  local choice = input.ask { prompt = "Color", type = "choice", options = {"red", "blue"} }
+  local confirm = input.ask { prompt = "Yes?", type = "confirm", default = true }
+  local cancel = input.ask { prompt = "Try", default = "x", fallback_default = true }
+  local fallback = input.ask { prompt = "No?", type = "confirm", default = false, fallback_default = true }
+  return { text = text.status, choice = choice.value, confirm = confirm.value,
+           cancelled = cancel.status, fallback = fallback.value }
+end"#,
+        &[],
+        &[(
+            "tests/input.test.lua",
+            r#"
+local t = require("lazyhand.test")
+t.test("answered", function()
+  t.mock.input("private answer")
+  t.mock.input({"blue", false, {status="cancelled"}})
+  local out = t.run()
+  t.expect(out):equals({text="answered",choice="blue",confirm=false,cancelled="cancelled",fallback=false})
+  t.expect(t.calls.input):equals(5)
+  t.expect(t.history[1].capability):equals("input.ask")
+  local trace = json.encode(t.trace)
+  assert(not trace:find("private answer", 1, true))
+  assert(trace:find("[sensitive]", 1, true))
+  t.expect(t.run()):equals(out)
+end)
+t.test("unavailable", function()
+  local out = t.run()
+  t.expect(out.text):equals("unavailable")
+  t.expect(out.confirm):is_nil()
+  t.expect(out.fallback):equals(false)
+end)"#,
+        )],
+    );
+    let suite = run_lua_tests(&pkg, Arc::new(MapSecretProvider::new()))
+        .await
+        .unwrap();
+    assert_eq!(suite.passed_count(), 2, "{suite:?}");
+}
+
+#[tokio::test]
+async fn input_ui_is_independent_of_approval_routes_and_observes_nested_step_names() {
+    let root = tempfile::tempdir().unwrap();
+    let pkg = write_harness(
+        root.path(),
+        &format!("{BASE}approvals:\n  rules:\n    - {{ action: fs.read, effect: ask }}\n"),
+        r#"
+function harness.main()
+  return step("outer", function()
+    local text = step("inner", function()
+      return input.ask { prompt = "Who?", type = "text", secret = true }
+    end)
+    local access = permissions.request { action="fs.read", path=".", reason=text.value }
+    local blocked = permissions.request { action="fs.write", path="." }
+    return { entered=text.status, permission=access.status, blocked=blocked.status }
+  end)
+end"#,
+        &[],
+        &[],
+    );
+    let routes: [(Arc<dyn InteractionChannel>, &str); 2] = [
+        (Arc::new(AutoChannel::deny()), "denied"),
+        (
+            Arc::new(ScriptedChannel::from_queue([ApprovalOutcome::Approved])),
+            "approved",
+        ),
+    ];
+    for (channel, expected) in routes {
+        let sink = MemoryEventSink::new();
+        let input = ScriptedChannel::from_queue([])
+            .with_inputs([(InputStatus::Answered, json!("private answer"))]);
+        let res = runtime()
+            .run(
+                &pkg,
+                RunOptions {
+                    approval_channel: Some(channel),
+                    terminal_channel: Some(Arc::new(input)),
+                    event_sinks: vec![Arc::new(sink.clone())],
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            res.outputs,
+            json!({"entered":"answered","permission":expected,"blocked":"denied"}),
+            "{:?}",
+            res.error
+        );
+        let events = sink.snapshot();
+        assert!(
+            !serde_json::to_string(&events)
+                .unwrap()
+                .contains("private answer")
+        );
+        let requested: Vec<_> = events
+            .iter()
+            .filter(|e| e.event == EventKind::InteractionRequested)
+            .collect();
+        assert_eq!(requested.len(), 2);
+        assert_eq!(requested[0].data["step_id"], "inner");
+        assert_eq!(requested[1].data["step_id"], "outer");
+        for req in requested {
+            assert!(
+                events
+                    .iter()
+                    .any(|e| e.event == EventKind::InteractionResolved
+                        && e.span_id == req.span_id
+                        && e.data["request_id"] == req.data["request_id"])
+            );
+        }
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e.event == EventKind::ApprovalRequested)
+                .count(),
+            1
+        );
+    }
+}
+
+struct SaveChannel {
+    target: PersistTarget,
+    requests: Mutex<Vec<InteractionRequest>>,
+}
+
+#[async_trait::async_trait]
+impl InteractionChannel for SaveChannel {
+    fn id(&self) -> &str {
+        "test-ui"
+    }
+
+    async fn request(&self, req: InteractionRequest, _: Duration) -> InteractionResponse {
+        self.requests.lock().unwrap().push(req.clone());
+        match req.payload {
+            InteractionPayload::Approval { .. } => InteractionResponse::Approval {
+                outcome: ApprovalOutcome::Approved,
+                scope: ApprovalScope::Run,
+                persist: Some(self.target),
+            },
+            InteractionPayload::UserInput { .. } => InteractionResponse::UserInput {
+                status: InputStatus::Answered,
+                value: serde_json::Value::Null,
+            },
+        }
+    }
+}
+
+#[tokio::test]
+async fn child_uses_redacted_ui_and_persists_only_its_approved_grant() {
+    for target in [PersistTarget::Manifest, PersistTarget::Overrides] {
+        let root = tempfile::tempdir().unwrap();
+        let manifest = format!(
+            "{BASE}limits:\n  folders:\n    read: ['./']\ngrants:\n  - action: harness.run\n"
+        );
+        let pkg = write_harness(
+            root.path(),
+            &manifest,
+            r#"
+function harness.main()
+  permissions.propose({action="fs.write"})
+  return harness.run("./child")
+end"#,
+            &[],
+            &[
+                (
+                    "child/manifest.yaml",
+                    r#"
+schema: lazyhand/1
+name: child
+version: 0.1.0
+approvals:
+  channels:
+    review: { type: terminal }
+  rules:
+    - { action: fs.read, effect: ask, channel: review }
+"#,
+                ),
+                (
+                    "child/harness.lua",
+                    r#"
+function harness.main()
+  return step("review", function()
+    local s = input.ask { prompt="Password", default="hidden answer", secret=true }
+    assert(s.value == "hidden answer")
+    local a = permissions.request {action="fs.read", path=".", reason=s.value}
+    return {status=a.status}
+  end)
+end"#,
+                ),
+            ],
+        );
+        let ui = Arc::new(SaveChannel {
+            target,
+            requests: Mutex::default(),
+        });
+        let sink = MemoryEventSink::new();
+        let res = runtime()
+            .run(
+                &pkg,
+                RunOptions {
+                    terminal_channel: Some(ui.clone()),
+                    event_sinks: vec![Arc::new(sink.clone())],
+                    on_pending_grants: Some(Arc::new(|pending| {
+                        assert_eq!(pending.len(), 1);
+                        assert_eq!(pending[0].harness, "interact");
+                        vec![]
+                    })),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            res.outputs["output"]["status"], "approved",
+            "{:?} {:?}",
+            res.error, res.outputs
+        );
+        let requests = ui.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(
+            requests
+                .iter()
+                .all(|r| r.run_id != res.run_id && r.step_id.as_deref() == Some("review"))
+        );
+        assert!(matches!(
+            requests[1].payload,
+            InteractionPayload::Approval {
+                allow_persist: true,
+                ..
+            }
+        ));
+        assert!(
+            !serde_json::to_string(&*requests)
+                .unwrap()
+                .contains("hidden answer")
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("manifest.yaml")).unwrap(),
+            manifest
+        );
+        let child = root.path().join("child");
+        let saved = match target {
+            PersistTarget::Manifest => child.join("manifest.yaml"),
+            PersistTarget::Overrides => std::fs::read_dir(child.join("overrides"))
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path(),
+        };
+        let saved = std::fs::read_to_string(saved).unwrap();
+        assert!(saved.contains("grants:") && !saved.contains("hidden answer"));
+        assert!(
+            sink.snapshot()
+                .iter()
+                .any(|e| e.event == EventKind::GrantPersisted)
+        );
+    }
+}
+
+struct Pending(CancellationToken, bool);
+
+#[async_trait::async_trait]
+impl InteractionChannel for Pending {
+    fn id(&self) -> &str {
+        "pending"
+    }
+
+    async fn request(&self, _: InteractionRequest, _: Duration) -> InteractionResponse {
+        if self.1 {
+            self.0.cancel();
+        }
+        std::future::pending().await
+    }
+}
+
+#[tokio::test]
+async fn timeout_and_cancellation_close_interactions_without_using_default() {
+    let root = tempfile::tempdir().unwrap();
+    let pkg = write_harness(
+        root.path(),
+        BASE,
+        r#"
+function harness.main()
+  return input.ask {prompt="?", timeout="10ms", default="fallback", fallback_default=true}
+end"#,
+        &[],
+        &[],
+    );
+    for cancelled in [false, true] {
+        let token = CancellationToken::new();
+        let sink = MemoryEventSink::new();
+        let res = runtime()
+            .run(
+                &pkg,
+                RunOptions {
+                    terminal_channel: Some(Arc::new(Pending(token.clone(), cancelled))),
+                    cancel: token,
+                    event_sinks: vec![Arc::new(sink.clone())],
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        if cancelled {
+            assert_eq!(res.status, RunStatus::Cancelled);
+        } else {
+            assert_eq!(res.outputs, json!({"status":"timeout"}));
+        }
+        let events = sink.snapshot();
+        let resolved = events
+            .iter()
+            .find(|e| e.event == EventKind::InteractionResolved)
+            .unwrap();
+        assert_eq!(
+            resolved.data["status"],
+            if cancelled { "cancelled" } else { "timeout" }
+        );
+    }
+}

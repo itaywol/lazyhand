@@ -10,7 +10,7 @@ use lazyhand_format::{
 };
 use lazyhand_policy::{
     Action, ApprovalChannel, BoundedEnforcer, HostEnforcer, LimitEnforcer, PathResolver,
-    PolicyEngine, RecordedGrant, constrain_grants, narrow_limits,
+    PersistTarget, PolicyEngine, RecordedGrant, constrain_grants, narrow_limits,
 };
 use lazyhand_providers::ProviderRegistry;
 use lazyhand_secrets::{Redactor, SecretProvider};
@@ -99,6 +99,8 @@ pub struct RunOptions {
     pub step_lines: bool,
     pub cancel: CancellationToken,
     pub approval_channel: Option<Arc<dyn ApprovalChannel>>,
+    /// Replace terminal prompts without overriding automated or scripted channels.
+    pub terminal_channel: Option<Arc<dyn lazyhand_policy::InteractionChannel>>,
     pub test_mocks: Option<Arc<TestMockState>>,
     pub work_base_override: Option<PathBuf>,
     /// Subscribers for the versioned workflow event stream.
@@ -241,6 +243,11 @@ impl Runtime {
             pkg.root.as_std_path(),
         )
         .map_err(RuntimeError::ApprovalScript)?;
+        crate::capabilities::prepare_prompts(&mut engine, trace.clone());
+        engine.set_allow_persist(opts.mode == RunMode::Normal);
+        if let Some(channel) = &opts.terminal_channel {
+            engine.replace_terminal_channel(Arc::clone(channel));
+        }
         engine.set_identity(
             &pkg.manifest.name,
             &opts.harness_dir,
@@ -270,16 +277,25 @@ impl Runtime {
             ]),
         );
 
-        if !effective.strict
-            && let Err(e) = authorize_disable_strict(&policy, &trace, &run_id).await
-        {
-            run_span.set_status(SpanStatus::Error);
-            run_span.finish();
-            return Err(e);
-        }
-
         let enforcer_handle = policy.enforcer().start(opts.cancel.clone());
         let run_cancel = enforcer_handle.cancel.clone();
+
+        if !effective.strict {
+            let result = tokio::select! {
+                biased;
+                _ = run_cancel.cancelled() => Err(RuntimeError::Cancelled),
+                result = authorize_disable_strict(&policy, &trace, &run_id) => result,
+            };
+            if let Err(e) = result {
+                run_span.set_status(if run_cancel.is_cancelled() {
+                    SpanStatus::Cancelled
+                } else {
+                    SpanStatus::Error
+                });
+                run_span.finish();
+                return Err(e);
+            }
+        }
 
         let lua = Lua::new();
         if let Some(mem_bytes) = policy.enforcer().memory_limit_bytes() {
@@ -329,10 +345,14 @@ impl Runtime {
                 opts.harness_dir.clone()
             },
             approval_channel: opts.approval_channel.clone(),
+            terminal_channel: opts.terminal_channel.clone(),
             nested_grants: Mutex::new(Vec::new()),
             work_base: opts.work_base_override.clone(),
             workspace,
             events,
+            events_flow,
+            events_locals: opts.events_locals,
+            flow_line_cap: opts.flow_line_cap,
             mcp: crate::capabilities::mcp::load_hub(
                 pkg.root.as_std_path(),
                 Arc::clone(&self.secrets),
@@ -403,6 +423,7 @@ impl Runtime {
         let lua_inputs = lua.to_value(&validated.resolved)?;
 
         let exec_res = tokio::select! {
+            biased;
             _ = run_cancel.cancelled() => Err(RuntimeError::Cancelled),
             res = main_fn.call_async::<LuaValue>(lua_inputs) => match res {
                 Ok(val) => match lua.from_value::<JsonValue>(val) {
@@ -421,7 +442,8 @@ impl Runtime {
 
         let checks = cx.checks.lock().unwrap().clone();
         let nested = cx.nested_grants.lock().unwrap().clone();
-        let recorded_grants = promote_grants(&trace, &policy, &nested, &opts);
+        let recorded_grants =
+            promote_grants(&trace, &policy, &nested, &opts, run_cancel.is_cancelled());
 
         match exec_res {
             Ok(mut outputs) => {
@@ -508,16 +530,57 @@ fn promote_grants(
     policy: &PolicyEngine,
     nested: &[RecordedGrant],
     opts: &RunOptions,
+    cancelled: bool,
 ) -> Vec<RecordedGrant> {
     let mut recorded = policy.recorded_grants();
     recorded.extend(nested.iter().cloned());
-    if recorded.is_empty() {
+    if recorded.is_empty() || opts.depth > 0 || cancelled {
         return recorded;
     }
-    let Some(callback) = &opts.on_pending_grants else {
-        return recorded;
-    };
-    for batch in callback(&recorded) {
+    let mut pending = Vec::new();
+    let mut batches: Vec<GrantPersistRequest> = Vec::new();
+    for grant in &mut recorded {
+        grant.reason = trace.redactor().redact(&grant.reason);
+        let spec = json!(grant.grant);
+        if lazyhand_telemetry::redact_json_value(trace.redactor(), spec.clone()) != spec {
+            trace.record_event(
+                "warn",
+                "cannot persist a grant containing sensitive values",
+                BTreeMap::new(),
+            );
+            continue;
+        }
+        let mode = match grant.persist {
+            Some(PersistTarget::Overrides) => GrantPersistMode::Overrides,
+            Some(PersistTarget::Manifest) => GrantPersistMode::Manifest,
+            None => {
+                pending.push(grant.clone());
+                continue;
+            }
+        };
+        if let Some(batch) = batches
+            .iter_mut()
+            .find(|batch| batch.root == grant.harness_root && batch.mode == mode)
+        {
+            if !batch.grants.contains(&grant.grant) {
+                batch.grants.push(grant.grant.clone());
+            }
+        } else {
+            batches.push(GrantPersistRequest {
+                root: grant.harness_root.clone(),
+                mode,
+                grants: vec![grant.grant.clone()],
+                source_run_id: Some(grant.run_id.clone()),
+                reason: Some(grant.reason.clone()),
+            });
+        }
+    }
+    if !pending.is_empty()
+        && let Some(callback) = &opts.on_pending_grants
+    {
+        batches.extend(callback(&pending));
+    }
+    for batch in batches {
         if batch.grants.is_empty() {
             continue;
         }
@@ -553,6 +616,8 @@ pub(crate) fn load_config_phase_vm(
     let lua = Lua::new();
     apply_strict_mode(&lua, pkg.root.as_std_path(), None)?;
     crate::capabilities::register_json(&lua)?;
+    lua.globals()
+        .set("print", lua.create_function(|_, ()| Ok(()))?)?;
 
     let captured: Arc<Mutex<Option<ConfigOverride>>> = Arc::new(Mutex::new(None));
     let cap_clone = Arc::clone(&captured);
@@ -636,6 +701,7 @@ fn install_config_phase_guards(lua: &Lua) -> mlua::Result<()> {
         "shell",
         "http",
         "judge",
+        "input",
         "permissions",
         "secrets",
         "agent",

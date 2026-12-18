@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use lazyhand_telemetry::TraceRecorder;
+use lazyhand_telemetry::{EventKind, TraceRecorder};
 use mlua::debug::{Debug as LuaDebug, DebugEvent};
 use mlua::{Function, HookTriggers, Lua, Table, Value as LuaValue, VmState};
 use serde_json::{Map, Value as JsonValue};
@@ -117,10 +117,10 @@ impl FlowTracing {
                 data["locals"] = locals;
             }
         }
-        self.trace.emit("flow.line", data);
+        self.trace.emit(EventKind::FlowLine, data);
     }
 
-    fn emit_call(&self, event: &str, frame: &Frame) {
+    fn emit_call(&self, event: EventKind, frame: &Frame) {
         self.trace.emit(
             event,
             serde_json::json!({
@@ -215,14 +215,14 @@ pub(crate) fn install_runtime_hook(
                 if let Some(flow) = &flow
                     && let Some(frame) = frame_from_debug(debug)
                 {
-                    flow.emit_call("flow.call", &frame);
+                    flow.emit_call(EventKind::FlowCall, &frame);
                 }
             }
             DebugEvent::Ret => {
                 if let Some(flow) = &flow
                     && let Some(frame) = frame_from_debug(debug)
                 {
-                    flow.emit_call("flow.return", &frame);
+                    flow.emit_call(EventKind::FlowReturn, &frame);
                 }
             }
             _ => {}

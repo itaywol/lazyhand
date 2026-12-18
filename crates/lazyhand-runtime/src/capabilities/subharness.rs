@@ -218,6 +218,7 @@ async fn run_child(
                 step_controller: cx.step_controller.clone(),
                 cancel: cx.cancel.clone(),
                 approval_channel: cx.approval_channel.clone(),
+                terminal_channel: cx.terminal_channel.clone(),
                 test_mocks: cx.test_mocks.clone(),
                 work_base_override: work_base,
                 shared_trace: Some(cx.trace.clone()),
@@ -232,6 +233,9 @@ async fn run_child(
                 protected_roots: cx.protected_roots.clone(),
                 workspace: cx.workspace.clone(),
                 event_memory: Some(cx.events.clone()),
+                events_flow: cx.events_flow,
+                events_locals: cx.events_locals,
+                flow_line_cap: cx.flow_line_cap,
                 ..Default::default()
             },
         )

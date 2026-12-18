@@ -1,4 +1,4 @@
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -13,8 +13,9 @@ use lazyhand_runtime::{
     RunStatus, Runtime, start_debounced_watcher,
 };
 use lazyhand_telemetry::{
-    EventSink, EventsTarget, JsonlEventSink, OtelGuard, TraceTarget, TtyProgressSink,
-    format_trace_summary_line, format_trace_tree, init_otlp_tracer, init_stdout_otel_tracer,
+    EventKind, EventSink, EventsTarget, JsonlEventSink, OtelGuard, TelemetryError, TraceTarget,
+    TtyProgressSink, WorkflowEvent, format_trace_summary_line, format_trace_tree, init_otlp_tracer,
+    init_stdout_otel_tracer,
 };
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -27,8 +28,16 @@ use crate::runtime_setup::{
 use crate::trace_io::{default_last_trace_path, write_spans_jsonl};
 use crate::watch;
 
-#[derive(Args, Clone)]
+#[derive(Args, Clone, Default)]
 pub(crate) struct RunArgs {
+    /// Open the interactive run view (requires a TTY and no supplied inputs).
+    #[arg(long, conflicts_with = "no_tui")]
+    pub(crate) tui: bool,
+
+    /// Run directly even on an interactive terminal.
+    #[arg(long)]
+    pub(crate) no_tui: bool,
+
     /// Harness path, workspace member, or the value for a harness with exactly one input.
     /// An existing path or member name selects that harness. Otherwise the value fills that
     /// input when the current directory is a harness that declares one (`lazyhand run "check git status"`).
@@ -112,11 +121,26 @@ pub(crate) struct RunArgs {
     pub(crate) events_locals: bool,
 }
 
+impl RunArgs {
+    fn interactive(&self, tty: bool, positional: Option<&str>) -> bool {
+        tty && !self.no_tui
+            && positional.is_none()
+            && self.inputs.is_empty()
+            && self.output == RunOutput::Text
+            && self.events.trim() != "jsonl"
+            && !self.step
+            && !self.step_lines
+            && !self.hot
+            && !matches!(self.trace.as_str(), "console" | "stdout-otel")
+    }
+}
+
 struct EventRunConfig {
     sinks: Vec<Arc<dyn EventSink>>,
     flow: bool,
     locals: bool,
     jsonl_stdout: bool,
+    tui: Option<Arc<dyn lazyhand_policy::InteractionChannel>>,
 }
 
 pub(crate) async fn execute(args: RunArgs) -> Result<ExitCode> {
@@ -127,7 +151,6 @@ pub(crate) async fn execute(args: RunArgs) -> Result<ExitCode> {
     )?;
     let dir = invocation.dir;
     let positional_value = invocation.positional_value;
-    let events = event_run_config(&args)?;
     let trace_target = TraceTarget::parse(&args.trace)?;
     let _otel_guard: Option<OtelGuard> = match &trace_target {
         TraceTarget::Otlp(url) => Some(init_otlp_tracer(url)?),
@@ -135,6 +158,11 @@ pub(crate) async fn execute(args: RunArgs) -> Result<ExitCode> {
         _ => None,
     };
 
+    let tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    if args.interactive(tty, positional_value.as_deref()) {
+        return super::tui::open(&dir, Some(args));
+    }
+    let events = event_run_config(&args, true)?;
     if args.hot {
         let extra_configs = watch::collect_config_paths(&dir);
         let (_watcher, change_rx) =
@@ -143,7 +171,6 @@ pub(crate) async fn execute(args: RunArgs) -> Result<ExitCode> {
 
         let shutdown = spawn_ctrl_c_token();
         let args_arc = Arc::new(args.clone());
-        let dir_arc = Arc::new(dir.clone());
         let value_arc = Arc::new(positional_value.clone());
         let tt_arc = Arc::new(trace_target);
         let events = Arc::new(events);
@@ -154,13 +181,10 @@ pub(crate) async fn execute(args: RunArgs) -> Result<ExitCode> {
             change_rx,
             move |pkg, cancel| {
                 let a = Arc::clone(&args_arc);
-                let d = Arc::clone(&dir_arc);
                 let value = Arc::clone(&value_arc);
                 let tt = Arc::clone(&tt_arc);
                 let ev = Arc::clone(&events);
-                async move {
-                    execute_single_run(&a, &d, value.as_deref(), pkg, cancel, &tt, &ev).await
-                }
+                async move { execute_single_run(&a, value.as_deref(), pkg, cancel, &tt, &ev).await }
             },
             |_| {},
         )
@@ -174,7 +198,6 @@ pub(crate) async fn execute(args: RunArgs) -> Result<ExitCode> {
 
     let res = execute_single_run(
         &args,
-        &dir,
         positional_value.as_deref(),
         pkg,
         cancel,
@@ -189,7 +212,20 @@ pub(crate) async fn execute(args: RunArgs) -> Result<ExitCode> {
     }
 }
 
-fn event_run_config(args: &RunArgs) -> Result<EventRunConfig> {
+pub(super) struct PlainOutput;
+
+impl EventSink for PlainOutput {
+    fn emit(&self, event: &WorkflowEvent) -> Result<(), TelemetryError> {
+        if event.event == EventKind::OutputMessage
+            && let Some(text) = event.data["message"].as_str()
+        {
+            writeln!(std::io::stdout().lock(), "{text}")?;
+        }
+        Ok(())
+    }
+}
+
+fn event_run_config(args: &RunArgs, plain: bool) -> Result<EventRunConfig> {
     let target = EventsTarget::parse(&args.events)?;
     if matches!(target, EventsTarget::None) {
         if args.events_locals {
@@ -199,7 +235,13 @@ fn event_run_config(args: &RunArgs) -> Result<EventRunConfig> {
             anyhow::bail!("--events-flow requires --events jsonl or --events file:<path>");
         }
     }
-    let mut sinks: Vec<Arc<dyn EventSink>> = vec![Arc::new(TtyProgressSink)];
+    let mut sinks: Vec<Arc<dyn EventSink>> = vec![];
+    if plain {
+        sinks.push(Arc::new(TtyProgressSink));
+        if args.output == RunOutput::Text && target != EventsTarget::Jsonl {
+            sinks.push(Arc::new(PlainOutput));
+        }
+    }
     match &target {
         EventsTarget::None => {}
         EventsTarget::Jsonl => sinks.push(Arc::new(JsonlEventSink::stdout())),
@@ -210,12 +252,12 @@ fn event_run_config(args: &RunArgs) -> Result<EventRunConfig> {
         flow: args.events_flow || args.events_locals,
         locals: args.events_locals,
         jsonl_stdout: matches!(target, EventsTarget::Jsonl),
+        tui: None,
     })
 }
 
 async fn execute_single_run(
     args: &RunArgs,
-    dir: &std::path::Path,
     positional_value: Option<&str>,
     pkg: HarnessPackage,
     cancel: CancellationToken,
@@ -223,77 +265,7 @@ async fn execute_single_run(
     events: &EventRunConfig,
 ) -> Result<RunResult> {
     let inputs = assemble_inputs(&args.inputs, positional_value, &pkg)?;
-    let (configured, script_base) = configured_approval_channel(dir)?;
-    let resolved = resolve_run_approval_channel(
-        args.approve.as_deref(),
-        configured.as_ref(),
-        std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
-        &script_base,
-    )?;
-    if let Some(note) = resolved.note {
-        eprintln!("{note}");
-    }
-    let prompt_grants = resolved
-        .channel
-        .as_ref()
-        .is_some_and(|channel| interactive_grant_prompt(channel.id(), events));
-    let stubs = match &args.stubs {
-        Some(p) => DryRunStubs::load(p).map_err(|e| anyhow::anyhow!(e))?,
-        None => DryRunStubs::default(),
-    };
-    let secrets = host_secrets();
-    let providers = build_provider_registry(
-        dir,
-        &pkg,
-        &args.judge_fixtures,
-        &args.record_judge,
-        Arc::clone(&secrets),
-    )?;
-
-    let rt = Runtime::new(providers, secrets);
-    let mode = if args.dry_run {
-        RunMode::DryRun
-    } else {
-        RunMode::Normal
-    };
-    let on_pending_grants: Option<GrantPersistCallback> = if prompt_grants {
-        Some(Arc::new(grants::choose_persisted))
-    } else {
-        None
-    };
-
-    let result = rt
-        .run(
-            &pkg,
-            RunOptions {
-                inputs,
-                mode,
-                provider_override: args.provider.clone(),
-                no_strict: args.no_strict,
-                stubs,
-                step_mode: args.step,
-                step_lines: args.step_lines,
-                cancel,
-                approval_channel: resolved.channel,
-                test_mocks: None,
-                work_base_override: None,
-                event_sinks: events.sinks.clone(),
-                events_flow: events.flow,
-                events_locals: events.locals,
-                flow_line_cap: 0,
-                on_pending_grants,
-                ..Default::default()
-            },
-        )
-        .await?;
-
-    let last_path = default_last_trace_path();
-    let _ = write_spans_jsonl(&last_path, &result.spans);
-    if let Some(workspace) = Workspace::discover(pkg.root.as_std_path()) {
-        let path = workspace.run_trace_path(&result.run_id);
-        let _ = write_spans_jsonl(&path, &result.spans);
-    }
-
+    let (result, prompt_grants) = run_package(args, &pkg, inputs, cancel, events).await?;
     let jsonl_stdout = events.jsonl_stdout;
     match trace_target {
         TraceTarget::Console if jsonl_stdout => {
@@ -322,8 +294,109 @@ async fn execute_single_run(
             result.recorded_grants.len()
         );
     }
-
     Ok(result)
+}
+
+pub(super) async fn interactive_run(
+    args: &RunArgs,
+    pkg: &HarnessPackage,
+    inputs: IndexMap<String, Value>,
+    cancel: CancellationToken,
+    sink: Arc<dyn EventSink>,
+    channel: Arc<dyn lazyhand_policy::InteractionChannel>,
+) -> Result<RunResult> {
+    let mut events = event_run_config(args, false)?;
+    events.sinks.push(sink);
+    events.tui = Some(channel);
+    let (result, _) = run_package(args, pkg, inputs, cancel, &events).await?;
+    if let TraceTarget::File(path) = TraceTarget::parse(&args.trace)? {
+        write_spans_jsonl(&path, &result.spans)?;
+    }
+    Ok(result)
+}
+
+async fn run_package(
+    args: &RunArgs,
+    pkg: &HarnessPackage,
+    inputs: IndexMap<String, Value>,
+    cancel: CancellationToken,
+    events: &EventRunConfig,
+) -> Result<(RunResult, bool)> {
+    let dir = pkg.root.as_std_path();
+    let (configured, script_base) = configured_approval_channel(dir)?;
+    let resolved = resolve_run_approval_channel(
+        args.approve.as_deref(),
+        configured.as_ref(),
+        std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
+        &script_base,
+    )?;
+    if let Some(note) = resolved.note {
+        eprintln!("{note}");
+    }
+    let prompt_grants = events.tui.is_none()
+        && resolved
+            .channel
+            .as_ref()
+            .is_some_and(|channel| interactive_grant_prompt(channel.id(), events));
+    let stubs = match &args.stubs {
+        Some(p) => DryRunStubs::load(p).map_err(|e| anyhow::anyhow!(e))?,
+        None => DryRunStubs::default(),
+    };
+    let secrets = host_secrets();
+    let providers = build_provider_registry(
+        dir,
+        pkg,
+        &args.judge_fixtures,
+        &args.record_judge,
+        Arc::clone(&secrets),
+    )?;
+
+    let rt = Runtime::new(providers, secrets);
+    let mode = if args.dry_run {
+        RunMode::DryRun
+    } else {
+        RunMode::Normal
+    };
+    let on_pending_grants: Option<GrantPersistCallback> = if prompt_grants {
+        Some(Arc::new(grants::choose_persisted))
+    } else {
+        None
+    };
+
+    let result = rt
+        .run(
+            pkg,
+            RunOptions {
+                inputs,
+                mode,
+                provider_override: args.provider.clone(),
+                no_strict: args.no_strict,
+                stubs,
+                step_mode: args.step,
+                step_lines: args.step_lines,
+                cancel,
+                approval_channel: resolved.channel,
+                terminal_channel: events.tui.clone(),
+                test_mocks: None,
+                work_base_override: None,
+                event_sinks: events.sinks.clone(),
+                events_flow: events.flow,
+                events_locals: events.locals,
+                flow_line_cap: 0,
+                on_pending_grants,
+                ..Default::default()
+            },
+        )
+        .await?;
+
+    let last_path = default_last_trace_path();
+    let _ = write_spans_jsonl(&last_path, &result.spans);
+    if let Some(workspace) = Workspace::discover(pkg.root.as_std_path()) {
+        let path = workspace.run_trace_path(&result.run_id);
+        let _ = write_spans_jsonl(&path, &result.spans);
+    }
+
+    Ok((result, prompt_grants))
 }
 
 fn interactive_grant_prompt(channel_id: &str, events: &EventRunConfig) -> bool {

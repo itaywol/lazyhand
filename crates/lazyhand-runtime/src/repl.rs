@@ -77,6 +77,7 @@ impl Runtime {
             pkg.root.as_std_path(),
         )
         .map_err(RuntimeError::ApprovalScript)?;
+        crate::capabilities::prepare_prompts(&mut engine, trace.clone());
         engine.set_identity(&pkg.manifest.name, ".", pkg.root.as_std_path());
         let policy = Arc::new(engine);
 
@@ -108,11 +109,15 @@ impl Runtime {
             max_depth: 0,
             harness_dir: ".".into(),
             approval_channel,
+            terminal_channel: None,
             nested_grants: Mutex::new(Vec::new()),
             work_base: None,
             protected_roots: vec![pkg.root.as_std_path().to_path_buf()],
             workspace,
             events,
+            events_flow: false,
+            events_locals: false,
+            flow_line_cap: 0,
             mcp: crate::capabilities::mcp::load_hub(
                 pkg.root.as_std_path(),
                 Arc::clone(&self.secrets),

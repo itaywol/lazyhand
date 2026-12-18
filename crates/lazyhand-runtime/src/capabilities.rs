@@ -4,6 +4,8 @@ mod drafts;
 mod fault;
 mod fs;
 mod http;
+mod input;
+mod interaction;
 pub(crate) mod introspect;
 mod judge;
 pub(crate) mod mcp;
@@ -23,7 +25,7 @@ use lazyhand_policy::{
 };
 use lazyhand_providers::ProviderRegistry;
 use lazyhand_secrets::{Redactor, SecretProvider, SecretRef};
-use lazyhand_telemetry::{ActiveSpan, SpanStatus, TraceRecorder, redact_json_value};
+use lazyhand_telemetry::{ActiveSpan, EventKind, SpanStatus, TraceRecorder, redact_json_value};
 use mlua::{Lua, MetaMethod, Table, UserData, UserDataMethods, Value as LuaValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
@@ -46,6 +48,8 @@ use mcp::McpCapability;
 use permissions::PermissionsCapability;
 use shell::ShellCapability;
 
+pub(crate) use interaction::prepare_prompts;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CheckRecord {
     pub name: String,
@@ -59,6 +63,8 @@ pub struct CallCounts {
     pub shell: u32,
     pub http: u32,
     pub approvals: u32,
+    #[serde(default)]
+    pub input: u32,
     pub fs_read: u32,
     pub fs_write: u32,
     pub mcp: u32,
@@ -107,6 +113,7 @@ pub struct DraftsMock {
 
 #[derive(Debug, Default)]
 pub struct TestMockState {
+    pub(crate) inputs: Mutex<Vec<(lazyhand_policy::InputStatus, JsonValue)>>,
     pub shell_mocks: Mutex<Vec<ShellStub>>,
     pub http_mocks: Mutex<Vec<HttpStub>>,
     pub harness_mocks: Mutex<Vec<HarnessStub>>,
@@ -300,11 +307,15 @@ pub(crate) struct CapabilityCx {
     pub(crate) max_depth: u32,
     pub(crate) harness_dir: String,
     pub(crate) approval_channel: Option<Arc<dyn lazyhand_policy::ApprovalChannel>>,
+    pub(crate) terminal_channel: Option<Arc<dyn lazyhand_policy::InteractionChannel>>,
     pub(crate) nested_grants: Mutex<Vec<RecordedGrant>>,
     pub(crate) work_base: Option<std::path::PathBuf>,
     pub(crate) protected_roots: Vec<std::path::PathBuf>,
     pub(crate) workspace: Option<lazyhand_format::Workspace>,
     pub(crate) events: lazyhand_telemetry::MemoryEventSink,
+    pub(crate) events_flow: bool,
+    pub(crate) events_locals: bool,
+    pub(crate) flow_line_cap: u32,
     pub(crate) mcp: lazyhand_mcp::McpHub,
     pub(crate) mcp_state: Mutex<mcp::McpState>,
     pub(crate) pending_fault: Mutex<Option<fault::Fault>>,
@@ -461,11 +472,11 @@ struct PendingApproval {
 
 pub(crate) fn emit_grant_proposed(trace: &TraceRecorder, grant: &RecordedGrant) {
     let data = serde_json::to_value(grant).unwrap_or(JsonValue::Null);
-    trace.emit("grant.proposed", data);
+    trace.emit(EventKind::GrantProposed, data);
 }
 
 pub(crate) fn emit_grant_persisted(trace: &TraceRecorder, data: JsonValue) {
-    trace.emit("grant.persisted", data);
+    trace.emit(EventKind::GrantPersisted, data);
 }
 
 pub(crate) async fn authorize_with_events(
@@ -601,7 +612,7 @@ fn arm_approval(
         ]),
     );
     trace.emit_at(
-        "approval.requested",
+        EventKind::ApprovalRequested,
         span.span_id(),
         span.parent_span_id(),
         json!({
@@ -654,7 +665,7 @@ fn disarm_approval(
         data["scope"] = json!(scope);
     }
     trace.emit_at(
-        "approval.resolved",
+        EventKind::ApprovalResolved,
         pending.span.span_id(),
         pending.span.parent_span_id(),
         data,
@@ -673,6 +684,7 @@ pub(crate) fn register_all_capabilities(lua: &Lua, cx: Arc<CapabilityCx>) -> mlu
         Box::new(JsonCapability),
         Box::new(JudgeCapability),
         Box::new(PermissionsCapability),
+        Box::new(input::InputCapability),
         Box::new(SecretsCapability),
         Box::new(LogCapability),
         Box::new(CheckCapability),
