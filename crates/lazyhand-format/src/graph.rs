@@ -157,26 +157,39 @@ impl WorkflowGraph {
         let edges = std::mem::take(&mut self.edges);
         let mut outgoing: HashMap<_, Vec<_>> = HashMap::new();
         for edge in &edges {
-            outgoing.entry(&edge.from).or_default().push(&edge.to);
+            outgoing.entry(&edge.from).or_default().push(edge);
         }
         let mut visited = HashSet::new();
+        let mut connections = HashMap::new();
         for edge in &edges {
             if !visible.contains(edge.from.as_str()) {
                 continue;
             }
-            let mut pending = vec![&edge.to];
-            while let Some(to) = pending.pop() {
-                if !visited.insert((&edge.from, to, edge.kind)) {
+            let mut pending = vec![(&edge.to, edge.kind)];
+            while let Some((to, kind)) = pending.pop() {
+                if !visited.insert((&edge.from, to, kind)) {
                     continue;
                 }
                 if visible.contains(to.as_str()) {
-                    self.edges.push(GraphEdge {
-                        from: edge.from.clone(),
-                        to: to.clone(),
-                        kind: edge.kind,
+                    let index = *connections.entry((&edge.from, to)).or_insert_with(|| {
+                        self.edges.push(GraphEdge {
+                            from: edge.from.clone(),
+                            to: to.clone(),
+                            kind,
+                        });
+                        self.edges.len() - 1
                     });
+                    if self.edges[index].kind != kind {
+                        self.edges[index].kind = EdgeKind::Next;
+                    }
                 } else if let Some(next) = outgoing.get(to) {
-                    pending.extend(next.iter().rev());
+                    pending.extend(next.iter().rev().map(|e| {
+                        let projected = match (kind, e.kind) {
+                            (_, EdgeKind::Next) | (EdgeKind::LoopBack, EdgeKind::LoopBody) => kind,
+                            (_, other) => other,
+                        };
+                        (&e.to, projected)
+                    }));
                 }
             }
         }
@@ -1661,6 +1674,31 @@ end"#,
                 ("n11", "n12")
             ]
         );
+    }
+
+    #[test]
+    fn step_edges_keep_branches_and_loop_directions_but_not_ambiguous_choices() {
+        let steps = graph_of(
+            r#"function harness.main()
+  if ready then step("a", function() end) else step("b", function() end) end
+  while again do step("retry", function() end) end
+  if done then print("done") end
+  step("finish", function() end)
+end"#,
+        )
+        .filtered(GraphView::Steps);
+        let kinds = |index: usize| {
+            steps
+                .edges
+                .iter()
+                .filter(|e| e.from == steps.nodes[index].id)
+                .map(|e| e.kind)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(kinds(0), [EdgeKind::True, EdgeKind::False]);
+        assert_eq!(kinds(1), [EdgeKind::LoopBody, EdgeKind::Next]);
+        assert_eq!(kinds(3), [EdgeKind::LoopBack, EdgeKind::Next]);
+        assert_eq!(kinds(4), [EdgeKind::Next]);
     }
 
     #[test]
