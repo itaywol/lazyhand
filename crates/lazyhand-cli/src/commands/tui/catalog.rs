@@ -1,14 +1,14 @@
-use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use camino::Utf8Path;
-use lazyhand_format::{HarnessPackage, Workspace, format_grant, is_harness_dir};
-use lazyhand_providers::UserConfig;
-use lazyhand_telemetry::{TraceRecorder, format_trace_summary_line};
-use serde_json::Value;
+use lazyhand_format::{HarnessPackage, Workspace, is_harness_dir};
 
-use crate::trace_io::default_last_trace_path;
+pub(super) mod history;
+pub(super) mod inspect;
+
+pub(super) use history::Run;
+pub(super) use inspect::inspect;
 
 pub(super) struct Item {
     pub name: String,
@@ -94,172 +94,6 @@ impl Catalog {
             .get(self.index)
             .context("Empty workspace · create a harness with lazyhand new")
     }
-
-    pub fn history(&self, pkg: &HarnessPackage, limit: usize) -> Result<Vec<Run>> {
-        let expected = pkg.trace_path(self.workspace.as_ref());
-        let mut paths = vec![];
-        if let Some(ws) = &self.workspace {
-            let dir = ws.runs_dir();
-            if dir.exists() {
-                for entry in std::fs::read_dir(dir)? {
-                    let entry = entry?;
-                    let path = entry.path();
-                    if path.extension().is_some_and(|e| e == "jsonl")
-                        && entry.file_type()?.is_file()
-                    {
-                        paths.push(path);
-                    }
-                }
-                paths.sort_by_cached_key(|p| {
-                    std::cmp::Reverse(p.metadata().and_then(|m| m.modified()).ok())
-                });
-            }
-        } else {
-            paths.push(default_last_trace_path());
-        }
-        let mut runs = vec![];
-        for path in paths {
-            let Ok(spans) = TraceRecorder::read_jsonl(&path) else {
-                continue;
-            };
-            let Some(root) = spans
-                .iter()
-                .find(|s| s.parent_span_id.is_none() && s.name == "lazyhand.run")
-            else {
-                continue;
-            };
-            let attrs = &root.attributes;
-            if attrs.get("harness.name").and_then(|v| v.as_str())
-                != Some(pkg.manifest.name.as_str())
-            {
-                continue;
-            }
-            let path_attr = attrs.get("harness.path").and_then(|v| v.as_str());
-            if path_attr != Some(expected.as_str()) && !(expected == "." && path_attr.is_none()) {
-                continue;
-            }
-            let label = format!(
-                "{}  {:?}  {}",
-                root.start_time
-                    .with_timezone(&chrono::Local)
-                    .format("%b %d %H:%M"),
-                root.status,
-                path.file_stem().unwrap_or_default().to_string_lossy()
-            );
-            runs.push(Run {
-                label,
-                path,
-                summary: format_trace_summary_line(&spans),
-                error: attrs
-                    .get("error")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string),
-            });
-            if runs.len() >= limit {
-                break;
-            }
-        }
-        Ok(runs)
-    }
-}
-
-pub(super) struct Run {
-    pub path: PathBuf,
-    pub label: String,
-    pub summary: String,
-    pub error: Option<String>,
-}
-
-fn settings(settings: &impl serde::Serialize) -> Result<String> {
-    fn omit_unset(value: &mut Value) {
-        match value {
-            Value::Object(fields) => {
-                fields.retain(|_, field| !field.is_null());
-                fields.values_mut().for_each(omit_unset);
-            }
-            Value::Array(items) => items.iter_mut().for_each(omit_unset),
-            _ => {}
-        }
-    }
-    let mut value = serde_json::to_value(settings)?;
-    omit_unset(&mut value);
-    Ok(serde_json::to_string_pretty(&value)?)
-}
-
-pub(super) fn inspect(
-    pkg: &HarnessPackage,
-    catalog: &Catalog,
-    provider: Option<&str>,
-) -> Result<Vec<(&'static str, String)>> {
-    let m = &pkg.manifest;
-    let overview = format!(
-        "{}  v{}\n{}\n\nHarness    {}\nWorkspace  {}\nLazyhand   v{}\n\nInputs     {}\nOutputs    {}\nStrict     {}",
-        m.name,
-        m.version,
-        m.description.as_deref().unwrap_or_default(),
-        pkg.root,
-        catalog.root.display(),
-        env!("CARGO_PKG_VERSION"),
-        m.inputs.len(),
-        m.outputs.len(),
-        m.strict
-    );
-    let active = provider
-        .or(m.providers.default.as_deref())
-        .unwrap_or("none");
-    let mut models = format!(
-        "Selected provider: {active}\nAllow: {:?}\n\nConfigured providers\n",
-        m.providers.allow
-    );
-    match UserConfig::load_with_defaults(Some(pkg.root.as_std_path())) {
-        Ok((cfg, _)) => {
-            for (name, def) in cfg.providers {
-                writeln!(
-                    models,
-                    "{name}  {:?}  {}",
-                    def.kind,
-                    def.model.as_deref().unwrap_or("default model")
-                )?;
-            }
-        }
-        Err(err) => writeln!(models, "{err}")?,
-    }
-    let mut access = format!(
-        "Grants: {}  ·  Overlays: {}\n",
-        m.grants.len(),
-        pkg.overlay_paths.len()
-    );
-    for path in &pkg.overlay_paths {
-        writeln!(access, "  {path}")?;
-    }
-    for grant in &m.grants {
-        writeln!(access, "  {}", format_grant(grant))?;
-    }
-    if let Some(ws) = &catalog.workspace
-        && let Some(channel) = ws.approvals().map_err(anyhow::Error::msg)?.channel
-    {
-        writeln!(access, "\nWorkspace approvals: {channel:?}")?;
-    }
-    writeln!(access, "\nApprovals\n{}", settings(&m.approvals)?)?;
-    let limits = format!(
-        "Limits\n{}\n\nMCP\n{}",
-        settings(&m.limits)?,
-        settings(&m.mcp)?
-    );
-    let mut runs = String::new();
-    for run in catalog.history(pkg, 5)? {
-        writeln!(runs, "{}\n{}\n", run.label, run.summary)?;
-    }
-    if runs.is_empty() {
-        runs.push_str("No recorded runs");
-    }
-    Ok(vec![
-        ("Overview", overview),
-        ("Models", models),
-        ("Permissions", access),
-        ("Limits", limits),
-        ("Runs", runs),
-    ])
 }
 
 #[cfg(test)]

@@ -1,113 +1,21 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
-use lazyhand_format::{GraphEdge, GraphNode, GraphView, NodeKind, WorkflowGraph};
-use serde::Serialize;
+use lazyhand_format::{GraphNode, GraphView, NodeKind, WorkflowGraph};
 use serde_json::Value;
 
 use crate::{EventKind, GraphEffect, NodeRef, WorkflowEvent};
 
 #[cfg(test)]
 mod tests;
+mod types;
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum NodeStatus {
-    #[default]
-    Pending,
-    Running,
-    WaitingInput,
-    WaitingApproval,
-    Ok,
-    Error,
-    Skipped,
-}
-
-impl NodeStatus {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Running => "running",
-            Self::WaitingInput => "waiting_input",
-            Self::WaitingApproval => "waiting_approval",
-            Self::Ok => "ok",
-            Self::Error => "error",
-            Self::Skipped => "skipped",
-        }
-    }
-}
-
-#[derive(Debug, Default, Clone, PartialEq, Serialize)]
-pub struct GraphUsage {
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    pub reasoning_tokens: u64,
-    pub cost: Option<f64>,
-}
-
-impl GraphUsage {
-    pub fn tokens(&self) -> u64 {
-        self.input_tokens.saturating_add(self.output_tokens)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct NodeSnapshot {
-    #[serde(flatten)]
-    pub node: GraphNode,
-    pub status: NodeStatus,
-    pub started_at_ms: Option<u64>,
-    pub duration_ms: u64,
-    pub usage: GraphUsage,
-    pub active_detail: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub subgraph: Option<Box<GraphSnapshot>>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct GraphSnapshot {
-    pub schema: &'static str,
-    pub harness: String,
-    pub version: String,
-    pub nodes: Vec<NodeSnapshot>,
-    pub edges: Vec<GraphEdge>,
-    pub usage: GraphUsage,
-}
-
-#[derive(Default)]
-struct UsageTotal {
-    value: GraphUsage,
-    reported: bool,
-}
-
-impl UsageTotal {
-    fn add(&mut self, usage: &Value) {
-        let count = |key: &str| usage[key].as_u64().unwrap_or_default();
-        let value = &mut self.value;
-        value.input_tokens = value.input_tokens.saturating_add(count("input_tokens"));
-        value.output_tokens = value.output_tokens.saturating_add(count("output_tokens"));
-        value.reasoning_tokens = value
-            .reasoning_tokens
-            .saturating_add(count("reasoning_tokens"));
-        let cost = usage["cost"].as_f64();
-        value.cost = if self.reported {
-            value.cost.zip(cost).map(|(total, delta)| total + delta)
-        } else {
-            cost
-        };
-        self.reported = true;
-    }
-}
-
-#[derive(Default)]
-struct State {
-    status: NodeStatus,
-    started_at_ms: Option<u64>,
-    duration_ms: u64,
-    usage: UsageTotal,
-}
+pub use types::{GraphSnapshot, GraphUsage, NodeSnapshot, NodeStatus};
+use types::{State, UsageTotal};
 
 struct Frame {
     graph: WorkflowGraph,
+    steps: OnceLock<WorkflowGraph>,
     states: HashMap<String, State>,
     children: HashMap<String, usize>,
     usage: UsageTotal,
@@ -158,6 +66,7 @@ impl GraphProjector {
         }
         self.frames.push(Frame {
             graph,
+            steps: OnceLock::new(),
             states,
             children: HashMap::new(),
             usage: UsageTotal::default(),
@@ -388,10 +297,11 @@ impl GraphProjector {
 
     fn snapshot_frame(&self, index: usize, view: GraphView) -> GraphSnapshot {
         let frame = &self.frames[index];
-        let graph = frame.graph.filtered(view);
+        let graph = frame.view(view);
         let nodes = graph
             .nodes
-            .into_iter()
+            .iter()
+            .cloned()
             .map(|node| {
                 let state = &frame.states[&node.id];
                 let mut status = state.status;
@@ -435,11 +345,22 @@ impl GraphProjector {
             .collect();
         GraphSnapshot {
             schema: "lazyhand.graph/1",
-            harness: graph.harness,
-            version: graph.version,
+            harness: graph.harness.clone(),
+            version: graph.version.clone(),
             nodes,
-            edges: graph.edges,
+            edges: graph.edges.clone(),
             usage: frame.usage.value.clone(),
+        }
+    }
+}
+
+impl Frame {
+    fn view(&self, view: GraphView) -> &WorkflowGraph {
+        match view {
+            GraphView::Detailed => &self.graph,
+            GraphView::Steps => self
+                .steps
+                .get_or_init(|| self.graph.filtered(GraphView::Steps)),
         }
     }
 }

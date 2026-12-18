@@ -120,6 +120,23 @@ impl InteractionResponse {
             value: Value::Null,
         }
     }
+
+    pub fn closed(approval: bool, timed_out: bool) -> Self {
+        if approval {
+            ApprovalDecision::once(if timed_out {
+                ApprovalOutcome::Timeout
+            } else {
+                ApprovalOutcome::Unavailable
+            })
+            .into()
+        } else {
+            Self::unanswered(if timed_out {
+                InputStatus::Timeout
+            } else {
+                InputStatus::Unavailable
+            })
+        }
+    }
 }
 
 impl From<ApprovalDecision> for InteractionResponse {

@@ -18,7 +18,7 @@ pub(in super::super) struct Workflow {
     collapsed: bool,
     scroll: Viewport,
     nav: Navigation,
-    pub inspection: Option<Viewport>,
+    cached: Option<(GraphView, GraphSnapshot)>,
 }
 
 impl Default for Workflow {
@@ -29,7 +29,7 @@ impl Default for Workflow {
             collapsed: false,
             scroll: Viewport::default(),
             nav: Navigation::default(),
-            inspection: None,
+            cached: None,
         }
     }
 }
@@ -39,17 +39,26 @@ impl Workflow {
         self.projector = graph.map(GraphProjector::new);
         self.scroll = Viewport::default();
         self.nav.reset();
-        self.inspection = None;
+        self.cached = None;
     }
 
     pub fn apply(&mut self, event: &WorkflowEvent) {
         if let Some(projector) = &mut self.projector {
             projector.apply(event);
+            self.cached = None;
         }
     }
 
-    pub fn snapshot(&self) -> Option<GraphSnapshot> {
-        self.projector.as_ref().map(|g| g.snapshot(self.view))
+    pub fn snapshot(&mut self) -> Option<GraphSnapshot> {
+        if self
+            .cached
+            .as_ref()
+            .is_none_or(|(view, _)| *view != self.view)
+        {
+            let snap = self.projector.as_ref()?.snapshot(self.view);
+            self.cached = Some((self.view, snap));
+        }
+        self.cached.as_ref().map(|(_, snap)| snap.clone())
     }
 
     pub fn toggle_view(&mut self) {
@@ -59,6 +68,7 @@ impl Workflow {
         };
         self.nav.reset();
         self.scroll.follow();
+        self.cached = None;
     }
 
     pub fn toggle_children(&mut self) {
@@ -130,11 +140,9 @@ impl Workflow {
 
     pub fn inspect(&mut self) {
         self.nav.pan(0, 0);
-        self.inspection = Some(Viewport::default());
     }
 
     pub fn sheet(&self, graph: &GraphSnapshot) -> Option<Sheet> {
-        self.inspection.as_ref()?;
         let scene = Scene::topology(graph, self.collapsed);
         let card = scene.cards.get(self.nav.selected)?;
         let n = card.node;
@@ -215,7 +223,7 @@ impl Workflow {
                 inner,
                 &scene,
                 self.nav.offset,
-                (focused || self.inspection.is_some()).then_some(self.nav.selected),
+                focused.then_some(self.nav.selected),
                 self.nav.scale,
                 spin,
             );

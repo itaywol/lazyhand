@@ -70,10 +70,10 @@ fn send(app: &mut App, key: KeyEvent) {
 
 fn prompt(app: &mut App, payload: InteractionPayload) -> oneshot::Receiver<InteractionResponse> {
     let (reply, rx) = oneshot::channel();
-    app.prompt = Some(Box::new(Prompt::new(
+    app.overlay = Some(app::Overlay::Prompt(Box::new(Prompt::new(
         InteractionRequest::new("run", payload, Duration::from_secs(60)),
         reply,
-    )));
+    ))));
     rx
 }
 
@@ -144,7 +144,7 @@ fn overview_keeps_configuration_in_the_inspector_and_inputs_in_the_form() {
     app.paste("unfinished");
     press(&mut app, Esc);
     let pages = catalog::inspect(app.pkg.as_ref().unwrap(), &app.catalog, Some("local")).unwrap();
-    app.doc = Some(panes::Document::inspector(pages));
+    app.overlay = Some(app::Overlay::Document(panes::Document::inspector(pages)));
     let overview = render(&mut app, 120, 24);
     assert!(overview.contains("Workspace") && !overview.contains("Selected provider:"));
     assert!(!overview.contains("Harnesses") && !overview.contains("Workflow ·"));
@@ -249,7 +249,7 @@ fn palette_filters_available_actions_and_editors_own_the_keyboard() {
         press(&mut app, key);
     }
     assert_eq!(app.inputs.editor().unwrap().as_str(), "?qg]界");
-    assert!(app.picker.is_none());
+    assert!(app.picker().is_none());
     assert!(render(&mut app, 100, 26).contains("Workflow · Detailed"));
 }
 
@@ -332,7 +332,7 @@ end"#,
         assert!(detail.contains(item), "{detail}");
     }
     press(&mut app, Char('c'));
-    assert!(app.workflow.inspection.is_some() && app.live.is_none());
+    assert!(matches!(app.overlay, Some(app::Overlay::Node(_))) && app.live.is_none());
     press(&mut app, Esc);
     press(&mut app, Char('+'));
     let expanded = render(&mut app, 110, 45);
@@ -508,7 +508,7 @@ fn approval_shows_exact_target_and_only_persists_when_offered() {
         app.paste("yaom");
         press(&mut app, KeyCode::Char('?'));
         press(&mut app, KeyCode::Char('g'));
-        assert!(app.picker.is_none());
+        assert!(app.picker().is_none());
         let narrow = render(&mut app, 54, 24);
         assert!(narrow.contains("Workflow · Steps") && narrow.contains("data/example.txt"));
         send(

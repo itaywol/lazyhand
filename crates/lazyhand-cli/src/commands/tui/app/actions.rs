@@ -11,14 +11,14 @@ use super::super::{
     next,
     panes::{Document, Viewport},
 };
-use super::{App, Effect, Loaded};
+use super::{App, Effect, Loaded, Overlay};
 use crate::commands::graph;
 
 impl App {
     pub(in super::super) fn paste(&mut self, text: &str) {
-        if let Some(prompt) = &mut self.prompt {
+        if let Some(prompt) = self.prompt_mut() {
             prompt.paste(text);
-        } else if self.picker.is_none()
+        } else if self.picker().is_none()
             && let Some(editor) = self.inputs.editor()
         {
             editor.insert(text);
@@ -32,9 +32,7 @@ impl App {
                 && !live.cancel.is_cancelled()
             {
                 live.cancel.cancel();
-                self.prompt = None;
-                self.picker = None;
-                self.workflow.inspection = None;
+                self.overlay = None;
                 self.status = "Cancelling".into();
                 return Ok(Effect::None);
             }
@@ -44,34 +42,47 @@ impl App {
             return Ok(Effect::None);
         }
         self.notice.clear();
-        if let Some(prompt) = &mut self.prompt {
-            if let Some(answer) = prompt.handle(action)
-                && let Some(prompt) = self.prompt.take()
-            {
-                let _ = prompt.reply.send(answer);
+        match self.overlay.take() {
+            Some(Overlay::Prompt(mut prompt)) => {
+                if let Some(answer) = prompt.handle(action) {
+                    let _ = prompt.reply.send(answer);
+                } else {
+                    self.overlay = Some(Overlay::Prompt(prompt));
+                }
+                return Ok(Effect::None);
             }
-        } else if let Some(scroll) = &mut self.workflow.inspection {
-            match action {
-                Back => self.workflow.inspection = None,
-                Page(delta) => scroll.pages(delta),
-                _ => {}
+            Some(Overlay::Node(mut scroll)) => {
+                match action {
+                    Back => {}
+                    Page(delta) => {
+                        scroll.pages(delta);
+                        self.overlay = Some(Overlay::Node(scroll));
+                    }
+                    _ => self.overlay = Some(Overlay::Node(scroll)),
+                }
+                return Ok(Effect::None);
             }
-        } else if let Some(mut picker) = self.picker.take() {
-            match action {
-                Back => {}
+            Some(Overlay::Picker(mut picker)) => match action {
+                Back => return Ok(Effect::None),
                 Accept if matches!(picker.menu, Menu::Commands(_)) => {
                     if let Some(command) = picker.command() {
                         return self.dispatch(command);
                     }
-                    self.picker = Some(picker);
+                    self.overlay = Some(Overlay::Picker(picker));
+                    return Ok(Effect::None);
                 }
                 Accept => return self.choose(picker.menu, picker.choice),
                 _ => {
                     picker.navigate(action, &self.catalog);
-                    self.picker = Some(picker);
+                    self.overlay = Some(Overlay::Picker(picker));
+                    return Ok(Effect::None);
                 }
+            },
+            overlay => {
+                self.overlay = overlay;
             }
-        } else if self.inputs.editing() {
+        }
+        if self.inputs.editing() {
             match action {
                 Back => self.inputs.blur(),
                 Accept if self.inputs.last() => self.start()?,
@@ -84,26 +95,24 @@ impl App {
                 }
                 _ => {}
             }
-        } else {
-            return self.navigate(action);
+            return Ok(Effect::None);
         }
-        Ok(Effect::None)
+        self.navigate(action)
     }
 
     fn scroll(&mut self) -> &mut Viewport {
-        if let Some(doc) = &mut self.doc {
-            &mut doc.scroll
-        } else {
-            self.activity.scroll(self.view.showing_details())
+        match &mut self.overlay {
+            Some(Overlay::Document(doc)) => &mut doc.scroll,
+            _ => self.activity.scroll(self.view.showing_details()),
         }
     }
 
     fn navigate(&mut self, action: Action) -> Result<Effect> {
         use Action::*;
         match action {
-            Back if self.doc.is_some() => self.doc = None,
-            Next | Previous if self.doc.is_some() => {
-                if let Some(doc) = &mut self.doc {
+            Back if self.doc().is_some() => self.overlay = None,
+            Next | Previous if self.doc().is_some() => {
+                if let Some(doc) = self.doc_mut() {
                     doc.switch(action == Next);
                 }
             }
@@ -123,7 +132,10 @@ impl App {
             Details => self.view.toggle_details(),
             Graph => self.workflow.toggle_view(),
             Canvas => self.workflow.toggle_canvas(),
-            InspectNode => self.workflow.inspect(),
+            InspectNode => {
+                self.workflow.inspect();
+                self.overlay = Some(Overlay::Node(Viewport::default()));
+            }
             Scale(more) => self.workflow.zoom(more),
             Pan(x, y) => self.workflow.pan(x, y),
             Fold => self.workflow.toggle_children(),
@@ -132,10 +144,10 @@ impl App {
                 self.workflow.select(0, n);
             }
             GraphLine(n) => self.workflow.select(n, 0),
-            Line(n) if self.doc.is_none() && self.view.focus == Focus::Workflow => {
+            Line(n) if self.doc().is_none() && self.view.focus == Focus::Workflow => {
                 self.workflow.select(0, n)
             }
-            Page(n) if self.doc.is_none() && self.view.focus == Focus::Workflow => {
+            Page(n) if self.doc().is_none() && self.view.focus == Focus::Workflow => {
                 self.workflow.page(n)
             }
             Line(n) => self.scroll().lines(n),
@@ -154,7 +166,7 @@ impl App {
                 self.catalog.selected()?;
                 let mut picker = super::Picker::new(Menu::Harnesses);
                 picker.choice = self.catalog.index;
-                self.picker = Some(picker);
+                self.overlay = Some(Overlay::Picker(picker));
             }
             Promote | Discard if self.catalog.selected()?.draft => {
                 self.show(Menu::Confirm {
@@ -279,8 +291,7 @@ impl App {
                 let dir = item.dir.clone();
                 if promote {
                     let reviewed = self
-                        .doc
-                        .as_ref()
+                        .doc()
                         .and_then(Document::review)
                         .context("review required")?
                         .clone();

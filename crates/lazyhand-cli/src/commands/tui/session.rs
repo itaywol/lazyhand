@@ -6,8 +6,7 @@ use async_trait::async_trait;
 use indexmap::IndexMap;
 use lazyhand_format::HarnessPackage;
 use lazyhand_policy::{
-    ApprovalOutcome, ApprovalScope, InputStatus, InteractionChannel, InteractionPayload,
-    InteractionRequest, InteractionResponse,
+    InteractionChannel, InteractionPayload, InteractionRequest, InteractionResponse,
 };
 use lazyhand_runtime::RunStatus;
 use lazyhand_telemetry::{EventSink, TelemetryError, WorkflowEvent};
@@ -45,30 +44,10 @@ impl InteractionChannel for Channel {
         let (reply, response) = oneshot::channel();
         let approval = matches!(req.payload, InteractionPayload::Approval { .. });
         let _ = self.0.send(Update::Prompt(Box::new(req), reply));
-        let timeout = match tokio::time::timeout(deadline, response).await {
-            Ok(Ok(answer)) => return answer,
-            Ok(Err(_)) => false,
-            Err(_) => true,
-        };
-        if approval {
-            InteractionResponse::Approval {
-                outcome: if timeout {
-                    ApprovalOutcome::Timeout
-                } else {
-                    ApprovalOutcome::Unavailable
-                },
-                scope: ApprovalScope::Once,
-                persist: None,
-            }
-        } else {
-            InteractionResponse::UserInput {
-                status: if timeout {
-                    InputStatus::Timeout
-                } else {
-                    InputStatus::Unavailable
-                },
-                value: Value::Null,
-            }
+        match tokio::time::timeout(deadline, response).await {
+            Ok(Ok(answer)) => answer,
+            Ok(Err(_)) => InteractionResponse::closed(approval, false),
+            Err(_) => InteractionResponse::closed(approval, true),
         }
     }
 }

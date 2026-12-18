@@ -49,8 +49,8 @@ pub(crate) async fn request(
             };
             let prompt = format!("[lazyhand input] {prompt}{suffix}{hint}: ");
             match timeout(deadline, read_line(&prompt, input.secret)).await {
-                Err(_) => InteractionResponse::unanswered(InputStatus::Timeout),
-                Ok(Err(_)) => InteractionResponse::unanswered(InputStatus::Unavailable),
+                Err(_) => InteractionResponse::closed(false, true),
+                Ok(Err(_)) => InteractionResponse::closed(false, false),
                 Ok(Ok(None)) => InteractionResponse::unanswered(InputStatus::Cancelled),
                 Ok(Ok(Some(line))) => parse_answer(&input, line),
             }

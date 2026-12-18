@@ -87,16 +87,16 @@ pub(super) fn bindings(app: &App) -> Vec<Binding> {
     if app.loading.is_some() {
         return vec![];
     }
-    if let Some(prompt) = &app.prompt {
+    if let Some(prompt) = app.prompt() {
         let mut keys = prompt_bindings(prompt.payload());
         keys.push(bind(Esc, Back, "cancel"));
         keys.extend(pages);
         return keys;
     }
-    if app.workflow.inspection.is_some() {
+    if matches!(app.overlay, Some(super::app::Overlay::Node(_))) {
         return vec![back, pages[0], pages[1]];
     }
-    if let Some(picker) = &app.picker {
+    if let Some(picker) = app.picker() {
         if matches!(picker.menu, Menu::Confirm { .. }) {
             return vec![
                 bind(Char('y'), Accept, "confirm"),
@@ -122,7 +122,7 @@ pub(super) fn bindings(app: &App) -> Vec<Binding> {
             arrows[1],
         ];
     }
-    if let Some(doc) = &app.doc {
+    if let Some(doc) = app.doc() {
         let mut keys = vec![back];
         if doc.review().is_some() {
             keys.extend([
@@ -151,13 +151,13 @@ pub(super) fn bindings(app: &App) -> Vec<Binding> {
 pub(super) fn hints(app: &App) -> Vec<Binding> {
     use Action::*;
     let mut keys = bindings(app);
-    if app.prompt.is_some() || app.picker.is_some() {
+    if app.prompt().is_some() || app.picker().is_some() {
         return keys;
     }
-    if app.workflow.inspection.is_some() {
+    if matches!(app.overlay, Some(super::app::Overlay::Node(_))) {
         return keys;
     }
-    if app.doc.is_none() && !app.inputs.editing() {
+    if app.doc().is_none() && !app.inputs.editing() {
         keys.retain(|key| {
             matches!(
                 key.action,
@@ -364,9 +364,9 @@ pub(super) fn resolve(app: &App, key: KeyEvent) -> Option<Action> {
     if let Some(binding) = keys.iter().find(|b| b.key == key.code) {
         return Some(binding.action);
     }
-    let editing = if let Some(prompt) = &app.prompt {
+    let editing = if let Some(prompt) = app.prompt() {
         prompt.accepts_text()
-    } else if let Some(picker) = &app.picker {
+    } else if let Some(picker) = app.picker() {
         matches!(picker.menu, Menu::Commands(_))
     } else {
         app.inputs.editing()

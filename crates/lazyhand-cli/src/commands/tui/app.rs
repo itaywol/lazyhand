@@ -29,6 +29,13 @@ pub(super) enum Loaded {
     Promoted(PathBuf),
 }
 
+pub(super) enum Overlay {
+    Prompt(Box<Prompt>),
+    Picker(Picker),
+    Document(Document),
+    Node(super::panes::Viewport),
+}
+
 pub(super) struct App {
     pub catalog: Catalog,
     pub args: RunArgs,
@@ -37,11 +44,9 @@ pub(super) struct App {
     pub activity: Activity,
     pub inputs: Inputs,
     pub view: View,
-    pub picker: Option<Picker>,
-    pub doc: Option<Document>,
+    pub overlay: Option<Overlay>,
     pub loading: Option<oneshot::Receiver<Result<Loaded>>>,
     pub live: Option<Live>,
-    pub prompt: Option<Box<Prompt>>,
     pub status: String,
     pub notice: String,
     pub clock: Instant,
@@ -62,11 +67,9 @@ impl App {
             activity: Activity::default(),
             inputs: Inputs::default(),
             view: View::default(),
-            picker: None,
-            doc: None,
+            overlay: None,
             loading: None,
             live: None,
-            prompt: None,
             status: String::new(),
             notice: String::new(),
             clock: Instant::now(),
@@ -81,7 +84,9 @@ impl App {
     fn select(&mut self, index: usize) {
         self.catalog.index = index;
         self.inputs = Inputs::default();
-        self.doc = None;
+        if matches!(self.overlay, Some(Overlay::Document(_))) {
+            self.overlay = None;
+        }
         self.notice.clear();
         self.activity = Activity::default();
         self.view.reset();
@@ -130,7 +135,7 @@ impl App {
                 result => {
                     self.loading = None;
                     match result.context("workspace job interrupted").and_then(|r| r) {
-                        Ok(Loaded::Document(doc)) => self.doc = Some(doc),
+                        Ok(Loaded::Document(doc)) => self.overlay = Some(Overlay::Document(doc)),
                         Ok(Loaded::Runs(runs)) => self.show(Menu::Runs(runs)),
                         Ok(Loaded::Promoted(dir)) => match Catalog::discover(&dir) {
                             Ok(c) => {
@@ -145,8 +150,11 @@ impl App {
                 }
             }
         }
-        if self.prompt.as_ref().is_some_and(|p| p.reply.is_closed()) {
-            self.prompt = None;
+        if matches!(
+            &self.overlay,
+            Some(Overlay::Prompt(prompt)) if prompt.reply.is_closed()
+        ) {
+            self.overlay = None;
         }
         for _ in 0..512 {
             let Some(live) = self.live.as_mut() else {
@@ -156,15 +164,16 @@ impl App {
                 Ok(Update::Event(event)) => self.event(&event),
                 Ok(Update::Prompt(request, reply)) => {
                     if !reply.is_closed() && !live.cancel.is_cancelled() {
-                        self.picker = None;
-                        self.workflow.inspection = None;
-                        self.prompt = Some(Box::new(Prompt::new(*request, reply)));
+                        self.overlay =
+                            Some(Overlay::Prompt(Box::new(Prompt::new(*request, reply))));
                         break;
                     }
                 }
                 Ok(Update::Done(result)) => {
                     self.live = None;
-                    self.prompt = None;
+                    if matches!(self.overlay, Some(Overlay::Prompt(_))) {
+                        self.overlay = None;
+                    }
                     match result {
                         Ok((status, error)) => {
                             self.status = format!("{status:?}");
@@ -182,7 +191,9 @@ impl App {
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     self.live = None;
-                    self.prompt = None;
+                    if matches!(self.overlay, Some(Overlay::Prompt(_))) {
+                        self.overlay = None;
+                    }
                     self.status = "Interrupted".into();
                 }
             }
@@ -229,6 +240,41 @@ impl App {
     }
 
     fn show(&mut self, menu: Menu) {
-        self.picker = Some(Picker::new(menu));
+        self.overlay = Some(Overlay::Picker(Picker::new(menu)));
+    }
+
+    pub(super) fn prompt(&self) -> Option<&Prompt> {
+        match &self.overlay {
+            Some(Overlay::Prompt(prompt)) => Some(prompt),
+            _ => None,
+        }
+    }
+
+    pub(super) fn prompt_mut(&mut self) -> Option<&mut Prompt> {
+        match &mut self.overlay {
+            Some(Overlay::Prompt(prompt)) => Some(prompt),
+            _ => None,
+        }
+    }
+
+    pub(super) fn picker(&self) -> Option<&Picker> {
+        match &self.overlay {
+            Some(Overlay::Picker(picker)) => Some(picker),
+            _ => None,
+        }
+    }
+
+    pub(super) fn doc(&self) -> Option<&Document> {
+        match &self.overlay {
+            Some(Overlay::Document(doc)) => Some(doc),
+            _ => None,
+        }
+    }
+
+    pub(super) fn doc_mut(&mut self) -> Option<&mut Document> {
+        match &mut self.overlay {
+            Some(Overlay::Document(doc)) => Some(doc),
+            _ => None,
+        }
     }
 }

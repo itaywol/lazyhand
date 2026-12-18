@@ -15,16 +15,20 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     let mut footer = hints(app, area.width, false);
     let width = app.view.content_width(
         area.width,
-        app.catalog.workspace.is_some() && app.doc.is_none(),
+        app.catalog.workspace.is_some() && app.doc().is_none(),
         app.live.is_some(),
     );
     let graph = app.workflow.snapshot();
+    let inspecting = matches!(app.overlay, Some(super::app::Overlay::Node(_)));
     let sheet = app
-        .prompt
-        .as_ref()
+        .prompt()
         .map(|p| p.sheet(width))
-        .or_else(|| app.picker.as_ref().map(|p| p.sheet(&app.catalog, width)))
-        .or_else(|| graph.as_ref().and_then(|g| app.workflow.sheet(g)));
+        .or_else(|| app.picker().map(|p| p.sheet(&app.catalog, width)))
+        .or_else(|| {
+            inspecting
+                .then(|| graph.as_ref().and_then(|g| app.workflow.sheet(g)))
+                .flatten()
+        });
     let dock_height = if let Some(sheet) = &sheet {
         sheet.desired_height(width)
     } else if app.inputs.editing() {
@@ -48,7 +52,7 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     } else {
         app.view.focus
     };
-    if let Some(doc) = &mut app.doc {
+    if let Some(doc) = app.doc_mut() {
         doc.draw(frame, regions.main);
     } else {
         if regions.activity.width > 0 {
@@ -66,20 +70,24 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
                 regions.workflow,
                 graph.as_ref(),
                 spin,
-                focus == Focus::Workflow,
+                focus == Focus::Workflow || inspecting,
             );
         }
     }
     if let Some(sheet) = sheet {
         let mut auto = panes::Viewport::default();
-        let scroll = app
-            .prompt
-            .as_mut()
-            .map(|p| &mut p.scroll)
-            .or(app.workflow.inspection.as_mut())
-            .unwrap_or(&mut auto);
+        let scroll = match &mut app.overlay {
+            Some(super::app::Overlay::Prompt(prompt)) => &mut prompt.scroll,
+            Some(super::app::Overlay::Node(scroll)) => scroll,
+            _ => &mut auto,
+        };
         sheet.draw(frame, regions.dock, scroll);
-        if scroll.scrollable() && (app.prompt.is_some() || app.workflow.inspection.is_some()) {
+        if scroll.scrollable()
+            && matches!(
+                app.overlay,
+                Some(super::app::Overlay::Prompt(_) | super::app::Overlay::Node(_))
+            )
+        {
             footer = hints(app, area.width, true);
         }
     } else if regions.dock.height > 0
@@ -96,13 +104,13 @@ fn hints(app: &App, width: u16, prompt_scrollable: bool) -> Paragraph<'static> {
             .fg(ATTENTION)
             .wrap(Wrap { trim: false });
     }
-    let prompt = app.prompt.is_some();
+    let prompt = app.prompt().is_some();
     let mut line = Line::default();
     if app.live.is_some() && !prompt {
         line.spans.push(" ^C cancel  ".fg(ATTENTION));
     }
     for binding in keymap::hints(app) {
-        if (prompt || app.workflow.inspection.is_some())
+        if (prompt || matches!(app.overlay, Some(super::app::Overlay::Node(_))))
             && !prompt_scrollable
             && matches!(binding.action, Action::Page(_))
         {
@@ -158,7 +166,7 @@ fn header(
     let status = if app.loading.is_some() {
         format!("{spin} Loading")
     } else if let Some(live) = &app.live {
-        let state = if app.prompt.is_some() {
+        let state = if app.prompt().is_some() {
             "Waiting"
         } else {
             &app.status
@@ -170,7 +178,7 @@ fn header(
     } else {
         app.status.clone()
     };
-    let color = if app.prompt.is_some() {
+    let color = if app.prompt().is_some() {
         ATTENTION
     } else if status.to_lowercase().contains("error") {
         ERROR
