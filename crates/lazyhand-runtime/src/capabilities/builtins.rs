@@ -241,12 +241,15 @@ impl Capability for StepCapability {
                         "lazyhand.step",
                         BTreeMap::from([("step.name".into(), json!(name))]),
                     );
+                    span.set_status(SpanStatus::Cancelled);
                     let res = STEP_ID
                         .scope(name, func.call_async::<mlua::MultiValue>(()))
                         .await;
-                    if res.is_err() {
-                        span.set_status(SpanStatus::Error);
-                    }
+                    span.set_status(if res.is_err() {
+                        SpanStatus::Error
+                    } else {
+                        SpanStatus::Ok
+                    });
                     span.finish();
                     res
                 }

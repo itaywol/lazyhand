@@ -136,4 +136,11 @@ assert original == termios.tcgetattr(slave)
             .unwrap()
             .success()
     );
+    let replay = AssertCommand::new(BIN)
+        .current_dir(h.root())
+        .args(["graph", "--view", "steps", "--from-trace", "last"])
+        .assert()
+        .success();
+    let graph: Value = serde_json::from_slice(&replay.get_output().stdout).unwrap();
+    assert_eq!(graph["nodes"][1]["status"], "error", "{graph}");
 }
