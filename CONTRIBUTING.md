@@ -39,6 +39,17 @@ CI runs formatting, clippy, the workspace tests, the lua54 feature tests, and th
 - No narrative comments. Comment only non-obvious *why*.
 - Minimal, high-signal tests: cover behavior, not implementation.
 
+## Changing the terminal UI
+
+Start in [`crates/lazyhand-cli/src/commands/tui/`](crates/lazyhand-cli/src/commands/tui/).
+
+- **Arrangement:** `layout.rs` computes regions, breakpoints, split ratios and zoom. `ui.rs` places panes in those regions. Change the default split in `View::split` without editing either pane.
+- **Appearance:** `theme.rs` defines colors, panel borders, selection, spinner and mascot. Each file in `panes/` owns its content and state. `Viewport` in `panes.rs` handles wrapping, page ranges and automatic following.
+- **Interaction:** `keymap.rs` maps keys to actions and supplies the footer and command palette. Add behavior in `app/actions.rs`, not in the terminal loop. `modals/` owns the docked pickers and prompts; `editor.rs` handles text editing and masking.
+- **Runtime boundary:** `session.rs` forwards events and interaction requests. `app.rs` applies updates to the panes. Keep rendering independent of the terminal backend and policy decisions out of the UI.
+
+Run `cargo test -p lazyhand-cli --lib commands::tui` for in-memory rendering and keyboard tests, and `cargo test -p lazyhand-cli --test control_plane` for CLI and terminal behavior.
+
 ## Commits and PRs
 
 - PR titles must follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`), enforced by [`.github/workflows/pr-title.yml`](.github/workflows/pr-title.yml).

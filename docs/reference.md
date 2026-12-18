@@ -83,11 +83,13 @@ When `[workspace].harnesses` is omitted, workspaces default to `harnesses/*`. Pr
 
 Run `lazyhand` or `lazyhand tui [path]` in a terminal. Lazyhand walks up to the nearest `lazyhand.toml` and selects the enclosing member or draft. A standalone harness opens on its own. `lazyhand run [target]` opens the input form on a TTY; `--tui` requests that view explicitly. Use `--no-tui` for a direct run. A supplied input, pipes, `--output json`, `--events jsonl`, stepping, hot reload, and console trace output keep the line-oriented CLI. `lazyhand repl` remains a separate dry-run evaluator.
 
-- **↑/↓** selects a harness. **w** opens the list, including on narrow terminals. **Enter** edits inputs or starts a zero-input run. **Tab** changes fields; **Enter** on the last field runs. **Esc** leaves the form.
-- **g** switches between steps and detailed nodes; **Space** folds child graphs. **←/→** scrolls the graph, **PgUp/PgDn** scrolls activity, and **End** follows live activity. **Ctrl-C** cancels the run; pressing it again or while idle exits.
-- **i** inspects configuration, providers, overlays, grants and recent costs. **h** lists recorded runs for this harness; **Enter** projects one onto the current source without executing it.
+- **Ctrl-P** or **?** opens the command palette while browsing, running or replaying. Type to filter the available actions, then press **Enter** to choose. **Esc** closes the current layer.
+- **↑/↓** selects a harness while browsing. **w** opens the workspace list, including on narrow terminals. **Enter** edits inputs or starts a zero-input run. In a form, **Tab** changes fields; **Enter** on the last field runs. Text fields take shortcut characters literally.
+- **Tab** and **Shift-Tab** cycle focus. **z** zooms the focused pane (workflow by default); **Esc** restores the split. **[** gives more space to the workflow and **]** to activity. **b** toggles the sidebar on wide terminals. Narrow terminals stack the panes.
+- **g** switches between steps and detailed nodes; **Space** folds child graphs. **←/→** scrolls the graph. **↑/↓** scrolls a focused pane; **PgUp/PgDn** pages it (activity by default). **End** resumes automatic following. **Ctrl-C** cancels the run; pressing it again or while idle exits.
+- **i** inspects configuration, providers, overlays, grants and recent costs. **h** lists recorded runs for this harness; **Enter** projects one onto the current source without executing it. Replay starts with the graph focused. **Esc** leaves replay.
 - **e** opens source or manifest in `$VISUAL` or `$EDITOR` and reloads on return. **x** selects another harness and the input to prefill with this harness's name or path. Review and edit the form before running it.
-- **d** reviews a selected draft and its dependencies against their promotion destinations. **a** confirms promotion after review, **n** requests deletion of the selected draft only. Both need a separate **y** confirmation. **r** reloads, **?** lists keys, **q** quits.
+- **d** reviews a selected draft and its dependencies against their promotion destinations. **a** requests promotion after review, **n** requests deletion of the selected draft only. Both need a separate **y** confirmation. **r** reloads, **q** quits.
 
 The TUI replaces terminal prompts, not policy. When asked, **y** approves once, **a** approves for this run, **n** denies. When available, **o** or **m** approves for the run and saves a grant to `overrides/` or `manifest.yaml` on completion. Existing grants run silently. Deny and scripted channels still apply.
 
