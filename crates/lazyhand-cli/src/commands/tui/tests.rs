@@ -8,7 +8,11 @@ use ratatui::{Terminal, backend::TestBackend};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+use super::modals::Prompt;
 use super::*;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use lazyhand_policy::{InputKind, InteractionPayload};
+use tokio::sync::oneshot;
 
 fn fixture() -> (TempDir, App) {
     let tmp = tempfile::tempdir().unwrap();
@@ -41,7 +45,7 @@ end"#,
     (tmp, app)
 }
 
-fn render(app: &App, width: u16, height: u16) -> String {
+fn render(app: &mut App, width: u16, height: u16) -> String {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal.draw(|frame| ui::draw(frame, app)).unwrap();
     terminal
@@ -55,18 +59,21 @@ fn render(app: &App, width: u16, height: u16) -> String {
 }
 
 fn press(app: &mut App, key: KeyCode) {
-    app.key(KeyEvent::new(key, KeyModifiers::NONE)).unwrap();
+    send(app, KeyEvent::new(key, KeyModifiers::NONE));
+}
+
+fn send(app: &mut App, key: KeyEvent) {
+    if let Some(action) = keymap::resolve(app, key) {
+        app.dispatch(action).unwrap();
+    }
 }
 
 fn prompt(app: &mut App, payload: InteractionPayload) -> oneshot::Receiver<InteractionResponse> {
     let (reply, rx) = oneshot::channel();
-    app.prompt = Some(Box::new(Prompt {
-        req: InteractionRequest::new("run", payload, Duration::from_secs(60)),
+    app.prompt = Some(Box::new(Prompt::new(
+        InteractionRequest::new("run", payload, Duration::from_secs(60)),
         reply,
-        text: Zeroizing::default(),
-        choice: 0,
-        scroll: 0,
-    }));
+    )));
     rx
 }
 
@@ -74,30 +81,30 @@ fn prompt(app: &mut App, payload: InteractionPayload) -> oneshot::Receiver<Inter
 fn workspace_views_and_neutral_runner_picker() {
     use KeyCode::*;
     let (_tmp, mut app) = fixture();
-    let wide = render(&app, 120, 30);
+    let wide = render(&mut app, 120, 30);
     for text in ["Harnesses", "◇ demo", "Collect data", "Steps"] {
         assert!(wide.contains(text), "{wide}");
     }
     assert!(!wide.contains("data.txt"));
     press(&mut app, Char('g'));
-    let narrow = render(&app, 56, 24);
+    let narrow = render(&mut app, 56, 24);
     assert!(
         narrow.contains("Detailed") && narrow.contains("fs.read"),
         "{narrow}"
     );
     press(&mut app, Char('w'));
-    assert!(render(&app, 56, 24).contains("demo  ·  draft"));
+    assert!(render(&mut app, 56, 24).contains("demo  ·  draft"));
     press(&mut app, Esc);
     press(&mut app, Char('x'));
-    assert!(render(&app, 80, 20).contains("another harness"));
+    assert!(render(&mut app, 80, 20).contains("another harness"));
     press(&mut app, Enter);
     press(&mut app, Enter);
     assert_eq!(app.catalog.selected().unwrap().name, "second");
-    assert_eq!(app.values[0].as_str(), "first");
+    assert_eq!(app.inputs.editor().unwrap().as_str(), "first");
     press(&mut app, Tab);
     app.paste("secret-pin");
-    assert!(!render(&app, 56, 24).contains("secret-pin"));
-    render(&app, 8, 3);
+    assert!(!render(&mut app, 56, 24).contains("secret-pin"));
+    render(&mut app, 8, 3);
 }
 
 #[test]
@@ -119,14 +126,16 @@ fn approval_shows_exact_target_and_only_persists_when_offered() {
                 allow_persist: allowed,
             },
         );
-        let text = render(&app, 94, 24);
+        let text = render(&mut app, 94, 24);
         assert!(
             text.contains("fs.read") && text.contains("data/example.txt"),
             "{text}"
         );
         assert_eq!(text.contains("[o] overrides"), allowed);
-        app.key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL))
-            .unwrap();
+        send(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL),
+        );
         assert!(rx.try_recv().is_err());
         press(&mut app, KeyCode::Char('o'));
         if !allowed {
@@ -166,7 +175,7 @@ fn input_prompts_mask_text_select_choices_and_cancel() {
         );
         app.paste("private");
         press(&mut app, Down);
-        let text = render(&app, 48, 17);
+        let text = render(&mut app, 48, 17);
         assert!(
             text.contains("Your answer?") && !text.contains("private"),
             "{text}"

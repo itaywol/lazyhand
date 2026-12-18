@@ -12,7 +12,7 @@ use crossterm::terminal::{
 };
 use ratatui::{Terminal, backend::CrosstermBackend};
 
-use super::{App, Effect, ui};
+use super::{App, Effect, keymap, ui};
 
 struct Screen;
 
@@ -55,13 +55,18 @@ pub(super) fn run(mut app: App) -> Result<()> {
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     loop {
         app.tick();
-        terminal.draw(|frame| ui::draw(frame, &app))?;
-        let timeout = if app.live.is_some() { 60 } else { 400 };
-        if !event::poll(Duration::from_millis(timeout))? {
+        terminal.draw(|frame| ui::draw(frame, &mut app))?;
+        if (app.live.is_some() || app.loading.is_some()) && !event::poll(Duration::from_millis(80))?
+        {
             continue;
         }
         let result = match event::read()? {
-            Event::Key(key) if key.kind != KeyEventKind::Release => app.key(key),
+            Event::Key(key) if key.kind != KeyEventKind::Release => {
+                let Some(action) = keymap::resolve(&app, key) else {
+                    continue;
+                };
+                app.dispatch(action)
+            }
             Event::Paste(text) => {
                 app.paste(&text);
                 continue;

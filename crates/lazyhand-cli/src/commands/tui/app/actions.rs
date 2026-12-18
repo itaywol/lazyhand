@@ -1,0 +1,271 @@
+use anyhow::{Context, Result, bail, ensure};
+use lazyhand_format::ParamType;
+use lazyhand_telemetry::read_events;
+
+use super::super::{
+    catalog::{self, Catalog},
+    drafts,
+    keymap::{self, Action},
+    layout::Focus,
+    modals::Menu,
+    next,
+    panes::{Document, Viewport},
+};
+use super::{App, Effect, Loaded};
+use crate::commands::graph;
+
+impl App {
+    pub(in super::super) fn paste(&mut self, text: &str) {
+        if let Some(prompt) = &mut self.prompt {
+            prompt.paste(text);
+        } else if self.picker.is_none()
+            && let Some(editor) = self.inputs.editor()
+        {
+            editor.insert(text);
+        }
+    }
+
+    pub(in super::super) fn dispatch(&mut self, action: Action) -> Result<Effect> {
+        use Action::*;
+        if action == Interrupt {
+            if let Some(live) = &self.live
+                && !live.cancel.is_cancelled()
+            {
+                live.cancel.cancel();
+                self.prompt = None;
+                self.picker = None;
+                self.status = "Cancelling".into();
+                return Ok(Effect::None);
+            }
+            return Ok(Effect::Quit);
+        }
+        if self.loading.is_some() {
+            return Ok(Effect::None);
+        }
+        self.notice.clear();
+        if let Some(prompt) = &mut self.prompt {
+            if let Some(answer) = prompt.handle(action)
+                && let Some(prompt) = self.prompt.take()
+            {
+                let _ = prompt.reply.send(answer);
+            }
+        } else if let Some(mut picker) = self.picker.take() {
+            match action {
+                Back => {}
+                Accept if matches!(picker.menu, Menu::Commands(_)) => {
+                    if let Some(command) = picker.command() {
+                        return self.dispatch(command);
+                    }
+                    self.picker = Some(picker);
+                }
+                Accept => return self.choose(picker.menu, picker.choice),
+                _ => {
+                    picker.navigate(action, &self.catalog);
+                    self.picker = Some(picker);
+                }
+            }
+        } else if self.inputs.editing() {
+            match action {
+                Back => self.inputs.blur(),
+                Accept if self.inputs.last() => self.start()?,
+                Accept | Next => self.inputs.advance(true),
+                Previous => self.inputs.advance(false),
+                Edit(edit) => {
+                    if let Some(editor) = self.inputs.editor() {
+                        editor.edit(edit);
+                    }
+                }
+                _ => {}
+            }
+        } else {
+            return self.navigate(action);
+        }
+        Ok(Effect::None)
+    }
+
+    fn scroll(&mut self) -> &mut Viewport {
+        if let Some(doc) = &mut self.doc {
+            &mut doc.scroll
+        } else if self.view.focus == Focus::Workflow {
+            &mut self.workflow.scroll
+        } else {
+            &mut self.activity.scroll
+        }
+    }
+
+    fn navigate(&mut self, action: Action) -> Result<Effect> {
+        use Action::*;
+        match action {
+            Back if self.doc.is_some() => self.doc = None,
+            Back if self.view.zoom => self.view.zoom = false,
+            Back if self.view.replay => self.select(self.catalog.index),
+            Back => self.view.focus = Focus::Browse,
+            Commands => {
+                let mut commands = keymap::bindings(self);
+                commands.retain(|b| b.action != Commands);
+                self.show(Menu::Commands(commands));
+            }
+            FocusNext | FocusPrevious => self.view.cycle(action == FocusNext, self.live.is_some()),
+            Zoom => self.view.toggle_zoom(),
+            Sidebar => self.view.hide_sidebar = !self.view.hide_sidebar,
+            Graph => self.workflow.toggle_view(),
+            Fold => self.workflow.toggle_children(),
+            GraphLine(n) => self.workflow.scroll.lines(n),
+            Line(n) => self.scroll().lines(n),
+            Page(n) => self.scroll().pages(n),
+            Follow => {
+                self.workflow.scroll.follow();
+                self.activity.scroll.follow();
+            }
+            _ if self.live.is_some() => {}
+            Quit => return Ok(Effect::Quit),
+            Switch(forward) => {
+                self.select(next(self.catalog.index, self.catalog.items.len(), forward))
+            }
+            Reload => self.reload()?,
+            Harnesses => {
+                self.catalog.selected()?;
+                let mut picker = super::Picker::new(Menu::Harnesses);
+                picker.choice = self.catalog.index;
+                self.picker = Some(picker);
+            }
+            Promote | Discard if self.catalog.selected()?.draft => {
+                self.show(Menu::Confirm {
+                    promote: action == Promote,
+                });
+            }
+            EditFile => self.show(Menu::Edit),
+            Target => {
+                let other: Vec<_> = (0..self.catalog.items.len())
+                    .filter(|i| *i != self.catalog.index)
+                    .collect();
+                ensure!(!other.is_empty(), "No other workspace harnesses");
+                self.show(Menu::Actions(other));
+            }
+            Review => {
+                let item = self.catalog.selected()?;
+                ensure!(item.draft, "Select a draft to review");
+                let ws = self.catalog.workspace.clone().context("not a workspace")?;
+                let dir = item.dir.clone();
+                self.load(move || {
+                    Ok(Loaded::Document(Document::new(
+                        drafts::review(&ws, &dir)?,
+                        true,
+                    )))
+                });
+            }
+            Inspector | History => {
+                let pkg = self.catalog.selected()?.load()?;
+                let catalog = Catalog::discover(pkg.root.as_std_path())?;
+                let provider = self.provider.clone();
+                self.load(move || {
+                    if action == Inspector {
+                        Ok(Loaded::Document(Document::new(
+                            catalog::inspect(&pkg, &catalog, &provider)?,
+                            false,
+                        )))
+                    } else {
+                        let runs = catalog.history(&pkg.manifest.name, usize::MAX)?;
+                        ensure!(!runs.is_empty(), "No saved runs for {}", pkg.manifest.name);
+                        Ok(Loaded::Runs(runs))
+                    }
+                });
+            }
+            Run if self.inputs.has_fields() => self.inputs.focus(),
+            Run => self.start()?,
+            _ => {}
+        }
+        Ok(Effect::None)
+    }
+
+    fn choose(&mut self, menu: Menu, choice: usize) -> Result<Effect> {
+        let item = self.catalog.selected()?;
+        match menu {
+            Menu::Harnesses => self.select(choice),
+            Menu::Edit => {
+                let path = if choice == 1 {
+                    item.dir.join("manifest.yaml")
+                } else if item.dir.join("harness.lua").is_file() {
+                    item.dir.join("harness.lua")
+                } else {
+                    item.dir.join("workflow.lua")
+                };
+                return Ok(Effect::Edit(path));
+            }
+            Menu::Actions(items) => {
+                let runner = items[choice];
+                let pkg = self.catalog.items[runner].load()?;
+                let names: Vec<_> = pkg
+                    .manifest
+                    .inputs
+                    .iter()
+                    .filter(|(_, spec)| {
+                        matches!(
+                            spec.param_type,
+                            ParamType::Path | ParamType::String | ParamType::Any
+                        )
+                    })
+                    .map(|(name, _)| name.clone())
+                    .collect();
+                ensure!(
+                    !names.is_empty(),
+                    "This harness has no input accepting a harness name or path"
+                );
+                self.show(Menu::Inputs { runner, names });
+            }
+            Menu::Inputs { runner, names } => {
+                let name = &names[choice];
+                let pkg = self.catalog.items[runner].load()?;
+                let Some((i, _, spec)) = pkg.manifest.inputs.get_full(name) else {
+                    bail!("Inputs changed · reload")
+                };
+                let value = if spec.param_type == ParamType::Path {
+                    item.dir.display().to_string()
+                } else if item.draft {
+                    format!("_drafts/{}", item.name)
+                } else {
+                    item.name.clone()
+                };
+                self.select(runner);
+                self.inputs.prefill(i, value)?;
+            }
+            Menu::Runs(runs) => {
+                let run = &runs[choice];
+                let events = read_events(&run.path)?;
+                self.workflow
+                    .reset(Some(graph::load_graph(&item.load()?, true)?));
+                self.activity = Default::default();
+                self.activity.push(run.label.clone());
+                self.view.replay = true;
+                self.view.focus = Focus::Workflow;
+                for event in &events {
+                    self.event(event);
+                }
+                if let Some(error) = &run.error {
+                    self.activity.push(error.clone());
+                }
+                self.activity.push(run.summary.clone());
+            }
+            Menu::Confirm { promote } => {
+                let ws = self.catalog.workspace.clone().context("not a workspace")?;
+                let dir = item.dir.clone();
+                if promote {
+                    let reviewed = self.doc.as_ref().context("review required")?.body.clone();
+                    self.load(move || {
+                        ensure!(
+                            drafts::review(&ws, &dir)? == reviewed,
+                            "Draft changed · review again"
+                        );
+                        drafts::promote(&ws, &dir).map(Loaded::Promoted)
+                    });
+                } else {
+                    drafts::discard(&ws, &dir)?;
+                    self.reload()?;
+                    self.notice = "Draft discarded".into();
+                }
+            }
+            Menu::Commands(_) => unreachable!("commands are dispatched directly"),
+        }
+        Ok(Effect::None)
+    }
+}

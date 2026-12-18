@@ -1,0 +1,141 @@
+use ratatui::prelude::*;
+
+use super::super::{
+    catalog::{Catalog, Run},
+    editor::Editor,
+    keymap::{Action, Binding},
+    next,
+    theme::*,
+};
+use super::Sheet;
+
+pub(in super::super) enum Menu {
+    Commands(Vec<Binding>),
+    Harnesses,
+    Edit,
+    Actions(Vec<usize>),
+    Inputs { runner: usize, names: Vec<String> },
+    Runs(Vec<Run>),
+    Confirm { promote: bool },
+}
+
+pub(in super::super) struct Picker {
+    pub menu: Menu,
+    pub choice: usize,
+    query: Editor,
+}
+
+impl Picker {
+    pub fn new(menu: Menu) -> Self {
+        Self {
+            menu,
+            choice: 0,
+            query: Editor::default(),
+        }
+    }
+
+    fn matches(&self) -> impl Iterator<Item = &Binding> {
+        let commands = match &self.menu {
+            Menu::Commands(items) => items.as_slice(),
+            _ => &[],
+        };
+        let query = self.query.as_str().to_lowercase();
+        commands
+            .iter()
+            .filter(move |b| b.label.to_lowercase().contains(&query))
+    }
+
+    pub fn command(&self) -> Option<Action> {
+        self.matches().nth(self.choice).map(|b| b.action)
+    }
+
+    pub fn navigate(&mut self, action: Action, catalog: &Catalog) {
+        let len = match &self.menu {
+            Menu::Commands(_) => self.matches().count(),
+            Menu::Harnesses => catalog.items.len(),
+            Menu::Edit => 2,
+            Menu::Actions(items) => items.len(),
+            Menu::Inputs { names, .. } => names.len(),
+            Menu::Runs(runs) => runs.len(),
+            Menu::Confirm { .. } => 0,
+        };
+        match action {
+            Action::Next | Action::Previous => {
+                self.choice = next(self.choice, len, action == Action::Next)
+            }
+            Action::Edit(edit) if matches!(self.menu, Menu::Commands(_)) => {
+                self.query.edit(edit);
+                self.choice = 0;
+            }
+            _ => {}
+        }
+    }
+
+    pub fn sheet(&self, catalog: &Catalog, width: u16) -> Sheet {
+        let (title, items): (String, Vec<String>) = match &self.menu {
+            Menu::Commands(_) => {
+                let query = self.query.display(false, true, width.saturating_sub(18));
+                (
+                    format!("Commands  /  {query}"),
+                    self.matches()
+                        .map(|b| format!("{:10} {}", b.shortcut(), b.label))
+                        .collect(),
+                )
+            }
+            Menu::Harnesses => (
+                "Harnesses".into(),
+                catalog
+                    .items
+                    .iter()
+                    .map(|item| {
+                        if item.draft {
+                            format!("◇ {}  ·  draft", item.name)
+                        } else {
+                            item.name.clone()
+                        }
+                    })
+                    .collect(),
+            ),
+            Menu::Edit => (
+                "Edit".into(),
+                vec!["harness.lua".into(), "manifest.yaml".into()],
+            ),
+            Menu::Actions(indices) => (
+                "Run another harness on this target".into(),
+                indices
+                    .iter()
+                    .map(|i| {
+                        let item = &catalog.items[*i];
+                        format!("{}{}", if item.draft { "◇ " } else { "" }, item.name)
+                    })
+                    .collect(),
+            ),
+            Menu::Inputs { runner, names } => (
+                catalog.items[*runner].name.clone(),
+                names.iter().map(|s| format!("Target input: {s}")).collect(),
+            ),
+            Menu::Runs(runs) => (
+                "Replay a run".into(),
+                runs.iter().map(|r| r.label.clone()).collect(),
+            ),
+            Menu::Confirm { promote } => {
+                let action = if *promote {
+                    "Promote this draft and its listed dependencies, replacing existing destinations?"
+                } else {
+                    "Permanently delete this draft and all its files?"
+                };
+                return Sheet::new("Confirm", vec![Line::from(action)], 0, ATTENTION);
+            }
+        };
+        let rows = if items.is_empty() {
+            vec![Line::from("  No matching commands").fg(MUTED)]
+        } else {
+            items
+                .into_iter()
+                .enumerate()
+                .map(|(i, s)| selected(s, self.choice == i))
+                .collect()
+        };
+        Sheet::new(title, rows, self.choice, ACCENT)
+    }
+}
