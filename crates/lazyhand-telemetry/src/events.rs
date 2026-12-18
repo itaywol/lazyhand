@@ -7,9 +7,9 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::TelemetryError;
 use crate::format::format_shell_args_display;
 use crate::recorder::SpanStatus;
+use crate::{EventKind, TelemetryError};
 
 /// Protocol version written on every workflow event.
 pub const EVENT_PROTOCOL_VERSION: u32 = 1;
@@ -27,7 +27,7 @@ pub struct WorkflowEvent {
     pub run_id: String,
     pub span_id: String,
     pub parent_span_id: Option<String>,
-    pub event: String,
+    pub event: EventKind,
     pub data: Value,
 }
 
@@ -160,68 +160,22 @@ pub(crate) fn span_to_workflow(
     status: SpanStatus,
     duration_ms: u64,
     attrs: &BTreeMap<String, Value>,
-) -> Option<(&'static str, Value)> {
-    let event = match name {
-        "lazyhand.run" => {
-            if finished {
-                "run.finished"
-            } else {
-                "run.started"
-            }
-        }
-        "lazyhand.step" => {
-            if finished {
-                "step.finished"
-            } else {
-                "step.started"
-            }
-        }
-        "lazyhand.capability" => {
-            if finished {
-                "capability.finished"
-            } else {
-                "capability.started"
-            }
-        }
-        "lazyhand.judge" => {
-            if finished {
-                "judge.finished"
-            } else {
-                "judge.started"
-            }
-        }
-        "lazyhand.agent" => {
-            if finished {
-                "agent.end"
-            } else {
-                "agent.start"
-            }
-        }
-        "mcp.call" => {
-            if finished {
-                "mcp.finished"
-            } else {
-                "mcp.call"
-            }
-        }
-        "mcp.list" => {
-            if finished {
-                "mcp.finished"
-            } else {
-                "mcp.list"
-            }
-        }
-        "mcp.search" => {
-            if finished {
-                "mcp.finished"
-            } else {
-                "mcp.search"
-            }
-        }
+) -> Option<(EventKind, Value)> {
+    use EventKind::*;
+    let (start, end) = match name {
+        "lazyhand.run" => (RunStarted, RunFinished),
+        "lazyhand.step" => (StepStarted, StepFinished),
+        "lazyhand.capability" => (CapabilityStarted, CapabilityFinished),
+        "lazyhand.judge" => (JudgeStarted, JudgeFinished),
+        "lazyhand.agent" => (AgentStart, AgentEnd),
+        "lazyhand.output" if !finished => (OutputMessage, OutputMessage),
+        "mcp.call" => (McpCall, McpFinished),
+        "mcp.list" => (McpList, McpFinished),
+        "mcp.search" => (McpSearch, McpFinished),
         _ => return None,
     };
     Some((
-        event,
+        if finished { end } else { start },
         shape_span_data(name, finished, status, duration_ms, attrs),
     ))
 }
@@ -248,6 +202,7 @@ fn shape_span_data(
         "lazyhand.step" => {
             copy_attr(&mut data, attrs, "step.name", "name");
         }
+        "lazyhand.output" => copy_attr(&mut data, attrs, "message", "message"),
         "lazyhand.capability" => {
             copy_attr(&mut data, attrs, "capability", "capability");
             copy_attr(&mut data, attrs, "action.kind", "action");
@@ -256,6 +211,7 @@ fn shape_span_data(
             copy_attr(&mut data, attrs, "verdict", "verdict");
             if finished {
                 copy_attr(&mut data, attrs, "exit_code", "exit_code");
+                copy_attr(&mut data, attrs, "child.run_id", "child_run_id");
                 if attrs.get("capability").and_then(Value::as_str) == Some("http") {
                     copy_attr(&mut data, attrs, "status", "http_status");
                 }
@@ -282,6 +238,7 @@ fn shape_span_data(
         }
         "lazyhand.agent" => {
             copy_attr(&mut data, attrs, "prompt.name", "prompt");
+            copy_attr(&mut data, attrs, "provider.alias", "provider");
             copy_attr(&mut data, attrs, "allow", "allow");
             copy_attr(&mut data, attrs, "max_steps", "max_steps");
             copy_attr(&mut data, attrs, "max_tokens", "max_tokens");
@@ -325,15 +282,15 @@ fn copy_attr(data: &mut Map<String, Value>, attrs: &BTreeMap<String, Value>, fro
 
 pub(crate) fn progress_line(event: &WorkflowEvent) -> Option<String> {
     let data = event.data.as_object()?;
-    match event.event.as_str() {
-        "capability.started" | "capability.finished" => {
+    match event.event {
+        EventKind::CapabilityStarted | EventKind::CapabilityFinished => {
             let action = data.get("action")?.as_str()?;
             if action != "shell.run" {
                 return None;
             }
             let target = data.get("target").and_then(Value::as_str).unwrap_or("");
             let label = shell_progress_label(target, data.get("args"));
-            if event.event == "capability.started" {
+            if event.event == EventKind::CapabilityStarted {
                 return Some(format!("shell.run {label}"));
             }
             let status = data.get("status").and_then(Value::as_str).unwrap_or("ok");
@@ -345,19 +302,19 @@ pub(crate) fn progress_line(event: &WorkflowEvent) -> Option<String> {
                 Some(format!("shell.run {label} {status}"))
             }
         }
-        "judge.started" => {
+        EventKind::JudgeStarted => {
             let prompt = data.get("prompt")?.as_str()?;
             let provider = data.get("provider").and_then(Value::as_str).unwrap_or("?");
             Some(format!("judge {prompt} via {provider}"))
         }
-        "judge.finished" => {
+        EventKind::JudgeFinished => {
             let prompt = data.get("prompt")?.as_str()?;
             let provider = data.get("provider").and_then(Value::as_str).unwrap_or("?");
             let status = data.get("status").and_then(Value::as_str).unwrap_or("ok");
             let tail = if status == "ok" { "done" } else { status };
             Some(format!("judge {prompt} via {provider} {tail}"))
         }
-        "approval.requested" => {
+        EventKind::ApprovalRequested => {
             let action = data
                 .get("action")
                 .and_then(Value::as_str)
@@ -371,7 +328,7 @@ pub(crate) fn progress_line(event: &WorkflowEvent) -> Option<String> {
                 "waiting for approval: {action} {target} ({channel})"
             ))
         }
-        "approval.resolved" => {
+        EventKind::ApprovalResolved => {
             let outcome = data
                 .get("outcome")
                 .and_then(Value::as_str)

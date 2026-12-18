@@ -1,7 +1,10 @@
 mod events;
 mod format;
+mod kind;
 mod otel;
+mod projector;
 mod recorder;
+mod replay;
 
 use thiserror::Error;
 
@@ -10,11 +13,14 @@ pub use events::{
     TtyProgressSink, WorkflowEvent,
 };
 pub use format::{format_shell_args_display, format_trace_summary_line, format_trace_tree};
+pub use kind::{EventKind, GraphEffect, NodeRef};
 pub use otel::{OtelGuard, TraceTarget, init_otlp_tracer, init_stdout_otel_tracer};
+pub use projector::{GraphProjector, GraphSnapshot, GraphUsage, NodeSnapshot, NodeStatus};
 pub use recorder::{
     ActiveSpan, SpanEvent, SpanRecord, SpanStatus, TraceRecorder, redact_json_value,
     write_spans_jsonl,
 };
+pub use replay::read_events;
 
 #[derive(Debug, Error)]
 pub enum TelemetryError {
@@ -182,6 +188,7 @@ mod tests {
         run.finish();
 
         let events = memory.snapshot();
+        assert_eq!(read_events(&path).unwrap(), events);
         let names: Vec<&str> = events.iter().map(|e| e.event.as_str()).collect();
         assert_eq!(
             names,
@@ -236,7 +243,7 @@ mod tests {
             run_id: "r".into(),
             span_id: "s".into(),
             parent_span_id: None,
-            event: "capability.started".into(),
+            event: EventKind::CapabilityStarted,
             data: serde_json::json!({
                 "action": "shell.run",
                 "target": "/usr/bin/cargo",

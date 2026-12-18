@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use crate::TelemetryError;
 use crate::events::{EVENT_PROTOCOL_VERSION, EventSink, WorkflowEvent, now_ms, span_to_workflow};
+use crate::{EventKind, TelemetryError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -128,7 +128,7 @@ impl TraceRecorder {
     }
 
     /// Emit a point event nested under the active span.
-    pub fn emit(&self, event: impl Into<String>, data: Value) {
+    pub fn emit(&self, event: EventKind, data: Value) {
         let span_id = new_span_id();
         let parent = self.stack.lock().unwrap().last().cloned();
         self.emit_at(event, &span_id, parent.as_deref(), data);
@@ -137,7 +137,7 @@ impl TraceRecorder {
     /// Emit a point event with an explicit span identity.
     pub fn emit_at(
         &self,
-        event: impl Into<String>,
+        event: EventKind,
         span_id: &str,
         parent_span_id: Option<&str>,
         data: Value,
@@ -155,7 +155,7 @@ impl TraceRecorder {
             run_id,
             span_id: span_id.to_string(),
             parent_span_id: parent_span_id.map(str::to_string),
-            event: event.into(),
+            event,
             data: redact_json_value(&self.redactor, data),
         };
         let sinks = self.sinks.lock().unwrap().clone();
@@ -276,7 +276,7 @@ impl TraceRecorder {
             Value::Object(event.fields.into_iter().collect()),
         );
         self.emit_at(
-            "log.emitted",
+            EventKind::LogEmitted,
             &log_span_id,
             parent.as_deref(),
             Value::Object(data),
