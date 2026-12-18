@@ -78,7 +78,7 @@ impl Picker {
                 (
                     format!("Commands  /  {query}"),
                     self.matches()
-                        .map(|b| format!("{:10} {}", b.shortcut(), b.label))
+                        .map(|b| format!("{:9} │ {}", b.shortcut(), b.label))
                         .collect(),
                 )
             }

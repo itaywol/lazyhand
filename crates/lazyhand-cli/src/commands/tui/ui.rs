@@ -12,7 +12,7 @@ use ratatui::widgets::{Paragraph, Wrap};
 pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     let spin = SPINNER[(app.clock.elapsed().as_millis() / 90) as usize % SPINNER.len()];
-    let footer = hints(app, area.width);
+    let mut footer = hints(app, area.width, false);
     let width = app
         .view
         .content_width(area.width, app.catalog.workspace.is_some());
@@ -37,7 +37,6 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     );
     let graph = app.workflow.snapshot();
     header(frame, app, &regions, graph.as_ref(), spin);
-    frame.render_widget(footer, regions.hints);
     if let Some(sidebar) = regions.sidebar {
         panes::sidebar(frame, sidebar, &app.catalog);
     }
@@ -71,14 +70,18 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
         let mut auto = panes::Viewport::default();
         let scroll = app.prompt.as_mut().map_or(&mut auto, |p| &mut p.scroll);
         sheet.draw(frame, regions.dock, scroll);
+        if scroll.scrollable() && app.prompt.is_some() {
+            footer = hints(app, area.width, true);
+        }
     } else if regions.dock.height > 0
         && let Some(pkg) = &app.pkg
     {
         app.inputs.draw(frame, regions.dock, pkg);
     }
+    frame.render_widget(footer, regions.hints);
 }
 
-fn hints(app: &App, width: u16) -> Paragraph<'static> {
+fn hints(app: &App, width: u16, prompt_scrollable: bool) -> Paragraph<'static> {
     if !app.notice.is_empty() {
         return Paragraph::new(app.notice.clone())
             .fg(ATTENTION)
@@ -90,9 +93,14 @@ fn hints(app: &App, width: u16) -> Paragraph<'static> {
         line.spans.push(" ^C cancel  ".fg(ATTENTION));
     }
     for binding in keymap::bindings(app) {
+        if prompt && !prompt_scrollable && matches!(binding.action, Action::Page(_)) {
+            continue;
+        }
         let key = binding.shortcut();
         let key = if prompt && key.len() == 1 {
             format!("[{key}]")
+        } else if binding.action == Action::Commands && width < 48 {
+            "?".into()
         } else {
             key
         };

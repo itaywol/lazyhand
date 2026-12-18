@@ -82,7 +82,7 @@ fn workspace_views_and_neutral_runner_picker() {
     use KeyCode::*;
     let (_tmp, mut app) = fixture();
     let wide = render(&mut app, 120, 30);
-    for text in ["Harnesses", "◇ demo", "Collect data", "Steps"] {
+    for text in ["Harnesses", "◇ demo", "Collect data", "Steps", "Ctrl+P"] {
         assert!(wide.contains(text), "{wide}");
     }
     assert!(!wide.contains("data.txt"));
@@ -222,6 +222,7 @@ fn approval_shows_exact_target_and_only_persists_when_offered() {
             "{text}"
         );
         assert_eq!(text.contains("[o] overrides"), allowed);
+        assert!(!text.contains("PgDn"));
         app.paste("yaom");
         press(&mut app, KeyCode::Char('?'));
         press(&mut app, KeyCode::Char('g'));

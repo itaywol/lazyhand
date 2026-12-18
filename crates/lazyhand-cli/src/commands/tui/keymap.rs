@@ -51,6 +51,7 @@ impl Binding {
     pub fn shortcut(self) -> String {
         use KeyCode::*;
         match self.key {
+            Char('?') if self.action == Action::Commands => "Ctrl+P/?".into(),
             Char(' ') => "Space".into(),
             Char(c) => c.to_string(),
             Up => "↑".into(),

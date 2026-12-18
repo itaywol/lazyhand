@@ -25,6 +25,10 @@ pub(super) struct Viewport {
 }
 
 impl Viewport {
+    pub fn scrollable(&self) -> bool {
+        self.max > 0
+    }
+
     pub fn follow(&mut self) {
         self.manual = false;
     }
