@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::io::{IsTerminal, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -81,7 +81,11 @@ pub(crate) async fn execute(args: HarnessArgs) -> Result<ExitCode> {
             name,
             yes,
             workspace,
-        } => promote(&name, yes, workspace).await,
+        } => {
+            let workspace = open_workspace(workspace)?;
+            promote(&workspace, &name, Promotion::Cli { yes }).await?;
+            Ok(ExitCode::SUCCESS)
+        }
     }
 }
 
@@ -140,30 +144,54 @@ fn resolve_check_target(target: Option<PathBuf>) -> Result<PathBuf> {
     resolve_harness_dir(Some(raw))
 }
 
-struct ReadyDraft {
-    name: String,
-    draft: PathBuf,
-    dest_rel: String,
-    dest: PathBuf,
+pub(super) fn draft_name<'a>(workspace: &Workspace, dir: &'a Path) -> Result<&'a str> {
+    let name = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("invalid draft path")?;
+    lazyhand_format::validate_harness_name(name).map_err(anyhow::Error::msg)?;
+    let draft = workspace.draft_dir(name);
+    if dir != draft
+        || !workspace.drafts_dir().symlink_metadata()?.is_dir()
+        || !draft.symlink_metadata()?.is_dir()
+    {
+        bail!("expected a draft directory directly under `_drafts/`");
+    }
+    Ok(name)
+}
+
+pub(super) fn discard_draft(workspace: &Workspace, dir: &Path) -> Result<()> {
+    let name = draft_name(workspace, dir)?;
+    std::fs::remove_dir_all(workspace.draft_dir(name))
+        .with_context(|| format!("failed to discard `_drafts/{name}`"))
+}
+
+#[derive(Debug)]
+pub(super) struct Draft {
+    pub(super) name: String,
+    pub(super) draft: PathBuf,
+    pub(super) dest_rel: String,
+    pub(super) dest: PathBuf,
     pkg: HarnessPackage,
 }
 
-async fn promote(name: &str, yes: bool, explicit: Option<PathBuf>) -> Result<ExitCode> {
-    let workspace = open_workspace(explicit)?;
-    let order = promotion_set(&workspace, name)?;
-    let mut ready = Vec::with_capacity(order.len());
-    for draft_name in &order {
-        ready.push(prepare_draft(&workspace, draft_name).await?);
-    }
+pub(super) enum Promotion {
+    Cli { yes: bool },
+    Confirmed,
+}
+
+pub(super) async fn promote(workspace: &Workspace, name: &str, mode: Promotion) -> Result<PathBuf> {
+    let ready = promotion_set(workspace, name)?;
+    let report = matches!(mode, Promotion::Cli { .. });
     for item in &ready {
-        let previous = if item.dest.is_dir() {
-            Utf8Path::from_path(&item.dest).and_then(|path| HarnessPackage::load(path).ok())
-        } else {
-            None
-        };
-        print_permissions(&item.name, previous.as_ref(), &item.pkg);
+        check_draft(item, report).await?;
     }
-    confirm_set(&ready, yes)?;
+    if let Promotion::Cli { yes } = mode {
+        for item in &ready {
+            println!("{}", item.permissions());
+        }
+        confirm_set(&ready, yes)?;
+    }
     for item in &ready {
         if item.dest.exists() {
             std::fs::remove_dir_all(&item.dest)
@@ -178,23 +206,23 @@ async fn promote(name: &str, yes: bool, explicit: Option<PathBuf>) -> Result<Exi
                 item.name, item.dest_rel
             )
         })?;
-        if workspace
+        let added = workspace
             .append_member_to_toml(&item.dest_rel)
-            .map_err(anyhow::Error::msg)?
-        {
-            println!("added `{}` to lazyhand.toml", item.dest_rel);
+            .map_err(anyhow::Error::msg)?;
+        if report {
+            if added {
+                println!("added `{}` to lazyhand.toml", item.dest_rel);
+            }
+            println!("promoted `_drafts/{}` -> `{}`", item.name, item.dest_rel);
         }
-        println!("promoted `_drafts/{}` -> `{}`", item.name, item.dest_rel);
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(ready.last().context("empty promotion set")?.dest.clone())
 }
 
-fn promotion_set(workspace: &Workspace, name: &str) -> Result<Vec<String>> {
+pub(super) fn promotion_set(workspace: &Workspace, name: &str) -> Result<Vec<Draft>> {
     lazyhand_format::validate_harness_name(name).map_err(anyhow::Error::msg)?;
     let mut ordered = Vec::new();
-    let mut stack = Vec::new();
-    let mut done = HashSet::new();
-    walk_drafts(workspace, name, &mut stack, &mut done, &mut ordered)?;
+    walk_drafts(workspace, name, &mut HashSet::new(), &mut ordered)?;
     if ordered.is_empty() {
         bail!("draft `_drafts/{name}` does not exist");
     }
@@ -204,11 +232,10 @@ fn promotion_set(workspace: &Workspace, name: &str) -> Result<Vec<String>> {
 fn walk_drafts(
     workspace: &Workspace,
     name: &str,
-    stack: &mut Vec<String>,
-    done: &mut HashSet<String>,
-    ordered: &mut Vec<String>,
+    seen: &mut HashSet<String>,
+    ordered: &mut Vec<Draft>,
 ) -> Result<()> {
-    if done.contains(name) || stack.iter().any(|seen| seen == name) {
+    if !seen.insert(name.to_string()) {
         return Ok(());
     }
     let draft = workspace.draft_dir(name);
@@ -222,55 +249,32 @@ fn walk_drafts(
         }
         bail!("`{name}` is not a draft or a workspace member");
     }
-    stack.push(name.to_string());
+    draft_name(workspace, &draft)?;
     let utf8 = Utf8Path::from_path(&draft).context("draft path is not UTF-8")?;
     let pkg = HarnessPackage::load(utf8)?;
     let graph = build_workflow_graph(&pkg)?;
-    let targets: Vec<String> = graph
+    for target in graph
         .nodes
         .iter()
         .filter(|node| node.kind == NodeKind::Subharness)
         .filter_map(|node| node.meta.get("target").and_then(|value| value.as_str()))
         .map(str::trim)
         .filter(|target| is_logical_harness_name(target))
-        .map(str::to_string)
-        .collect();
-    for target in targets {
-        walk_drafts(workspace, &target, stack, done, ordered)?;
-    }
-    stack.pop();
-    done.insert(name.to_string());
-    ordered.push(name.to_string());
-    Ok(())
-}
-
-async fn prepare_draft(workspace: &Workspace, name: &str) -> Result<ReadyDraft> {
-    let draft = workspace.draft_dir(name);
-    let summary = run_check_once(&draft);
-    print_check_summary(&draft, &summary, false);
-    if !summary.is_ok() {
-        bail!("`lazyhand harness check` failed for `_drafts/{name}`");
-    }
-    let utf8 = Utf8Path::from_path(&draft).context("draft path is not UTF-8")?;
-    let pkg = HarnessPackage::load(utf8)?;
-    let secrets = Arc::new(EnvSecretProvider);
-    let suite = run_lua_tests(&pkg, secrets).await?;
-    for case in &suite.cases {
-        if case.passed {
-            println!("ok {} {}", case.file, case.name);
-        } else {
-            eprintln!(
-                "FAIL {} {}: {}",
-                case.file,
-                case.name,
-                case.error.as_deref().unwrap_or("failed")
-            );
-        }
-    }
-    if !suite.all_passed() {
-        bail!("`lazyhand test` failed for `_drafts/{name}`");
+    {
+        walk_drafts(workspace, target, seen, ordered)?;
     }
     let (dest_rel, dest) = workspace.promote_dest(name).map_err(anyhow::Error::msg)?;
+    workspace
+        .pattern_matches_rel(&dest_rel)
+        .map_err(anyhow::Error::msg)?;
+    for path in dest
+        .ancestors()
+        .take_while(|path| *path != workspace.root.as_std_path())
+    {
+        if path.is_symlink() {
+            bail!("cannot promote through symlink `{}`", path.display());
+        }
+    }
     if let Some(existing) = workspace
         .find_member(&pkg.manifest.name)
         .map_err(anyhow::Error::msg)?
@@ -282,13 +286,58 @@ async fn prepare_draft(workspace: &Workspace, name: &str) -> Result<ReadyDraft> 
             existing.rel_path
         );
     }
-    Ok(ReadyDraft {
+    ordered.push(Draft {
         name: name.to_string(),
         draft,
         dest_rel,
         dest,
         pkg,
-    })
+    });
+    Ok(())
+}
+
+async fn check_draft(item: &Draft, report: bool) -> Result<()> {
+    let name = &item.name;
+    let summary = run_check_once(&item.draft);
+    if report {
+        print_check_summary(&item.draft, &summary, false);
+    }
+    if !summary.is_ok() {
+        let detail = summary.load_error.or_else(|| {
+            summary
+                .diagnostics
+                .iter()
+                .find(|d| d.level == lazyhand_format::DiagnosticLevel::Error)
+                .map(ToString::to_string)
+        });
+        bail!(
+            "`lazyhand harness check` failed for `_drafts/{name}`: {}",
+            detail.as_deref().unwrap_or("invalid harness")
+        );
+    }
+    let suite = run_lua_tests(&item.pkg, Arc::new(EnvSecretProvider)).await?;
+    if report {
+        for case in &suite.cases {
+            if case.passed {
+                println!("ok {} {}", case.file, case.name);
+            } else {
+                eprintln!(
+                    "FAIL {} {}: {}",
+                    case.file,
+                    case.name,
+                    case.error.as_deref().unwrap_or("failed")
+                );
+            }
+        }
+    }
+    if let Some(case) = suite.cases.iter().find(|case| !case.passed) {
+        bail!(
+            "`lazyhand test` failed for `_drafts/{name}`: {}: {}",
+            case.name,
+            case.error.as_deref().unwrap_or("failed")
+        );
+    }
+    Ok(())
 }
 
 fn open_workspace(explicit: Option<PathBuf>) -> Result<Workspace> {
@@ -304,34 +353,35 @@ fn open_workspace(explicit: Option<PathBuf>) -> Result<Workspace> {
         .context("no workspace found (walk up from the current directory to lazyhand.toml)")
 }
 
-fn print_permissions(name: &str, previous: Option<&HarnessPackage>, proposed: &HarnessPackage) {
-    match previous {
-        None => {
-            println!("permissions for new harness `{name}`:");
-            if proposed.manifest.grants.is_empty() {
-                println!("  (none)");
-            }
-            for grant in &proposed.manifest.grants {
-                println!("  + {}", format_grant(grant));
-            }
+impl Draft {
+    pub(super) fn permissions(&self) -> String {
+        let previous =
+            Utf8Path::from_path(&self.dest).and_then(|path| HarnessPackage::load(path).ok());
+        let name = &self.name;
+        let (header, empty) = if previous.is_some() {
+            (format!("permissions diff for `{name}`:"), "unchanged")
+        } else {
+            (format!("permissions for new harness `{name}`:"), "none")
+        };
+        let grants = previous
+            .as_ref()
+            .map_or(&[][..], |pkg| pkg.manifest.grants.as_slice());
+        let diff = GrantDiff::between(grants, &self.pkg.manifest.grants);
+        let mut lines = vec![header];
+        if diff.added.is_empty() && diff.removed.is_empty() {
+            lines.push(format!("  ({empty})"));
         }
-        Some(previous) => {
-            let diff = GrantDiff::between(&previous.manifest.grants, &proposed.manifest.grants);
-            println!("permissions diff for `{name}`:");
-            if diff.added.is_empty() && diff.removed.is_empty() {
-                println!("  (unchanged)");
-            }
-            for grant in &diff.removed {
-                println!("  - {}", format_grant(grant));
-            }
-            for grant in &diff.added {
-                println!("  + {}", format_grant(grant));
-            }
+        for grant in &diff.removed {
+            lines.push(format!("  - {}", format_grant(grant)));
         }
+        for grant in &diff.added {
+            lines.push(format!("  + {}", format_grant(grant)));
+        }
+        lines.join("\n")
     }
 }
 
-fn confirm_set(ready: &[ReadyDraft], yes: bool) -> Result<()> {
+fn confirm_set(ready: &[Draft], yes: bool) -> Result<()> {
     let listed = ready
         .iter()
         .map(|item| format!("`_drafts/{}` -> `{}`", item.name, item.dest_rel))
@@ -396,7 +446,10 @@ mod tests {
         );
         let workspace = Workspace::at(Utf8Path::from_path(root).unwrap());
         let order = promotion_set(&workspace, "parent").unwrap();
-        assert_eq!(order, vec!["child".to_string(), "parent".to_string()]);
+        assert_eq!(
+            order.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(),
+            ["child", "parent"]
+        );
     }
 
     #[test]
