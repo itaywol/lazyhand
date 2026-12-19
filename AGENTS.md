@@ -4,18 +4,26 @@ Guidance for coding agents working in this repo. Humans: see [CONTRIBUTING.md](C
 
 ## Repo map
 
-- `crates/lazyhand-cli` — `lazyhand` binary, commands, `init` environment setup, `new` project templates under `templates/`, `completions`, and `setup`
-- `crates/lazyhand-runtime` — Lua runtime, capabilities, test runner
-- `crates/lazyhand-format` — manifest, prompts, workspace, graph
-- `crates/lazyhand-policy` — permissions, approvals, limits
+- `crates/lazyhand-cli` — `lazyhand` binary and commands (`init`, `new`, `check`, `test`, `run`, `tui`, `graph`, `harness`, `completions`, `setup`, …). `new` templates live in `templates/` and are embedded with `include_str!`. The workspace TUI is in `src/commands/tui/`.
+- `crates/lazyhand-runtime` — embedded Lua runtime (Lua 5.5 by default, `lua54` feature), capabilities, REPL, test runner
+- `crates/lazyhand-format` — `manifest.yaml`, `lazyhand.toml` workspace, prompts, overlays, workflow graph, `lazyhand spec`
+- `crates/lazyhand-policy` — permissions, grants, approvals, interactions, limits
 - `crates/lazyhand-providers` — model providers
 - `crates/lazyhand-mcp` — MCP client, lockfile, drift checks
-- `crates/lazyhand-secrets`, `-telemetry`, `-testkit` — secrets, OpenTelemetry traces, test helpers
-- `examples/` — CI issue triage harness, plus `examples/templates` linking to the built-in `new` templates
-- `lua/`, `schema/` — editor typings and manifest schema
-- `docs/reference.md` — CLI and workspace reference
+- `crates/lazyhand-secrets` — secret resolution, keychain/file store, redaction
+- `crates/lazyhand-telemetry` — traces, events, graph projector, OpenTelemetry export
+- `crates/lazyhand-testkit` — helpers for Rust tests
+- `examples/ci-issue-triage` — recommendation-only GitHub issue triage harness run by `.github/workflows/issue-triage.yml`
+- `examples/templates` — symlink to `crates/lazyhand-cli/templates`
+- `lua/lazyhand.d.lua` — LuaLS typings; `lua/lazyhand/test.lua` — `require("lazyhand.test")`
+- `schema/manifest.schema.json`, `schema/lazyhand.toml.schema.json` — schemas copied by `init`, `new`, `init-lsp`, and `setup`
+- `docs/reference.md`, `docs/man/` — CLI, workspace, and Lua API docs; `docs/releasing.md` — release process
+- `assets/brand/` — logos and terminal mascot art used by the CLI (`crates/lazyhand-cli/src/brand.rs`)
+- `.github/workflows/` — CI, security, PR titles, release, issue triage
 
 ## Check before you push
+
+Default features use Lua 5.5. Also run the Lua 5.4 tests. CI is `.github/workflows/ci.yml`.
 
 ```bash
 cargo fmt --all -- --check
@@ -23,15 +31,28 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test -p lazyhand-runtime --no-default-features --features lua54
 cargo test -p lazyhand-cli --no-default-features --features lua54
+cargo deny --all-features check
+cargo run -p lazyhand-cli -- check examples/ci-issue-triage
+cargo run -p lazyhand-cli -- test examples/ci-issue-triage
 for template in crates/lazyhand-cli/templates/*; do cargo run -p lazyhand-cli -- check "$template" && cargo run -p lazyhand-cli -- test "$template"; done
 ```
 
+## Where to edit
+
+- CLI flags and subcommands: `crates/lazyhand-cli/src/cli.rs` and `src/commands/`.
+- TUI: start in `crates/lazyhand-cli/src/commands/tui/`. Layout is `layout.rs` / `ui.rs`, keys are `keymap.rs`, behavior is `app/actions.rs`, panes are `panes/`. See [CONTRIBUTING.md](CONTRIBUTING.md).
+- Templates: edit `crates/lazyhand-cli/templates/<name>/` and the matching `include_str!` lists in `src/commands/new.rs`. The default template is `self-evolving-workflow`.
+- Manifest schema: keep `schema/manifest.schema.json` in sync with `generate_manifest_schema()` (`committed_manifest_schema_matches_generator`).
+- Lua API: update `lua/lazyhand.d.lua` with capability changes.
+- User-facing CLI or Lua behavior: update `docs/reference.md` and the matching man page in `docs/man/`.
+
 ## Standards
 
+- Rust 1.91+, edition 2024. `rust-toolchain.toml` tracks stable. Vendored Lua needs a C compiler.
 - Rust 2018+ module layout (`foo.rs` + `foo/*.rs`); never `mod.rs`.
 - Tight `pub(crate)`; prefer `std` and existing dependencies.
 - No narrative comments. Minimal, high-signal tests.
-- Conventional Commits; small focused PRs.
+- Conventional Commits. PR titles are checked by `.github/workflows/pr-title.yml`. Small focused PRs.
 
 ## Issue workflow
 
@@ -44,4 +65,4 @@ for template in crates/lazyhand-cli/templates/*; do cargo run -p lazyhand-cli --
 
 ## Pull requests
 
-Reference the issue (`Closes #N`), keep the diff to one concern, and fill in the PR template honestly: do not tick a box for a check you did not run.
+PR titles must follow Conventional Commits. Reference the issue (`Closes #N`), keep the diff to one concern, and fill in [`.github/pull_request_template.md`](.github/pull_request_template.md) honestly: do not tick a box for a check you did not run. Update docs when behavior changes; add a test when behavior changes.
