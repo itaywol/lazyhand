@@ -111,7 +111,7 @@ Run `lazyhand tui` to browse the workspace, follow a live workflow, review draft
 
 `init` configures a provider on this machine (OpenAI, OpenRouter, Ollama, or a custom OpenAI-compatible URL), stores an API key in the OS keychain or an owner-only credentials file, and checks that provider. On a TTY it can then install shell completions and editor schemas; both questions default to no. `new` scaffolds a project from that default. The default template is `self-evolving-workflow`. Other `--template` values include `agent`, `judge`, `router`, `pipeline`, `approval-gate`, `map-reduce`, `diff-watch`, `critic-loop`, `plan-execute-verify`, `best-of-n`, `council`, `guardrail`, and `bare`. If you run `lazyhand` in a directory that is not a workspace or harness yet, it prints those next steps. `lazyhand completions` and `lazyhand setup` install the same shell, editor, and schema support later. `check`, `test`, and `harness promote` are in the [reference](docs/reference.md).
 
-More: [CLI and workspace reference](docs/reference.md) · [examples](examples) (CI issue triage harness and built-in project templates)
+More: [CLI and workspace reference](docs/reference.md) · [examples](examples) (CI issue triage harness)
 
 ## FYI
 
