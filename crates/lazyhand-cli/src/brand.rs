@@ -2,47 +2,33 @@ use std::ffi::OsStr;
 use std::io::IsTerminal;
 use std::sync::OnceLock;
 
-use ratatui::style::{Color, Style};
-use ratatui::text::{Line, Span, Text};
+use ratatui::text::{Line, Text};
 
-const MASCOT_56: &str = include_str!("../../../assets/brand/ansi/mascot-56.ans");
-const MASCOT_40: &str = include_str!("../../../assets/brand/ansi/mascot-40.ans");
+const MASCOT: &str = include_str!("../../../assets/brand/ansi/mascot-man.txt");
+const MASCOT_COMPACT: &str = include_str!("../../../assets/brand/ansi/mascot-man-compact.txt");
 
-const WIDE: (u16, u16) = (56, 22);
+const FULL: (u16, u16) = (100, 55);
 const COMPACT: (u16, u16) = (40, 16);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Mascot {
-    Wide,
-    Compact,
-}
-
-pub(crate) fn mascot_variant(width: u16, height: u16) -> Option<Mascot> {
-    if width >= WIDE.0 && height >= WIDE.1 {
-        Some(Mascot::Wide)
+pub(crate) fn idle_mascot(width: u16, height: u16) -> Option<Text<'static>> {
+    if width >= FULL.0 && height >= FULL.1 {
+        Some(full_text().clone())
     } else if width >= COMPACT.0 && height >= COMPACT.1 {
-        Some(Mascot::Compact)
+        Some(compact_text().clone())
     } else {
         None
     }
 }
 
-pub(crate) fn idle_mascot(width: u16, height: u16) -> Option<Text<'static>> {
-    match mascot_variant(width, height)? {
-        Mascot::Wide => Some(mascot_56_text().clone()),
-        Mascot::Compact => Some(mascot_40_text().clone()),
-    }
-}
-
-pub(crate) fn help_mascot(tty: bool, no_color: bool, width: Option<u16>) -> Option<&'static str> {
-    if !tty || no_color {
+pub(crate) fn help_mascot(tty: bool, width: Option<u16>) -> Option<&'static str> {
+    if !tty {
         return None;
     }
     let width = width?;
-    if width >= WIDE.0 {
-        Some(MASCOT_56)
+    if width >= FULL.0 {
+        Some(MASCOT)
     } else if width >= COMPACT.0 {
-        Some(MASCOT_40)
+        Some(MASCOT_COMPACT)
     } else {
         None
     }
@@ -72,9 +58,8 @@ pub fn maybe_print_help_mascot() {
         return;
     }
     let tty = std::io::stdout().is_terminal();
-    let no_color = std::env::var_os("NO_COLOR").is_some();
     let width = crossterm::terminal::size().ok().map(|(cols, _)| cols);
-    if let Some(art) = help_mascot(tty, no_color, width) {
+    if let Some(art) = help_mascot(tty, width) {
         print!("{art}");
         if !art.ends_with('\n') {
             println!();
@@ -83,143 +68,73 @@ pub fn maybe_print_help_mascot() {
     }
 }
 
-pub(crate) fn parse_ansi(input: &str) -> Text<'static> {
-    Text::from(input.lines().map(parse_line).collect::<Vec<_>>())
+fn parse_plain(art: &'static str) -> Text<'static> {
+    Text::from(art.lines().map(Line::from).collect::<Vec<_>>())
 }
 
-fn mascot_56_text() -> &'static Text<'static> {
+fn full_text() -> &'static Text<'static> {
     static TEXT: OnceLock<Text<'static>> = OnceLock::new();
-    TEXT.get_or_init(|| parse_ansi(MASCOT_56))
+    TEXT.get_or_init(|| parse_plain(MASCOT))
 }
 
-fn mascot_40_text() -> &'static Text<'static> {
+fn compact_text() -> &'static Text<'static> {
     static TEXT: OnceLock<Text<'static>> = OnceLock::new();
-    TEXT.get_or_init(|| parse_ansi(MASCOT_40))
-}
-
-fn parse_line(line: &str) -> Line<'static> {
-    let mut spans = Vec::new();
-    let mut style = Style::reset();
-    let mut buf = String::new();
-    let mut chars = line.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\u{1b}' && chars.peek() == Some(&'[') {
-            chars.next();
-            let mut params = String::new();
-            let mut cmd = None;
-            for next in chars.by_ref() {
-                if next.is_ascii_alphabetic() {
-                    cmd = Some(next);
-                    break;
-                }
-                params.push(next);
-            }
-            if cmd == Some('m') {
-                if !buf.is_empty() {
-                    spans.push(Span::styled(std::mem::take(&mut buf), style));
-                }
-                apply_sgr(&mut style, &params);
-            }
-            continue;
-        }
-        buf.push(ch);
-    }
-    if !buf.is_empty() {
-        spans.push(Span::styled(buf, style));
-    }
-    Line::from(spans)
-}
-
-fn apply_sgr(style: &mut Style, params: &str) {
-    if params.is_empty() {
-        *style = Style::reset();
-        return;
-    }
-    for part in params.split(';') {
-        let Ok(code) = part.parse::<u16>() else {
-            continue;
-        };
-        match code {
-            0 => *style = Style::reset(),
-            30..=37 => style.fg = Some(ansi_color(code - 30, false)),
-            40..=47 => style.bg = Some(ansi_color(code - 40, false)),
-            90..=97 => style.fg = Some(ansi_color(code - 90, true)),
-            100..=107 => style.bg = Some(ansi_color(code - 100, true)),
-            39 => style.fg = Some(Color::Reset),
-            49 => style.bg = Some(Color::Reset),
-            _ => {}
-        }
-    }
-}
-
-fn ansi_color(index: u16, bright: bool) -> Color {
-    match (index, bright) {
-        (0, false) => Color::Black,
-        (1, false) => Color::Red,
-        (2, false) => Color::Green,
-        (3, false) => Color::Yellow,
-        (4, false) => Color::Blue,
-        (5, false) => Color::Magenta,
-        (6, false) => Color::Cyan,
-        (7, false) => Color::Gray,
-        (0, true) => Color::DarkGray,
-        (1, true) => Color::LightRed,
-        (2, true) => Color::LightGreen,
-        (3, true) => Color::LightYellow,
-        (4, true) => Color::LightBlue,
-        (5, true) => Color::LightMagenta,
-        (6, true) => Color::LightCyan,
-        (_, true) => Color::White,
-        _ => Color::Reset,
-    }
+    TEXT.get_or_init(|| parse_plain(MASCOT_COMPACT))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn sgr_parser_applies_sixteen_color_codes_and_resets() {
-        let text = parse_ansi("\u{1b}[0;97;40mHi\u{1b}[39;49m!\u{1b}[0m\n\u{1b}[90mX\u{1b}[m");
-        assert_eq!(text.lines.len(), 2);
-        assert_eq!(text.lines[0].spans[0].content, "Hi");
-        assert_eq!(text.lines[0].spans[0].style.fg, Some(Color::White));
-        assert_eq!(text.lines[0].spans[0].style.bg, Some(Color::Black));
-        assert_eq!(text.lines[0].spans[1].content, "!");
-        assert_eq!(text.lines[0].spans[1].style.fg, Some(Color::Reset));
-        assert_eq!(text.lines[0].spans[1].style.bg, Some(Color::Reset));
-        assert_eq!(text.lines[1].spans[0].content, "X");
-        assert_eq!(text.lines[1].spans[0].style.fg, Some(Color::DarkGray));
+    fn assert_plain_dimensions(art: &'static str, width: u16, height: u16) {
+        let lines: Vec<_> = art.lines().collect();
+        assert_eq!(lines.len(), usize::from(height));
+        assert!(lines.iter().all(|line| line.len() == usize::from(width)));
+        assert!(art.is_ascii());
+        assert!(!art.contains('\u{1b}'));
+        let text = parse_plain(art);
+        assert_eq!(text.lines.len(), usize::from(height));
+        assert!(
+            text.lines
+                .iter()
+                .all(|line| line.width() == usize::from(width))
+        );
     }
 
     #[test]
-    fn embedded_mascots_keep_declared_dimensions() {
-        let wide = parse_ansi(MASCOT_56);
-        let compact = parse_ansi(MASCOT_40);
-        assert_eq!(wide.lines.len(), 22);
-        assert_eq!(compact.lines.len(), 16);
-        assert!(wide.lines.iter().all(|line| line.width() == 56));
-        assert!(compact.lines.iter().all(|line| line.width() == 40));
+    fn asset_mascots_keep_declared_dimensions() {
+        assert_plain_dimensions(MASCOT, FULL.0, FULL.1);
+        assert_plain_dimensions(MASCOT_COMPACT, COMPACT.0, COMPACT.1);
     }
 
     #[test]
-    fn mascot_variant_picks_the_largest_fit() {
-        assert_eq!(mascot_variant(56, 22), Some(Mascot::Wide));
-        assert_eq!(mascot_variant(55, 22), Some(Mascot::Compact));
-        assert_eq!(mascot_variant(56, 21), Some(Mascot::Compact));
-        assert_eq!(mascot_variant(40, 16), Some(Mascot::Compact));
-        assert_eq!(mascot_variant(39, 16), None);
-        assert_eq!(mascot_variant(40, 15), None);
+    fn idle_mascot_picks_the_largest_fit() {
+        assert!(idle_mascot(FULL.0, FULL.1).is_some());
+        assert_eq!(
+            idle_mascot(FULL.0, FULL.1).unwrap().lines.len(),
+            usize::from(FULL.1)
+        );
+        assert_eq!(
+            idle_mascot(FULL.0 - 1, FULL.1).unwrap().lines.len(),
+            usize::from(COMPACT.1)
+        );
+        assert_eq!(
+            idle_mascot(COMPACT.0, COMPACT.1).unwrap().lines.len(),
+            usize::from(COMPACT.1)
+        );
+        assert!(idle_mascot(COMPACT.0 - 1, COMPACT.1).is_none());
+        assert!(idle_mascot(COMPACT.0, COMPACT.1 - 1).is_none());
     }
 
     #[test]
-    fn help_mascot_requires_a_tty_color_and_enough_columns() {
-        assert_eq!(help_mascot(false, false, Some(80)), None);
-        assert_eq!(help_mascot(true, true, Some(80)), None);
-        assert_eq!(help_mascot(true, false, None), None);
-        assert_eq!(help_mascot(true, false, Some(39)), None);
-        assert_eq!(help_mascot(true, false, Some(40)), Some(MASCOT_40));
-        assert_eq!(help_mascot(true, false, Some(56)), Some(MASCOT_56));
+    fn help_mascot_requires_a_tty_and_enough_columns() {
+        assert_eq!(help_mascot(false, Some(120)), None);
+        assert_eq!(help_mascot(true, None), None);
+        assert_eq!(help_mascot(true, Some(COMPACT.0 - 1)), None);
+        assert_eq!(help_mascot(true, Some(COMPACT.0)), Some(MASCOT_COMPACT));
+        assert_eq!(help_mascot(true, Some(80)), Some(MASCOT_COMPACT));
+        assert_eq!(help_mascot(true, Some(FULL.0)), Some(MASCOT));
+        assert_eq!(help_mascot(true, Some(120)), Some(MASCOT));
     }
 
     #[test]
