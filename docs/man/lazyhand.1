@@ -86,7 +86,7 @@ Piped or non-TTY invocations print command usage instead.
 Configure the model provider, API key, and editor hints for this machine.
 .TP
 .B new
-Create a project from a built-in template.
+Create a project.
 .TP
 .B completions
 Print or install shell completions.
@@ -163,10 +163,9 @@ Repeatable.
 .TP
 .B \-\-no\-tui
 Run directly even on an interactive terminal.
-.TP
-.B \-\-tui
-Open the interactive run view.
-Requires a TTY and no supplied inputs.
+On a TTY,
+.B lazyhand run
+with no supplied inputs opens the interactive view by default.
 .TP
 .B \-\-dry\-run
 Allow reads and stub mutating capabilities.
