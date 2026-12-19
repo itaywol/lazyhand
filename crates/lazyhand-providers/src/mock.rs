@@ -72,24 +72,11 @@ impl MockProvider {
         }
     }
 
-    pub fn set_caps(&self, caps: ProviderCaps) {
-        *self.caps.lock().unwrap() = caps;
-    }
-
     pub fn from_fixture_dir(id: impl Into<String>, dir: impl Into<PathBuf>) -> Self {
         Self {
             fixture_dir: Some(dir.into()),
             ..Self::new(id)
         }
-    }
-
-    pub fn push_response(&self, prompt_name: impl Into<String>, resp: DecisionResponse) {
-        self.by_prompt
-            .lock()
-            .unwrap()
-            .entry(prompt_name.into())
-            .or_default()
-            .push_back(resp);
     }
 
     pub fn set_sticky_response(&self, prompt_name: impl Into<String>, resp: DecisionResponse) {

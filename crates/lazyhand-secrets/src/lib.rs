@@ -10,7 +10,7 @@ pub use paths::{CONFIG_DIR_ENV, credentials_path, user_config_dir, user_config_p
 pub use provider::{ChainSecretProvider, EnvSecretProvider, MapSecretProvider, SecretProvider};
 pub use redactor::Redactor;
 pub use secret::{Secret, SecretError, SecretFormat, SecretName, SecretRef};
-pub use store::{StoredAt, delete_secret, store_secret};
+pub use store::{StoredAt, store_secret};
 
 #[cfg(test)]
 mod tests {

@@ -53,17 +53,6 @@ impl KeychainSecretProvider {
             None => Err(unavailable(name)),
         }
     }
-
-    pub(crate) fn delete(name: &SecretName) -> Result<(), SecretError> {
-        if !Self::available() {
-            return Ok(());
-        }
-        let owned = name.0.clone();
-        match with_timeout(move || delete_password(&owned)) {
-            Some(result) => result,
-            None => Ok(()),
-        }
-    }
 }
 
 fn keychain_disabled() -> bool {
@@ -101,14 +90,6 @@ fn write_password(name: &str, secret: &str) -> Result<(), SecretError> {
     entry
         .set_password(secret)
         .map_err(|err| keyring_error(name, &err))
-}
-
-fn delete_password(name: &str) -> Result<(), SecretError> {
-    let entry = keyring::Entry::new(SERVICE, name).map_err(|err| keyring_error(name, &err))?;
-    match entry.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(err) => Err(keyring_error(name, &err)),
-    }
 }
 
 fn keyring_error(name: &str, err: &keyring::Error) -> SecretError {

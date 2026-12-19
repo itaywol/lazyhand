@@ -267,16 +267,6 @@ impl PolicyEngine {
         &self.enforcer
     }
 
-    pub fn register_channel(
-        &mut self,
-        name: impl Into<String>,
-        channel: Arc<dyn ApprovalChannel>,
-        timeout: Duration,
-    ) {
-        self.channels
-            .insert(name.into(), ChannelEntry { channel, timeout });
-    }
-
     /// Replace terminal I/O only. Names (including "terminal") are user-defined.
     pub fn replace_terminal_channel(&mut self, channel: Arc<dyn ApprovalChannel>) {
         for candidate in self
