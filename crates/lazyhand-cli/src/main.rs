@@ -2,7 +2,7 @@ use std::io::IsTerminal;
 use std::process::ExitCode;
 
 use clap::Parser;
-use lazyhand_cli::{Cli, dispatch};
+use lazyhand_cli::{Cli, dispatch, maybe_print_help_mascot};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -12,6 +12,7 @@ async fn main() -> ExitCode {
     {
         Cli::parse_from(["lazyhand", "tui"])
     } else {
+        maybe_print_help_mascot();
         Cli::parse()
     };
     match dispatch(cli).await {
