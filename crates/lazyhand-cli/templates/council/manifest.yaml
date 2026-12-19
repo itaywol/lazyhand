@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=./manifest.schema.json
+schema: lazyhand/1
+name: root
+version: 0.1.0
+description: Gather three independent views and synthesize one verdict.
+
+inputs:
+  task: { type: string, required: true, description: Question for the council. }
+
+outputs:
+  verdict: { type: string }
+  rationale: { type: string }
+
+limits:
+  timeout: 3m
+  memory: 256MiB
+  folders:
+    read: ["./"]
+    write: []
+  hosts: []
+  max_agent_steps: 4
+  max_agent_tokens: 16384
+
+grants: []
+
+providers:
+  default: __PROVIDER__
+  allow: [__PROVIDER__]

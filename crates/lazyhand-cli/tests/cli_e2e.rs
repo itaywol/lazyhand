@@ -743,7 +743,7 @@ fn write_simple_harness(dir: &std::path::Path, name: &str) {
 }
 
 #[test]
-fn starter_recovers_only_the_interrupted_pass_writes() {
+fn self_evolving_workflow_recovers_only_the_interrupted_pass_writes() {
     let tmp = tempfile::tempdir().unwrap();
     let config = tmp.path().join(".config-home");
     std::fs::create_dir_all(&config).unwrap();
@@ -1519,7 +1519,12 @@ fn cli_init_noninteractive_show_and_new_inherits_the_global_default() {
     AssertCommand::new(lazyhand_bin())
         .env("LAZYHAND_CONFIG_DIR", &config)
         .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
-        .args(["new", starter.to_str().unwrap(), "--template", "starter"])
+        .args([
+            "new",
+            starter.to_str().unwrap(),
+            "--template",
+            "self-evolving-workflow",
+        ])
         .assert()
         .success()
         .stdout(predicate::str::contains("13 passed, 0 failed"))
@@ -1557,6 +1562,106 @@ fn cli_init_noninteractive_show_and_new_inherits_the_global_default() {
     let bare_lua = std::fs::read_to_string(bare.join("harness.lua")).unwrap();
     assert!(!bare_lua.contains("evolve"), "{bare_lua}");
     assert!(!bare.join("prompts").exists());
+
+    let agent = tmp.path().join("agent-workflows");
+    AssertCommand::new(lazyhand_bin())
+        .env("LAZYHAND_CONFIG_DIR", &config)
+        .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
+        .args(["new", agent.to_str().unwrap(), "--template", "agent"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("1 passed, 0 failed"))
+        .stdout(predicate::str::contains(
+            "lazyhand run \"check git status\"",
+        ));
+    let agent_lua = std::fs::read_to_string(agent.join("harness.lua")).unwrap();
+    assert!(agent_lua.contains("agent.run"), "{agent_lua}");
+    assert!(agent_lua.contains("step(\"run_agent\""), "{agent_lua}");
+    let agent_manifest = std::fs::read_to_string(agent.join("manifest.yaml")).unwrap();
+    assert!(agent_manifest.contains("fs.read"), "{agent_manifest}");
+    assert!(
+        agent_manifest.contains("default: openai"),
+        "{agent_manifest}"
+    );
+
+    let judge = tmp.path().join("judge-workflows");
+    AssertCommand::new(lazyhand_bin())
+        .env("LAZYHAND_CONFIG_DIR", &config)
+        .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
+        .args(["new", judge.to_str().unwrap(), "--template", "judge"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("1 passed, 0 failed"))
+        .stdout(predicate::str::contains("--input candidate="));
+    let judge_lua = std::fs::read_to_string(judge.join("harness.lua")).unwrap();
+    assert!(judge_lua.contains("agent.run"), "{judge_lua}");
+    assert!(judge_lua.contains("verdict"), "{judge_lua}");
+    let judge_manifest = std::fs::read_to_string(judge.join("manifest.yaml")).unwrap();
+    assert!(judge_manifest.contains("criteria:"), "{judge_manifest}");
+    assert!(judge_manifest.contains("grants: []"), "{judge_manifest}");
+
+    for template in [
+        "router",
+        "pipeline",
+        "approval-gate",
+        "map-reduce",
+        "diff-watch",
+        "critic-loop",
+        "plan-execute-verify",
+        "best-of-n",
+        "council",
+        "guardrail",
+    ] {
+        let dir = tmp.path().join(format!("{template}-workflows"));
+        AssertCommand::new(lazyhand_bin())
+            .env("LAZYHAND_CONFIG_DIR", &config)
+            .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
+            .args([
+                "new",
+                dir.to_str().unwrap(),
+                "--template",
+                template,
+                "--no-lsp",
+                "--non-interactive",
+            ])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("0 failed"));
+        assert!(dir.join("harness.lua").is_file(), "{template}");
+        assert!(dir.join("manifest.yaml").is_file(), "{template}");
+    }
+}
+
+#[test]
+fn cli_missing_workspace_prints_onboarding_help() {
+    let tmp = tempfile::tempdir().unwrap();
+    let empty = tmp.path().join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+
+    AssertCommand::new(lazyhand_bin())
+        .current_dir(&empty)
+        .arg("tui")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("lazyhand init"))
+        .stderr(predicate::str::contains("lazyhand new <name>"))
+        .stderr(predicate::str::contains("--template"))
+        .stderr(predicate::str::contains("cd <workspace> && lazyhand"))
+        .stderr(predicate::str::contains("no lazyhand.toml workspace found").not());
+
+    AssertCommand::new(lazyhand_bin())
+        .current_dir(&empty)
+        .args(["check"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("lazyhand new"))
+        .stderr(predicate::str::contains("pass a harness path"));
+
+    AssertCommand::new(lazyhand_bin())
+        .current_dir(&empty)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Usage:"));
 }
 
 #[test]

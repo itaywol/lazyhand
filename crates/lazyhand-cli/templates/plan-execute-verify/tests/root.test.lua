@@ -1,0 +1,11 @@
+local t = require("lazyhand.test")
+
+t.test("plans, executes, and verifies", function()
+  t.mock.agent("plan", { turns = { { content = { plan = "Name two checks." } } } })
+  t.mock.agent("execute", { turns = { { content = { result = "fmt, then test" } } } })
+  t.mock.agent("verify", { turns = { { content = { pass = true } } } })
+  local out = t.run({ task = "list the next two release checks" })
+  t.expect(out.plan):equals("Name two checks.")
+  t.expect(out.result):equals("fmt, then test")
+  t.expect(out.verified):is_true()
+end)

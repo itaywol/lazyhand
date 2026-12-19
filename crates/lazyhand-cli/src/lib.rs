@@ -12,6 +12,15 @@ use anyhow::Result;
 
 pub use cli::Cli;
 
+pub fn cwd_can_open_workspace() -> bool {
+    commands::onboard::cwd_can_open_workspace()
+}
+
+pub fn missing_workspace_help_for_cwd() -> String {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    commands::onboard::missing_workspace_help_for(&cwd)
+}
+
 pub async fn dispatch(cli: Cli) -> Result<ExitCode> {
     commands::dispatch(cli.command).await
 }

@@ -12,50 +12,50 @@ use crate::commands::init_lsp;
 use crate::commands::presets::{kind_name, preset_for_alias, valid_alias};
 use crate::commands::test::{self, TestArgs};
 
-const STARTER_FILES: &[(&str, &str)] = &[
+const SELF_EVOLVING_WORKFLOW_FILES: &[(&str, &str)] = &[
     (
         "lazyhand.toml",
-        include_str!("../../templates/starter/lazyhand.toml"),
+        include_str!("../../templates/self-evolving-workflow/lazyhand.toml"),
     ),
     (
         ".gitignore",
-        include_str!("../../templates/starter/.gitignore"),
+        include_str!("../../templates/self-evolving-workflow/.gitignore"),
     ),
     (
         "README.md",
-        include_str!("../../templates/starter/README.md"),
+        include_str!("../../templates/self-evolving-workflow/README.md"),
     ),
     (
         "manifest.yaml",
-        include_str!("../../templates/starter/manifest.yaml"),
+        include_str!("../../templates/self-evolving-workflow/manifest.yaml"),
     ),
     (
         "harness.lua",
-        include_str!("../../templates/starter/harness.lua"),
+        include_str!("../../templates/self-evolving-workflow/harness.lua"),
     ),
     (
         "prompts/route.md",
-        include_str!("../../templates/starter/prompts/route.md"),
+        include_str!("../../templates/self-evolving-workflow/prompts/route.md"),
     ),
     (
         "prompts/explore.md",
-        include_str!("../../templates/starter/prompts/explore.md"),
+        include_str!("../../templates/self-evolving-workflow/prompts/explore.md"),
     ),
     (
         "prompts/criteria.md",
-        include_str!("../../templates/starter/prompts/criteria.md"),
+        include_str!("../../templates/self-evolving-workflow/prompts/criteria.md"),
     ),
     (
         "prompts/evolve.md",
-        include_str!("../../templates/starter/prompts/evolve.md"),
+        include_str!("../../templates/self-evolving-workflow/prompts/evolve.md"),
     ),
     (
         "prompts/acceptance.md",
-        include_str!("../../templates/starter/prompts/acceptance.md"),
+        include_str!("../../templates/self-evolving-workflow/prompts/acceptance.md"),
     ),
     (
         "tests/root.test.lua",
-        include_str!("../../templates/starter/tests/root.test.lua"),
+        include_str!("../../templates/self-evolving-workflow/tests/root.test.lua"),
     ),
 ];
 
@@ -82,9 +82,440 @@ const BARE_FILES: &[(&str, &str)] = &[
     ),
 ];
 
+const AGENT_FILES: &[(&str, &str)] = &[
+    (
+        "lazyhand.toml",
+        include_str!("../../templates/agent/lazyhand.toml"),
+    ),
+    (
+        ".gitignore",
+        include_str!("../../templates/agent/.gitignore"),
+    ),
+    ("README.md", include_str!("../../templates/agent/README.md")),
+    (
+        "manifest.yaml",
+        include_str!("../../templates/agent/manifest.yaml"),
+    ),
+    (
+        "harness.lua",
+        include_str!("../../templates/agent/harness.lua"),
+    ),
+    (
+        "prompts/task.md",
+        include_str!("../../templates/agent/prompts/task.md"),
+    ),
+    (
+        "tests/root.test.lua",
+        include_str!("../../templates/agent/tests/root.test.lua"),
+    ),
+];
+
+const JUDGE_FILES: &[(&str, &str)] = &[
+    (
+        "lazyhand.toml",
+        include_str!("../../templates/judge/lazyhand.toml"),
+    ),
+    (
+        ".gitignore",
+        include_str!("../../templates/judge/.gitignore"),
+    ),
+    ("README.md", include_str!("../../templates/judge/README.md")),
+    (
+        "manifest.yaml",
+        include_str!("../../templates/judge/manifest.yaml"),
+    ),
+    (
+        "harness.lua",
+        include_str!("../../templates/judge/harness.lua"),
+    ),
+    (
+        "prompts/judge.md",
+        include_str!("../../templates/judge/prompts/judge.md"),
+    ),
+    (
+        "tests/root.test.lua",
+        include_str!("../../templates/judge/tests/root.test.lua"),
+    ),
+];
+
+const ROUTER_FILES: &[(&str, &str)] = &[
+    (
+        "lazyhand.toml",
+        include_str!("../../templates/router/lazyhand.toml"),
+    ),
+    (
+        ".gitignore",
+        include_str!("../../templates/router/.gitignore"),
+    ),
+    (
+        "README.md",
+        include_str!("../../templates/router/README.md"),
+    ),
+    (
+        "manifest.yaml",
+        include_str!("../../templates/router/manifest.yaml"),
+    ),
+    (
+        "harness.lua",
+        include_str!("../../templates/router/harness.lua"),
+    ),
+    (
+        "prompts/extract.md",
+        include_str!("../../templates/router/prompts/extract.md"),
+    ),
+    (
+        "prompts/route.md",
+        include_str!("../../templates/router/prompts/route.md"),
+    ),
+    (
+        "prompts/summarize.md",
+        include_str!("../../templates/router/prompts/summarize.md"),
+    ),
+    (
+        "tests/root.test.lua",
+        include_str!("../../templates/router/tests/root.test.lua"),
+    ),
+];
+
+const PIPELINE_FILES: &[(&str, &str)] = &[
+    (
+        "lazyhand.toml",
+        include_str!("../../templates/pipeline/lazyhand.toml"),
+    ),
+    (
+        ".gitignore",
+        include_str!("../../templates/pipeline/.gitignore"),
+    ),
+    (
+        "README.md",
+        include_str!("../../templates/pipeline/README.md"),
+    ),
+    (
+        "manifest.yaml",
+        include_str!("../../templates/pipeline/manifest.yaml"),
+    ),
+    (
+        "harness.lua",
+        include_str!("../../templates/pipeline/harness.lua"),
+    ),
+    (
+        "prompts/extract.md",
+        include_str!("../../templates/pipeline/prompts/extract.md"),
+    ),
+    (
+        "tests/root.test.lua",
+        include_str!("../../templates/pipeline/tests/root.test.lua"),
+    ),
+];
+
+const APPROVAL_GATE_FILES: &[(&str, &str)] = &[
+    (
+        "lazyhand.toml",
+        include_str!("../../templates/approval-gate/lazyhand.toml"),
+    ),
+    (
+        ".gitignore",
+        include_str!("../../templates/approval-gate/.gitignore"),
+    ),
+    (
+        "README.md",
+        include_str!("../../templates/approval-gate/README.md"),
+    ),
+    (
+        "manifest.yaml",
+        include_str!("../../templates/approval-gate/manifest.yaml"),
+    ),
+    (
+        "harness.lua",
+        include_str!("../../templates/approval-gate/harness.lua"),
+    ),
+    (
+        "prompts/draft.md",
+        include_str!("../../templates/approval-gate/prompts/draft.md"),
+    ),
+    (
+        "tests/root.test.lua",
+        include_str!("../../templates/approval-gate/tests/root.test.lua"),
+    ),
+];
+
+const MAP_REDUCE_FILES: &[(&str, &str)] = &[
+    (
+        "lazyhand.toml",
+        include_str!("../../templates/map-reduce/lazyhand.toml"),
+    ),
+    (
+        ".gitignore",
+        include_str!("../../templates/map-reduce/.gitignore"),
+    ),
+    (
+        "README.md",
+        include_str!("../../templates/map-reduce/README.md"),
+    ),
+    (
+        "manifest.yaml",
+        include_str!("../../templates/map-reduce/manifest.yaml"),
+    ),
+    (
+        "harness.lua",
+        include_str!("../../templates/map-reduce/harness.lua"),
+    ),
+    (
+        "data/alpha.txt",
+        include_str!("../../templates/map-reduce/data/alpha.txt"),
+    ),
+    (
+        "data/beta.txt",
+        include_str!("../../templates/map-reduce/data/beta.txt"),
+    ),
+    (
+        "prompts/summarize.md",
+        include_str!("../../templates/map-reduce/prompts/summarize.md"),
+    ),
+    (
+        "prompts/synthesize.md",
+        include_str!("../../templates/map-reduce/prompts/synthesize.md"),
+    ),
+    (
+        "tests/root.test.lua",
+        include_str!("../../templates/map-reduce/tests/root.test.lua"),
+    ),
+];
+
+const DIFF_WATCH_FILES: &[(&str, &str)] = &[
+    (
+        "lazyhand.toml",
+        include_str!("../../templates/diff-watch/lazyhand.toml"),
+    ),
+    (
+        ".gitignore",
+        include_str!("../../templates/diff-watch/.gitignore"),
+    ),
+    (
+        "README.md",
+        include_str!("../../templates/diff-watch/README.md"),
+    ),
+    (
+        "manifest.yaml",
+        include_str!("../../templates/diff-watch/manifest.yaml"),
+    ),
+    (
+        "harness.lua",
+        include_str!("../../templates/diff-watch/harness.lua"),
+    ),
+    (
+        "prompts/summarize.md",
+        include_str!("../../templates/diff-watch/prompts/summarize.md"),
+    ),
+    (
+        "snapshot.txt",
+        include_str!("../../templates/diff-watch/snapshot.txt"),
+    ),
+    (
+        "state.txt",
+        include_str!("../../templates/diff-watch/state.txt"),
+    ),
+    (
+        "tests/root.test.lua",
+        include_str!("../../templates/diff-watch/tests/root.test.lua"),
+    ),
+];
+
+const CRITIC_LOOP_FILES: &[(&str, &str)] = &[
+    (
+        "lazyhand.toml",
+        include_str!("../../templates/critic-loop/lazyhand.toml"),
+    ),
+    (
+        ".gitignore",
+        include_str!("../../templates/critic-loop/.gitignore"),
+    ),
+    (
+        "README.md",
+        include_str!("../../templates/critic-loop/README.md"),
+    ),
+    (
+        "manifest.yaml",
+        include_str!("../../templates/critic-loop/manifest.yaml"),
+    ),
+    (
+        "harness.lua",
+        include_str!("../../templates/critic-loop/harness.lua"),
+    ),
+    (
+        "prompts/critique.md",
+        include_str!("../../templates/critic-loop/prompts/critique.md"),
+    ),
+    (
+        "prompts/draft.md",
+        include_str!("../../templates/critic-loop/prompts/draft.md"),
+    ),
+    (
+        "tests/root.test.lua",
+        include_str!("../../templates/critic-loop/tests/root.test.lua"),
+    ),
+];
+
+const PLAN_EXECUTE_VERIFY_FILES: &[(&str, &str)] = &[
+    (
+        "lazyhand.toml",
+        include_str!("../../templates/plan-execute-verify/lazyhand.toml"),
+    ),
+    (
+        ".gitignore",
+        include_str!("../../templates/plan-execute-verify/.gitignore"),
+    ),
+    (
+        "README.md",
+        include_str!("../../templates/plan-execute-verify/README.md"),
+    ),
+    (
+        "manifest.yaml",
+        include_str!("../../templates/plan-execute-verify/manifest.yaml"),
+    ),
+    (
+        "harness.lua",
+        include_str!("../../templates/plan-execute-verify/harness.lua"),
+    ),
+    (
+        "prompts/execute.md",
+        include_str!("../../templates/plan-execute-verify/prompts/execute.md"),
+    ),
+    (
+        "prompts/plan.md",
+        include_str!("../../templates/plan-execute-verify/prompts/plan.md"),
+    ),
+    (
+        "prompts/verify.md",
+        include_str!("../../templates/plan-execute-verify/prompts/verify.md"),
+    ),
+    (
+        "tests/root.test.lua",
+        include_str!("../../templates/plan-execute-verify/tests/root.test.lua"),
+    ),
+];
+
+const BEST_OF_N_FILES: &[(&str, &str)] = &[
+    (
+        "lazyhand.toml",
+        include_str!("../../templates/best-of-n/lazyhand.toml"),
+    ),
+    (
+        ".gitignore",
+        include_str!("../../templates/best-of-n/.gitignore"),
+    ),
+    (
+        "README.md",
+        include_str!("../../templates/best-of-n/README.md"),
+    ),
+    (
+        "manifest.yaml",
+        include_str!("../../templates/best-of-n/manifest.yaml"),
+    ),
+    (
+        "harness.lua",
+        include_str!("../../templates/best-of-n/harness.lua"),
+    ),
+    (
+        "prompts/candidate.md",
+        include_str!("../../templates/best-of-n/prompts/candidate.md"),
+    ),
+    (
+        "prompts/pick.md",
+        include_str!("../../templates/best-of-n/prompts/pick.md"),
+    ),
+    (
+        "tests/root.test.lua",
+        include_str!("../../templates/best-of-n/tests/root.test.lua"),
+    ),
+];
+
+const COUNCIL_FILES: &[(&str, &str)] = &[
+    (
+        "lazyhand.toml",
+        include_str!("../../templates/council/lazyhand.toml"),
+    ),
+    (
+        ".gitignore",
+        include_str!("../../templates/council/.gitignore"),
+    ),
+    (
+        "README.md",
+        include_str!("../../templates/council/README.md"),
+    ),
+    (
+        "manifest.yaml",
+        include_str!("../../templates/council/manifest.yaml"),
+    ),
+    (
+        "harness.lua",
+        include_str!("../../templates/council/harness.lua"),
+    ),
+    (
+        "prompts/member.md",
+        include_str!("../../templates/council/prompts/member.md"),
+    ),
+    (
+        "prompts/synthesize.md",
+        include_str!("../../templates/council/prompts/synthesize.md"),
+    ),
+    (
+        "tests/root.test.lua",
+        include_str!("../../templates/council/tests/root.test.lua"),
+    ),
+];
+
+const GUARDRAIL_FILES: &[(&str, &str)] = &[
+    (
+        "lazyhand.toml",
+        include_str!("../../templates/guardrail/lazyhand.toml"),
+    ),
+    (
+        ".gitignore",
+        include_str!("../../templates/guardrail/.gitignore"),
+    ),
+    (
+        "README.md",
+        include_str!("../../templates/guardrail/README.md"),
+    ),
+    (
+        "manifest.yaml",
+        include_str!("../../templates/guardrail/manifest.yaml"),
+    ),
+    (
+        "harness.lua",
+        include_str!("../../templates/guardrail/harness.lua"),
+    ),
+    (
+        "prompts/policy.md",
+        include_str!("../../templates/guardrail/prompts/policy.md"),
+    ),
+    (
+        "prompts/propose.md",
+        include_str!("../../templates/guardrail/prompts/propose.md"),
+    ),
+    (
+        "tests/root.test.lua",
+        include_str!("../../templates/guardrail/tests/root.test.lua"),
+    ),
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum ProjectTemplate {
-    Starter,
+    SelfEvolvingWorkflow,
+    Agent,
+    Judge,
+    Router,
+    Pipeline,
+    ApprovalGate,
+    MapReduce,
+    DiffWatch,
+    CriticLoop,
+    PlanExecuteVerify,
+    #[value(name = "best-of-n")]
+    BestOfN,
+    Council,
+    Guardrail,
     Bare,
 }
 
@@ -105,7 +536,8 @@ pub(crate) struct NewArgs {
     #[arg(default_value = ".")]
     pub(crate) dir: PathBuf,
 
-    /// Project template. When omitted on a TTY, prompts; otherwise `starter`.
+    /// Project template. When omitted on a TTY, prompts; otherwise `self-evolving-workflow`.
+    /// Run `lazyhand new --help` for the full list.
     #[arg(long, value_enum)]
     pub(crate) template: Option<ProjectTemplate>,
 
@@ -138,10 +570,7 @@ pub(crate) async fn execute(args: NewArgs) -> Result<ExitCode> {
     }
 
     let mut planned = Vec::new();
-    let sources = match template {
-        ProjectTemplate::Starter => STARTER_FILES,
-        ProjectTemplate::Bare => BARE_FILES,
-    };
+    let sources = template_files(template);
     for &(rel, raw) in sources {
         let mut content = render_file(template, rel, raw, &scaffold);
         if rel == "lazyhand.toml" {
@@ -173,8 +602,8 @@ pub(crate) async fn execute(args: NewArgs) -> Result<ExitCode> {
     std::fs::create_dir_all(&args.dir)
         .with_context(|| format!("failed to create `{}`", args.dir.display()))?;
     let dirs = match template {
-        ProjectTemplate::Starter => &[DRAFTS_DIR, RUNS_DIR][..],
-        ProjectTemplate::Bare => &[RUNS_DIR][..],
+        ProjectTemplate::SelfEvolvingWorkflow => &[DRAFTS_DIR, RUNS_DIR][..],
+        _ => &[RUNS_DIR][..],
     };
     for dir in dirs {
         std::fs::create_dir_all(args.dir.join(dir))
@@ -208,7 +637,7 @@ pub(crate) async fn execute(args: NewArgs) -> Result<ExitCode> {
     .await?;
     let failed = check_code != ExitCode::SUCCESS || test_code != ExitCode::SUCCESS;
     if !failed {
-        println!("Ready: {}", ready_command(&args.dir));
+        println!("Ready: {}", ready_command(&args.dir, template));
     }
     if prompts_enabled(args.non_interactive) {
         crate::setup::offer_workspace_vscode(&args.dir, args.force);
@@ -231,17 +660,73 @@ fn choose_template(
         return Ok(template);
     }
     if !interactive {
-        return Ok(ProjectTemplate::Starter);
+        return Ok(ProjectTemplate::SelfEvolvingWorkflow);
     }
     cliclack::intro("lazyhand new")?;
     let template = cliclack::select("Template")
         .item(
-            ProjectTemplate::Starter,
-            "Starter",
+            ProjectTemplate::SelfEvolvingWorkflow,
+            "Self-evolving workflow",
             "route, explore, and draft workflows",
         )
+        .item(ProjectTemplate::Agent, "Agent", "one agent.run on a task")
+        .item(
+            ProjectTemplate::Judge,
+            "Judge",
+            "grade a candidate against criteria",
+        )
+        .item(
+            ProjectTemplate::Router,
+            "Router",
+            "classify, then dispatch in Lua",
+        )
+        .item(
+            ProjectTemplate::Pipeline,
+            "Pipeline",
+            "extract, validate, and write",
+        )
+        .item(
+            ProjectTemplate::ApprovalGate,
+            "Approval gate",
+            "draft, then write after approval",
+        )
+        .item(
+            ProjectTemplate::MapReduce,
+            "Map-reduce",
+            "summarize files, then synthesize",
+        )
+        .item(
+            ProjectTemplate::DiffWatch,
+            "Diff watch",
+            "skip the model when nothing changed",
+        )
+        .item(
+            ProjectTemplate::CriticLoop,
+            "Critic loop",
+            "draft, critique, and retry",
+        )
+        .item(
+            ProjectTemplate::PlanExecuteVerify,
+            "Plan-execute-verify",
+            "plan, execute, then verify",
+        )
+        .item(
+            ProjectTemplate::BestOfN,
+            "Best of n",
+            "compare candidates and pick a winner",
+        )
+        .item(
+            ProjectTemplate::Council,
+            "Council",
+            "three views, one verdict",
+        )
+        .item(
+            ProjectTemplate::Guardrail,
+            "Guardrail",
+            "propose, then check policy",
+        )
         .item(ProjectTemplate::Bare, "Bare", "one task in, one result out")
-        .initial_value(ProjectTemplate::Starter)
+        .initial_value(ProjectTemplate::SelfEvolvingWorkflow)
         .interact()?;
     cliclack::outro("Creating the project")?;
     Ok(template)
@@ -304,12 +789,12 @@ fn scaffold_from(global: &UserConfig, explicit: Option<&str>) -> Result<Scaffold
 
 fn render_file(template: ProjectTemplate, rel: &str, raw: &str, scaffold: &Scaffold) -> String {
     match template {
-        ProjectTemplate::Bare => render_bare(rel, raw, scaffold),
-        ProjectTemplate::Starter => render_starter(rel, raw, scaffold),
+        ProjectTemplate::SelfEvolvingWorkflow => render_self_evolving_workflow(rel, raw, scaffold),
+        _ => render_simple(rel, raw, scaffold),
     }
 }
 
-fn render_bare(rel: &str, raw: &str, scaffold: &Scaffold) -> String {
+fn render_simple(rel: &str, raw: &str, scaffold: &Scaffold) -> String {
     match rel {
         "manifest.yaml" => raw.replace("__PROVIDER__", &scaffold.alias),
         "lazyhand.toml" if scaffold.include_provider_block => {
@@ -319,7 +804,7 @@ fn render_bare(rel: &str, raw: &str, scaffold: &Scaffold) -> String {
     }
 }
 
-fn render_starter(rel: &str, raw: &str, scaffold: &Scaffold) -> String {
+fn render_self_evolving_workflow(rel: &str, raw: &str, scaffold: &Scaffold) -> String {
     let api = scaffold.kind == ProviderKind::OpenaiCompat;
     match rel {
         "lazyhand.toml" if scaffold.include_provider_block && api => {
@@ -393,15 +878,52 @@ fn strip_provider_block(raw: &str) -> String {
     out
 }
 
+fn template_files(template: ProjectTemplate) -> &'static [(&'static str, &'static str)] {
+    match template {
+        ProjectTemplate::SelfEvolvingWorkflow => SELF_EVOLVING_WORKFLOW_FILES,
+        ProjectTemplate::Agent => AGENT_FILES,
+        ProjectTemplate::Judge => JUDGE_FILES,
+        ProjectTemplate::Router => ROUTER_FILES,
+        ProjectTemplate::Pipeline => PIPELINE_FILES,
+        ProjectTemplate::ApprovalGate => APPROVAL_GATE_FILES,
+        ProjectTemplate::MapReduce => MAP_REDUCE_FILES,
+        ProjectTemplate::DiffWatch => DIFF_WATCH_FILES,
+        ProjectTemplate::CriticLoop => CRITIC_LOOP_FILES,
+        ProjectTemplate::PlanExecuteVerify => PLAN_EXECUTE_VERIFY_FILES,
+        ProjectTemplate::BestOfN => BEST_OF_N_FILES,
+        ProjectTemplate::Council => COUNCIL_FILES,
+        ProjectTemplate::Guardrail => GUARDRAIL_FILES,
+        ProjectTemplate::Bare => BARE_FILES,
+    }
+}
+
 fn template_name(template: ProjectTemplate) -> &'static str {
     match template {
-        ProjectTemplate::Starter => "starter",
+        ProjectTemplate::SelfEvolvingWorkflow => "self-evolving-workflow",
+        ProjectTemplate::Agent => "agent",
+        ProjectTemplate::Judge => "judge",
+        ProjectTemplate::Router => "router",
+        ProjectTemplate::Pipeline => "pipeline",
+        ProjectTemplate::ApprovalGate => "approval-gate",
+        ProjectTemplate::MapReduce => "map-reduce",
+        ProjectTemplate::DiffWatch => "diff-watch",
+        ProjectTemplate::CriticLoop => "critic-loop",
+        ProjectTemplate::PlanExecuteVerify => "plan-execute-verify",
+        ProjectTemplate::BestOfN => "best-of-n",
+        ProjectTemplate::Council => "council",
+        ProjectTemplate::Guardrail => "guardrail",
         ProjectTemplate::Bare => "bare",
     }
 }
 
-fn ready_command(dir: &Path) -> String {
-    let run = "lazyhand run \"check git status\"";
+fn ready_command(dir: &Path, template: ProjectTemplate) -> String {
+    let run = match template {
+        ProjectTemplate::Judge => "lazyhand run --input candidate=\"...\" --input criteria=\"...\"",
+        ProjectTemplate::Pipeline => "lazyhand run --input text=\"...\"",
+        ProjectTemplate::MapReduce => "lazyhand run --input dir=data",
+        ProjectTemplate::DiffWatch => "lazyhand run",
+        _ => "lazyhand run \"check git status\"",
+    };
     if dir == Path::new(".") {
         run.to_string()
     } else {
@@ -431,25 +953,25 @@ mod tests {
     }
 
     #[test]
-    fn starter_presets_render_manifest_limits_and_can_omit_a_global_provider() {
-        let toml_raw = STARTER_FILES
+    fn self_evolving_workflow_presets_render_manifest_limits_and_can_omit_a_global_provider() {
+        let toml_raw = SELF_EVOLVING_WORKFLOW_FILES
             .iter()
             .find(|(rel, _)| *rel == "lazyhand.toml")
             .unwrap()
             .1;
-        let manifest_raw = STARTER_FILES
+        let manifest_raw = SELF_EVOLVING_WORKFLOW_FILES
             .iter()
             .find(|(rel, _)| *rel == "manifest.yaml")
             .unwrap()
             .1;
-        let harness_raw = STARTER_FILES
+        let harness_raw = SELF_EVOLVING_WORKFLOW_FILES
             .iter()
             .find(|(rel, _)| *rel == "harness.lua")
             .unwrap()
             .1;
 
         let ollama = scaffold("ollama", ProviderKind::Ollama, true);
-        let manifest = render_starter("manifest.yaml", manifest_raw, &ollama);
+        let manifest = render_self_evolving_workflow("manifest.yaml", manifest_raw, &ollama);
         assert!(manifest.starts_with("# yaml-language-server: $schema=./manifest.schema.json\n"));
         assert!(manifest.contains("default: ollama"));
         let parsed: lazyhand_format::Manifest =
@@ -458,12 +980,13 @@ mod tests {
         assert_eq!(parsed.limits.max_agent_steps, 12);
 
         let openai = scaffold("openai", ProviderKind::OpenaiCompat, true);
-        let rendered_toml = render_starter("lazyhand.toml", toml_raw, &openai);
+        let rendered_toml = render_self_evolving_workflow("lazyhand.toml", toml_raw, &openai);
         assert!(rendered_toml.contains("[providers.openai]"));
         assert!(rendered_toml.contains("kind = \"openai_compat\""));
         assert!(rendered_toml.contains("OPENAI_API_KEY"));
         assert!(!rendered_toml.contains("[providers.ollama]"));
-        let rendered_manifest = render_starter("manifest.yaml", manifest_raw, &openai);
+        let rendered_manifest =
+            render_self_evolving_workflow("manifest.yaml", manifest_raw, &openai);
         assert!(rendered_manifest.contains("default: openai"));
         assert!(rendered_manifest.contains("allow: [openai]"));
         let parsed: lazyhand_format::Manifest = lazyhand_format::yaml::parse_yaml(
@@ -474,12 +997,12 @@ mod tests {
         .unwrap();
         assert_eq!(parsed.limits.max_agent_steps, 16);
         assert_eq!(parsed.limits.max_agent_tokens, 131_072);
-        let harness = render_starter("harness.lua", harness_raw, &openai);
+        let harness = render_self_evolving_workflow("harness.lua", harness_raw, &openai);
         assert!(harness.contains("EVOLVE_MAX_TOKENS = 65536"));
         assert!(harness.contains("REPAIR_MAX_TOKENS = 49152"));
 
         let omitted = scaffold("openai", ProviderKind::OpenaiCompat, false);
-        let stripped = render_starter("lazyhand.toml", toml_raw, &omitted);
+        let stripped = render_self_evolving_workflow("lazyhand.toml", toml_raw, &omitted);
         assert!(!stripped.contains("[providers."));
         assert!(stripped.contains("[workspace]"));
         assert!(stripped.contains("[approvals]"));

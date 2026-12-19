@@ -10,6 +10,18 @@ lazyhand init --non-interactive --provider openai --key-stdin
 
 # Scaffold a project. Reads [defaults].provider from the user config.
 lazyhand new my-workflows
+lazyhand new my-workflows --template agent
+lazyhand new my-workflows --template judge
+lazyhand new my-workflows --template router
+lazyhand new my-workflows --template pipeline
+lazyhand new my-workflows --template approval-gate
+lazyhand new my-workflows --template map-reduce
+lazyhand new my-workflows --template diff-watch
+lazyhand new my-workflows --template critic-loop
+lazyhand new my-workflows --template plan-execute-verify
+lazyhand new my-workflows --template best-of-n
+lazyhand new my-workflows --template council
+lazyhand new my-workflows --template guardrail
 lazyhand new my-workflows --template bare
 lazyhand new . --provider ollama --no-lsp
 
@@ -52,7 +64,9 @@ Secrets are resolved from the environment, then the OS keychain, then `credentia
 
 `init` copies `manifest.schema.json`, `lazyhand.toml.schema.json`, and `lazyhand.d.lua` next to the user config. Before it exits it runs the same authenticated check as `lazyhand providers doctor`. On a TTY, after that check, it prints what it detected and asks two questions that default to no: install shell completions for the current shell, and set up detected editors. `--non-interactive`, `--key-stdin`, and a non-TTY run skip those questions. A failure in that optional step does not change the exit code.
 
-`lazyhand new` writes a project. On a TTY it asks for the `starter` or `bare` template; otherwise it uses `starter`. `--provider` selects the alias written to `providers.default` and `providers.allow`. Without that flag, new reads `[defaults].provider` and falls back to `ollama`. When that alias is already in the user config, the project `lazyhand.toml` omits a duplicate `[providers.<alias>]` block. Generated `manifest.yaml` files start with `# yaml-language-server: $schema=./manifest.schema.json`. Generated `lazyhand.toml` files start with `#:schema ./lazyhand.toml.schema.json` when the project schema is written, or with the user-config schema path when `--no-lsp` skips it. `new` then runs offline `check` and `test`. It writes `[approvals] channel = "terminal"`. On a TTY it then asks whether to add `.vscode` workspace settings and extension recommendations. That question defaults to no and is skipped with `--non-interactive` or without a TTY.
+`lazyhand new` writes a project. On a TTY it asks for a template; otherwise it uses `self-evolving-workflow`. `lazyhand new --help` lists every `--template` value. `self-evolving-workflow` routes, explores, and drafts reusable harnesses. `agent` runs one `agent.run` with an explicit `fs.read` grant. `judge` grades a candidate against criteria and returns a verdict, score, and rationale. `router` classifies with a judge and dispatches in Lua. `pipeline` extracts structured JSON, validates it in Lua, and writes the accepted record. `approval-gate` drafts a write and uses native approvals before `fs.write`. `map-reduce` summarizes each file, then synthesizes one report. `diff-watch` diffs state in Lua and calls a model only when something changed. `critic-loop` drafts, critiques, and retries. `plan-execute-verify` plans, executes, and verifies. `best-of-n` compares candidate answers and picks a winner. `council` gathers three views and synthesizes one verdict. `guardrail` proposes an answer and checks it against policy. `bare` writes a minimal harness. `--provider` selects the alias written to `providers.default` and `providers.allow`. Without that flag, new reads `[defaults].provider` and falls back to `ollama`. When that alias is already in the user config, the project `lazyhand.toml` omits a duplicate `[providers.<alias>]` block. Generated `manifest.yaml` files start with `# yaml-language-server: $schema=./manifest.schema.json`. Generated `lazyhand.toml` files start with `#:schema ./lazyhand.toml.schema.json` when the project schema is written, or with the user-config schema path when `--no-lsp` skips it. `new` then runs offline `check` and `test`. It writes `[approvals] channel = "terminal"`. On a TTY it then asks whether to add `.vscode` workspace settings and extension recommendations. That question defaults to no and is skipped with `--non-interactive` or without a TTY.
+
+On a terminal, bare `lazyhand` opens the workspace TUI. When the current directory has no `lazyhand.toml` workspace and is not a harness, it prints the next steps (`lazyhand init`, `lazyhand new <name>` with `--template` options, or opening an existing workspace or harness path) and exits successfully. `lazyhand tui` in that same directory prints those steps and exits non-zero. Scripted commands such as `check`, `test`, and `run` still fail when no harness is found.
 
 ## Shell completions and editor setup
 
@@ -214,9 +228,9 @@ Inside a harness, `pcall` around `fs`, `shell`, `http`, `judge`, `agent.run`, `h
 
 `local t = require("lazyhand.test")` (`lua/lazyhand/test.lua`) is the harness test helper. The test API is in `lazyhand spec`.
 
-### Starter acceptance loop
+### Self-evolving workflow acceptance loop
 
-The starter derives a contract and examples from the task, then drafts. It checks each draft and runs its sandboxed tests whenever the draft loads. A separate acceptance review reads the successful writes and traces the examples through the code, prompts, and tests. That review is a source review, not a live run of unpromoted code. A negative verdict goes back to repair, which reruns validation and review. Exercise independent fixtures before promotion.
+The self-evolving-workflow template derives a contract and examples from the task, then drafts. It checks each draft and runs its sandboxed tests whenever the draft loads. A separate acceptance review reads the successful writes and traces the examples through the code, prompts, and tests. That review is a source review, not a live run of unpromoted code. A negative verdict goes back to repair, which reruns validation and review. Exercise independent fixtures before promotion.
 
 ## Model budgets and usage
 

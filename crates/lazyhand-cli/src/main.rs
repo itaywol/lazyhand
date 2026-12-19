@@ -2,7 +2,7 @@ use std::io::IsTerminal;
 use std::process::ExitCode;
 
 use clap::Parser;
-use lazyhand_cli::{Cli, dispatch};
+use lazyhand_cli::{Cli, cwd_can_open_workspace, dispatch, missing_workspace_help_for_cwd};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -10,7 +10,12 @@ async fn main() -> ExitCode {
         && std::io::stdin().is_terminal()
         && std::io::stdout().is_terminal()
     {
-        Cli::parse_from(["lazyhand", "tui"])
+        if cwd_can_open_workspace() {
+            Cli::parse_from(["lazyhand", "tui"])
+        } else {
+            println!("{}", missing_workspace_help_for_cwd());
+            return ExitCode::SUCCESS;
+        }
     } else {
         Cli::parse()
     };

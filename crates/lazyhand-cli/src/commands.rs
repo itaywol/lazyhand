@@ -7,6 +7,7 @@ pub(crate) mod init;
 pub(crate) mod init_lsp;
 pub(crate) mod mcp;
 pub(crate) mod new;
+pub(crate) mod onboard;
 pub(crate) mod presets;
 pub(crate) mod providers;
 pub(crate) mod repl;
@@ -39,8 +40,9 @@ pub(crate) fn resolve_harness_dir_from(cwd: &Path, target: Option<PathBuf>) -> R
     match target {
         None => find_enclosing_harness(cwd).ok_or_else(|| {
             anyhow::anyhow!(
-                "no harness found in `{}` (expected `manifest.yaml` and `harness.lua`); pass a harness path or run `lazyhand new`",
-                cwd.display()
+                "no harness found in `{}` (expected `manifest.yaml` and `harness.lua`); pass a harness path or run `lazyhand new`\n\n{}",
+                cwd.display(),
+                onboard::missing_workspace_help_for(cwd)
             )
         }),
         Some(raw) => resolve_named_harness(cwd, &raw),

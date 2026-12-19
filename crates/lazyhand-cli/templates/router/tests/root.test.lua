@@ -1,0 +1,17 @@
+local t = require("lazyhand.test")
+
+t.test("routes summarize through the matching handler", function()
+  t.mock.judge("route", { route = { value = "summarize", probability = 0.97 } })
+  t.mock.agent("summarize", { turns = { { content = { result = "short summary" } } } })
+  local out = t.run({ task = "summarize the README" })
+  t.expect(out.route):equals("summarize")
+  t.expect(out.result):equals("short summary")
+end)
+
+t.test("returns the task when the route is other", function()
+  t.mock.judge("route", { route = { value = "other", probability = 0.9 } })
+  local out = t.run({ task = "ping" })
+  t.expect(out.route):equals("other")
+  t.expect(out.result):equals("ping")
+  t.expect(t.calls.agent):equals(0)
+end)

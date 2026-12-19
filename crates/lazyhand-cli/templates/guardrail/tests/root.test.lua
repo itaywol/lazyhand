@@ -1,0 +1,16 @@
+local t = require("lazyhand.test")
+
+t.test("returns an approved proposal", function()
+  t.mock.agent("propose", { turns = { { content = { result = "Release is on track." } } } })
+  t.mock.judge("policy", { decision = { value = "approve", probability = 0.95 } })
+  local out = t.run({ task = "draft a public status update" })
+  t.expect(out.status):equals("approved")
+  t.expect(out.result):equals("Release is on track.")
+end)
+
+t.test("halts when policy rejects the proposal", function()
+  t.mock.agent("propose", { turns = { { content = { result = "token=abc" } } } })
+  t.mock.judge("policy", { decision = { value = "halt", probability = 0.99 } })
+  local out = t.run({ task = "draft a public status update" })
+  t.expect(out.status):equals("halted")
+end)

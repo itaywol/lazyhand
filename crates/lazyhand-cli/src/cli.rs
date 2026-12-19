@@ -34,7 +34,7 @@ pub(crate) enum Commands {
     /// Configure the model provider, API key, and editor hints for this machine.
     Init(InitArgs),
 
-    /// Create a project from the starter or bare template.
+    /// Create a project from a built-in template.
     New(NewArgs),
 
     /// Print or install shell completions.

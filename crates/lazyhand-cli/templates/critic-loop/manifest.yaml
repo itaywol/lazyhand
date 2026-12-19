@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=./manifest.schema.json
+schema: lazyhand/1
+name: root
+version: 0.1.0
+description: Draft, critique, and retry until the rubric passes or attempts run out.
+
+inputs:
+  task: { type: string, required: true, description: Task to draft and critique. }
+
+outputs:
+  result: { type: string }
+  attempts: { type: integer }
+  passed: { type: boolean }
+
+limits:
+  timeout: 3m
+  memory: 256MiB
+  folders:
+    read: ["./"]
+    write: []
+  hosts: []
+  max_agent_steps: 4
+  max_agent_tokens: 16384
+
+grants: []
+
+providers:
+  default: __PROVIDER__
+  allow: [__PROVIDER__]

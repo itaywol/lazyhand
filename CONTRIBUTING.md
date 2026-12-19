@@ -26,10 +26,10 @@ cargo test --workspace
 cargo test -p lazyhand-runtime --no-default-features --features lua54
 cargo test -p lazyhand-cli --no-default-features --features lua54
 cargo run -p lazyhand-cli -- check examples/ci-issue-triage && cargo run -p lazyhand-cli -- test examples/ci-issue-triage
-cargo run -p lazyhand-cli -- check crates/lazyhand-cli/templates/starter && cargo run -p lazyhand-cli -- test crates/lazyhand-cli/templates/starter
+for template in crates/lazyhand-cli/templates/*; do cargo run -p lazyhand-cli -- check "$template" && cargo run -p lazyhand-cli -- test "$template"; done
 ```
 
-CI runs formatting, clippy, the workspace tests, the lua54 feature tests, and the example and starter checks (`.github/workflows/ci.yml`).
+CI runs formatting, clippy, the workspace tests, the lua54 feature tests, and the example and template checks (`.github/workflows/ci.yml`).
 
 ## Standards
 

@@ -1,0 +1,39 @@
+# yaml-language-server: $schema=./manifest.schema.json
+schema: lazyhand/1
+name: root
+version: 0.1.0
+description: Run one agent on a task with explicit file-read grants.
+
+inputs:
+  task: { type: string, required: true, description: Task for the agent. }
+
+outputs:
+  result: { type: string }
+
+limits:
+  timeout: 2m
+  memory: 256MiB
+  folders:
+    read: ["./"]
+    write: []
+  hosts: []
+  max_agent_steps: 8
+  max_agent_tokens: 16384
+  max_context_tokens: 16384
+  max_output_tokens: 4096
+
+grants:
+  - action: fs.read
+    when: { path_within: ["./"] }
+
+approvals:
+  default_channel: terminal
+  channels:
+    terminal: { type: terminal, timeout: 120s }
+  rules:
+    - action: fs.read
+      channel: terminal
+
+providers:
+  default: __PROVIDER__
+  allow: [__PROVIDER__]

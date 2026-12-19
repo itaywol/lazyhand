@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=./manifest.schema.json
+schema: lazyhand/1
+name: root
+version: 0.1.0
+description: Diff state in Lua and summarize only when the snapshot changed.
+
+inputs: {}
+
+outputs:
+  changed: { type: boolean }
+  summary: { type: string }
+
+limits:
+  timeout: 2m
+  memory: 256MiB
+  folders:
+    read: ["./"]
+    write: ["./"]
+  hosts: []
+  max_agent_steps: 2
+  max_agent_tokens: 8192
+
+grants:
+  - action: fs.read
+    when: { path_within: ["./"] }
+  - action: fs.write
+    when: { path_within: ["./snapshot.txt"] }
+
+providers:
+  default: __PROVIDER__
+  allow: [__PROVIDER__]

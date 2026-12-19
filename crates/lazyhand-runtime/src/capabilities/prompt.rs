@@ -479,7 +479,9 @@ mod tests {
 
     #[test]
     fn evolve_prompt_has_no_registry_signature() {
-        let source = include_str!("../../../lazyhand-cli/templates/starter/prompts/evolve.md");
+        let source = include_str!(
+            "../../../lazyhand-cli/templates/self-evolving-workflow/prompts/evolve.md"
+        );
         let system = source
             .split_once("## System\n")
             .and_then(|(_, rest)| rest.split_once("\n## User"))

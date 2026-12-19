@@ -58,8 +58,8 @@ impl Catalog {
         } else {
             if !is_harness_dir(&start) {
                 bail!(
-                    "no lazyhand.toml workspace found and {} is not a harness (expected manifest.yaml and harness.lua)",
-                    start.display()
+                    "{}",
+                    crate::commands::onboard::missing_workspace_help(&start)
                 );
             }
             start.clone()
@@ -104,7 +104,16 @@ mod tests {
     fn walk_up_selects_deepest_member_or_draft_and_supports_standalone() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        assert!(Catalog::discover(root).is_err());
+        let missing = match Catalog::discover(root) {
+            Ok(_) => panic!("expected missing workspace"),
+            Err(err) => err.to_string(),
+        };
+        assert!(missing.contains("lazyhand init"), "{missing}");
+        assert!(missing.contains("lazyhand new <name>"), "{missing}");
+        assert!(
+            !missing.contains("no lazyhand.toml workspace found"),
+            "{missing}"
+        );
         for dir in [
             root.to_owned(),
             root.join("tools/demo"),
