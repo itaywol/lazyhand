@@ -6,9 +6,9 @@
   </picture>
 </p>
 
-A harness that writes itself.
+Agents hallucinating on you? Tired of managing context and grinding your teeth keeping their schedules and work sharp?
 
-Usual agents rethink every job on a frontier model and burn tokens doing it again. Lazyhand is **workflow driven** and **self evolving**: it figures a job out once, then reruns it on a small or local model, or with no model at all. You write the harness that powers your work, with no black box and no harness voodoo: settled steps run as plain code, the **agentic** part steps in only where a choice is still open, and the **customizable** workflow stays fully under your control. **Permissions & grants** set what it may do, and **deep traceability** is what powers the next evolution.
+**Lazyhand puts you in control.** A harness built around workflows, with agents as steps inside them composable, locked down with explicit permissions and grants, and built for workflows that draft workflows.
 
 ## Install
 
@@ -40,21 +40,25 @@ More: [examples](examples)
 ## FYI
 
 <details>
+<summary>Why Lazyhand?</summary>
+
+Well i worked with chats, i worked with bots in chats, i worked with terminal harnesses. Eventually any work has structure and agents should play into work and not work re-imagined by agents.
+This project allows me to define work, break it down, let the soft work that is usually hard to describe in program get offloaded to agents and the output streamed back into workflow.
+
+</details>
+
+<details>
 <summary>Why does the glove have four fingers?</summary>
 
 Because five looked too cringy in the illustrations.
+
 </details>
 
 <details>
 <summary>Why gloves?</summary>
 
 Lazy hand. It came naturally, and a glove was the most aesthetic way to draw the mascot and logo.
-</details>
 
-<details>
-<summary>Why Lazyhand?</summary>
-
-We work with agents and we write harnesses, and both are always processes. So why not combine the two into something that grows with you and stays under your control.
 </details>
 
 ## Contributing
