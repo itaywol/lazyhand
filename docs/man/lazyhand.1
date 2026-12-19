@@ -1,0 +1,250 @@
+.TH LAZYHAND 1 "December 2026" "lazyhand 0.1.0-beta.1" "Lazyhand Manual"
+.SH NAME
+lazyhand \- agentic workflows that get shit done
+.SH SYNOPSIS
+.B lazyhand
+.RI [ OPTIONS ]
+.I COMMAND
+.RI [ ARGS ]
+.br
+.B lazyhand
+.SH DESCRIPTION
+Lazyhand is a workflow-driven, self-evolving harness runtime.
+Settled steps run as plain Lua.
+The agentic part steps in only where a choice is still open.
+Permissions and grants set what a harness may do.
+Traces power the next evolution.
+.PP
+On a terminal, bare
+.B lazyhand
+opens the interactive workspace.
+Piped or non-TTY invocations print command usage instead.
+.PP
+.nr LH \n(.l
+.ll 110n
+.nf
+@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@#*+:::.              .::=+*%@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
+@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@#:    :*#@%@@@@@@@@@@@@@@@@@@%%*=:   .+@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
+@@@@@@@@@@@@@@@@@@@@@@@@@%+. :=#@@@%**-:.                  :****%@@%*:  =#@@@@@@@@@@@@@@@@@@@@@@@@@@
+@@@@@@@@@@@@@@@@@@@@@@%= .*%@%+:. -                          =     :=#@@*: =@@@@@@@@@@@@@@@@@@@@@@@@
+@@@@@#-.:#@@@@@@@@@@@* -%@%+      :                          =       .= *@@: *@@@@@@@@@@@@@@@@@@@@@@
++:  :-***.:@@@@@@@@@- *@+ ::      :                                   =   *@* #@@@@@@@@@@@*-=*#@@@@@
++=--=+++-+ =@@@@@@@* *@-  .-           .::::.            ...         :-    +@- @@@@@@@@@@* :=*- --: 
+*+.+==+**-* *@@@@@@* @%:   =:   .=*%@#-.                   =-*%@*=. :+     :@= @@@@@@@@@@@@%#: **%*-
+:++*:-:.--=-:%@@@@@# *@=.  .-%%#=.  +                      =      -#%*:  . *@::@@@@@@@@@@@@@@ :*. .*
+-::*+**+=*:+:+@@@@@@+ *@*:+%*-=     +                      -        *.+@+:*@= %@@@@@@@@@@@@@- #:....
+::: :***+=*:= %@@@@@@# :%@*  .-     -++*##*+:            :+=::      *  .*@* :%@@@@@@@@@@@@@@: #*=: .
++++:*==+***+-: @@@@@@@# #%-   ==*##+:                         :+##*#:  .:@= @@@@@@@@@@@@@@@@* **+**-
+\&.-++***=+**+:* +@@@@@@# *@+-*%*:                                   :*%*-+@:.@@@@@@@@@@@@@@@@@* **+*#
+\&...:***:::+#** *@@@@@@%..@@*                                          :@@* *@@@@@@@@@@@@@@@@@@* :#. 
+#*-::*%#*##+: *@@@@@@= *@*           .:::                 .:::          -%% -@@@@@@@@@@@@@@@@@%.-*  
+ +%%*=: .:+*@@@@@@@#.-%#.        .*@@@@@@#               +@@@@@@#:       :#@::@@@@@@@@@@@@@@@@-.#   
+  * -#%@@@@@@@@*:   *@*         *@%=                           :%@#       .*@:  .=%@@@@@@@@@@%:=:   
+ -: @@@@@@@@*  *#%*%@=         **                                 -#       .*@##%*: =@@@@@@@@@-:*   
+*-:%@@@@@@@::#=**#%@-              :=***=                 :+**+:            .*@%**=*: %@@@@@@@%.-*  
+ =@@@@@@@@..*-%- *@=             :#-    :*#             *%:    :#+           :%#..%=*: %@@@@@@@@..#:
+=@@@@@@@@* **#- -@*             =*:       :%:          *=       .=*           -@*  %+@ +@@@@@@@@-.* 
+%@@@@@@@#.=***#=#%             -%.       . :*         ++..       .+*           *@-#*+*= #@@@@@@@% -*
+@@@@@@@# .%*%%*%@:             #- .        .*=        %:          .%:          :%@*#%*#: *@@@@@@@* #
+@@@@@@- #+::-==@*             :# .:=*%@@@@@*#*       =%**@@@@@*+:: **          .*@*=-::+# -@@@@@% +#
+ #@@@% ++=+*==*@-             :%#=:.*%@@@@@::*       +*  *%@@@@@--*%#           =@#==+*=+# *@@@# -*:
+* -@@* #+-+==+@%.             :%      +@@@@:-*       :*    =@@@@.  **           :%@===+-=@ *@@- *#+=
+-%+  : #=-+%##@*               #:   #@@@@@% *:        #: *@@@@@%   %:           .#@*#%+-=@ :  *%-:==
+*--*%*-%++@:=%@:               :%    #@@@# -*         :*  #@@@%.  =+            .*@+.:%++@=*%*--*+++
++==*=::*=##=#@-                -%%*-.     *#           -#      :+*%+.            +@*==%*-*::=*==+*#%
+#*#++=+*=#*%@:                      :*%+*%:              *#+%#-                 .=@#==*#=*+=+***#%: 
+ =*%#*#**#@#:                           =:                =:                     -@#=+##+***#%*- :*@
+@*=  .:%@@-                                                                      =@#++%%%%:. .+#@@@@
+%#=  +@%=                         =@#:                        +%#               .+@#*#%++# *@@@@@@@@
+\&.-*@%*:                          :--#=                       :*+.+               *@%#*##*#  .::::  .
+@*:                                   =%*-               :*#*:                  .#@#+=++-=#*#####**+
+                                          -*%@@@@@@@@@%#+.                      :%%-#%#===*=-=+-==*+
+                                                                                =@#=:=%****+++*+++**
+                                            :=:     :-=                        .*@*==:@##@@%%%%%%%%%
+                  .:=**=                       :=++-.                          :#@===+%++*        :=
+               .:*@@%@*:-:                                                     :%%*##=%***.#@@@@@@@@
+             :*%@*+++%@+.                                                      :%@@*=-:%%+.#@@@@@@@@
+*:.... ..:=%@@%%+==+++%@-                                                      :#@@***=:*% :%@@@@@@@
+=*#@@@@@%%#*+=+%*#%*++*@%.                                                      +@#%#++==+#* :*@@@@@
+#*-:   -*-+*=*@=:=+#%#%%@+                                                      :%@**%**+=:-%#- :*%*
+@@@@@@: #-+=*%-=*+*%*++*@%:                                                      +@#++%%*++*::=#@*.=
+@@@@@@% :*+##:-=+*%*++++%%-                                                       *@***##%#*+=++:-#:
+@@@@@@%- +%=-**+*@%***++#@+.                                                       #@=. : -#%***+*= 
+=#@@+  *%#:-=+*@#++****#%@*.                                       *@=             .%@ -@@#. :#@##: 
+*=.:*%*::-**+*%+*++******@*.            ==:.                  .=%@%%@*..            :@%.=@@@@%=. -* 
+  =%::+*++*%#: .:%*+++***@*.             .:@@%@@%**=:          :@%++*@%:              %%.:@@@@@@@-.+
+   +*++#*@#  *@@*  :+*%@@@*.              #@%%%@*:             =@@@@@%@@+              #@ :@@@@@@@@*
+   :%##*: -%@@@@@@@@#*+.:@*.             -%#   +@:             =@- ::: *@+.             #@::%@@@@@@@
+ : =* :*%@@@@@@@@@@@@@@-:@*              *@-:@::@+.            -@+:%@@* +@+              %%::@@@@@@@
+ %@- *@@@@@@@@@@@@@@@@%:-@*             :*@ +@=.%#.            :@*:%@@@% +@*              %@ :@@@@@@
+* :*@@@@@@@@@@@@@@@@@@%:+@=             :%# #@* #%             .@*.%@@@@# *@*.            :%# +@@@@@
+.fi
+.ll \n(LHu
+.SH COMMANDS
+.TP
+.B init
+Configure the model provider, API key, and editor hints for this machine.
+.TP
+.B new
+Create a project from a built-in template.
+.TP
+.B completions
+Print or install shell completions.
+.TP
+.B setup
+Install editor support, or report what is already set up.
+.TP
+.B check
+Validate
+.IR manifest.yaml ,
+prompts,
+.BR require ()
+modules, and Lua syntax without executing the harness.
+.TP
+.B tui
+Explore workspace harnesses, run workflows, and review drafts and traces.
+.TP
+.B graph
+Write a workflow graph, optionally projected from a recorded run.
+.TP
+.B run
+Run a harness package.
+.TP
+.B test
+Run
+.I tests/*.test.lua
+inside the embedded runtime with mocked capabilities.
+.TP
+.B trace
+Pretty-print a recorded trace file, or
+.B last
+for the most recent run.
+.TP
+.B repl
+Interactive Lua REPL loaded with the harness environment in dry-run mode.
+.TP
+.B providers
+Inspect and diagnose configured model providers.
+.TP
+.B init\-lsp
+Write LuaLS typings, manifest schema, and
+.I lazyhand.toml
+schema into a harness directory.
+.TP
+.B schema
+Print the JSON Schema for
+.IR manifest.yaml .
+.TP
+.B grants
+Promote grants recorded during a run.
+.TP
+.B spec
+Print the version-locked manifest, overlay, prompt, and Lua API spec.
+.TP
+.B harness
+List, check, and promote workspace harnesses.
+.TP
+.B mcp
+Pin or inspect MCP tool contracts.
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Print help.
+On a TTY, a compact mascot is drawn above the help text unless
+.B NO_COLOR
+is set or the terminal is too narrow.
+.TP
+.BR \-V ", " \-\-version
+Print the version.
+.TP
+.B \-\-input ", " \-i
+Pass a run input as
+.IR key=value .
+Repeatable.
+.TP
+.B \-\-no\-tui
+Run directly even on an interactive terminal.
+.TP
+.B \-\-tui
+Open the interactive run view.
+Requires a TTY and no supplied inputs.
+.TP
+.B \-\-dry\-run
+Allow reads and stub mutating capabilities.
+.TP
+.B \-\-approve
+Override approvals:
+.BR deny ,
+.BR allow ,
+.BR terminal ,
+or a script path.
+.TP
+.B \-\-output
+Print the run summary as
+.B text
+or only the outputs object as
+.BR json .
+.TP
+.B \-\-provider
+Override the default model provider alias.
+.TP
+.B \-\-non\-interactive
+Never prompt.
+Used by
+.B init
+and
+.BR new .
+.TP
+.B \-\-key\-stdin
+Read an API key from stdin.
+Secrets are never accepted as arguments.
+.SH EXAMPLES
+Configure this machine, scaffold a project, and run a task:
+.PP
+.nf
+lazyhand init
+lazyhand new my\-workflows
+cd my\-workflows
+lazyhand run "check git status"
+.fi
+.PP
+Open the workspace, inspect a run, and check providers:
+.PP
+.nf
+lazyhand tui
+lazyhand trace last --summary
+lazyhand providers doctor
+.fi
+.PP
+Validate and test a harness without a live model:
+.PP
+.nf
+lazyhand check
+lazyhand test
+.fi
+.SH ENVIRONMENT
+.TP
+.B NO_COLOR
+Disable the colored help mascot.
+.TP
+.B LAZYHAND_CONFIG_DIR
+Override the user config directory.
+.TP
+.B LAZYHAND_DISABLE_KEYCHAIN
+Skip the OS keychain and use the credentials file.
+.SH FILES
+.TP
+.I lazyhand.toml
+Workspace and project configuration.
+.TP
+.I manifest.yaml
+Harness package manifest.
+.TP
+.I harness.lua
+Harness entrypoint.
+.SH SEE ALSO
+.BR lazyhand\-lua (7)
+.PP
+Project reference:
+.I docs/reference.md
+in the Lazyhand repository.

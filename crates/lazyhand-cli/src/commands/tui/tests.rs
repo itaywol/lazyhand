@@ -574,3 +574,34 @@ fn input_prompts_mask_text_select_choices_and_cancel() {
         assert_eq!(value, expected);
     }
 }
+
+#[test]
+fn idle_overview_draws_the_mascot_until_a_run_starts() {
+    use lazyhand_telemetry::{EventKind::*, WorkflowEvent};
+    let (_tmp, mut app) = fixture();
+    let wide = render(&mut app, 160, 36);
+    assert!(wide.contains("Overview") && wide.contains('▄'), "{wide}");
+    let compact = render(&mut app, 120, 30);
+    assert!(
+        compact.contains("Overview") && compact.contains('▄'),
+        "{compact}"
+    );
+    let small = render(&mut app, 56, 18);
+    assert!(!small.contains('▄'), "{small}");
+    app.activity.event(&WorkflowEvent {
+        event: RunStarted,
+        data: json!({"inputs": {}}),
+        v: 1,
+        seq: 0,
+        ts_ms: 0,
+        parent_span_id: None,
+        run_id: "run".into(),
+        trace_id: "trace".into(),
+        span_id: "root".into(),
+    });
+    let running = render(&mut app, 160, 36);
+    assert!(
+        running.contains("Activity") && !running.contains('▄'),
+        "{running}"
+    );
+}

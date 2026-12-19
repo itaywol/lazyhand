@@ -2,11 +2,11 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/brand/banners/readme-banner-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="assets/brand/banners/readme-banner-light.png">
-    <img alt="Lazyhand: composable evolving agentic workflows" src="assets/brand/banners/readme-banner-light.png" width="720">
+    <img alt="Lazyhand: Agentic workflows that get shit done" src="assets/brand/banners/readme-banner-light.png" width="720">
   </picture>
 </p>
 
-**Composable evolving agentic workflows.**
+**Agentic workflows that get shit done.**
 
 A harness that writes itself.
 
@@ -16,7 +16,7 @@ Usual agents rethink every job on a frontier model and burn tokens doing it agai
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/brand/loop/loop-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="assets/brand/loop/loop-light.png">
-    <img alt="Explore, draft, promote, then rerun" src="assets/brand/loop/loop-light.png" width="720">
+    <img alt="The Lazyhand mascot drawing smaller copies of itself" src="assets/brand/loop/loop-light.png" width="720">
   </picture>
 </p>
 

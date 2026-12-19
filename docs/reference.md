@@ -2,6 +2,8 @@
 
 ## Usage
 
+The `lazyhand(1)` man page is in [`docs/man/lazyhand.1`](man/lazyhand.1). The Lua harness API is in [`docs/man/lazyhand-lua.7`](man/lazyhand-lua.7).
+
 ```bash
 # Configure this machine: provider, model, API key, and a live check
 lazyhand init

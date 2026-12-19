@@ -1,0 +1,777 @@
+.TH LAZYHAND\-LUA 7 "December 2026" "lazyhand 0.1.0-beta.1" "Lazyhand Manual"
+.SH NAME
+lazyhand\-lua \- Lazyhand Lua harness API and host handles
+.SH DESCRIPTION
+A harness is a directory with
+.I manifest.yaml
+and
+.IR harness.lua .
+The runtime loads
+.I harness.lua
+in two phases.
+Top-level code may call
+.B harness.config
+to tighten limits.
+.B harness.main
+then receives the declared inputs and returns the declared outputs.
+.PP
+Host handles are globals.
+Capability calls that need a grant raise a structured error when denied.
+.BR pcall
+around
+.BR fs ,
+.BR shell ,
+.BR http ,
+.BR judge ,
+.BR agent.run ,
+.BR harness.run ,
+and
+.B mcp.call
+receives that table.
+.B tostring
+on the error is
+.IR message .
+.PP
+Error fields:
+.IR kind
+(\fBdenied\fR, \fBcapability_error\fR, \fBchild_failed\fR, \fBtimeout\fR, \fBlimit\fR, or \fBmcp.drift\fR),
+.IR message ,
+and optional
+.IR target ,
+.IR span_id ,
+.IR run_id ,
+.IR stop_reason ,
+.IR steps ,
+.IR usage ,
+.IR artifact ,
+.IR token_budget ,
+.IR detail ,
+.IR server ,
+.IR tool ,
+.IR change ,
+and
+.IR reason .
+.SH HARNESS
+.TP
+.BI harness.config( overrides )
+Tighten the effective config during load.
+Call only before
+.BR harness.main .
+Accepted keys:
+.IR strict ,
+.IR limits ,
+.IR providers ,
+.IR grants ,
+and
+.IR mcp .
+.I limits
+may set
+.IR timeout ,
+.IR memory ,
+.IR folders.read ,
+.IR folders.write ,
+.IR hosts ,
+.IR limitRuntimeHosts ,
+.IR max_output_bytes ,
+.IR max_judge_calls ,
+.IR max_agent_steps ,
+.IR max_agent_tokens ,
+.IR max_context_tokens ,
+and
+.IR max_output_tokens .
+.I providers
+may set
+.I default
+and
+.IR allow .
+.TP
+.BI harness.main( inputs )
+Entry point.
+.I inputs
+is a table of declared input values.
+Return a table of declared outputs.
+.TP
+.BI harness.run( target ,\  inputs ,\  opts )
+Run a child harness.
+.I target
+is a path or workspace member name.
+.I _drafts/
+is rejected.
+.I opts
+may set
+.I allow
+(capability names or grant tables) and
+.IR timeout_sec .
+Returns
+.IR status
+(\fBok\fR, \fBdenied\fR, or \fBfailed\fR),
+.IR output ,
+.IR run_id ,
+.IR checks ,
+and optional
+.IR error .
+Child execution failures raise
+.BR child_failed .
+Setup denials return a result.
+Grant:
+.BR harness.run .
+.SH STEP
+.TP
+.BI step( name ,\  fn )
+Run
+.I fn
+under a named
+.B lazyhand.step
+span and return its result.
+Place consecutive
+.B \-\-\-
+comments immediately above the call:
+the first plain line is the graph label,
+later lines are the description,
+and
+.B \-\-\-\ @group\ Name
+sets the group.
+The literal
+.I name
+remains the step ID.
+.SH AGENT
+.TP
+.BI agent.run( prompt_id ,\  opts )
+Run a tool-calling agent over
+.IR prompts/<prompt_id>.md .
+This call is not itself a grant.
+Grant the tools, not
+.BR agent.run .
+.I opts
+may set
+.IR inputs ,
+.IR context ,
+.IR allow ,
+.IR max_steps ,
+.IR max_tokens ,
+.IR max_output_tokens ,
+.IR max_context_tokens ,
+.IR timeout_ms ,
+and
+.IR provider .
+.I allow
+narrows the parent policy.
+Accepted names include
+.BR fs.* ,
+.BR fs.read ,
+.BR fs.write ,
+.BR fs.list ,
+.BR fs.exists ,
+.BR shell.run ,
+.BR http.request ,
+.BR judge ,
+.BR harness.run ,
+.BR drafts.write ,
+.BR introspect.* ,
+.BR introspect.run ,
+.BR introspect.spec ,
+.BR introspect.workspace ,
+.BR mcp.* ,
+.BI mcp. server ,
+and
+.BI mcp. server . tool .
+.B mcp.*
+exposes
+.B mcp.search
+and
+.BR mcp.call .
+.PP
+Returns
+.IR artifact ,
+.IR steps
+(\fItool\fR, \fIarguments\fR, \fIok\fR, \fIresult\fR),
+.IR turns_used ,
+.IR usage
+(\fIinput_tokens\fR, \fIoutput_tokens\fR, optional \fIreasoning_tokens\fR and \fIcost\fR),
+.IR stop_reason
+(\fBfinished\fR, \fBtimeout\fR, \fBcancelled\fR, or \fBinvalid_output\fR),
+and
+.I validation_error
+only for
+.BR invalid_output .
+A prompt
+.I output
+schema validates the artifact.
+.SH PERMISSIONS
+.TP
+.BI permissions.request( opts )
+Ask for approval.
+.I opts.action
+is required.
+Optional fields:
+.IR path ,
+.IR program ,
+.IR host ,
+.IR provider ,
+.IR prompt ,
+.IR secret ,
+.IR name ,
+.IR reason ,
+.IR details ,
+.IR scope
+(\fBonce\fR default, or \fBrun\fR),
+and
+.IR offer_persist .
+Returns
+.I status
+(\fBapproved\fR, \fBdenied\fR, \fBtimeout\fR, or \fBunavailable\fR).
+.TP
+.BI permissions.propose( grant ,\  opts )
+Nominate a grant for end-of-run review.
+Does not grant the action.
+.I grant
+has
+.IR action ,
+optional
+.IR when ,
+.IR duration
+(\fBonce\fR or \fBongoing\fR),
+and
+.IR max_uses .
+.I when
+may list
+.IR program ,
+.IR dir ,
+.IR path_within ,
+.IR host ,
+.IR provider ,
+.IR secret ,
+.IR custom_name ,
+.IR target ,
+.IR prompt ,
+.IR server ,
+and
+.IR tool .
+.I opts.reason
+is optional.
+Returns
+.BR "{ status = \(dqproposed\(dq }" .
+.SH DRAFTS
+.TP
+.BI drafts.write( name ,\  path ,\  content )
+Write one file under
+.IR _drafts/<name>/ .
+Allowed paths:
+.IR manifest.yaml ,
+.IR harness.lua ,
+.IR workflow.lua ,
+.IR prompts/*.md ,
+and
+.IR tests/*.lua .
+Grant:
+.BR drafts.write .
+.TP
+.BI drafts.check( name )
+Static check of
+.IR _drafts/<name>/ :
+manifest, prompts, Lua syntax, and
+.B harness.main
+load.
+Returns
+.IR ok ,
+.IR loadable ,
+.IR errors ,
+and
+.IR warnings .
+Grant:
+.BR drafts.check .
+.TP
+.BI drafts.test( name )
+Run
+.I _drafts/<name>/tests/*.test.lua
+in sandboxed test mode.
+Returns
+.IR ok ,
+.IR passed ,
+.IR failed ,
+.IR cases ,
+and optional
+.IR error .
+Grant:
+.BR drafts.test .
+.SH INTROSPECT
+.TP
+.B introspect.run()
+Redacted structured trace of the current run.
+Grant:
+.BR introspect.run .
+.TP
+.BI introspect.spec( section ,\  name )
+Compact spec index, or one section:
+.BR capabilities ,
+.B capability
+(\fIname\fR required),
+.B manifest
+(\fIname\fR optional),
+.BR prompt ,
+.BR test ,
+.BR workspace ,
+or
+.BR full .
+Grant:
+.BR introspect.spec .
+.TP
+.B introspect.workspace()
+Promoted harnesses and static graph summaries.
+Grant:
+.BR introspect.workspace .
+.TP
+.B introspect.policy()
+Effective grants, approval rules and channel, limits, providers, and MCP allowlist.
+No secret values.
+Grant:
+.B introspect
+or
+.BR introspect.policy .
+.SH HOST HANDLES
+.SS fs
+.TP
+.BI fs.read( path )
+Read a file.
+Grant:
+.BR fs.read .
+.TP
+.BI fs.write( path ,\  content )
+Write a file.
+Cannot write live harness source,
+.IR manifest.yaml ,
+.IR overrides/ ,
+or
+.IR _drafts/ .
+Grant:
+.BR fs.write .
+.TP
+.BI fs.list( path )
+List a directory.
+Grant:
+.BR fs.read .
+.TP
+.BI fs.exists( path )
+True when the path exists.
+Grant:
+.BR fs.read .
+.SS shell
+.TP
+.BI shell.run( opts )
+Run a program.
+.I opts
+requires
+.IR program .
+Optional:
+.IR args ,
+.IR cwd ,
+.IR env
+(strings or secret handles),
+and
+.IR timeout .
+Returns
+.IR exit_code ,
+.IR stdout ,
+and
+.IR stderr .
+Grant:
+.BR shell.run .
+.SS http
+.TP
+.BI http.request( opts )
+HTTP request.
+.I opts
+requires
+.IR url .
+Optional:
+.IR method ,
+.IR headers
+(strings or secret handles),
+.IR body ,
+and
+.IR timeout .
+Pass secret handles as whole header values.
+Returns
+.IR status ,
+.IR headers ,
+and
+.IR body .
+Grant:
+.BR http.request .
+.SS json
+.TP
+.BI json.encode( value )
+Encode a Lua value as JSON.
+.TP
+.BI json.decode( text )
+Decode JSON.
+JSON null becomes
+.BR json.null .
+.TP
+.BI json.validate( value ,\  schema )
+Return
+.B true
+or
+.BR false ,
+.IR errors .
+Raises only when
+.I schema
+is invalid.
+.TP
+.BI json.array( tbl )
+Mark a table so encode emits
+.BR [] .
+.TP
+.B json.null
+Sentinel for JSON null.
+.TP
+.BI json.is_null( value )
+True for
+.B nil
+and
+.BR json.null .
+.SS judge
+.TP
+.BI judge( opts )
+Typed model call.
+.I opts
+requires
+.IR prompt
+(a
+.I prompts/<name>.md
+file with
+.IR questions ).
+Optional:
+.I inputs
+and
+.IR provider .
+Returns a table of answers keyed by question name.
+Each answer has
+.IR value ,
+optional
+.IR probability
+or
+.IR probabilities ,
+and
+.I refusal
+when the model refuses.
+.B noul
+is boolean,
+.B choice
+is string,
+.B score
+is number.
+Grant:
+.BR judge.call .
+.SS input
+.TP
+.BI input.ask( opts )
+Ask for input.
+No grant.
+.I opts
+requires
+.IR prompt .
+Optional:
+.I type
+(\fBtext\fR default, \fBconfirm\fR, or \fBchoice\fR),
+.IR options ,
+.IR default ,
+.IR fallback_default ,
+.IR secret ,
+and
+.I timeout
+(seconds or a duration such as
+.BR 30s ).
+Returns
+.I status
+(\fBanswered\fR, \fBcancelled\fR, \fBtimeout\fR, or \fBunavailable\fR)
+and
+.I value
+when answered.
+.SS secrets
+.TP
+.BI secrets.ref( name )
+Opaque secret handle.
+Pass it as a whole header or env value.
+Never concatenate or
+.BR tostring .
+Grant:
+.BR secret.use .
+.TP
+.BI secrets.bearer( ref )
+Wrap a secret handle as
+.B Bearer
+for Authorization headers.
+Grant:
+.BR secret.use .
+.SS log
+.TP
+.BI log.info( msg ,\  fields )
+.TQ
+.BI log.warn( msg ,\  fields )
+.TQ
+.BI log.error( msg ,\  fields )
+.TQ
+.BI log.debug( msg ,\  fields )
+Record a redacted log event.
+.SS Other globals
+.TP
+.BI sensitive( value )
+Mark a value so logs, traces, errors, and fixtures censor it.
+.TP
+.BI check.record( name ,\  passed ,\  details )
+Record a named check.
+.TP
+.BI print( ... )
+Record an output message.
+Does not write to the terminal.
+.SS mcp
+.TP
+.BI mcp.call( server ,\  tool ,\  args )
+Call an allowlisted MCP tool.
+Returns
+.I content
+and optional
+.IR isError .
+Drift failures include
+.IR kind ,
+.IR server ,
+.IR tool ,
+.IR change ,
+and
+.IR reason .
+Grant:
+.BR mcp.call .
+.TP
+.BI mcp.list( server )
+List allowlisted tools on one server.
+Each tool has
+.IR name ,
+.IR description ,
+.IR input_schema ,
+and optional
+.IR server .
+Grant:
+.BR mcp.list .
+.TP
+.BI mcp.search( query )
+Search allowlisted tools.
+Grant:
+.BR mcp.search .
+.SH TESTS
+.B require(\(dqlazyhand.test\(dq)
+returns the test handle
+.BR t .
+.TP
+.BI t.test( name ,\  fn )
+Register a test.
+.TP
+.BI t.run( inputs )
+Run
+.B harness.main
+in sandboxed test mode.
+Populates
+.IR t.calls ,
+.IR t.trace ,
+.IR t.checks ,
+and
+.IR t.history .
+A failed run still records them, then raises.
+.TP
+.BI t.expect( actual )
+Return an expectation with
+.BR equals ,
+.BR not_equals ,
+.BR contains ,
+.BR is_true ,
+.BR is_false ,
+.BR is_nil ,
+.BR not_nil ,
+and
+.BR fails_with .
+.TP
+.BI t.spans( name )
+Spans from the last
+.B t.run
+whose name matches, in trace order.
+.TP
+.BI t.fixture( rel_path )
+Read a fixture file.
+.TP
+.BI t.fs.read( path )
+.TQ
+.BI t.fs.exists( path )
+Test-only filesystem helpers.
+.TP
+.I t.calls
+Counters:
+.IR judge ,
+.IR shell ,
+.IR http ,
+.IR approvals ,
+.IR input ,
+.IR fs_read ,
+.IR fs_write ,
+.IR mcp ,
+.IR agent ,
+.IR harness .
+.TP
+.I t.history
+Calls after permission checks:
+.IR capability ,
+optional
+.IR target ,
+.IR args ,
+.IR inputs ,
+and
+.IR prompt .
+.SS t.mock
+.TP
+.BI t.mock.judge( prompt ,\  answers )
+A question map is sticky.
+A list of maps is consumed one call at a time; the last entry repeats.
+.TP
+.BI t.mock.shell( matcher ,\  result )
+.I matcher
+has
+.I program
+and optional
+.IR args .
+.TP
+.BI t.mock.http( matcher ,\  result )
+.I matcher
+may set
+.I method
+and
+.IR url .
+.TP
+.BI t.mock.harness( matcher ,\  result )
+.I matcher
+may set
+.IR target .
+.TP
+.BI t.mock.agent( prompt ,\  script )
+.I script.turns
+entries may set
+.IR content ,
+.IR tool_calls ,
+.IR usage ,
+.I finish
+(\fBstop\fR or \fBlength\fR),
+and
+.IR error .
+.TP
+.BI t.mock.introspect( script )
+.TQ
+.BI t.mock.drafts( script )
+.TQ
+.BI t.mock.mcp( script )
+Stub those handles.
+.TP
+.BI t.mock.approvals( rules )
+Map actions to outcomes.
+.TP
+.BI t.mock.input( answers )
+Queue answers for
+.BR input.ask .
+Each
+.B t.run
+replays the queue.
+Missing answers return
+.BR unavailable .
+.TP
+.BI t.mock.allow_real( cap ,\  enabled )
+Allow real
+.B shell
+or
+.B http
+in this test.
+Unmocked
+.B shell
+and
+.B http
+fail otherwise.
+.SH EXAMPLES
+Minimal harness:
+.PP
+.nf
+function harness.main(inputs)
+  return { result = inputs.task }
+end
+.fi
+.PP
+Named step and typed judge:
+.PP
+.nf
+function harness.main(inputs)
+  --- Review the note
+  return step("review", function()
+    local answers = judge({
+      prompt = "review",
+      inputs = { text = inputs.note },
+    })
+    return { clear = answers.clear.value }
+  end)
+end
+.fi
+.PP
+Agent with a narrowed allow list:
+.PP
+.nf
+function harness.main(inputs)
+  local result = agent.run("triage", {
+    inputs = { issue = inputs.issue },
+    allow = { "fs.read" },
+    max_steps = 4,
+  })
+  return result.artifact
+end
+.fi
+.PP
+Request a grant, then read a file:
+.PP
+.nf
+local verdict = permissions.request({
+  action = "fs.read",
+  path = "notes.md",
+  reason = "Need the note body",
+})
+if verdict.status ~= "approved" then
+  error("read denied")
+end
+local body = fs.read("notes.md")
+.fi
+.PP
+Draft, check, and test:
+.PP
+.nf
+drafts.write("tidy", "harness.lua", source)
+local checked = drafts.check("tidy")
+local tested = drafts.test("tidy")
+.fi
+.PP
+Inspect policy and workspace:
+.PP
+.nf
+local policy = introspect.policy()
+local space = introspect.workspace()
+.fi
+.PP
+Test file:
+.PP
+.nf
+local t = require("lazyhand.test")
+t.test("returns the note", function()
+  t.mock.judge("review", { clear = { value = true } })
+  local out = t.run({ note = "ok" })
+  t.expect(out.clear):is_true()
+end)
+.fi
+.SH SEE ALSO
+.BR lazyhand (1)
+.PP
+Editor typings:
+.I lua/lazyhand.d.lua
+.br
+Runtime spec:
+.B lazyhand spec

@@ -68,6 +68,20 @@ fn cli_version_reports_crate_version() {
 }
 
 #[test]
+fn piped_help_stays_free_of_ansi_art() {
+    for flag in ["--help", "-h"] {
+        let output = AssertCommand::new(lazyhand_bin())
+            .arg(flag)
+            .assert()
+            .success();
+        let stdout = String::from_utf8(output.get_output().stdout.clone()).unwrap();
+        assert!(stdout.contains("Usage:"), "{stdout}");
+        assert!(!stdout.contains('\u{1b}'), "{stdout}");
+        assert!(!stdout.contains('▄'), "{stdout}");
+    }
+}
+
+#[test]
 fn cli_run_dry_run_stubs_judge_fixtures_and_trace() {
     let prompt = r#"---
 name: rank
