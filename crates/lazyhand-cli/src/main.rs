@@ -2,9 +2,7 @@ use std::io::IsTerminal;
 use std::process::ExitCode;
 
 use clap::Parser;
-use lazyhand_cli::{
-    Cli, cwd_can_open_workspace, dispatch, maybe_print_help_mascot, missing_workspace_help_for_cwd,
-};
+use lazyhand_cli::{Cli, cwd_can_open_workspace, dispatch, missing_workspace_help_for_cwd};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -19,7 +17,6 @@ async fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
     } else {
-        maybe_print_help_mascot();
         Cli::parse()
     };
     match dispatch(cli).await {

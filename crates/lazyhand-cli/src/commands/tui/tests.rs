@@ -577,30 +577,20 @@ fn input_prompts_mask_text_select_choices_and_cancel() {
 }
 
 #[test]
-fn idle_overview_draws_the_mascot_until_a_run_starts() {
+fn idle_overview_stays_free_of_mascot_art() {
     use lazyhand_telemetry::{EventKind::*, WorkflowEvent};
     let (_tmp, mut app) = fixture();
-    let typical = render(&mut app, 120, 35);
-    assert!(
-        typical.contains("Overview") && typical.contains("=*@=%@*@@@@@@@@"),
-        "{typical}"
-    );
-    assert!(
-        !typical.contains('▄') && !typical.contains('☕'),
-        "{typical}"
-    );
-    let full = render(&mut app, 260, 72);
-    assert!(
-        full.contains("Overview") && full.contains("#*+:::."),
-        "{full}"
-    );
-    let small = render(&mut app, 56, 18);
-    assert!(
-        small.contains("Overview")
-            && !small.contains("#*+:::.")
-            && !small.contains("=*@=%@*@@@@@@@@"),
-        "{small}"
-    );
+    for (width, height) in [(120, 35), (260, 72), (56, 18)] {
+        let idle = render(&mut app, width, height);
+        assert!(idle.contains("Overview"), "{idle}");
+        assert!(
+            !idle.contains("#*+:::.")
+                && !idle.contains("=*@=%@*@@@@@@@@")
+                && !idle.contains('▄')
+                && !idle.contains('☕'),
+            "{idle}"
+        );
+    }
     app.activity.event(&WorkflowEvent {
         event: RunStarted,
         data: json!({"inputs": {}}),

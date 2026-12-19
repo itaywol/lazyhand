@@ -105,14 +105,6 @@ impl Activity {
             } else {
                 lines.push(Line::from("No harness loaded").fg(ATTENTION));
             }
-            let inner = panel("Overview", BORDER).inner(area);
-            if let Some(art) = crate::brand::idle_mascot(inner.width, inner.height) {
-                let mut painted: Vec<Line> =
-                    art.lines.into_iter().map(|line| line.centered()).collect();
-                painted.push(Line::default());
-                painted.append(&mut lines);
-                lines = painted;
-            }
             "Overview"
         } else {
             for entry in &self.entries {
