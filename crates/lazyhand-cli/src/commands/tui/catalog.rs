@@ -108,6 +108,7 @@ mod tests {
             Ok(_) => panic!("expected missing workspace"),
             Err(err) => err.to_string(),
         };
+        assert!(missing.contains("lazyhand --help"), "{missing}");
         assert!(missing.contains("lazyhand init"), "{missing}");
         assert!(missing.contains("lazyhand new <name>"), "{missing}");
         assert!(

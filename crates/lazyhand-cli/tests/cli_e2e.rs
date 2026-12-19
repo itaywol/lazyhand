@@ -1657,16 +1657,47 @@ fn cli_missing_workspace_prints_onboarding_help() {
     let empty = tmp.path().join("empty");
     std::fs::create_dir_all(&empty).unwrap();
 
-    AssertCommand::new(lazyhand_bin())
-        .current_dir(&empty)
-        .arg("tui")
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("lazyhand init"))
-        .stderr(predicate::str::contains("lazyhand new <name>"))
-        .stderr(predicate::str::contains("--template"))
-        .stderr(predicate::str::contains("cd <workspace> && lazyhand"))
-        .stderr(predicate::str::contains("no lazyhand.toml workspace found").not());
+    for configured in [false, true] {
+        let config = tmp.path().join(if configured {
+            "configured"
+        } else {
+            "unconfigured"
+        });
+        std::fs::create_dir_all(&config).unwrap();
+        if configured {
+            std::fs::write(config.join("lazyhand.toml"), "").unwrap();
+        }
+        let output = AssertCommand::new(lazyhand_bin())
+            .current_dir(&empty)
+            .env("LAZYHAND_CONFIG_DIR", &config)
+            .arg("tui")
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("lazyhand --help"))
+            .stderr(predicate::str::contains("lazyhand init"))
+            .stderr(predicate::str::contains("lazyhand new <name>"))
+            .stderr(predicate::str::contains("--template"))
+            .stderr(predicate::str::contains("cd <workspace> && lazyhand"))
+            .stderr(predicate::str::contains("no lazyhand.toml workspace found").not())
+            .get_output()
+            .stderr
+            .clone();
+        let stderr = String::from_utf8(output).unwrap();
+        let help_at = stderr.find("lazyhand --help").expect("help step");
+        let init_at = stderr.find("lazyhand init").expect("init step");
+        assert!(help_at < init_at, "{stderr}");
+        if configured {
+            assert!(
+                stderr.contains("Review or change provider and API key setup"),
+                "{stderr}"
+            );
+        } else {
+            assert!(
+                stderr.contains("First-time provider and API key setup"),
+                "{stderr}"
+            );
+        }
+    }
 
     AssertCommand::new(lazyhand_bin())
         .current_dir(&empty)
