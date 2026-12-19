@@ -18,10 +18,6 @@ pub(in super::super) fn draw(frame: &mut Frame, area: Rect, catalog: &Catalog) {
         }
         lines.push(line);
     }
-    if lines.len() + 9 < max {
-        lines.resize(max - 7, Line::default());
-        lines.extend(MASCOT.lines().map(|s| Line::from(s).centered().fg(MUTED)));
-    }
     frame.render_widget(
         Paragraph::new(lines).block(panel("Harnesses", BORDER)),
         area,

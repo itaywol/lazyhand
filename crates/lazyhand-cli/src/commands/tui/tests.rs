@@ -85,6 +85,7 @@ fn workspace_views_and_neutral_runner_picker() {
     for text in ["Harnesses", "◇ demo", "Collect data", "Steps", "Ctrl+P"] {
         assert!(wide.contains(text), "{wide}");
     }
+    assert!(!wide.contains('☕') && !wide.contains('≋'), "{wide}");
     assert!(!wide.contains("data.txt"));
     press(&mut app, Char('g'));
     let narrow = render(&mut app, 56, 24);
@@ -579,15 +580,27 @@ fn input_prompts_mask_text_select_choices_and_cancel() {
 fn idle_overview_draws_the_mascot_until_a_run_starts() {
     use lazyhand_telemetry::{EventKind::*, WorkflowEvent};
     let (_tmp, mut app) = fixture();
-    let wide = render(&mut app, 160, 36);
-    assert!(wide.contains("Overview") && wide.contains('▄'), "{wide}");
-    let compact = render(&mut app, 120, 30);
+    let typical = render(&mut app, 120, 35);
     assert!(
-        compact.contains("Overview") && compact.contains('▄'),
-        "{compact}"
+        typical.contains("Overview") && typical.contains("=*@=%@*@@@@@@@@"),
+        "{typical}"
+    );
+    assert!(
+        !typical.contains('▄') && !typical.contains('☕'),
+        "{typical}"
+    );
+    let full = render(&mut app, 260, 72);
+    assert!(
+        full.contains("Overview") && full.contains("#*+:::."),
+        "{full}"
     );
     let small = render(&mut app, 56, 18);
-    assert!(!small.contains('▄'), "{small}");
+    assert!(
+        small.contains("Overview")
+            && !small.contains("#*+:::.")
+            && !small.contains("=*@=%@*@@@@@@@@"),
+        "{small}"
+    );
     app.activity.event(&WorkflowEvent {
         event: RunStarted,
         data: json!({"inputs": {}}),
@@ -599,9 +612,11 @@ fn idle_overview_draws_the_mascot_until_a_run_starts() {
         trace_id: "trace".into(),
         span_id: "root".into(),
     });
-    let running = render(&mut app, 160, 36);
+    let running = render(&mut app, 120, 35);
     assert!(
-        running.contains("Activity") && !running.contains('▄'),
+        running.contains("Activity")
+            && !running.contains("#*+:::.")
+            && !running.contains("=*@=%@*@@@@@@@@"),
         "{running}"
     );
 }
