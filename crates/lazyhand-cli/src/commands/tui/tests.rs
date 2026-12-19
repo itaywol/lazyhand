@@ -577,28 +577,20 @@ fn input_prompts_mask_text_select_choices_and_cancel() {
 }
 
 #[test]
-fn idle_overview_draws_the_mascot_until_a_run_starts() {
+fn idle_overview_animates_the_braille_mascot_until_a_run_starts() {
     use lazyhand_telemetry::{EventKind::*, WorkflowEvent};
     let (_tmp, mut app) = fixture();
-    let typical = render(&mut app, 120, 35);
+    let idle = render(&mut app, 120, 35);
     assert!(
-        typical.contains("Overview") && typical.contains("=*@=%@*@@@@@@@@"),
-        "{typical}"
+        idle.contains("Overview") && idle.contains("⢀⣀⣀⣀⡤⣀"),
+        "{idle}"
     );
-    assert!(
-        !typical.contains('▄') && !typical.contains('☕'),
-        "{typical}"
-    );
-    let full = render(&mut app, 260, 72);
-    assert!(
-        full.contains("Overview") && full.contains("#*+:::."),
-        "{full}"
-    );
+    app.clock = std::time::Instant::now() - std::time::Duration::from_millis(330);
+    let next = render(&mut app, 120, 35);
+    assert!(next.contains("⢀⠾⣄"), "{next}");
     let small = render(&mut app, 56, 18);
     assert!(
-        small.contains("Overview")
-            && !small.contains("#*+:::.")
-            && !small.contains("=*@=%@*@@@@@@@@"),
+        small.contains("Overview") && !small.contains("⢀⣀⣀⣀⡤⣀") && !small.contains("⢀⠾⣄"),
         "{small}"
     );
     app.activity.event(&WorkflowEvent {
@@ -614,9 +606,7 @@ fn idle_overview_draws_the_mascot_until_a_run_starts() {
     });
     let running = render(&mut app, 120, 35);
     assert!(
-        running.contains("Activity")
-            && !running.contains("#*+:::.")
-            && !running.contains("=*@=%@*@@@@@@@@"),
+        running.contains("Activity") && !running.contains("⢀⣀⣀⣀⡤⣀") && !running.contains("⢀⠾⣄"),
         "{running}"
     );
 }

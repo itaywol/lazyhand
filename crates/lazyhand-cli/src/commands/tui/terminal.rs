@@ -56,8 +56,12 @@ pub(super) fn run(mut app: App) -> Result<()> {
     loop {
         app.tick();
         terminal.draw(|frame| ui::draw(frame, &mut app))?;
-        if (app.live.is_some() || app.loading.is_some()) && !event::poll(Duration::from_millis(80))?
-        {
+        let timeout = if app.live.is_some() || app.loading.is_some() {
+            Duration::from_millis(80)
+        } else {
+            Duration::from_millis(crate::brand::FRAME_MS as u64)
+        };
+        if !event::poll(timeout)? {
             continue;
         }
         let result = match event::read()? {

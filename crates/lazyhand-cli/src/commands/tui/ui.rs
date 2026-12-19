@@ -62,6 +62,7 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
                 app.pkg.as_ref(),
                 focus == Focus::Activity,
                 app.view.showing_details(),
+                app.clock.elapsed().as_millis(),
             );
         }
         if regions.workflow.width > 0 {

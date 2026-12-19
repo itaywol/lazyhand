@@ -93,6 +93,7 @@ impl Activity {
         pkg: Option<&HarnessPackage>,
         focused: bool,
         detailed: bool,
+        elapsed_ms: u128,
     ) {
         let mut lines = vec![];
         let title = if !self.has_run() {
@@ -106,7 +107,7 @@ impl Activity {
                 lines.push(Line::from("No harness loaded").fg(ATTENTION));
             }
             let inner = panel("Overview", BORDER).inner(area);
-            if let Some(art) = crate::brand::idle_mascot(inner.width, inner.height) {
+            if let Some(art) = crate::brand::idle_mascot(inner.width, inner.height, elapsed_ms) {
                 let mut painted: Vec<Line> =
                     art.lines.into_iter().map(|line| line.centered()).collect();
                 painted.push(Line::default());

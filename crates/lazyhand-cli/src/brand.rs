@@ -4,17 +4,24 @@ use std::sync::OnceLock;
 
 use ratatui::text::{Line, Text};
 
-const MASCOT: &str = include_str!("../../../assets/brand/ansi/mascot-man.txt");
-const MASCOT_COMPACT: &str = include_str!("../../../assets/brand/ansi/mascot-man-compact.txt");
+const FRAMES: [&str; 4] = [
+    include_str!("../../../assets/brand/ascii/frame1.txt"),
+    include_str!("../../../assets/brand/ascii/frame2.txt"),
+    include_str!("../../../assets/brand/ascii/frame3.txt"),
+    include_str!("../../../assets/brand/ascii/frame4.txt"),
+];
 
-const FULL: (u16, u16) = (100, 55);
-const COMPACT: (u16, u16) = (40, 16);
+pub(crate) const WIDTH: u16 = 40;
+pub(crate) const HEIGHT: u16 = 17;
+pub(crate) const FRAME_MS: u128 = 330;
 
-pub(crate) fn idle_mascot(width: u16, height: u16) -> Option<Text<'static>> {
-    if width >= FULL.0 && height >= FULL.1 {
-        Some(full_text().clone())
-    } else if width >= COMPACT.0 && height >= COMPACT.1 {
-        Some(compact_text().clone())
+pub(crate) fn frame_index(elapsed_ms: u128) -> usize {
+    ((elapsed_ms / FRAME_MS) as usize) % FRAMES.len()
+}
+
+pub(crate) fn idle_mascot(width: u16, height: u16, elapsed_ms: u128) -> Option<Text<'static>> {
+    if width >= WIDTH && height >= HEIGHT {
+        Some(frame_text(frame_index(elapsed_ms)).clone())
     } else {
         None
     }
@@ -25,13 +32,7 @@ pub(crate) fn help_mascot(tty: bool, width: Option<u16>) -> Option<&'static str>
         return None;
     }
     let width = width?;
-    if width >= FULL.0 {
-        Some(MASCOT)
-    } else if width >= COMPACT.0 {
-        Some(MASCOT_COMPACT)
-    } else {
-        None
-    }
+    (width >= WIDTH).then_some(FRAMES[0])
 }
 
 pub(crate) fn help_requested<I, S>(args: I) -> bool
@@ -72,69 +73,82 @@ fn parse_plain(art: &'static str) -> Text<'static> {
     Text::from(art.lines().map(Line::from).collect::<Vec<_>>())
 }
 
-fn full_text() -> &'static Text<'static> {
-    static TEXT: OnceLock<Text<'static>> = OnceLock::new();
-    TEXT.get_or_init(|| parse_plain(MASCOT))
-}
-
-fn compact_text() -> &'static Text<'static> {
-    static TEXT: OnceLock<Text<'static>> = OnceLock::new();
-    TEXT.get_or_init(|| parse_plain(MASCOT_COMPACT))
+fn frame_text(index: usize) -> &'static Text<'static> {
+    static TEXT: [OnceLock<Text<'static>>; 4] = [
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+    ];
+    TEXT[index].get_or_init(|| parse_plain(FRAMES[index]))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn assert_plain_dimensions(art: &'static str, width: u16, height: u16) {
+    fn assert_frame_dimensions(art: &'static str) {
         let lines: Vec<_> = art.lines().collect();
-        assert_eq!(lines.len(), usize::from(height));
-        assert!(lines.iter().all(|line| line.len() == usize::from(width)));
-        assert!(art.is_ascii());
+        assert_eq!(lines.len(), usize::from(HEIGHT));
+        assert!(
+            lines
+                .iter()
+                .all(|line| line.chars().count() == usize::from(WIDTH))
+        );
         assert!(!art.contains('\u{1b}'));
         let text = parse_plain(art);
-        assert_eq!(text.lines.len(), usize::from(height));
+        assert_eq!(text.lines.len(), usize::from(HEIGHT));
         assert!(
             text.lines
                 .iter()
-                .all(|line| line.width() == usize::from(width))
+                .all(|line| line.width() == usize::from(WIDTH))
         );
     }
 
     #[test]
-    fn asset_mascots_keep_declared_dimensions() {
-        assert_plain_dimensions(MASCOT, FULL.0, FULL.1);
-        assert_plain_dimensions(MASCOT_COMPACT, COMPACT.0, COMPACT.1);
+    fn frames_keep_declared_dimensions() {
+        for frame in FRAMES {
+            assert_frame_dimensions(frame);
+        }
     }
 
     #[test]
-    fn idle_mascot_picks_the_largest_fit() {
-        assert!(idle_mascot(FULL.0, FULL.1).is_some());
+    fn frame_index_advances_and_wraps() {
+        assert_eq!(frame_index(0), 0);
+        assert_eq!(frame_index(FRAME_MS - 1), 0);
+        assert_eq!(frame_index(FRAME_MS), 1);
+        assert_eq!(frame_index(FRAME_MS * 2), 2);
+        assert_eq!(frame_index(FRAME_MS * 3), 3);
+        assert_eq!(frame_index(FRAME_MS * 4), 0);
+        assert_eq!(frame_index(FRAME_MS * 5), 1);
+    }
+
+    #[test]
+    fn idle_mascot_requires_a_40_by_17_pane() {
+        assert!(idle_mascot(WIDTH, HEIGHT, 0).is_some());
         assert_eq!(
-            idle_mascot(FULL.0, FULL.1).unwrap().lines.len(),
-            usize::from(FULL.1)
+            idle_mascot(WIDTH, HEIGHT, 0).unwrap().lines.len(),
+            usize::from(HEIGHT)
         );
+        assert!(idle_mascot(WIDTH - 1, HEIGHT, 0).is_none());
+        assert!(idle_mascot(WIDTH, HEIGHT - 1, 0).is_none());
         assert_eq!(
-            idle_mascot(FULL.0 - 1, FULL.1).unwrap().lines.len(),
-            usize::from(COMPACT.1)
+            idle_mascot(WIDTH, HEIGHT, FRAME_MS).unwrap().lines[1]
+                .spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>(),
+            FRAMES[1].lines().nth(1).unwrap()
         );
-        assert_eq!(
-            idle_mascot(COMPACT.0, COMPACT.1).unwrap().lines.len(),
-            usize::from(COMPACT.1)
-        );
-        assert!(idle_mascot(COMPACT.0 - 1, COMPACT.1).is_none());
-        assert!(idle_mascot(COMPACT.0, COMPACT.1 - 1).is_none());
     }
 
     #[test]
     fn help_mascot_requires_a_tty_and_enough_columns() {
-        assert_eq!(help_mascot(false, Some(120)), None);
+        assert_eq!(help_mascot(false, Some(80)), None);
         assert_eq!(help_mascot(true, None), None);
-        assert_eq!(help_mascot(true, Some(COMPACT.0 - 1)), None);
-        assert_eq!(help_mascot(true, Some(COMPACT.0)), Some(MASCOT_COMPACT));
-        assert_eq!(help_mascot(true, Some(80)), Some(MASCOT_COMPACT));
-        assert_eq!(help_mascot(true, Some(FULL.0)), Some(MASCOT));
-        assert_eq!(help_mascot(true, Some(120)), Some(MASCOT));
+        assert_eq!(help_mascot(true, Some(WIDTH - 1)), None);
+        assert_eq!(help_mascot(true, Some(WIDTH)), Some(FRAMES[0]));
+        assert_eq!(help_mascot(true, Some(80)), Some(FRAMES[0]));
     }
 
     #[test]
