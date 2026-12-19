@@ -76,9 +76,12 @@ fn piped_help_stays_free_of_ansi_art() {
             .success();
         let stdout = String::from_utf8(output.get_output().stdout.clone()).unwrap();
         assert!(stdout.contains("Usage:"), "{stdout}");
+        assert!(
+            stdout.contains("Agentic workflows that get shit done."),
+            "{stdout}"
+        );
         assert!(!stdout.contains('\u{1b}'), "{stdout}");
-        assert!(!stdout.contains("#*+:::."), "{stdout}");
-        assert!(!stdout.contains("=*@=%@*@@@@@@@@"), "{stdout}");
+        assert!(!stdout.contains("⢀⣀⣀⣀⡤⣀"), "{stdout}");
         assert!(!stdout.contains('▄'), "{stdout}");
     }
 }

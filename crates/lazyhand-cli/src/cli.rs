@@ -22,7 +22,7 @@ use crate::commands::tui::TuiArgs;
 #[command(
     name = "lazyhand",
     version,
-    about = "Composable, self-evolving agentic workflows powered by an embedded Lua harness runtime"
+    about = "Agentic workflows that get shit done."
 )]
 pub struct Cli {
     #[command(subcommand)]

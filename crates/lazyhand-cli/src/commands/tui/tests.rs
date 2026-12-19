@@ -577,20 +577,22 @@ fn input_prompts_mask_text_select_choices_and_cancel() {
 }
 
 #[test]
-fn idle_overview_stays_free_of_mascot_art() {
+fn idle_overview_animates_the_braille_mascot_until_a_run_starts() {
     use lazyhand_telemetry::{EventKind::*, WorkflowEvent};
     let (_tmp, mut app) = fixture();
-    for (width, height) in [(120, 35), (260, 72), (56, 18)] {
-        let idle = render(&mut app, width, height);
-        assert!(idle.contains("Overview"), "{idle}");
-        assert!(
-            !idle.contains("#*+:::.")
-                && !idle.contains("=*@=%@*@@@@@@@@")
-                && !idle.contains('▄')
-                && !idle.contains('☕'),
-            "{idle}"
-        );
-    }
+    let idle = render(&mut app, 120, 35);
+    assert!(
+        idle.contains("Overview") && idle.contains("⢀⣀⣀⣀⡤⣀"),
+        "{idle}"
+    );
+    app.clock = std::time::Instant::now() - std::time::Duration::from_millis(330);
+    let next = render(&mut app, 120, 35);
+    assert!(next.contains("⢀⠾⣄"), "{next}");
+    let small = render(&mut app, 56, 18);
+    assert!(
+        small.contains("Overview") && !small.contains("⢀⣀⣀⣀⡤⣀") && !small.contains("⢀⠾⣄"),
+        "{small}"
+    );
     app.activity.event(&WorkflowEvent {
         event: RunStarted,
         data: json!({"inputs": {}}),
@@ -604,9 +606,7 @@ fn idle_overview_stays_free_of_mascot_art() {
     });
     let running = render(&mut app, 120, 35);
     assert!(
-        running.contains("Activity")
-            && !running.contains("#*+:::.")
-            && !running.contains("=*@=%@*@@@@@@@@"),
+        running.contains("Activity") && !running.contains("⢀⣀⣀⣀⡤⣀") && !running.contains("⢀⠾⣄"),
         "{running}"
     );
 }
