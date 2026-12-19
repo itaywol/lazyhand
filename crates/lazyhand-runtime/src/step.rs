@@ -27,10 +27,6 @@ impl StepController {
         self.step_lines
     }
 
-    pub fn is_quit(&self) -> bool {
-        self.quit_requested.load(Ordering::SeqCst)
-    }
-
     pub fn pause(&self, label: &str, detail: &str) -> StepAction {
         if self.quit_requested.load(Ordering::SeqCst) {
             return StepAction::Quit;

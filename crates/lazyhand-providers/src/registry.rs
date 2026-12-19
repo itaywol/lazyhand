@@ -4,9 +4,7 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 use lazyhand_secrets::{SecretName, SecretProvider};
 
-use crate::config::{
-    DEFAULT_OLLAMA_MODEL, DEFAULT_OLLAMA_URL, ProviderDef, ProviderKind, UserConfig,
-};
+use crate::config::{DEFAULT_OLLAMA_MODEL, DEFAULT_OLLAMA_URL, ProviderKind, UserConfig};
 use crate::mock::{MockProvider, RecordingProvider};
 use crate::ollama::OllamaProvider;
 use crate::openai_compat::OpenAiCompatProvider;
@@ -16,7 +14,6 @@ use crate::types::{DecisionProvider, ProviderError, TokenLimits};
 #[derive(Clone, Default)]
 pub struct ProviderRegistry {
     providers: IndexMap<String, Arc<dyn DecisionProvider>>,
-    defs: IndexMap<String, ProviderDef>,
 }
 
 impl std::fmt::Debug for ProviderRegistry {
@@ -38,7 +35,6 @@ impl ProviderRegistry {
 
     pub fn from_user_config(cfg: &UserConfig, secrets: Arc<dyn SecretProvider>) -> Self {
         let mut reg = Self::new();
-        reg.defs = cfg.providers.clone();
 
         for (alias, def) in &cfg.providers {
             let key_name = def.api_key.as_ref().map(|k| SecretName::new(&k.secret));
@@ -118,14 +114,6 @@ impl ProviderRegistry {
             .get(alias)
             .cloned()
             .ok_or_else(|| ProviderError::UnknownProvider(alias.to_string()))
-    }
-
-    pub fn aliases(&self) -> Vec<String> {
-        self.providers.keys().cloned().collect()
-    }
-
-    pub fn defs(&self) -> &IndexMap<String, ProviderDef> {
-        &self.defs
     }
 }
 

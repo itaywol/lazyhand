@@ -18,7 +18,7 @@ Guidance for coding agents working in this repo. Humans: see [CONTRIBUTING.md](C
 - `lua/lazyhand.d.lua` — LuaLS typings; `lua/lazyhand/test.lua` — `require("lazyhand.test")`
 - `schema/manifest.schema.json`, `schema/lazyhand.toml.schema.json` — schemas copied by `init`, `new`, `init-lsp`, and `setup`
 - `docs/reference.md`, `docs/man/` — CLI, workspace, and Lua API docs; `docs/releasing.md` — release process
-- `assets/brand/` — logos and terminal mascot art used by the CLI (`crates/lazyhand-cli/src/brand.rs`)
+- `assets/brand/` — README banners and Braille mascot frames used by the CLI (`crates/lazyhand-cli/src/brand.rs`)
 - `.github/workflows/` — CI, security, PR titles, release, issue triage
 
 ## Check before you push

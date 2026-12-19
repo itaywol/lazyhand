@@ -146,10 +146,6 @@ impl McpHub {
         self.touch_secrets(server, redactor).await
     }
 
-    pub fn server_names(&self) -> Vec<String> {
-        self.config.servers.keys().cloned().collect()
-    }
-
     pub async fn list_tools(
         &self,
         server: &str,

@@ -45,6 +45,7 @@ pub(crate) fn upsert(path: &Path, name: &SecretName, secret: &Secret) -> Result<
     write_map(path, &map)
 }
 
+#[cfg(test)]
 pub(crate) fn remove_key(path: &Path, name: &SecretName) -> Result<(), SecretError> {
     if !path.exists() {
         return Ok(());
@@ -156,6 +157,7 @@ fn tighten(path: &Path) {
     }
 }
 
+#[cfg(test)]
 fn io_error(name: &SecretName, err: std::io::Error) -> SecretError {
     SecretError::Provider {
         provider: "file".into(),

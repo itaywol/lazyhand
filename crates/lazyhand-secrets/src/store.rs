@@ -11,15 +11,6 @@ pub enum StoredAt {
     File(PathBuf),
 }
 
-impl StoredAt {
-    pub fn backend_name(&self) -> &'static str {
-        match self {
-            StoredAt::Keychain => "keychain",
-            StoredAt::File(_) => "file",
-        }
-    }
-}
-
 /// Write a secret to the OS keychain, or to the owner-only credentials file when that store is down.
 pub fn store_secret(name: &SecretName, secret: &Secret) -> Result<StoredAt, SecretError> {
     if secret.is_empty() {
@@ -39,12 +30,4 @@ pub fn store_secret(name: &SecretName, secret: &Secret) -> Result<StoredAt, Secr
     })?;
     file::upsert(&path, name, secret)?;
     Ok(StoredAt::File(path))
-}
-
-pub fn delete_secret(name: &SecretName) -> Result<(), SecretError> {
-    KeychainSecretProvider::delete(name)?;
-    if let Some(path) = paths::credentials_path() {
-        file::remove_key(&path, name)?;
-    }
-    Ok(())
 }
