@@ -1,0 +1,6 @@
+[workspace]
+harnesses = [".", "harnesses/*"]
+promote_to = "harnesses"
+
+[approvals]
+channel = "terminal"

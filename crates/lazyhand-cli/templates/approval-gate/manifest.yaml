@@ -1,0 +1,36 @@
+# yaml-language-server: $schema=./manifest.schema.json
+schema: lazyhand/1
+name: root
+version: 0.1.0
+description: Draft a file write and execute it only after native approval.
+
+inputs:
+  task: { type: string, required: true, description: What to draft and write. }
+
+outputs:
+  path: { type: string }
+  wrote: { type: boolean }
+
+limits:
+  timeout: 2m
+  memory: 256MiB
+  folders:
+    read: ["./"]
+    write: ["./work"]
+  hosts: []
+  max_agent_steps: 2
+  max_agent_tokens: 8192
+
+grants: []
+
+approvals:
+  default_channel: terminal
+  channels:
+    terminal: { type: terminal, timeout: 120s }
+  rules:
+    - action: fs.write
+      channel: terminal
+
+providers:
+  default: __PROVIDER__
+  allow: [__PROVIDER__]

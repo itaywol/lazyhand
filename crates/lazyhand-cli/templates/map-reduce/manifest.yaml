@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=./manifest.schema.json
+schema: lazyhand/1
+name: root
+version: 0.1.0
+description: Summarize each file in a directory, then synthesize one report.
+
+inputs:
+  dir: { type: string, required: true, description: Directory of files to summarize. }
+
+outputs:
+  summary: { type: string }
+  count: { type: integer }
+
+limits:
+  timeout: 3m
+  memory: 256MiB
+  folders:
+    read: ["./"]
+    write: []
+  hosts: []
+  max_agent_steps: 4
+  max_agent_tokens: 16384
+
+grants:
+  - action: fs.read
+    when: { path_within: ["./"] }
+
+providers:
+  default: __PROVIDER__
+  allow: [__PROVIDER__]

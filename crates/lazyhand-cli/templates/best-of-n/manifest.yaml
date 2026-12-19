@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=./manifest.schema.json
+schema: lazyhand/1
+name: root
+version: 0.1.0
+description: Generate two candidates and pick the winner with a short rationale.
+
+inputs:
+  task: { type: string, required: true, description: Task for the candidate passes. }
+
+outputs:
+  winner: { type: string }
+  result: { type: string }
+  rationale: { type: string }
+
+limits:
+  timeout: 3m
+  memory: 256MiB
+  folders:
+    read: ["./"]
+    write: []
+  hosts: []
+  max_agent_steps: 4
+  max_agent_tokens: 16384
+
+grants: []
+
+providers:
+  default: __PROVIDER__
+  allow: [__PROVIDER__]

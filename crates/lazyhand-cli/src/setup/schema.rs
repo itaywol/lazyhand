@@ -75,8 +75,10 @@ mod tests {
     fn schema_accepts_workspace_provider_defaults_and_mcp() {
         let validator = validator();
         for raw in [
-            include_str!("../../templates/starter/lazyhand.toml"),
+            include_str!("../../templates/self-evolving-workflow/lazyhand.toml"),
             include_str!("../../templates/bare/lazyhand.toml"),
+            include_str!("../../templates/agent/lazyhand.toml"),
+            include_str!("../../templates/judge/lazyhand.toml"),
             include_str!("../../../../examples/ci-issue-triage/lazyhand.toml"),
         ] {
             let with_header = ensure_schema_header(raw, true);

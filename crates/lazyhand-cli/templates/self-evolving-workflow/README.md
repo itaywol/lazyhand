@@ -20,7 +20,7 @@ lazyhand run <name>
 
 ## How drafts are reviewed
 
-The starter sets acceptance criteria before writing files. After static checks and mocked tests pass, a separate model call reviews the generated code, prompts and tests against the original contract and two examples. A failed review feeds the same bounded repair loop. Inspect `draft.acceptance` in the trace for the verdict and evidence.
+This workflow sets acceptance criteria before writing files. After static checks and mocked tests pass, a separate model call reviews the generated code, prompts and tests against the original contract and two examples. A failed review feeds the same bounded repair loop. Inspect `draft.acceptance` in the trace for the verdict and evidence.
 
 Planning and review use the configured model without tools. They do not run the generated workflow live or promote it. Check actual responses on representative inputs before relying on a draft.
 

@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=./manifest.schema.json
+schema: lazyhand/1
+name: root
+version: 0.1.0
+description: Grade a candidate against criteria and return a verdict, score, and rationale.
+
+inputs:
+  candidate: { type: string, required: true, description: Text or artifact to judge. }
+  criteria: { type: string, required: true, description: Rubric or decision criteria. }
+
+outputs:
+  verdict: { type: string }
+  score: { type: number }
+  rationale: { type: string }
+
+limits:
+  timeout: 1m
+  memory: 256MiB
+  folders:
+    read: ["./"]
+    write: []
+  hosts: []
+  max_agent_steps: 2
+  max_agent_tokens: 8192
+  max_context_tokens: 16384
+  max_output_tokens: 2048
+
+grants: []
+
+providers:
+  default: __PROVIDER__
+  allow: [__PROVIDER__]

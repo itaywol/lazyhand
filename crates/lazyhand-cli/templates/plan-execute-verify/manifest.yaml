@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=./manifest.schema.json
+schema: lazyhand/1
+name: root
+version: 0.1.0
+description: Plan, execute, and verify a task against the original goal.
+
+inputs:
+  task: { type: string, required: true, description: "Goal to plan, execute, and verify." }
+
+outputs:
+  plan: { type: string }
+  result: { type: string }
+  verified: { type: boolean }
+
+limits:
+  timeout: 3m
+  memory: 256MiB
+  folders:
+    read: ["./"]
+    write: []
+  hosts: []
+  max_agent_steps: 4
+  max_agent_tokens: 16384
+
+grants: []
+
+providers:
+  default: __PROVIDER__
+  allow: [__PROVIDER__]

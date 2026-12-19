@@ -1,6 +1,6 @@
 # ci-issue-triage
 
-GitHub issue triage harness. Evolved with the Lazyhand starter harness and promoted from `_drafts/ci-issue-triage`.
+GitHub issue triage harness. Evolved with the Lazyhand self-evolving-workflow harness and promoted from `_drafts/ci-issue-triage`.
 
 CI supplies untrusted issue text, repository label names, and open issues (`{number, title}`).
 The harness declares `grants: []` — no shell, filesystem, HTTP, MCP, or judge capabilities

@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=./manifest.schema.json
+schema: lazyhand/1
+name: root
+version: 0.1.0
+description: Extract structured JSON, validate it in Lua, and write the accepted record.
+
+inputs:
+  text: { type: string, required: true, description: Source text to extract from. }
+
+outputs:
+  title: { type: string }
+  items: { type: array }
+  path: { type: string }
+
+limits:
+  timeout: 2m
+  memory: 256MiB
+  folders:
+    read: ["./"]
+    write: ["./work"]
+  hosts: []
+  max_agent_steps: 4
+  max_agent_tokens: 8192
+
+grants:
+  - action: fs.write
+    when: { path_within: ["./work"] }
+
+providers:
+  default: __PROVIDER__
+  allow: [__PROVIDER__]

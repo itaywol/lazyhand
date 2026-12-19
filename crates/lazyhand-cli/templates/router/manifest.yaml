@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=./manifest.schema.json
+schema: lazyhand/1
+name: root
+version: 0.1.0
+description: Classify a task with a judge, then dispatch to a specialized handler.
+
+inputs:
+  task: { type: string, required: true, description: Task to classify and handle. }
+
+outputs:
+  route: { type: string }
+  result: { type: string }
+
+limits:
+  timeout: 2m
+  memory: 256MiB
+  folders:
+    read: ["./"]
+    write: []
+  hosts: []
+  max_judge_calls: 4
+  max_agent_steps: 4
+  max_agent_tokens: 8192
+
+grants:
+  - action: judge.call
+    when: { provider: ["__PROVIDER__"] }
+
+providers:
+  default: __PROVIDER__
+  allow: [__PROVIDER__]

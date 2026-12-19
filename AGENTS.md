@@ -4,7 +4,7 @@ Guidance for coding agents working in this repo. Humans: see [CONTRIBUTING.md](C
 
 ## Repo map
 
-- `crates/lazyhand-cli` — `lazyhand` binary, commands, `init` environment setup, `new` project templates (`templates/starter`, `templates/bare`), `completions`, and `setup`
+- `crates/lazyhand-cli` — `lazyhand` binary, commands, `init` environment setup, `new` project templates under `templates/`, `completions`, and `setup`
 - `crates/lazyhand-runtime` — Lua runtime, capabilities, test runner
 - `crates/lazyhand-format` — manifest, prompts, workspace, graph
 - `crates/lazyhand-policy` — permissions, approvals, limits
@@ -23,6 +23,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test -p lazyhand-runtime --no-default-features --features lua54
 cargo test -p lazyhand-cli --no-default-features --features lua54
+for template in crates/lazyhand-cli/templates/*; do cargo run -p lazyhand-cli -- check "$template" && cargo run -p lazyhand-cli -- test "$template"; done
 ```
 
 ## Standards
