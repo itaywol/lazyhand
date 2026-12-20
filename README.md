@@ -15,13 +15,13 @@ Agents hallucinating on you? Tired of managing context and grinding your teeth k
 macOS and Linux:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/itaywol/lazyhand/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/itaywol/lazyhand/main/scripts/install.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-irm https://raw.githubusercontent.com/itaywol/lazyhand/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/itaywol/lazyhand/main/scripts/install.ps1 | iex
 ```
 
 ## Quickstart
@@ -63,4 +63,4 @@ Lazy hand. It came naturally, and a glove was the most aesthetic way to draw the
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md). Licensed under [Apache-2.0](LICENSE); attribution is in [NOTICE](NOTICE).
+See [CONTRIBUTING.md](.github/CONTRIBUTING.md), [CODE_OF_CONDUCT.md](.github/CODE_OF_CONDUCT.md), and [SECURITY.md](.github/SECURITY.md). Licensed under [Apache-2.0](LICENSE); attribution is in [NOTICE](NOTICE).

@@ -1,4 +1,4 @@
 * @itaywol
 /.github/ @itaywol
-/deny.toml @itaywol
+/.cargo/deny.toml @itaywol
 /Cargo.lock @itaywol

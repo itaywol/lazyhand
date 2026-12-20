@@ -44,7 +44,7 @@ jobs:
           LAZYHAND_INSTALL_DIR: ${{ runner.temp }}/lazyhand-bin
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          sh ./install.sh
+          sh ./scripts/install.sh
           echo "$LAZYHAND_INSTALL_DIR" >> "$GITHUB_PATH"
           export PATH="$LAZYHAND_INSTALL_DIR:$PATH"
           lazyhand --version

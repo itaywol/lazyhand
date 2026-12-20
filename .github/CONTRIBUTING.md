@@ -41,7 +41,7 @@ CI runs formatting, clippy, the workspace tests, the lua54 feature tests, and th
 
 ## Changing the terminal UI
 
-Start in [`crates/lazyhand-cli/src/commands/tui/`](crates/lazyhand-cli/src/commands/tui/).
+Start in [`crates/lazyhand-cli/src/commands/tui/`](../crates/lazyhand-cli/src/commands/tui/).
 
 - **Arrangement:** `layout.rs` computes regions, breakpoints, split ratios and zoom. `ui.rs` places panes in those regions. Change the default split in `View::split` without editing either pane.
 - **Appearance:** `theme.rs` defines colors, panel borders, selection, and spinner. Each file in `panes/` owns its content and state. `Viewport` in `panes.rs` handles wrapping, page ranges and automatic following.
@@ -53,15 +53,15 @@ Run `cargo test -p lazyhand-cli --lib commands::tui` for in-memory rendering and
 
 ## Commits and PRs
 
-- PR titles must follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`), enforced by [`.github/workflows/pr-title.yml`](.github/workflows/pr-title.yml).
+- PR titles must follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`), enforced by [`.github/workflows/pr-title.yml`](workflows/pr-title.yml).
 - PRs are squash-merged into `main` using the PR title as the commit subject, so `release-please` derives version bumps and `CHANGELOG.md` entries directly from PR titles (`feat:` for features, `fix:` for bug fixes, `!` or `BREAKING CHANGE:` for breaking changes).
 - One focused change per PR. Link the issue with `Closes #123`.
 - Update docs when behavior changes; add a test when behavior changes.
 
 ## For AI agents
 
-Read [AGENTS.md](AGENTS.md). In short: search open and closed issues and PRs before filing, comment on an existing one instead of duplicating, file one problem per issue with a minimal repro and exact version, and run the checks above before pushing.
+Read [AGENTS.md](../AGENTS.md). In short: search open and closed issues and PRs before filing, comment on an existing one instead of duplicating, file one problem per issue with a minimal repro and exact version, and run the checks above before pushing.
 
 ## License
 
-By contributing you agree your contribution is licensed under [Apache-2.0](LICENSE), as in Section 5 of that license.
+By contributing you agree your contribution is licensed under [Apache-2.0](../LICENSE), as in Section 5 of that license.

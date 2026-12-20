@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for coding agents working in this repo. Humans: see [CONTRIBUTING.md](CONTRIBUTING.md).
+Guidance for coding agents working in this repo. Humans: see [CONTRIBUTING.md](.github/CONTRIBUTING.md).
 
 ## Repo map
 
@@ -19,7 +19,9 @@ Guidance for coding agents working in this repo. Humans: see [CONTRIBUTING.md](C
 - `schema/manifest.schema.json`, `schema/lazyhand.toml.schema.json` — schemas copied by `init`, `new`, `init-lsp`, and `setup`
 - `docs/reference.md`, `docs/man/` — CLI, workspace, and Lua API docs; `docs/releasing.md` — release process
 - `assets/brand/` — README banners and Braille mascot frames used by the CLI (`crates/lazyhand-cli/src/brand.rs`)
-- `.github/workflows/` — CI, security, PR titles, release, issue triage
+- `scripts/install.sh`, `scripts/install.ps1` — release installers
+- `.cargo/deny.toml` — cargo-deny policy (auto-discovered; no `-c` needed)
+- `.github/` — community health files, release-please config, workflows (CI, security, PR titles, release, issue triage)
 
 ## Check before you push
 
@@ -40,7 +42,7 @@ for template in crates/lazyhand-cli/templates/*; do cargo run -p lazyhand-cli --
 ## Where to edit
 
 - CLI flags and subcommands: `crates/lazyhand-cli/src/cli.rs` and `src/commands/`.
-- TUI: start in `crates/lazyhand-cli/src/commands/tui/`. Layout is `layout.rs` / `ui.rs`, keys are `keymap.rs`, behavior is `app/actions.rs`, panes are `panes/`. See [CONTRIBUTING.md](CONTRIBUTING.md).
+- TUI: start in `crates/lazyhand-cli/src/commands/tui/`. Layout is `layout.rs` / `ui.rs`, keys are `keymap.rs`, behavior is `app/actions.rs`, panes are `panes/`. See [CONTRIBUTING.md](.github/CONTRIBUTING.md).
 - Templates: edit `crates/lazyhand-cli/templates/<name>/` and the matching `include_str!` lists in `src/commands/new.rs`. The default template is `self-evolving-workflow`.
 - Manifest schema: keep `schema/manifest.schema.json` in sync with `generate_manifest_schema()` (`committed_manifest_schema_matches_generator`).
 - Lua API: update `lua/lazyhand.d.lua` with capability changes.

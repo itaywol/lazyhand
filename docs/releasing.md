@@ -1,11 +1,11 @@
 # Releasing
 
-Releases are automated with [`release-please`](https://github.com/googleapis/release-please) via [`.github/workflows/release.yml`](../.github/workflows/release.yml), configured by [`release-please-config.json`](../release-please-config.json) and [`.release-please-manifest.json`](../.release-please-manifest.json).
+Releases are automated with [`release-please`](https://github.com/googleapis/release-please) via [`.github/workflows/release.yml`](../.github/workflows/release.yml), configured by [`.github/release-please-config.json`](../.github/release-please-config.json) and [`.github/.release-please-manifest.json`](../.github/.release-please-manifest.json).
 
 ## Release flow
 
 1. Merge PRs into `main` with Conventional Commit titles (enforced by [`.github/workflows/pr-title.yml`](../.github/workflows/pr-title.yml)).
-2. On every push to `main`, the `release-please` job opens or updates a release PR that bumps `[workspace.package].version` in `Cargo.toml`, updates the workspace entries in `Cargo.lock`, updates `.release-please-manifest.json`, and updates `CHANGELOG.md`.
+2. On every push to `main`, the `release-please` job opens or updates a release PR that bumps `[workspace.package].version` in `Cargo.toml`, updates the workspace entries in `Cargo.lock`, updates `.github/.release-please-manifest.json`, and updates `CHANGELOG.md`.
 3. **Merging the release PR cuts the release.** Review the proposed version and changelog, then merge the PR to confirm.
 4. Merging pushes the release commit to `main`, triggering `release.yml` again:
    - `release-please` creates the `vX.Y.Z` (or `vX.Y.Z-beta.N`) Git tag and GitHub Release.
@@ -18,26 +18,26 @@ The workspace starts in beta prerelease mode (`"versioning": "prerelease"`, `"pr
 - The first release PR proposes `0.1.0-beta.1`, followed by `0.1.0-beta.2`, `0.1.0-beta.3`, and so on.
 - Hyphenated tags are marked as GitHub prereleases (`--prerelease --latest=false`), so `/releases/latest` skips them.
 
-`install.sh` and `install.ps1` try `/releases/latest` first. When that returns 404 or no tag, they take the first non-draft release from `/releases?per_page=30` (newest first) that has an archive for the current target, and print `No stable release yet; installing prerelease <tag>`.
+`scripts/install.sh` and `scripts/install.ps1` try `/releases/latest` first. When that returns 404 or no tag, they take the first non-draft release from `/releases?per_page=30` (newest first) that has an archive for the current target, and print `No stable release yet; installing prerelease <tag>`.
 
 Pin a tag with `LAZYHAND_VERSION` (with or without a leading `v`):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/itaywol/lazyhand/main/install.sh | LAZYHAND_VERSION=v0.1.0-beta.1 sh
+curl -fsSL https://raw.githubusercontent.com/itaywol/lazyhand/main/scripts/install.sh | LAZYHAND_VERSION=v0.1.0-beta.1 sh
 ```
 
 On Windows PowerShell:
 
 ```powershell
 $env:LAZYHAND_VERSION = 'v0.1.0-beta.1'
-irm https://raw.githubusercontent.com/itaywol/lazyhand/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/itaywol/lazyhand/main/scripts/install.ps1 | iex
 ```
 
 ## Cutting stable `0.1.0`
 
 When ready to graduate from `0.1.0-beta.N` to stable `0.1.0`:
 
-1. Update [`release-please-config.json`](../release-please-config.json): set `"prerelease": false` and `"make-latest": true` (or remove `"make-latest"`), and merge that PR into `main`.
+1. Update [`.github/release-please-config.json`](../.github/release-please-config.json): set `"prerelease": false` and `"make-latest": true` (or remove `"make-latest"`), and merge that PR into `main`.
 2. On the next push to `main`, `release-please` updates the release PR to propose `0.1.0` (dropping `-beta.N`).
 3. Review and merge that release PR to tag `v0.1.0`, mark it as the latest release, and upload the release binaries.
 
@@ -47,4 +47,4 @@ Once `v0.1.0` is published, switch `"versioning"` to `"default"` if you no longe
 
 Trigger [`.github/workflows/release.yml`](../.github/workflows/release.yml) via `workflow_dispatch` with the existing `tag` (for example `v0.1.0-beta.1`). The workflow checks out that tag, rebuilds all 5 targets, verifies `tag == v<Cargo.toml version>`, regenerates `SHA256SUMS`, and re-uploads assets to that existing GitHub Release with `--clobber`.
 
-Release assets and `https://raw.githubusercontent.com/itaywol/lazyhand/main/install.sh` are anonymous when the repository is public. Set `GITHUB_TOKEN` when installing from a private repo or to avoid GitHub API rate limits. `install.sh` and `install.ps1` accept `GITHUB_TOKEN` (it is never printed) and `LAZYHAND_VERSION`. With a token, a failed browser download URL falls back to the release asset API (`Accept: application/octet-stream` on the asset `url`).
+Release assets and `https://raw.githubusercontent.com/itaywol/lazyhand/main/scripts/install.sh` are anonymous when the repository is public. Set `GITHUB_TOKEN` when installing from a private repo or to avoid GitHub API rate limits. `scripts/install.sh` and `scripts/install.ps1` accept `GITHUB_TOKEN` (it is never printed) and `LAZYHAND_VERSION`. With a token, a failed browser download URL falls back to the release asset API (`Accept: application/octet-stream` on the asset `url`).
