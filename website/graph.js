@@ -37,14 +37,21 @@ function workflow() {
 }
 
 function workbench() {
-  return Array.from({ length: 8 }, (_, i) => {
+  const stations = ["node", "invoice", "node", "envelope", "node", "code", "invoice", "node"];
+  return stations.map((name, i) => {
     const x = i * pitch;
+    const branch = [
+      wire("M0 52v-4q0-12 12-12h78q16 0 16 16v14"),
+      wire("M0 100v27q0 16 13 16"),
+      wire("M91 73v54q0 16-16 16H58"),
+      wire("M0 95v69q0 16 16 16h112q16 0 16-16v-49"),
+    ][i % 4];
     return `<g transform="translate(${x} 0)">
       ${wire("M34 73H143")}
-      ${i % 2 ? wire("M91 73v54q0 16-16 16H58") : wire("M35 121V96")}
-      ${image("node", 0, 73, 58, 27)}
+      ${branch}
+      ${name === "node" ? image(name, 0, 73, 62, 25) : image(name, 0, 73, 45, 41)}
       ${image(i % 2 ? "cog" : "gear", 35, 143, 34, 34, 'class="gear"')}
-      ${i % 3 === 0 ? image("bolt", 120, 134, 15, 27) : ""}
+      ${i % 3 === 1 ? image("bolt", 120, 134, 15, 27) : ""}
     </g>`;
   }).join("");
 }
@@ -83,7 +90,7 @@ export function makeGraph(svg, width, compact) {
     </g>`;
   const far = svg.querySelector(".far");
   const mid = svg.querySelector(".mid");
-  const base = compact ? 182 : 435;
+  const base = compact ? 152 : 435;
   svg.querySelector("#bench").setAttribute("transform", `translate(${base - period / 2} 0)`);
   return (time, dx, dy) => {
     const offset = (time * 16) % period + dx;
@@ -95,7 +102,7 @@ export function makeGraph(svg, width, compact) {
     const nearest = (target, anchor) => target + Math.round((anchor - target) / pitch) * pitch;
     return {
       node: { x: nearest(base + offset, base), y: 73 + dy },
-      gear: { x: nearest(base + 35 + offset, compact ? -203 : -610), y: 143 + dy },
+      gear: { x: nearest(base + 35 + offset, compact ? -193 : -614), y: 143 + dy },
     };
   };
 }

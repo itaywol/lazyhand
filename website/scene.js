@@ -45,19 +45,21 @@ export async function startScene(motion, animation) {
     offset.y += ((pointer ? cursor.y * .024 : 0) - offset.y) * easing;
     const targets = graph(time, offset.x, offset.y);
     ctx.clearRect(-width / 2 - 1, -201, width + 2, 402);
-    draw({ time, compact, graph: targets, pointer, pulse: Math.exp((animation.lastStep - now) / 380) });
+    draw({ time, compact, graph: targets, pointer, easing, pulse: Math.exp((animation.lastStep - now) / 380) });
     if (moving) frame = requestAnimationFrame(render);
   }
 
   hero.addEventListener("pointermove", event => {
-    if (motion.matches || event.pointerType === "touch") return;
+    if (!scale || motion.matches || event.pointerType === "touch") return;
     const box = canvas.getBoundingClientRect();
     cursor.x = (event.clientX - box.left - box.width / 2) / scale;
     cursor.y = (event.clientY - box.top - box.height / 2) / scale;
     cursor.active = true;
   });
   hero.addEventListener("pointerleave", () => { cursor.active = false; });
-  const refresh = () => render(performance.now());
+  const refresh = () => {
+    if (graph) render(performance.now());
+  };
   document.addEventListener("visibilitychange", refresh);
   motion.addEventListener("change", refresh);
   new ResizeObserver(resize).observe(scene);

@@ -100,9 +100,15 @@ h1 {
   top: 0;
 }
 .graph { mask-image: linear-gradient(transparent, #000 15%, #000 67%, transparent); }
+@media (min-width: 981px) {
+  .graph {
+    mask-image: linear-gradient(transparent, #000 15%, #000 70%, transparent),
+      linear-gradient(to right, #000 18%, #0003 33%, #0001 48%, #000 64%);
+    mask-composite: intersect;
+  }
+}
 .packets { stroke-dashoffset: var(--packet); }
 .gear { transform-box: fill-box; transform-origin: center; transform: rotate(var(--spin)); }
-canvas { opacity: .72; }
 
 .install, .demo {
   margin: auto;
@@ -114,19 +120,19 @@ canvas { opacity: .72; }
   position: relative;
   display: flex;
   align-items: center;
-  width: max-content;
-  min-width: min(54vw, 790px);
+  width: min(57vw, 830px);
   max-width: calc(100% - 32px);
-  padding: 8px 9px 8px 15px;
-  gap: 11px;
+  padding: 8px 9px 8px 13px;
+  gap: 8px;
   border-radius: 11px;
   height: 50px;
-  font-size: clamp(10px, .82vw, 12px);
+  font-size: clamp(10px, .8vw, 12px);
   box-shadow: 0 3px 7px #36322506, 0 1px 2px #36322509;
 }
 .shell { flex: none; }
 #command {
   flex: 1 1 auto;
+  font-size: min(calc(1.04vw - 3.55px), 11.35px);
   user-select: all;
   white-space: nowrap;
   overflow: auto;
@@ -136,7 +142,7 @@ canvas { opacity: .72; }
 .platform {
   position: relative;
   flex: none;
-  padding: 5px 9px 5px 11px;
+  padding: 5px 7px 5px 9px;
   gap: 3px;
   border-radius: 24px;
   background: #f9f9f6;
@@ -306,16 +312,18 @@ strong { color: #2e6eaa; }
 .trace:not(.running) .inspecting { display: none; }
 .trace { min-height: 20em; }
 @media (min-width: 981px) and (max-width: 1230px) {
-  .install { gap: 7px; padding-left: 10px; font-size: .84vw; }
-  .platform { padding: 5px 7px; }
+  .install { gap: 6px; padding: 6px 7px 6px 10px; font-size: .91vw; width: 59vw; }
+  #command { font-size: calc(1vw - 2.4px); }
+  .platform { padding: 5px; }
   .demo { width: 67vw; }
 }
 @media (max-width: 980px) {
   main { padding: 44px 0 36px; }
   h1 { font-size: clamp(45px, 9vw, 76px); }
   .subtitle { margin-top: 16px; font-size: clamp(14px, 2.3vw, 17px); }
-  .scene { margin: 0; height: clamp(218px, 39vw, 300px); top: 0; }
+  .scene { margin: 10px 0; height: clamp(218px, 39vw, 300px); top: 0; }
   .install { width: min(94%, 800px); min-width: 0; font-size: 11px; }
+  #command { font-size: min(calc(1.7vw - 3.8px), 10.8px); }
   .demo { margin-top: 34px; width: min(94%, 800px); font-size: 11px; }
 }
 @media (max-width: 780px) {
@@ -324,7 +332,7 @@ strong { color: #2e6eaa; }
   .brand img { width: 22px; height: auto; }
   .install, .demo { width: min(100% - 28px, 550px); }
   .install { padding: 10px 12px 13px; height: auto; flex-wrap: wrap; gap: 8px; max-width: none; }
-  #command { order: 3; flex: 1 0 100%; white-space: normal; overflow-wrap: anywhere; line-height: 1.65; }
+  #command { order: 3; flex: 1 0 100%; font-size: 11px; white-space: normal; word-break: break-all; line-height: 1.65; }
   .shell { margin-right: auto; }
   .platform { height: 31px; }
   .demo { grid-template-columns: 100%; font-size: clamp(9px, 2.9vw, 13px); margin-top: 24px; }

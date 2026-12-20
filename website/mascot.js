@@ -14,7 +14,15 @@ export async function loadRig(canvas) {
     const img = new Image();
     img.src = `sprites/${name}.png`;
     await img.decode();
-    sprites[name] = img;
+    const sprite = document.createElement("canvas");
+    sprite.width = img.width;
+    sprite.height = img.height;
+    const ink = sprite.getContext("2d");
+    ink.drawImage(img, 0, 0);
+    ink.globalCompositeOperation = "source-atop";
+    ink.fillStyle = "rgba(250,249,246,.34)";
+    ink.fillRect(0, 0, img.width, img.height);
+    sprites[name] = sprite;
   }));
 
   function stamp(name, x, y, width, angle = 0) {
@@ -48,7 +56,10 @@ export async function loadRig(canvas) {
     const radius = max(52, half + 3);
     const bend = direction * Math.sqrt(radius ** 2 - half ** 2) / distance;
     const elbow = fixedElbow ?? point(socket.x + dx / 2 - dy * bend, socket.y + dy / 2 + dx * bend);
+    ctx.save();
+    if (distance > 500) ctx.globalAlpha = .28;
     tube(socket, elbow, 22);
+    ctx.restore();
     tube(elbow, wrist, 21);
     stamp("hinge", socket.x, socket.y, 28);
     stamp("hinge", elbow.x, elbow.y, 25, atan2(dy, dx));
@@ -61,12 +72,12 @@ export async function loadRig(canvas) {
     wrench: [124, 88, -.43], pen: [147, 90, -.4],
     reach: [115, 97, .45], pinch: [24, 102, 2.4],
   };
-  function hand(name, wrist, scale, angle = 0, mirror = false) {
+  function hand(name, wrist, scale, angle = 0) {
     const [x, y, axis] = cuffs[name];
     ctx.save();
     ctx.translate(wrist.x, wrist.y);
     ctx.rotate(angle);
-    ctx.scale(mirror ? -scale : scale, scale);
+    ctx.scale(scale, scale);
     if (name !== "pinch") {
       ctx.rotate(axis);
       ctx.beginPath();
@@ -97,7 +108,7 @@ export async function loadRig(canvas) {
   }
 
   function wrench(socket, x, target, time) {
-    const center = x - 145;
+    const center = x - 135;
     const delta = target.x - center;
     const lock = engagement(delta);
     const angle = -.1 + lock * (.13 + .24 * sin(time * 8));
@@ -120,7 +131,7 @@ export async function loadRig(canvas) {
   }
 
   function drafting(socket, target, time, compact) {
-    const center = compact ? 182 : 435;
+    const center = compact ? 152 : 435;
     const delta = target.x - center;
     const lock = engagement(delta);
     const stroke = clamp((delta + 23) / 37, 0, 1);
@@ -128,7 +139,7 @@ export async function loadRig(canvas) {
     const tipY = mix(56 + cos(time * 2) * 4, target.y + 4 * sin(stroke * 17), lock);
     const size = compact ? .51 : .63;
     const wrist = point(tipX + 143 * size, tipY - 69 * size);
-    const elbow = compact ? point(wrist.x - 26, 9) : point(max(598, wrist.x + 50), 0);
+    const elbow = compact ? point(wrist.x - 58, 29) : point(max(605, wrist.x + 53), -12);
     limb(socket, wrist, 1, elbow);
     if (stroke > 0) {
       ctx.save();
@@ -146,24 +157,34 @@ export async function loadRig(canvas) {
     hand("pen", wrist, size);
   }
 
-  function reaching(socket, pointer, time) {
-    const dx = pointer ? pointer.x - socket.x : -134;
-    const dy = pointer ? pointer.y - socket.y : -9 + sin(time * 1.4) * 7;
+  let reachX = -160;
+  let reachY = 0;
+  function reaching(x, y, pointer, time, easing) {
+    const right = pointer && pointer.x > x + 100;
+    const anchor = point(right ? 104 : -104, right ? 46 : 9);
+    const dx = pointer ? pointer.x - x - anchor.x : -103;
+    const dy = pointer ? pointer.y - y - anchor.y : 2 + sin(time * 1.4) * 5;
     const distance = hypot(dx, dy);
-    const grab = pointer && distance < 191;
+    const grab = pointer && distance < 175;
     const direction = atan2(dy, dx);
-    const extension = clamp(distance - 47, 30, 139);
-    const wrist = point(socket.x + cos(direction) * extension, socket.y + sin(direction) * extension);
-    limb(socket, wrist, dy < 0 ? -1 : 1);
-    if (grab) hand("pinch", wrist, .49, direction + .65);
-    else hand("reach", wrist, .52, direction + PI - .45);
+    const extension = clamp(distance - 47, 24, 114);
+    // Keep a clear lane below the upper tools and around the eyes.
+    const targetX = anchor.x + cos(direction) * extension;
+    const targetY = anchor.y + sin(direction) * extension;
+    reachX = mix(reachX, right ? clamp(targetX, 155, 210) : clamp(targetX, -161, -126), easing);
+    reachY = mix(reachY, right ? clamp(targetY, grab ? 99 : 72, 106) : clamp(targetY, 3, 37), easing);
+    const socket = point(x + (reachX > 0 ? 104 : -104), y + (reachX > 0 ? 46 : 9));
+    const wrist = point(x + reachX, y + reachY);
+    const angle = pointer ? atan2(pointer.y - wrist.y, pointer.x - wrist.x) : direction;
+    limb(socket, wrist, reachX > 0 ? 1 : -1);
+    return { wrist, angle, grab };
   }
 
-  return ({ time, compact, graph, pointer, pulse }) => {
-    const x = compact ? -58 : -465;
+  return ({ time, compact, graph, pointer, pulse, easing }) => {
+    const x = compact ? -58 : -479;
     const y = sin(time * 2.1) * 3 - (compact ? 15 : 0);
     const tap = pulse * sin(time * 24);
-    const keyboard = point(x - 160, y - 64 + 4 * tap + 3 * sin(time * 1.8));
+    const keyboard = point(x - 150, y - 64 + 4 * tap + 3 * sin(time * 1.8));
     const mouse = point(x + 150 + tap * 4, y - 63 + 3 * cos(time * 2));
     stamp("backpack", x, y + 4, 221);
     limb(point(x - 100, y - 35), keyboard, -1);
@@ -172,8 +193,12 @@ export async function loadRig(canvas) {
     hand("mouse", mouse, .58, tap * .055);
     drafting(point(x + 104, y), graph.node, time, compact);
     wrench(point(x - 102, y + 46), x, graph.gear, time);
-    reaching(point(x - 104, y + 9), pointer, time);
-    face(x, y, time, pointer);
+    const { wrist, angle, grab } = reaching(x, y, pointer, time, easing);
+    const crossing = Math.abs(reachX) < 117;
+    if (!crossing) face(x, y, time, pointer);
+    if (grab) hand("pinch", wrist, .49, angle + .65);
+    else hand("reach", wrist, .48, angle + PI - .45);
+    if (crossing) face(x, y, time, pointer);
   };
 }
 

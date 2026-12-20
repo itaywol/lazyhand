@@ -6,7 +6,7 @@ const copyStatus = document.querySelector("#copy-status");
 const commands = {
   "macOS/Linux": command.textContent,
   Windows: "irm https://raw.githubusercontent.com/itaywol/lazyhand/main/scripts/install.ps1 | iex",
-  Docker: "docker build -t lazyhand https://github.com/itaywol/lazyhand.git && docker run --rm lazyhand --version",
+  Docker: "docker build -t lazyhand https://github.com/itaywol/lazyhand.git",
   Nix: "nix run github:itaywol/lazyhand",
 };
 
