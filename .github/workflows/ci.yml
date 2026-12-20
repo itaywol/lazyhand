@@ -88,7 +88,7 @@ jobs:
         run: |
           set -euo pipefail
           unset LAZYHAND_VERSION
-          sh ./install.sh > install-default.out
+          sh ./scripts/install.sh > install-default.out
           cat install-default.out
           grep -F "No stable release yet; installing prerelease" install-default.out
           grep -F "lazyhand init" install-default.out
@@ -105,7 +105,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           Remove-Item Env:LAZYHAND_VERSION -ErrorAction SilentlyContinue
-          ./install.ps1 *> install-default.out
+          ./scripts/install.ps1 *> install-default.out
           Get-Content install-default.out
           if (-not (Select-String -Path install-default.out -Pattern 'No stable release yet; installing prerelease' -Quiet)) {
             throw 'prerelease fallback message was not printed'
@@ -125,7 +125,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          sh ./install.sh > install-pinned.out
+          sh ./scripts/install.sh > install-pinned.out
           cat install-pinned.out
           if grep -F "No stable release yet" install-pinned.out; then
             echo "pinned version should not use the prerelease fallback"
@@ -143,7 +143,7 @@ jobs:
           LAZYHAND_VERSION: v0.1.0-beta.1
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          ./install.ps1 *> install-pinned.out
+          ./scripts/install.ps1 *> install-pinned.out
           Get-Content install-pinned.out
           if (Select-String -Path install-pinned.out -Pattern 'No stable release yet' -Quiet) {
             throw 'pinned version should not use the prerelease fallback'
@@ -161,7 +161,7 @@ jobs:
         run: |
           set -euo pipefail
           set +e
-          sh ./install.sh > install-missing.out 2> install-missing.err
+          sh ./scripts/install.sh > install-missing.out 2> install-missing.err
           status=$?
           set -e
           cat install-missing.out
@@ -186,7 +186,7 @@ jobs:
           $failed = $false
           $message = ''
           try {
-            ./install.ps1 *> install-missing.out
+            ./scripts/install.ps1 *> install-missing.out
           } catch {
             $failed = $true
             $message = $_.Exception.Message
