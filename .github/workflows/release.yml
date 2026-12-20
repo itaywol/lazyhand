@@ -313,10 +313,18 @@ jobs:
           name: x86_64-unknown-linux-musl
           path: dist/x86_64-unknown-linux-musl
 
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.token.outputs.configured == 'true'
+        with:
+          repository: itaywol/homebrew-tap
+          path: tap
+          token: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
+          persist-credentials: true
+          fetch-depth: 1
+
       - name: Update Homebrew tap
         if: steps.token.outputs.configured == 'true'
         env:
-          HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
           TAG: ${{ needs.release-please.outputs.tag_name || inputs.tag }}
         run: |
           set -euo pipefail
@@ -338,9 +346,6 @@ jobs:
           SHA_DARWIN_AMD64="$(checksum x86_64-apple-darwin)"
           SHA_LINUX_ARM64="$(checksum aarch64-unknown-linux-musl)"
           SHA_LINUX_AMD64="$(checksum x86_64-unknown-linux-musl)"
-
-          git -c "http.extraHeader=AUTHORIZATION: bearer ${HOMEBREW_TAP_GITHUB_TOKEN}" \
-            clone --depth 1 https://github.com/itaywol/homebrew-tap.git tap
 
           python3 - <<'PY'
           import os
@@ -408,5 +413,4 @@ jobs:
             exit 0
           fi
           git -C tap commit -m "chore(lazyhand): update to ${TAG}"
-          git -C tap -c "http.extraHeader=AUTHORIZATION: bearer ${HOMEBREW_TAP_GITHUB_TOKEN}" \
-            push origin HEAD:main
+          git -C tap push origin HEAD:main
