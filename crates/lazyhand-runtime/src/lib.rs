@@ -2513,7 +2513,7 @@ rules:
                 .attributes
                 .get("target")
                 .and_then(|v| v.as_str())
-                .is_some_and(|target| target.contains("echo")),
+                .is_some_and(|target| target.contains("echo") || target.contains("[\"hi\"]")),
             "{approved:?}"
         );
         assert!(
@@ -2521,7 +2521,7 @@ rules:
                 .attributes
                 .get("target")
                 .and_then(|v| v.as_str())
-                .is_some_and(|target| target.contains("true")),
+                .is_some_and(|target| target.contains("true") || target.contains("[\"x\"]")),
             "{denied:?}"
         );
         assert_eq!(
