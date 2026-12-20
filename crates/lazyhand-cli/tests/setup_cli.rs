@@ -158,7 +158,9 @@ fn setup_editors_merge_jsonc_and_uninstall_only_managed_keys() {
     )
     .unwrap();
 
-    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let path = std::env::var("PATH")
+        .map(|path| format!("{}:{path}", bin.display()))
+        .unwrap_or_else(|_| bin.display().to_string());
     isolated(root)
         .env("PATH", &path)
         .env("CODE_LOG", &log)

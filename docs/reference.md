@@ -1,5 +1,14 @@
 # Reference
 
+## Nix
+
+```bash
+nix run github:itaywol/lazyhand
+nix profile install github:itaywol/lazyhand
+```
+
+From a checkout, `nix build` produces `./result/bin/lazyhand`. NixOS configurations can apply `overlays.default` or consume `packages.<system>.lazyhand`. `nix develop` opens a shell with the Rust toolchain, a C compiler, and `cargo-deny` when the host platform provides it.
+
 ## Usage
 
 The `lazyhand(1)` man page is in [`docs/man/lazyhand.1`](man/lazyhand.1). The Lua harness API is in [`docs/man/lazyhand-lua.7`](man/lazyhand-lua.7).
