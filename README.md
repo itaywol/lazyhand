@@ -15,14 +15,20 @@ Agents hallucinating on you? Tired of managing context and grinding your teeth k
 macOS and Linux:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/itaywol/lazyhand/main/scripts/install.sh | sh
+curl -fsSL https://lazyhand.ai/install.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-irm https://raw.githubusercontent.com/itaywol/lazyhand/main/scripts/install.ps1 | iex
+irm https://lazyhand.ai/install.ps1 | iex
 ```
+
+Homebrew: `brew install itaywol/tap/lazyhand`
+
+Docker: `docker run --rm -it ghcr.io/itaywol/lazyhand --help`
+
+Nix: `nix run github:itaywol/lazyhand`
 
 ## Quickstart
 
