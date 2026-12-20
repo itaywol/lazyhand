@@ -184,3 +184,229 @@ jobs:
           case "$TAG" in
             *-*) gh release edit "$TAG" --prerelease --latest=false ;;
           esac
+
+  docker:
+    name: Docker
+    needs: [release-please, build, publish]
+    if: >-
+      always() && !cancelled() && needs.publish.result == 'success' && (
+        (github.event_name == 'push' && needs.release-please.result == 'success' && needs.release-please.outputs.release_created == 'true') ||
+        github.event_name == 'workflow_dispatch'
+      )
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release-please.outputs.tag_name || inputs.tag }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: x86_64-unknown-linux-musl
+          path: dist/amd64
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: aarch64-unknown-linux-musl
+          path: dist/arm64
+
+      - name: Unpack Linux musl binaries
+        env:
+          TAG: ${{ needs.release-please.outputs.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p docker-ctx/amd64 docker-ctx/arm64
+          tar -xzf "dist/amd64/lazyhand-${TAG}-x86_64-unknown-linux-musl.tar.gz" -C docker-ctx/amd64 lazyhand
+          tar -xzf "dist/arm64/lazyhand-${TAG}-aarch64-unknown-linux-musl.tar.gz" -C docker-ctx/arm64 lazyhand
+          chmod 0755 docker-ctx/amd64/lazyhand docker-ctx/arm64/lazyhand
+
+      - name: Set image tags
+        id: meta
+        env:
+          TAG: ${{ needs.release-please.outputs.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          {
+            echo "tags<<EOF"
+            echo "ghcr.io/itaywol/lazyhand:${version}"
+            echo "ghcr.io/itaywol/lazyhand:${TAG}"
+            case "$TAG" in
+              *-*) ;;
+              *) echo "ghcr.io/itaywol/lazyhand:latest" ;;
+            esac
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: docker-ctx
+          file: Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+
+  homebrew:
+    name: Homebrew
+    needs: [release-please, build, publish]
+    if: >-
+      always() && !cancelled() && needs.publish.result == 'success' &&
+      !contains(needs.release-please.outputs.tag_name || inputs.tag, '-') && (
+        (github.event_name == 'push' && needs.release-please.result == 'success' && needs.release-please.outputs.release_created == 'true') ||
+        github.event_name == 'workflow_dispatch'
+      )
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check Homebrew tap token
+        id: token
+        env:
+          HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${HOMEBREW_TAP_GITHUB_TOKEN}" ]; then
+            echo "::notice::HOMEBREW_TAP_GITHUB_TOKEN is not configured; skipping Homebrew tap update"
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.token.outputs.configured == 'true'
+        with:
+          name: aarch64-apple-darwin
+          path: dist/aarch64-apple-darwin
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.token.outputs.configured == 'true'
+        with:
+          name: x86_64-apple-darwin
+          path: dist/x86_64-apple-darwin
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.token.outputs.configured == 'true'
+        with:
+          name: aarch64-unknown-linux-musl
+          path: dist/aarch64-unknown-linux-musl
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.token.outputs.configured == 'true'
+        with:
+          name: x86_64-unknown-linux-musl
+          path: dist/x86_64-unknown-linux-musl
+
+      - name: Update Homebrew tap
+        if: steps.token.outputs.configured == 'true'
+        env:
+          HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
+          TAG: ${{ needs.release-please.outputs.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          checksum() {
+            local target="$1"
+            local archive="dist/${target}/lazyhand-${TAG}-${target}.tar.gz"
+            local sha
+            sha="$(sha256sum "$archive" | awk '{ print $1 }')"
+            if ! printf '%s' "$sha" | grep -Eq '^[0-9a-f]{64}$'; then
+              echo "::error::invalid SHA256 checksum for ${target}"
+              exit 1
+            fi
+            printf '%s' "$sha"
+          }
+          export VERSION
+          export SHA_DARWIN_ARM64 SHA_DARWIN_AMD64 SHA_LINUX_ARM64 SHA_LINUX_AMD64
+          SHA_DARWIN_ARM64="$(checksum aarch64-apple-darwin)"
+          SHA_DARWIN_AMD64="$(checksum x86_64-apple-darwin)"
+          SHA_LINUX_ARM64="$(checksum aarch64-unknown-linux-musl)"
+          SHA_LINUX_AMD64="$(checksum x86_64-unknown-linux-musl)"
+
+          git -c "http.extraHeader=AUTHORIZATION: bearer ${HOMEBREW_TAP_GITHUB_TOKEN}" \
+            clone --depth 1 https://github.com/itaywol/homebrew-tap.git tap
+
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          tag = os.environ["TAG"]
+          version = os.environ["VERSION"]
+
+          def arch_block(indent, target, sha):
+              url = (
+                  "https://github.com/itaywol/lazyhand/releases/download/"
+                  f"{tag}/lazyhand-{tag}-{target}.tar.gz"
+              )
+              pad = " " * indent
+              return [
+                  f'{pad}url "{url}"',
+                  f'{pad}sha256 "{sha}"',
+              ]
+
+          lines = [
+              "class Lazyhand < Formula",
+              '  desc "Agentic workflows with an embedded Lua harness runtime"',
+              '  homepage "https://lazyhand.ai"',
+              f'  version "{version}"',
+              '  license "Apache-2.0"',
+              "",
+              "  on_macos do",
+              "    on_arm do",
+              *arch_block(6, "aarch64-apple-darwin", os.environ["SHA_DARWIN_ARM64"]),
+              "    end",
+              "    on_intel do",
+              *arch_block(6, "x86_64-apple-darwin", os.environ["SHA_DARWIN_AMD64"]),
+              "    end",
+              "  end",
+              "",
+              "  on_linux do",
+              "    on_arm do",
+              *arch_block(6, "aarch64-unknown-linux-musl", os.environ["SHA_LINUX_ARM64"]),
+              "    end",
+              "    on_intel do",
+              *arch_block(6, "x86_64-unknown-linux-musl", os.environ["SHA_LINUX_AMD64"]),
+              "    end",
+              "  end",
+              "",
+              "  def install",
+              '    bin.install "lazyhand"',
+              '    generate_completions_from_executable(bin/"lazyhand", "completions")',
+              "  end",
+              "",
+              "  test do",
+              '    assert_match version.to_s, shell_output("#{bin}/lazyhand --version")',
+              "  end",
+              "end",
+              "",
+          ]
+          Path("tap/lazyhand.rb").write_text("\n".join(lines))
+          PY
+
+
+          git -C tap config user.name "itaywol"
+          git -C tap config user.email "itaywol@users.noreply.github.com"
+          git -C tap add lazyhand.rb
+          if git -C tap diff --cached --quiet; then
+            echo "lazyhand.rb is already up to date"
+            exit 0
+          fi
+          git -C tap commit -m "chore(lazyhand): update to ${TAG}"
+          git -C tap -c "http.extraHeader=AUTHORIZATION: bearer ${HOMEBREW_TAP_GITHUB_TOKEN}" \
+            push origin HEAD:main

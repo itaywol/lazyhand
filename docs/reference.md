@@ -56,15 +56,12 @@ lazyhand providers doctor
 
 ## Container
 
-Build the Debian Trixie image and run the CLI as UID 10001:
-
 ```bash
-docker build -t lazyhand .
-docker run --rm lazyhand --version
-docker run --rm -v "$PWD:/workspace" lazyhand check
+docker run --rm -it ghcr.io/itaywol/lazyhand --help
+docker run --rm -it -v "$PWD:/workspace" ghcr.io/itaywol/lazyhand check
 ```
 
-The process working directory is `/workspace`. User config is written under `/home/lazyhand/.config/lazyhand`.
+The image is `linux/amd64` and `linux/arm64`. The process working directory is `/workspace`. The image includes `git`, `bash`, and `curl`.
 
 ## Machine setup
 
