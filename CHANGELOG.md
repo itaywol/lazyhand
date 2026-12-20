@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1](https://github.com/itaywol/lazyhand/compare/v0.2.0...v0.2.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **docker:** use minimal debian:trixie-slim base image ([#62](https://github.com/itaywol/lazyhand/issues/62)) ([c837c44](https://github.com/itaywol/lazyhand/commit/c837c445f5803ad1cff4f106632c67a63f6886a6f3cfd1ad9719ba6b5a00cebf))
+
 ## [0.2.0](https://github.com/itaywol/lazyhand/compare/v0.1.0...v0.2.0) (2026-12-20)
 
 
