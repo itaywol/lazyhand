@@ -1,0 +1,63 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Lazyhand site smoke test</title>
+<pre id="result">Running…</pre>
+<iframe src="../website/" width="1440" height="900" title="Site under test"></iframe>
+<script type="module">
+  const frame = document.querySelector("iframe");
+  const result = document.querySelector("#result");
+  const check = (ok, message) => {
+    if (!ok) throw Error(message);
+  };
+  const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  async function until(condition) {
+    const deadline = performance.now() + 6500;
+    while (!condition()) {
+      check(performance.now() < deadline, `Timeout: ${condition}`);
+      await paint();
+    }
+  }
+
+  try {
+    await until(() => frame.contentDocument.querySelector(".mid"));
+    const doc = frame.contentDocument;
+    const $ = selector => doc.querySelector(selector);
+    await doc.fonts.ready;
+    for (const width of [1440, 1280, 1024, 781, 390, 320]) {
+      frame.width = width;
+      await paint();
+      check(doc.documentElement.scrollWidth <= width, `Page overflow at ${width}`);
+      for (const selector of ["pre", "#command", ".trace"]) {
+        const el = $(selector);
+        check(el.scrollWidth <= el.clientWidth, `${selector} overflow at ${width}`);
+      }
+    }
+    for (const [platform, prefix] of Object.entries({
+      Windows: "irm ", Docker: "docker build ", Nix: "nix run ", "macOS/Linux": "curl -fsSL ",
+    })) {
+      $("select").value = platform;
+      $("select").dispatchEvent(new Event("change"));
+      check($(".platform span").textContent === platform, `Missing label for ${platform}`);
+      check($("#command").textContent.startsWith(prefix), `Wrong command for ${platform}`);
+    }
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const graphPosition = () => $(".mid").getAttribute("transform");
+    const start = graphPosition();
+    $("#replay").click();
+    if (!reduced) {
+      await until(() => $(".running"));
+      check($("pre .active").textContent.includes("agent.run"), "Wrong live line");
+      check($(".permissions .active").textContent === "http.get", "Wrong permission");
+    }
+    await until(() => !$(".approval").hidden);
+    check((start === graphPosition()) === reduced, "Graph motion preference ignored");
+    $("#approve").click();
+    check($("#approve").disabled && $("h3").textContent === "Invoice approved", "Approval failed");
+    $("#replay").click();
+    check(!$("#approve").disabled && $(".approval").hidden === !reduced, "Replay failed");
+    result.textContent = "PASS";
+  } catch (error) {
+    result.textContent = `FAIL: ${error.message}`;
+    throw error;
+  }
+</script>
