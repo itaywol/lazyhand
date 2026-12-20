@@ -78,8 +78,8 @@ jobs:
         with:
           persist-credentials: false
 
-      # No stable release is published yet, so the default install must take the
-      # prerelease fallback. A later stable release should update this assertion.
+      # Default install uses /releases/latest when a stable release exists, and
+      # falls back to the newest prerelease when /releases/latest is absent.
       - name: Install newest release
         if: runner.os != 'Windows'
         env:
@@ -90,12 +90,13 @@ jobs:
           unset LAZYHAND_VERSION
           sh ./scripts/install.sh > install-default.out
           cat install-default.out
-          grep -F "No stable release yet; installing prerelease" install-default.out
           grep -F "lazyhand init" install-default.out
           grep -F "lazyhand new my-workflows" install-default.out
           grep -F "cd my-workflows" install-default.out
           grep -F 'lazyhand run "check git status"' install-default.out
-          "$LAZYHAND_INSTALL_DIR/lazyhand" --version
+          version=$("$LAZYHAND_INSTALL_DIR/lazyhand" --version)
+          printf '%s\n' "$version"
+          printf '%s\n' "$version" | grep -E '^lazyhand '
 
       - name: Install newest release
         if: runner.os == 'Windows'
@@ -107,15 +108,14 @@ jobs:
           Remove-Item Env:LAZYHAND_VERSION -ErrorAction SilentlyContinue
           ./scripts/install.ps1 *> install-default.out
           Get-Content install-default.out
-          if (-not (Select-String -Path install-default.out -Pattern 'No stable release yet; installing prerelease' -Quiet)) {
-            throw 'prerelease fallback message was not printed'
-          }
           foreach ($step in @('lazyhand init', 'lazyhand new my-workflows', 'cd my-workflows', 'lazyhand run "check git status"')) {
             if (-not (Select-String -Path install-default.out -Pattern $step -SimpleMatch -Quiet)) {
               throw "installer next step was not printed: $step"
             }
           }
-          & (Join-Path $env:LAZYHAND_INSTALL_DIR 'lazyhand.exe') --version
+          $version = & (Join-Path $env:LAZYHAND_INSTALL_DIR 'lazyhand.exe') --version
+          Write-Host $version
+          if ($version -notmatch '^lazyhand ') { throw "unexpected version: $version" }
 
       - name: Install pinned release
         if: runner.os != 'Windows'
