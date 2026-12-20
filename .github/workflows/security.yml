@@ -15,17 +15,58 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Scan repository with Gitleaks
-        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+      - name: Install Gitleaks
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITLEAKS_ENABLE_COMMENTS: "false"
+          GITLEAKS_VERSION: "8.30.1"
+          GITLEAKS_CHECKSUMS_SHA256: "061476c21adaf5441516f96f185c1a4706a83cd6329b9b38762271b3d4a52fae"
+        run: |
+          set -euo pipefail
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          checksums="gitleaks_${GITLEAKS_VERSION}_checksums.txt"
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+          curl -fsSL --retry 3 -o "$archive" "${base}/${archive}"
+          curl -fsSL --retry 3 -o "$checksums" "${base}/${checksums}"
+          echo "${GITLEAKS_CHECKSUMS_SHA256}  ${checksums}" | sha256sum --check --strict
+          grep "  ${archive}$" "$checksums" | sha256sum --check --strict
+          tar -xzf "$archive" gitleaks
+          install -m 0755 gitleaks "${RUNNER_TEMP}/gitleaks"
+          echo "${RUNNER_TEMP}" >> "$GITHUB_PATH"
+          "${RUNNER_TEMP}/gitleaks" version
+      - name: Scan with Gitleaks
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          args=(git --redact --verbose --no-banner --exit-code 1)
+          case "$EVENT_NAME" in
+            pull_request)
+              echo "Scanning pull request range ${PR_BASE_SHA}..${PR_HEAD_SHA}"
+              args+=(--log-opts="${PR_BASE_SHA}..${PR_HEAD_SHA}")
+              ;;
+            push)
+              if [ -z "${PUSH_BEFORE}" ] || [ "$PUSH_BEFORE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+                echo "Scanning full history"
+                args+=(--log-opts="--full-history HEAD")
+              else
+                echo "Scanning push range ${PUSH_BEFORE}..${PUSH_AFTER}"
+                args+=(--log-opts="${PUSH_BEFORE}..${PUSH_AFTER}")
+              fi
+              ;;
+            *)
+              echo "Scanning full history"
+              args+=(--log-opts="--full-history HEAD")
+              ;;
+          esac
+          gitleaks "${args[@]}" .
 
   zizmor:
     name: zizmor
