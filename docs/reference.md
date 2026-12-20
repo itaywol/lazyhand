@@ -45,6 +45,18 @@ lazyhand trace <run-id> --summary
 lazyhand providers doctor
 ```
 
+## Container
+
+Build the Debian Trixie image and run the CLI as UID 10001:
+
+```bash
+docker build -t lazyhand .
+docker run --rm lazyhand --version
+docker run --rm -v "$PWD:/workspace" lazyhand check
+```
+
+The process working directory is `/workspace`. User config is written under `/home/lazyhand/.config/lazyhand`.
+
 ## Machine setup
 
 `lazyhand init` writes the user config at `$LAZYHAND_CONFIG_DIR/lazyhand.toml`, or `dirs::config_dir()/lazyhand/lazyhand.toml` when that variable is unset. It stores `[providers.<alias>]` and `[defaults] provider`. API presets (`openai`, `openrouter`, `openai-compat`) use the `openai_compat` adapter. Ollama does not need a key.
