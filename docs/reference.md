@@ -61,7 +61,7 @@ docker run --rm -it ghcr.io/itaywol/lazyhand --help
 docker run --rm -it -v "$PWD:/workspace" ghcr.io/itaywol/lazyhand check
 ```
 
-The image is `linux/amd64` and `linux/arm64`. The process working directory is `/workspace`. The image includes `git`, `bash`, and `curl`.
+The image is a minimal `debian:trixie-slim` build for `linux/amd64` and `linux/arm64`. It runs as UID 10001. The process working directory is `/workspace`. User config is written under `/home/lazyhand/.config/lazyhand`.
 
 ## Machine setup
 
