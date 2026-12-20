@@ -17,8 +17,12 @@ pub(crate) fn can_open_workspace(path: &Path) -> bool {
 }
 
 pub(crate) fn missing_workspace_help(path: &Path) -> String {
+    missing_workspace_help_for_setup(path, machine_configured())
+}
+
+fn missing_workspace_help_for_setup(path: &Path, configured: bool) -> String {
     let display = path.display();
-    let init_line = if machine_configured() {
+    let init_line = if configured {
         "  lazyhand init                 Review or change provider and API key setup"
     } else {
         "  lazyhand init                 First-time provider and API key setup"
@@ -27,11 +31,13 @@ pub(crate) fn missing_workspace_help(path: &Path) -> String {
         "`{display}` has no Lazyhand workspace (`lazyhand.toml`) or harness (`manifest.yaml` and `harness.lua`).\n\
          \n\
          Next steps:\n\
+         {help_line}\n\
          {init_line}\n\
          {new_line}\n\
          {open_line}\n\
          {tui_line}\n\
          {run_line}",
+        help_line = "  lazyhand --help               Learn more about commands and options",
         new_line = "  lazyhand new <name>           Create a project (`--template`; see `lazyhand new --help`)",
         open_line = "  cd <workspace> && lazyhand    Open an existing workspace",
         tui_line = "  lazyhand tui <path>           Open a workspace or harness by path",
@@ -64,16 +70,33 @@ mod tests {
 
     #[test]
     fn help_lists_init_new_and_open_commands() {
-        let help = missing_workspace_help(Path::new("/tmp/empty"));
-        assert!(help.contains("lazyhand.toml"), "{help}");
-        assert!(help.contains("manifest.yaml"), "{help}");
-        assert!(help.contains("harness.lua"), "{help}");
-        assert!(help.contains("lazyhand init"), "{help}");
-        assert!(help.contains("lazyhand new <name>"), "{help}");
-        assert!(help.contains("--template"), "{help}");
-        assert!(help.contains("lazyhand new --help"), "{help}");
-        assert!(help.contains("cd <workspace> && lazyhand"), "{help}");
-        assert!(help.contains("lazyhand tui <path>"), "{help}");
-        assert!(!help.contains("no lazyhand.toml workspace found"), "{help}");
+        for configured in [false, true] {
+            let help = missing_workspace_help_for_setup(Path::new("/tmp/empty"), configured);
+            assert!(help.contains("lazyhand.toml"), "{help}");
+            assert!(help.contains("manifest.yaml"), "{help}");
+            assert!(help.contains("harness.lua"), "{help}");
+            assert!(help.contains("lazyhand --help"), "{help}");
+            assert!(help.contains("lazyhand init"), "{help}");
+            assert!(help.contains("lazyhand new <name>"), "{help}");
+            assert!(help.contains("--template"), "{help}");
+            assert!(help.contains("lazyhand new --help"), "{help}");
+            assert!(help.contains("cd <workspace> && lazyhand"), "{help}");
+            assert!(help.contains("lazyhand tui <path>"), "{help}");
+            assert!(!help.contains("no lazyhand.toml workspace found"), "{help}");
+            let help_at = help.find("lazyhand --help").expect("help step");
+            let init_at = help.find("lazyhand init").expect("init step");
+            assert!(help_at < init_at, "{help}");
+            if configured {
+                assert!(
+                    help.contains("Review or change provider and API key setup"),
+                    "{help}"
+                );
+            } else {
+                assert!(
+                    help.contains("First-time provider and API key setup"),
+                    "{help}"
+                );
+            }
+        }
     }
 }
