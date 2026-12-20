@@ -5,6 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0](https://github.com/itaywol/lazyhand/compare/v0.1.0-beta.1...v0.1.0) (2026-12-20)
+
+
+### Features
+
+* add Braille mascot animation and update help slogan ([c5afe3d](https://github.com/itaywol/lazyhand/commit/c5afe3d98ecb45545ef380972e74e5523cf5f03739527c91fb1ab91ba6ee21d5))
+* add Braille mascot animation and update help slogan ([0392427](https://github.com/itaywol/lazyhand/commit/0392427243a6820882220ad3193104cd44fd7601f60757a8063df9f419a3b04a))
+* add Nix flake for installing lazyhand ([faf7409](https://github.com/itaywol/lazyhand/commit/faf7409765fd72b35a7f33c09316a39865e75de12649e9a10352018e3508e16f))
+* add Nix flake for installing lazyhand ([4c5d845](https://github.com/itaywol/lazyhand/commit/4c5d84599122af6a099dd4d8c536552c95ae2898cbea47a6af9c28c1809df41b))
+* add step-labeled workflow graphs, shared interactions and a workspace TUI ([#42](https://github.com/itaywol/lazyhand/issues/42)) ([3bd503e](https://github.com/itaywol/lazyhand/commit/3bd503ea91ff5f5cff77c33380d9d1489aac1b0b187899dcdbf48db20d3b5b76))
+* **cli:** add shell completions and editor setup ([#40](https://github.com/itaywol/lazyhand/issues/40)) ([3794318](https://github.com/itaywol/lazyhand/commit/3794318f0554ded64456726207be97df5d154301b1131d2f0b43c8707f79e8a8))
+* **cli:** split machine setup from project scaffolding ([5a74ebf](https://github.com/itaywol/lazyhand/commit/5a74ebfc39a9172fb1cc7ba1c569ff817ccdc7ab0ad7ff69429e50831bfd3ebf))
+* improve missing-workspace onboarding and expand project templates ([#44](https://github.com/itaywol/lazyhand/issues/44)) ([86107f2](https://github.com/itaywol/lazyhand/commit/86107f2f1b81c442204a1f1df2d7a44a0b69f3d15d0460393e744d8be2a67b1b))
+* **install:** prerelease fallback, installer tests, and CI binary install ([d87ac90](https://github.com/itaywol/lazyhand/commit/d87ac902650324ffd876917a0abdcc4865565817addc47486813b390c00704c6))
+* refresh brand kit, idle mascot, and man pages ([ddd84f9](https://github.com/itaywol/lazyhand/commit/ddd84f9177368b48b434018503c127f196ca1a519a6da1dd99a9f2f177e19bac))
+* refresh brand kit, idle mascot, and man pages ([6e245bc](https://github.com/itaywol/lazyhand/commit/6e245bce112ef04c53c25b9618d6909c90bd5e89b9653f14944fd9bc308b0341))
+* render asset-driven ASCII mascots in help and the idle TUI ([ef4302e](https://github.com/itaywol/lazyhand/commit/ef4302eaadb2bd95ec9b6a20c158f46bb5c8f180d98eef0728db9b0fed6a0335))
+* render asset-driven ASCII mascots in help and the idle TUI ([71b4ecf](https://github.com/itaywol/lazyhand/commit/71b4ecf65df87a7580da22f2eef4dc181251d62c2a344ee84564e5125dcf901a))
+* **runtime,format:** agent checks, validation errors, and test-mock DX ([afbf4f1](https://github.com/itaywol/lazyhand/commit/afbf4f1e0fe8eb1b7926546bcfc5ef94f904650df6dfb11651471a4d36d6bbdf))
+* **runtime:** neutral core primitives and remove implicit provider ([a86b739](https://github.com/itaywol/lazyhand/commit/a86b739433e0f303ae1df50678ef9e24b9275891ba3ede75427aa247e240cb61))
+
+
+### Bug Fixes
+
+* align LuaLS 5.5, schemas, workflow hygiene, and docs ([8c317c6](https://github.com/itaywol/lazyhand/commit/8c317c6cfb828148391cfa9693295f71a117f85ab1cc11b005465dc4bb49bf98))
+* align LuaLS 5.5, schemas, workflow hygiene, and docs ([70ff274](https://github.com/itaywol/lazyhand/commit/70ff2745ed113246dde9e6220d63a5cb477061e17604ae5e19d10e0ee6c983a6))
+* **ci:** match installer next steps as literal text ([6f19d8e](https://github.com/itaywol/lazyhand/commit/6f19d8e5acb3cea9d560f6f2a68ab8b70b1c4f12e16fd2ec3b4f93b3b3c80b3f))
+* **cli:** list --help first in empty-directory onboarding ([b556bf0](https://github.com/itaywol/lazyhand/commit/b556bf0fd948b876c80719e92fab1dacff9e7f8d10e9c3229ea73f525069f740))
+* **install:** extract the Windows release archive with tar ([8a4dc84](https://github.com/itaywol/lazyhand/commit/8a4dc844c910c2a5682e43560d22a19a10f41c2e318a6a19124fa6a1e97fed7f))
+
 ## 0.1.0-beta.1 (2026-12-16)
 
 
