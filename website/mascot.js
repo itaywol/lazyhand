@@ -48,7 +48,7 @@ export async function loadRig(canvas) {
     ctx.restore();
   }
 
-  function limb(socket, wrist, direction, fixedElbow) {
+  function limb(socket, wrist, direction, fixedElbow, beforeForearm) {
     const dx = wrist.x - socket.x;
     const dy = wrist.y - socket.y;
     const distance = max(hypot(dx, dy), 1);
@@ -60,8 +60,9 @@ export async function loadRig(canvas) {
     if (distance > 500) ctx.globalAlpha = .28;
     tube(socket, elbow, 22);
     ctx.restore();
-    tube(elbow, wrist, 21);
     stamp("hinge", socket.x, socket.y, 28);
+    beforeForearm?.();
+    tube(elbow, wrist, 21);
     stamp("hinge", elbow.x, elbow.y, 25, atan2(dy, dx));
     stamp("hinge", wrist.x, wrist.y, 19);
   }
@@ -172,12 +173,11 @@ export async function loadRig(canvas) {
     const targetX = anchor.x + cos(direction) * extension;
     const targetY = anchor.y + sin(direction) * extension;
     reachX = mix(reachX, right ? clamp(targetX, 155, 210) : clamp(targetX, -161, -126), easing);
-    reachY = mix(reachY, right ? clamp(targetY, grab ? 99 : 72, 106) : clamp(targetY, 3, 37), easing);
+    reachY = mix(reachY, right ? clamp(targetY, grab ? 85 : 72, 106) : clamp(targetY, 10, 37), easing);
     const socket = point(x + (reachX > 0 ? 104 : -104), y + (reachX > 0 ? 46 : 9));
     const wrist = point(x + reachX, y + reachY);
     const angle = pointer ? atan2(pointer.y - wrist.y, pointer.x - wrist.x) : direction;
-    limb(socket, wrist, reachX > 0 ? 1 : -1);
-    return { wrist, angle, grab };
+    return { socket, wrist, angle, grab };
   }
 
   return ({ time, compact, graph, pointer, pulse, easing }) => {
@@ -187,18 +187,20 @@ export async function loadRig(canvas) {
     const keyboard = point(x - 150, y - 64 + 4 * tap + 3 * sin(time * 1.8));
     const mouse = point(x + 150 + tap * 4, y - 63 + 3 * cos(time * 2));
     stamp("backpack", x, y + 4, 221);
-    limb(point(x - 100, y - 35), keyboard, -1);
+    limb(point(x - 100, y - 52), keyboard, -1, point(x - 145, y - 35 + tap));
     limb(point(x + 101, y - 40), mouse, 1);
     hand("keyboard", keyboard, .56, -.025 + tap * .035);
     hand("mouse", mouse, .58, tap * .055);
     drafting(point(x + 104, y), graph.node, time, compact);
     wrench(point(x - 102, y + 46), x, graph.gear, time);
-    const { wrist, angle, grab } = reaching(x, y, pointer, time, easing);
+    const { socket, wrist, angle, grab } = reaching(x, y, pointer, time, easing);
     const crossing = Math.abs(reachX) < 117;
-    if (!crossing) face(x, y, time, pointer);
+    const leftElbow = reachX < 0 ? point(x - 145, y + 54) : undefined;
+    const drawBody = () => face(x, y, time, pointer);
+    limb(socket, wrist, 1, leftElbow, crossing ? undefined : drawBody);
     if (grab) hand("pinch", wrist, .49, angle + .65);
     else hand("reach", wrist, .48, angle + PI - .45);
-    if (crossing) face(x, y, time, pointer);
+    if (crossing) drawBody();
   };
 }
 
