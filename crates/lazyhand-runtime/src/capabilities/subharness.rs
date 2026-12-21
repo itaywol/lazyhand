@@ -434,7 +434,8 @@ pub(crate) fn resolve_harness_target(
                 "harness.run cannot execute a harness inside `_drafts/` (`{target}`)"
             ));
         }
-        return Ok((member.dir, Some(member.rel_path)));
+        let dir = dunce::canonicalize(&member.dir).unwrap_or(member.dir);
+        return Ok((dir, Some(member.rel_path)));
     }
     let resolved = resolve_child_dir(parent_root, target)?;
     if path_is_drafts(&resolved) {

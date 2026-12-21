@@ -96,6 +96,14 @@ if len(sys.argv) > 2:
 else:
     expect(b'Private', b'\x03')
     expect(b'cancelled', b'\x03')
+# Keep draining: a full PTY buffer blocks the TUI's writes before it reads the key (macOS buffers are small).
+deadline = time.monotonic() + 5
+while proc.poll() is None and time.monotonic() < deadline:
+    if select.select([master], [], [], 0.1)[0]:
+        try:
+            os.read(master, 65536)
+        except OSError:
+            break
 assert proc.wait(timeout=5) == 0
 assert original == termios.tcgetattr(slave)
 "#;

@@ -17,6 +17,15 @@ fn isolated(root: &std::path::Path) -> AssertCommand {
     cmd
 }
 
+fn vscode_settings(root: &std::path::Path) -> PathBuf {
+    let config = if cfg!(target_os = "macos") {
+        root.join("home/Library/Application Support")
+    } else {
+        root.join("xdg")
+    };
+    config.join("Code/User/settings.json")
+}
+
 #[test]
 fn completions_print_install_protect_and_uninstall() {
     let tmp = tempfile::tempdir().unwrap();
@@ -150,7 +159,7 @@ fn setup_editors_merge_jsonc_and_uninstall_only_managed_keys() {
         std::fs::set_permissions(bin.join("code"), perms).unwrap();
     }
 
-    let settings = root.join("xdg/Code/User/settings.json");
+    let settings = vscode_settings(root);
     std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
     std::fs::write(
         &settings,
@@ -376,7 +385,7 @@ fn setup_print_lsp_workspace_and_noninteractive_init_new() {
         .success()
         .stdout(predicate::str::contains("verify: PASS"))
         .stdout(predicate::str::contains("Next: lazyhand new my-workflows"));
-    assert!(!root.join("xdg/Code/User/settings.json").exists());
+    assert!(!vscode_settings(root).exists());
 }
 
 fn spawn_ok() -> u16 {

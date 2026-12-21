@@ -9,12 +9,11 @@ pub const DEFAULT_DEBOUNCE_MS: u64 = 200;
 
 /// Returns `true` if a filesystem change should trigger `check --watch` or `run --hot`.
 pub fn is_watched_path(harness_root: &Path, extra_configs: &[PathBuf], changed: &Path) -> bool {
-    let canon_root =
-        dunce::canonicalize(harness_root).unwrap_or_else(|_| harness_root.to_path_buf());
-    let norm_changed = dunce::canonicalize(changed).unwrap_or_else(|_| changed.to_path_buf());
+    let canon_root = canonicalize_lossy(harness_root);
+    let norm_changed = canonicalize_lossy(changed);
 
     for cfg in extra_configs {
-        let norm_cfg = dunce::canonicalize(cfg).unwrap_or_else(|_| cfg.clone());
+        let norm_cfg = canonicalize_lossy(cfg);
         if norm_changed == norm_cfg {
             return true;
         }
@@ -60,6 +59,17 @@ pub fn is_watched_path(harness_root: &Path, extra_configs: &[PathBuf], changed: 
     }
 
     rel.extension().and_then(|e| e.to_str()) == Some("lua")
+}
+
+/// Canonicalizes the longest existing prefix, so deleted paths under a symlinked root still match it.
+fn canonicalize_lossy(path: &Path) -> PathBuf {
+    if let Ok(canon) = dunce::canonicalize(path) {
+        return canon;
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => canonicalize_lossy(parent).join(name),
+        _ => path.to_path_buf(),
+    }
 }
 
 pub struct WatcherHandle {
