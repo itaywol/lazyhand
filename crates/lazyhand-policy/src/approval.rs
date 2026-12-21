@@ -54,8 +54,10 @@ impl std::fmt::Display for ApprovalOutcome {
 pub enum ApprovalScope {
     /// Consumed by the next matching call.
     #[default]
+    #[serde(alias = "once")]
     Once,
     /// Kept for every matching call in this run.
+    #[serde(alias = "run")]
     Run,
 }
 
@@ -343,5 +345,26 @@ impl InteractionChannel for ScriptedChannel {
             }
         }
         ApprovalDecision::once(self.default).into()
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::ApprovalScope;
+
+    #[test]
+    fn scope_accepts_variant_names_and_lowercase() {
+        for (raw, expected) in [
+            ("\"Once\"", ApprovalScope::Once),
+            ("\"once\"", ApprovalScope::Once),
+            ("\"Run\"", ApprovalScope::Run),
+            ("\"run\"", ApprovalScope::Run),
+        ] {
+            assert_eq!(
+                serde_json::from_str::<ApprovalScope>(raw).unwrap(),
+                expected,
+                "{raw}"
+            );
+        }
     }
 }

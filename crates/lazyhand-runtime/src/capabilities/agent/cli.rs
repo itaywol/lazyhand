@@ -109,6 +109,7 @@ pub(super) async fn run_cli_agent(run: CliRun<'_>) -> Result<CliOutcome, String>
         schema,
         model: cli.model.as_str(),
     })?;
+    let mut group = crate::process::ProcessGroupGuard::arm(&child);
     let stdout = child
         .stdout
         .take()
@@ -130,11 +131,13 @@ pub(super) async fn run_cli_agent(run: CliRun<'_>) -> Result<CliOutcome, String>
     loop {
         if cx.cancel.is_cancelled() {
             crate::process::terminate_child(&mut child).await;
+            group.disarm();
             outcome.stop_reason = "cancelled".into();
             break;
         }
         if Instant::now() >= deadline {
             crate::process::terminate_child(&mut child).await;
+            group.disarm();
             outcome.stop_reason = "timeout".into();
             break;
         }
@@ -143,6 +146,7 @@ pub(super) async fn run_cli_agent(run: CliRun<'_>) -> Result<CliOutcome, String>
             biased;
             _ = cx.cancel.cancelled() => {
                 crate::process::terminate_child(&mut child).await;
+            group.disarm();
                 outcome.stop_reason = "cancelled".into();
                 break;
             }
@@ -157,6 +161,7 @@ pub(super) async fn run_cli_agent(run: CliRun<'_>) -> Result<CliOutcome, String>
                     Ok(None) => break,
                     Err(err) => {
                         crate::process::terminate_child(&mut child).await;
+            group.disarm();
                         return Err(format!("grok stream failed: {err}"));
                     }
                 }
@@ -177,16 +182,19 @@ pub(super) async fn run_cli_agent(run: CliRun<'_>) -> Result<CliOutcome, String>
         }
         if outcome.turns_used > limits.max_steps {
             crate::process::terminate_child(&mut child).await;
+            group.disarm();
             outcome.stop_reason = "max_steps".into();
             break;
         }
         if token_total(&outcome.usage) > limits.max_tokens {
             crate::process::terminate_child(&mut child).await;
+            group.disarm();
             outcome.stop_reason = "max_tokens".into();
             break;
         }
     }
     crate::process::terminate_child(&mut child).await;
+    group.disarm();
     while let Ok(Some(request)) =
         tokio::time::timeout(Duration::from_millis(10), bridge.recv()).await
     {

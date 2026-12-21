@@ -28,6 +28,7 @@ fn default_event_retention_runs() -> u32 {
 
 /// One harness root in `[daemon].roots`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DaemonRootConfig {
     pub id: String,
     pub path: String,
@@ -35,6 +36,7 @@ pub struct DaemonRootConfig {
 
 /// `[daemon.auth.bearer]`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DaemonBearerConfig {
     /// Environment or stored secret name. Resolved through `lazyhand-secrets`.
     pub token_secret: String,
@@ -42,6 +44,7 @@ pub struct DaemonBearerConfig {
 
 /// `[daemon.auth]`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct DaemonAuthConfig {
     /// Ordered authenticator method names. The built-in method is `bearer`.
     #[serde(default)]
@@ -52,6 +55,7 @@ pub struct DaemonAuthConfig {
 
 /// `[daemon]` in `lazyhand.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DaemonConfig {
     #[serde(default = "default_bind")]
     pub bind: String,
@@ -200,5 +204,25 @@ token_secret = "LAZYHAND_DAEMON_TOKEN"
         let loaded = load_daemon_file(&path).unwrap();
         assert!(headless_approval_warning(&loaded.approvals).is_none());
         assert!(loaded.config.roots.is_none());
+    }
+
+    #[test]
+    fn unknown_daemon_fields_are_rejected() {
+        let cases = [
+            "[daemon]\nbogus = 1\n",
+            "[daemon.auth]\nmethods = [\"bearer\"]\nnope = 2\n",
+            "[daemon.auth.bearer]\ntoken_secret = \"TOKEN\"\nextra = true\n",
+            "[daemon]\nroots = [{ id = \"local\", path = \".\", extra = 1 }]\n",
+        ];
+        for toml in cases {
+            let err = toml::from_str::<super::DaemonFile>(toml).unwrap_err();
+            let message = err.to_string();
+            assert!(message.contains("unknown field"), "{toml}\n{message}");
+        }
+
+        let ok = toml::from_str::<super::DaemonFile>(
+            "[workspace]\nharnesses = [\".\"]\n\n[daemon]\nbind = \"127.0.0.1:1\"\n",
+        );
+        assert!(ok.is_ok(), "{ok:?}");
     }
 }

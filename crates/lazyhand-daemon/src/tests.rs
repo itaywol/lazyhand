@@ -508,6 +508,11 @@ async fn runs_replay_events_cap_concurrency_and_keep_snapshots() {
         .unwrap();
     let live = read_sse(stream, |body| body.contains("interaction")).await;
     let seq = seq_of(&live, "run.started").expect(&live);
+    let interaction_id = seq_of(&live, "event: interaction").expect(&live);
+    assert_ne!(
+        interaction_id, seq,
+        "interaction and workflow frames shared an SSE id:\n{live}"
+    );
     drop(live);
     assert!(
         wait_for(|| {
@@ -556,7 +561,7 @@ async fn runs_replay_events_cap_concurrency_and_keep_snapshots() {
     let answered = server
         .post(
             &format!("/v1/approvals/{request_id}"),
-            &json!({"status": "answered", "value": "yes"}),
+            &json!({"status": "answered", "value": "yes", "scope": "once"}),
         )
         .await;
     let answered_status = answered.status();
@@ -683,5 +688,105 @@ async fn shutdown_interrupts_active_runs_and_startup_recovers_them() {
     )
     .unwrap();
     assert_eq!(record["status"], "interrupted", "{record}");
+    let events = std::fs::read_to_string(state.join("events").join(format!("{id}.jsonl"))).unwrap();
+    assert!(
+        events.contains("\"status\":\"unavailable\""),
+        "shutdown prompt was not resolved as unavailable: {events}"
+    );
     drop(_tmp);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cancelling_a_run_kills_shell_grandchildren() {
+    let tmp = tempfile::tempdir().unwrap();
+    let harness = tmp.path().join("harness");
+    let pidfile = tmp.path().join("pids");
+    let pid_literal = pidfile.display().to_string().replace('\'', "");
+    std::fs::create_dir_all(&harness).unwrap();
+    std::fs::write(
+        harness.join("manifest.yaml"),
+        "schema: lazyhand/1\nname: sleepers\nversion: 0.1.0\ndescription: sleep\ngrants:\n  - action: shell.run\n    when: { program: [\"sh\"] }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        harness.join("harness.lua"),
+        format!(
+            "function harness.main()\n  shell.run {{\n    program = \"sh\",\n    args = {{ \"-c\", \"sleep 30 & echo $! >> '{pid_literal}'; sleep 30 & echo $! >> '{pid_literal}'; wait\" }},\n  }}\n  return {{}}\nend\n"
+        ),
+    )
+    .unwrap();
+    let server = TestServer::start(bearer_spec(&[("local", harness.as_path())], "")).await;
+    let started = server
+        .post("/v1/runs", &json!({"harness": "sleepers", "inputs": {}}))
+        .await;
+    let started_status = started.status();
+    let started_body = started.text().await.unwrap();
+    assert_eq!(started_status, 202, "{started_body}");
+    let started: Value = serde_json::from_str(&started_body).unwrap();
+    let id = started["id"].as_str().unwrap().to_string();
+
+    let pids = wait_pid_file(&pidfile).await;
+    let cancelled = server
+        .post(&format!("/v1/runs/{id}/cancel"), &json!({}))
+        .await;
+    assert_eq!(
+        cancelled.status(),
+        200,
+        "{}",
+        cancelled.text().await.unwrap()
+    );
+    assert_pids_dead(&pids).await;
+    server.shutdown().await;
+}
+
+#[cfg(unix)]
+async fn wait_pid_file(path: &std::path::Path) -> Vec<i32> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(text) = std::fs::read_to_string(path) {
+            let pids: Vec<i32> = text
+                .lines()
+                .filter_map(|line| line.trim().parse().ok())
+                .collect();
+            if pids.len() >= 2 {
+                return pids;
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "grandchild pids were not recorded"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[cfg(unix)]
+async fn assert_pids_dead(pids: &[i32]) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let alive: Vec<i32> = pids
+            .iter()
+            .copied()
+            .filter(|pid| process_alive(*pid))
+            .collect();
+        if alive.is_empty() {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "grandchildren still running after cancel: {alive:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[cfg(unix)]
+fn process_alive(pid: i32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }

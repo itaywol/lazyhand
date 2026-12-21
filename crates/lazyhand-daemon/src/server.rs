@@ -23,7 +23,7 @@ use lazyhand_policy::{
 use lazyhand_providers::{ProviderRegistry, UserConfig};
 use lazyhand_runtime::Runtime;
 use lazyhand_secrets::{ChainSecretProvider, Redactor, Secret, SecretName, SecretProvider};
-use lazyhand_telemetry::{EventKind, WorkflowEvent, redact_json_value};
+use lazyhand_telemetry::{WorkflowEvent, redact_json_value};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -36,7 +36,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::approvals::ApprovalHub;
 use crate::auth::{AuthChain, AuthPrincipal, BearerTokenAuthenticator, DaemonAuthenticator, Scope};
-use crate::events::{EventLog, LiveEvent, LiveKind};
+use crate::events::{self, EventLog, LiveEvent, LiveKind};
 use crate::registry::{
     CatalogEntry, HarnessRegistry, RootSource, TrustState, WatchedRoot, load_runtime_roots,
     valid_root_id,
@@ -631,12 +631,12 @@ async fn drive_sse(
     };
     loop {
         match live.recv().await {
-            Ok(event) if sent > 0 && event.seq <= sent => {}
+            Ok(event) if sent > 0 && event.id <= sent => {}
             Ok(event) => {
                 if !forward(&tx, &event).await {
                     return;
                 }
-                sent = event.seq.max(sent);
+                sent = event.id.max(sent);
             }
             Err(broadcast::error::RecvError::Lagged(_)) => {
                 if tx.send(reset_event()).await.is_err() {
@@ -660,7 +660,7 @@ async fn replay(
 ) -> Result<u64, ()> {
     let stored = events.read(run_id);
     let Some(last_id) = last_id else {
-        return send_events(&stored, tx).await;
+        return send_events(&stored, None, tx).await;
     };
     if stored.is_empty() {
         if !events.exists(run_id) {
@@ -668,36 +668,33 @@ async fn replay(
         }
         return Ok(0);
     }
-    if last_id.saturating_add(1) < stored[0].seq {
+    let first_id = events::frames_for(&stored[0])
+        .first()
+        .map(|frame| frame.id)
+        .unwrap_or(0);
+    if last_id.saturating_add(1) < first_id {
         tx.send(reset_event()).await.map_err(|_| ())?;
-        return send_events(&stored, tx).await;
+        return send_events(&stored, None, tx).await;
     }
-    let filtered: Vec<_> = stored
-        .iter()
-        .filter(|event| event.seq > last_id)
-        .cloned()
-        .collect();
-    send_events(&filtered, tx).await
+    send_events(&stored, Some(last_id), tx).await
 }
 
-async fn send_events(events: &[WorkflowEvent], tx: &mpsc::Sender<Event>) -> Result<u64, ()> {
-    let mut last = 0;
+async fn send_events(
+    events: &[WorkflowEvent],
+    after_id: Option<u64>,
+    tx: &mpsc::Sender<Event>,
+) -> Result<u64, ()> {
+    let mut last = after_id.unwrap_or(0);
     for event in events {
-        if event.event == EventKind::InteractionRequested {
-            let interaction = Event::default()
-                .event("interaction")
-                .id(event.seq.to_string())
-                .json_data(&event.data)
-                .map_err(|_| ())?;
-            tx.send(interaction).await.map_err(|_| ())?;
+        for frame in events::frames_for(event) {
+            if after_id.is_some_and(|id| frame.id <= id) {
+                continue;
+            }
+            if !forward(tx, &frame).await {
+                return Err(());
+            }
+            last = frame.id;
         }
-        let payload = serde_json::to_value(event).unwrap_or(Value::Null);
-        let workflow = Event::default()
-            .id(event.seq.to_string())
-            .json_data(&payload)
-            .map_err(|_| ())?;
-        tx.send(workflow).await.map_err(|_| ())?;
-        last = event.seq;
     }
     Ok(last)
 }
@@ -706,10 +703,10 @@ async fn forward(tx: &mpsc::Sender<Event>, event: &LiveEvent) -> bool {
     let built = match event.kind {
         LiveKind::Interaction => Event::default()
             .event("interaction")
-            .id(event.seq.to_string())
+            .id(event.id.to_string())
             .json_data(&event.payload),
         LiveKind::Workflow => Event::default()
-            .id(event.seq.to_string())
+            .id(event.id.to_string())
             .json_data(&event.payload),
     };
     match built {

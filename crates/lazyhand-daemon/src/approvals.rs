@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use lazyhand_policy::{
     InteractionChannel, InteractionPayload, InteractionRequest, InteractionResponse,
 };
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
 
 struct Pending {
     request: InteractionRequest,
@@ -17,6 +17,8 @@ struct Pending {
 pub struct ApprovalHub {
     pending: Mutex<HashMap<String, Pending>>,
     closed: AtomicBool,
+    in_flight: AtomicUsize,
+    idle: Notify,
 }
 
 impl ApprovalHub {
@@ -24,6 +26,8 @@ impl ApprovalHub {
         Arc::new(Self {
             pending: Mutex::new(HashMap::new()),
             closed: AtomicBool::new(false),
+            in_flight: AtomicUsize::new(0),
+            idle: Notify::new(),
         })
     }
 
@@ -66,6 +70,17 @@ impl ApprovalHub {
             .map_err(|_| format!("approval `{id}` is no longer waiting"))
     }
 
+    /// Wait until every `request` call has returned, so the runtime can record `unavailable`.
+    pub async fn wait_idle(&self) {
+        loop {
+            let notified = self.idle.notified();
+            if self.in_flight.load(Ordering::SeqCst) == 0 {
+                return;
+            }
+            notified.await;
+        }
+    }
+
     /// Resolve every waiting prompt as `Unavailable`. Dropping an SSE client does not call this.
     pub fn close_unavailable(&self) {
         let pending = {
@@ -94,6 +109,8 @@ impl InteractionChannel for ApprovalHub {
 
     async fn request(&self, req: InteractionRequest, _deadline: Duration) -> InteractionResponse {
         let approval = matches!(req.payload, InteractionPayload::Approval { .. });
+        self.in_flight.fetch_add(1, Ordering::SeqCst);
+        let _leave = InFlight(self);
         let (tx, rx) = oneshot::channel();
         let id = req.request_id.clone();
         {
@@ -119,6 +136,16 @@ impl InteractionChannel for ApprovalHub {
 struct RemoveOnDrop<'a> {
     hub: &'a ApprovalHub,
     id: String,
+}
+
+struct InFlight<'a>(&'a ApprovalHub);
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        if self.0.in_flight.fetch_sub(1, Ordering::SeqCst) == 1 {
+            self.0.idle.notify_waiters();
+        }
+    }
 }
 
 impl Drop for RemoveOnDrop<'_> {
