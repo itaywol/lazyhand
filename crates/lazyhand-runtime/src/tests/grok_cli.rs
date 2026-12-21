@@ -214,7 +214,7 @@ async fn grok_cli_bridges_tools_flags_env_schema_and_cleanup() {
         )
         .await
         .unwrap();
-    assert_eq!(res.status, RunStatus::Ok, "{:?}", res.error);
+    assert_eq!(res.status, RunStatus::Ok, "grok CLI bridge run failed");
     assert_eq!(res.outputs["artifact"]["summary"], json!("from-cli"));
     assert_eq!(res.outputs["steps"][0]["ok"], json!(true));
     assert_eq!(asks.load(std::sync::atomic::Ordering::SeqCst), 1);
@@ -331,18 +331,21 @@ async fn grok_cli_redacts_secrets_and_bridges_introspect() {
         )
         .await
         .unwrap();
-    assert_eq!(secret.status, RunStatus::Ok, "{:?}", secret.error);
+    assert_eq!(secret.status, RunStatus::Ok, "secret redaction run failed");
     let summary = secret.outputs["artifact"]["summary"].as_str().unwrap();
     assert!(
         !summary.contains("SECRET_TASK_VALUE"),
-        "secret leaked through bridge: {summary}"
+        "secret leaked through bridge"
     );
     let call: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(tmp.path().join("fake-grok-call.json")).unwrap(),
     )
     .unwrap();
     let blob = call.to_string();
-    assert!(!blob.contains("SECRET_TASK_VALUE"), "{blob}");
+    assert!(
+        !blob.contains("SECRET_TASK_VALUE"),
+        "secret leaked in MCP tool result"
+    );
 
     std::fs::write(tmp.path().join("fake-grok-mode"), "introspect").unwrap();
     let intro = runtime(&command)
@@ -355,7 +358,7 @@ async fn grok_cli_redacts_secrets_and_bridges_introspect() {
         )
         .await
         .unwrap();
-    assert_eq!(intro.status, RunStatus::Ok, "{:?}", intro.error);
+    assert_eq!(intro.status, RunStatus::Ok, "introspect bridge run failed");
     assert_eq!(intro.outputs["steps"][0]["tool"], json!("introspect.run"));
     assert_eq!(intro.outputs["steps"][0]["ok"], json!(true));
 }
@@ -379,19 +382,20 @@ async fn grok_cli_rejects_tools_outside_allow_and_cancels() {
     assert_eq!(
         denied.status,
         RunStatus::Ok,
-        "{:?} {:?}",
-        denied.error,
-        denied.outputs
+        "deny-path grok CLI run failed"
     );
     let call: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(tmp.path().join("fake-grok-call.json")).unwrap(),
     )
     .unwrap();
-    assert_eq!(call["result"]["isError"], json!(true), "{call}");
+    assert_eq!(
+        call["result"]["isError"],
+        json!(true),
+        "tool outside allow should fail"
+    );
     assert!(
         denied.outputs["steps"].as_array().unwrap().is_empty(),
-        "{:?}",
-        denied.outputs
+        "disallowed tool should not record a step"
     );
 
     std::fs::write(tmp.path().join("fake-grok-mode"), "hang").unwrap();
