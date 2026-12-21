@@ -64,7 +64,7 @@ jobs:
         with:
           toolchain: stable
       - name: Run workspace tests
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
 
   deny:
     name: cargo-deny
