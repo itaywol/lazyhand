@@ -119,6 +119,25 @@ pub(crate) struct RunArgs {
     /// Include redacted Lua locals on `flow.line`. Implies `--events-flow` and requires `--events`.
     #[arg(long)]
     pub(crate) events_locals: bool,
+
+    /// Run a harness on a `lazyhand daemon` instead of this machine.
+    #[cfg(feature = "remote")]
+    #[arg(
+        long,
+        value_name = "URL",
+        conflicts_with_all = ["tui", "no_tui", "hot", "dry_run", "step", "step_lines"]
+    )]
+    pub(crate) remote: Option<String>,
+
+    /// Secret name for the daemon bearer token. Used with `--remote`.
+    #[cfg(feature = "remote")]
+    #[arg(long, value_name = "SECRET", requires = "remote")]
+    pub(crate) token: Option<String>,
+
+    /// Start the remote run and print its id without streaming events.
+    #[cfg(feature = "remote")]
+    #[arg(long, requires = "remote")]
+    pub(crate) detach: bool,
 }
 
 impl RunArgs {
@@ -144,6 +163,10 @@ struct EventRunConfig {
 }
 
 pub(crate) async fn execute(args: RunArgs) -> Result<ExitCode> {
+    #[cfg(feature = "remote")]
+    if args.remote.is_some() {
+        return super::remote::execute_run(args).await;
+    }
     let invocation = resolve_run_invocation(
         &std::env::current_dir()?,
         args.target.as_deref(),

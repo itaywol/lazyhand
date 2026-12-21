@@ -109,6 +109,15 @@ impl App {
 
     fn navigate(&mut self, action: Action) -> Result<Effect> {
         use Action::*;
+        if self.catalog.items.iter().any(|item| item.remote.is_some())
+            && matches!(
+                action,
+                Inspector | History | EditFile | Review | Promote | Discard | Target
+            )
+        {
+            self.notice = "Not available while connected to a daemon".into();
+            return Ok(Effect::None);
+        }
         match action {
             Back if self.doc().is_some() => self.overlay = None,
             Next | Previous if self.doc().is_some() => {

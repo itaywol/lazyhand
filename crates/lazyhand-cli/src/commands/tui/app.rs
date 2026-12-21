@@ -4,7 +4,9 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use anyhow::{Context, Result, ensure};
-use lazyhand_format::HarnessPackage;
+use lazyhand_format::{
+    EdgeKind, GraphEdge, GraphNode, HarnessPackage, NodeKind, WORKFLOW_GRAPH_VERSION, WorkflowGraph,
+};
 use lazyhand_telemetry::{EventKind, WorkflowEvent};
 use tokio::sync::{mpsc::error::TryRecvError, oneshot};
 
@@ -13,7 +15,7 @@ use super::{
     layout::View,
     modals::{Menu, Picker, Prompt},
     panes::{Activity, Document, Inputs, Workflow},
-    session::{Live, Update},
+    session::{Link, Live, Update},
 };
 use crate::commands::{graph, run::RunArgs};
 
@@ -27,6 +29,8 @@ pub(super) enum Loaded {
     Document(Document),
     Runs(Vec<Run>),
     Promoted(PathBuf),
+    #[cfg(feature = "remote")]
+    Remote(Vec<super::catalog::RemoteMeta>),
 }
 
 pub(super) enum Overlay {
@@ -47,6 +51,9 @@ pub(super) struct App {
     pub overlay: Option<Overlay>,
     pub loading: Option<oneshot::Receiver<Result<Loaded>>>,
     pub live: Option<Live>,
+    pub link: Link,
+    #[cfg(feature = "remote")]
+    pub remote: Option<std::sync::Arc<crate::remote::RemoteClient>>,
     pub status: String,
     pub notice: String,
     pub clock: Instant,
@@ -70,6 +77,9 @@ impl App {
             overlay: None,
             loading: None,
             live: None,
+            link: Link::Local,
+            #[cfg(feature = "remote")]
+            remote: None,
             status: String::new(),
             notice: String::new(),
             clock: Instant::now(),
@@ -78,6 +88,17 @@ impl App {
         if focus && app.inputs.has_fields() {
             app.inputs.focus();
         }
+        app
+    }
+
+    #[cfg(feature = "remote")]
+    pub(super) fn remote(
+        catalog: Catalog,
+        client: std::sync::Arc<crate::remote::RemoteClient>,
+    ) -> Self {
+        let mut app = Self::new(catalog, None);
+        app.remote = Some(client);
+        app.link = Link::Connected;
         app
     }
 
@@ -93,6 +114,22 @@ impl App {
         self.status = "Ready".into();
         self.pkg = None;
         self.workflow.reset(None);
+        if let Some(meta) = self
+            .catalog
+            .items
+            .get(index)
+            .and_then(|item| item.remote.clone())
+        {
+            self.inputs = Inputs::from_schema(&meta.inputs);
+            self.workflow.reset(Some(remote_graph(&meta.name)));
+            if meta.quarantined {
+                self.status = "Quarantined".into();
+            }
+            if let Some(description) = meta.description.filter(|text| !text.trim().is_empty()) {
+                self.notice = description;
+            }
+            return;
+        }
         match self.catalog.selected().and_then(|item| item.load()) {
             Ok(pkg) => {
                 self.inputs = Inputs::new(&pkg);
@@ -107,6 +144,29 @@ impl App {
     }
 
     pub(super) fn reload(&mut self) -> Result<()> {
+        #[cfg(feature = "remote")]
+        if let Some(client) = self.remote.clone() {
+            if self.live.is_some() {
+                self.notice = "Wait for the run to finish before reloading".into();
+                return Ok(());
+            }
+            self.load_async(async move {
+                let harnesses = client.harnesses().await?;
+                Ok(Loaded::Remote(
+                    harnesses
+                        .into_iter()
+                        .map(|harness| super::catalog::RemoteMeta {
+                            id: harness.id,
+                            name: harness.name,
+                            description: harness.description,
+                            quarantined: harness.trust == "quarantined",
+                            inputs: harness.inputs,
+                        })
+                        .collect(),
+                ))
+            });
+            return Ok(());
+        }
         let start = self
             .catalog
             .selected()
@@ -128,6 +188,18 @@ impl App {
         });
     }
 
+    #[cfg(feature = "remote")]
+    fn load_async(
+        &mut self,
+        fut: impl std::future::Future<Output = Result<Loaded>> + Send + 'static,
+    ) {
+        let (tx, rx) = oneshot::channel();
+        self.loading = Some(rx);
+        tokio::spawn(async move {
+            let _ = tx.send(fut.await);
+        });
+    }
+
     pub(super) fn tick(&mut self) {
         if let Some(rx) = &mut self.loading {
             match rx.try_recv() {
@@ -137,6 +209,12 @@ impl App {
                     match result.context("workspace job interrupted").and_then(|r| r) {
                         Ok(Loaded::Document(doc)) => self.overlay = Some(Overlay::Document(doc)),
                         Ok(Loaded::Runs(runs)) => self.show(Menu::Runs(runs)),
+                        #[cfg(feature = "remote")]
+                        Ok(Loaded::Remote(metas)) => {
+                            self.catalog.replace_remote(metas);
+                            let index = self.catalog.index;
+                            self.select(index);
+                        }
                         Ok(Loaded::Promoted(dir)) => match Catalog::discover(&dir) {
                             Ok(c) => {
                                 self.catalog = c;
@@ -162,6 +240,10 @@ impl App {
             };
             match live.updates.try_recv() {
                 Ok(Update::Event(event)) => self.event(&event),
+                #[cfg(feature = "remote")]
+                Ok(Update::Link(link)) => self.link = link,
+                #[cfg(feature = "remote")]
+                Ok(Update::Notice(text)) => self.notice = text,
                 Ok(Update::Prompt(request, reply)) => {
                     if !reply.is_closed() && !live.cancel.is_cancelled() {
                         self.overlay =
@@ -220,6 +302,10 @@ impl App {
     }
 
     fn start(&mut self) -> Result<()> {
+        #[cfg(feature = "remote")]
+        if self.remote.is_some() {
+            return self.start_remote();
+        }
         let pkg = self.catalog.selected()?.load()?;
         ensure!(
             self.pkg
@@ -236,6 +322,32 @@ impl App {
         self.inputs = Inputs::new(&pkg);
         self.status = "Running".into();
         self.live = Some(Live::start(self.args.clone(), pkg, inputs));
+        Ok(())
+    }
+
+    #[cfg(feature = "remote")]
+    fn start_remote(&mut self) -> Result<()> {
+        let meta = self
+            .catalog
+            .selected()?
+            .remote
+            .clone()
+            .context("not a remote harness")?;
+        ensure!(!meta.quarantined, "harness `{}` is quarantined", meta.id);
+        let inputs = self.inputs.values()?;
+        let client = self
+            .remote
+            .clone()
+            .context("remote daemon is not connected")?;
+        self.workflow.reset(Some(remote_graph(&meta.name)));
+        self.view.close_details();
+        self.activity.scroll(false).follow();
+        self.activity.scroll(true).follow();
+        self.notice.clear();
+        self.inputs = Inputs::from_schema(&meta.inputs);
+        self.status = "Running".into();
+        self.link = Link::Connected;
+        self.live = Some(Live::attach(client, meta.id, inputs));
         Ok(())
     }
 
@@ -276,5 +388,32 @@ impl App {
             Some(Overlay::Document(doc)) => Some(doc),
             _ => None,
         }
+    }
+}
+
+fn remote_graph(name: &str) -> WorkflowGraph {
+    let node = |id: &str, kind: NodeKind, label: &str| GraphNode {
+        id: id.into(),
+        kind,
+        label: label.into(),
+        file: "harness.lua".into(),
+        line_start: 1,
+        line_end: 1,
+        meta: serde_json::Map::new(),
+        subgraph: None,
+    };
+    WorkflowGraph {
+        v: WORKFLOW_GRAPH_VERSION,
+        harness: name.into(),
+        version: "remote".into(),
+        nodes: vec![
+            node("entry", NodeKind::Entry, "start"),
+            node("exit", NodeKind::Exit, "finish"),
+        ],
+        edges: vec![GraphEdge {
+            from: "entry".into(),
+            to: "exit".into(),
+            kind: EdgeKind::Next,
+        }],
     }
 }

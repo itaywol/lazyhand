@@ -52,6 +52,12 @@ modules, and Lua syntax without executing the harness.
 .TP
 .B tui
 Explore workspace harnesses, run workflows, and review drafts and traces.
+.B \-\-connect \fIurl\fR
+attaches to a running
+.B lazyhand daemon
+instead of a local workspace.
+.B \-\-token \fIsecret\fR
+selects the bearer-token secret name.
 .TP
 .B graph
 Write a workflow graph, optionally projected from a recorded run.
@@ -61,6 +67,28 @@ tool calls appear as a nested subgraph.
 .TP
 .B run
 Run a harness package.
+.B \-\-remote \fIurl\fR
+runs
+.I harness_id
+on a daemon.
+.B \-\-detach
+prints the run id without streaming.
+.B \-\-token \fIsecret\fR
+selects the bearer-token secret name.
+.TP
+.B remote
+Call a running daemon:
+.BR health ,
+.BR harnesses ,
+.BR runs ,
+.BR logs ,
+.BR cancel ,
+.BR approve ,
+and
+.B roots
+(list, add, remove, reload).
+.B \-\-url
+is the daemon base URL.
 .TP
 .B test
 Run
@@ -179,6 +207,13 @@ Override the user config directory.
 .TP
 .B LAZYHAND_DISABLE_KEYCHAIN
 Skip the OS keychain and use the credentials file.
+.TP
+.B LAZYHAND_DAEMON_TOKEN
+Default secret name for the daemon bearer token used by
+.B \-\-connect
+and
+.BR \-\-remote .
+The value is never printed.
 .SH FILES
 .TP
 .I lazyhand.toml

@@ -3,6 +3,7 @@ use super::{
     keymap::{self, Action},
     layout::{Focus, Regions},
     panes,
+    session::Link,
     theme::*,
 };
 use lazyhand_telemetry::GraphSnapshot;
@@ -15,7 +16,7 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     let mut footer = hints(app, area.width, false);
     let width = app.view.content_width(
         area.width,
-        app.catalog.workspace.is_some() && app.doc().is_none(),
+        app.catalog.shows_sidebar() && app.doc().is_none(),
         app.live.is_some(),
     );
     let graph = app.workflow.snapshot();
@@ -91,10 +92,8 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
         {
             footer = hints(app, area.width, true);
         }
-    } else if regions.dock.height > 0
-        && let Some(pkg) = &app.pkg
-    {
-        app.inputs.draw(frame, regions.dock, pkg);
+    } else if regions.dock.height > 0 && app.inputs.has_fields() {
+        app.inputs.draw(frame, regions.dock);
     }
     frame.render_widget(footer, regions.hints);
 }
@@ -164,10 +163,19 @@ fn header(
     if app.view.replay {
         head.push("  REPLAY".fg(ATTENTION));
     }
+    match app.link {
+        #[cfg(feature = "remote")]
+        Link::Connected => head.push("  connected".fg(ACCENT)),
+        #[cfg(feature = "remote")]
+        Link::Reconnecting => head.push("  reconnecting".fg(ATTENTION)),
+        Link::Local => {}
+    }
     let status = if app.loading.is_some() {
         format!("{spin} Loading")
     } else if let Some(live) = &app.live {
-        let state = if app.prompt().is_some() {
+        let state = if app.link.reconnecting() {
+            "reconnecting"
+        } else if app.prompt().is_some() {
             "Waiting"
         } else {
             &app.status
@@ -179,7 +187,7 @@ fn header(
     } else {
         app.status.clone()
     };
-    let color = if app.prompt().is_some() {
+    let color = if app.prompt().is_some() || app.link.reconnecting() {
         ATTENTION
     } else if status.to_lowercase().contains("error") {
         ERROR

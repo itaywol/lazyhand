@@ -46,6 +46,9 @@ lazyhand setup lsp
 # List workspace harness members (name + relative path)
 lazyhand harness list
 lazyhand tui [path]
+lazyhand tui --connect http://127.0.0.1:7420
+lazyhand run --remote http://127.0.0.1:7420 local/demo --input note=hello
+lazyhand remote --url http://127.0.0.1:7420 health
 
 # Target any harness by path, workspace member name, or omit when inside a harness directory
 lazyhand check [target]
@@ -164,11 +167,39 @@ Starting a run copies the harness into `state_dir/snapshots/<run_id>` and execut
 
 On `SIGINT` or `SIGTERM` the daemon stops accepting runs, cancels active runs, resolves pending prompts as `unavailable`, marks runs that are still active as `interrupted`, and waits up to `shutdown_drain`. On the next startup, runs still recorded as `running` are marked `interrupted`.
 
+## Remote client
+
+The remote client is part of the default `remote` Cargo feature. It speaks HTTP and server-sent events to a running `lazyhand daemon`. The bearer token is a secret name, not a command-line value. `--token` selects that name. Otherwise the client reads `[daemon.auth.bearer].token_secret` from the discovered `lazyhand.toml`, then `LAZYHAND_DAEMON_TOKEN`. The name is resolved through the environment, the OS keychain, and `credentials.toml`. The token is sent as `Authorization: Bearer` and is never printed.
+
+```bash
+lazyhand tui --connect http://127.0.0.1:7420
+lazyhand tui --connect http://100.64.0.10:7420 --token LAZYHAND_DAEMON_TOKEN
+lazyhand run --remote http://127.0.0.1:7420 local/demo --input note=hello
+lazyhand run --remote http://127.0.0.1:7420 local/demo --detach
+lazyhand remote --url http://127.0.0.1:7420 health
+lazyhand remote --url http://127.0.0.1:7420 harnesses
+lazyhand remote --url http://127.0.0.1:7420 runs
+lazyhand remote --url http://127.0.0.1:7420 logs <run_id>
+lazyhand remote --url http://127.0.0.1:7420 cancel <run_id>
+lazyhand remote --url http://127.0.0.1:7420 approve <request_id> --value yes
+lazyhand remote --url http://127.0.0.1:7420 approve <request_id> --outcome approved --scope once
+lazyhand remote --url http://127.0.0.1:7420 roots
+lazyhand remote --url http://127.0.0.1:7420 roots add extra /srv/harnesses
+lazyhand remote --url http://127.0.0.1:7420 roots remove extra
+lazyhand remote --url http://127.0.0.1:7420 roots reload
+```
+
+`lazyhand tui --connect <url>` loads `GET /v1/harnesses` into the same workspace view. Starting a harness calls `POST /v1/runs`. Workflow events from `GET /v1/runs/{id}/events` feed the existing activity list and graph projector. Pending `input.ask` and `permissions.request` prompts are answered with `POST /v1/approvals/{request_id}`. Ctrl-C cancels through `POST /v1/runs/{id}/cancel`. The header shows `connected` or `reconnecting`.
+
+`lazyhand run --remote <url> <harness_id>` streams events until the run finishes. `--output json` prints NDJSON. `--detach` prints the run id and returns. A dropped event stream reconnects with `Last-Event-ID` and continues without replaying events the client already applied.
+
+`lazyhand remote` is the line-oriented client for health, the harness catalog, runs, logs, cancel, approvals, and harness-root admin (`list`, `add`, `remove`, `reload`).
+
 `lazyhand harness promote <name>` also promotes `_drafts/` callees named by literal `harness.run` calls in that draft. It checks and tests every draft in the set, asks once, then moves them. A callee that is already a workspace member is left in place.
 
 ## Interactive workspace
 
-Run `lazyhand` or `lazyhand tui [path]` in a terminal. Lazyhand walks up to the nearest `lazyhand.toml` and selects the enclosing member or draft. A standalone harness opens on its own. On a TTY, `lazyhand run [target]` with no supplied inputs opens the interactive view; if the harness declares inputs, the form is focused. A positional value, `--input`, pipes, `--output json`, `--events jsonl`, `--step`, `--step-lines`, `--hot`, `--trace console`, `--trace stdout-otel`, and `--no-tui` keep the line-oriented CLI. `lazyhand repl` remains a separate dry-run evaluator.
+Run `lazyhand` or `lazyhand tui [path]` in a terminal. `lazyhand tui --connect <url>` opens the same view against a daemon; the sidebar lists that daemon's harness catalog. Lazyhand walks up to the nearest `lazyhand.toml` and selects the enclosing member or draft. A standalone harness opens on its own. On a TTY, `lazyhand run [target]` with no supplied inputs opens the interactive view; if the harness declares inputs, the form is focused. A positional value, `--input`, pipes, `--output json`, `--events jsonl`, `--step`, `--step-lines`, `--hot`, `--trace console`, `--trace stdout-otel`, and `--no-tui` keep the line-oriented CLI. `lazyhand repl` remains a separate dry-run evaluator.
 
 - **Ctrl-P** or **?** opens the command palette while browsing, running or replaying. Type to filter the available actions, then press **Enter** to choose. **Esc** closes the current layer.
 - **↑/↓** selects a harness while browsing. **w** opens the workspace list, including on narrow terminals. **Enter** edits inputs or starts a zero-input run. In a form, **Tab** changes fields; **Enter** on the last field runs. Text fields take shortcut characters literally.

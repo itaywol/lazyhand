@@ -2098,6 +2098,7 @@ dependencies = [
  "lazyhand-testkit",
  "predicates",
  "ratatui",
+ "reqwest",
  "rustyline",
  "serde",
  "serde_json",

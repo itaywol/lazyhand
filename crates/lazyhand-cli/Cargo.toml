@@ -18,7 +18,7 @@ name = "lazyhand"
 path = "src/main.rs"
 
 [features]
-default = ["lua55", "daemon"]
+default = ["lua55", "daemon", "remote"]
 lua55 = [
     "lazyhand-runtime/lua55",
     "lazyhand-testkit/lua55",
@@ -30,6 +30,7 @@ lua54 = [
     "lazyhand-daemon?/lua54",
 ]
 daemon = ["dep:lazyhand-daemon"]
+remote = ["dep:reqwest"]
 
 [dependencies]
 anyhow.workspace = true
@@ -51,6 +52,7 @@ lazyhand-runtime = { workspace = true, default-features = false }
 lazyhand-secrets.workspace = true
 lazyhand-telemetry.workspace = true
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "unstable-rendered-line-info"] }
+reqwest = { workspace = true, optional = true }
 rustyline.workspace = true
 serde.workspace = true
 serde_json.workspace = true

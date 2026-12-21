@@ -12,6 +12,8 @@ pub(crate) mod new;
 pub(crate) mod onboard;
 pub(crate) mod presets;
 pub(crate) mod providers;
+#[cfg(feature = "remote")]
+pub(crate) mod remote;
 pub(crate) mod repl;
 pub(crate) mod run;
 pub(crate) mod setup;
@@ -181,8 +183,10 @@ pub(crate) async fn dispatch(command: Commands) -> Result<ExitCode> {
         Commands::Setup(args) => setup::execute(args),
         Commands::Check(args) => check::execute(args).await,
         Commands::Graph(args) => graph::execute(args),
-        Commands::Tui(args) => tui::execute(args),
+        Commands::Tui(args) => tui::execute(args).await,
         Commands::Run(args) => run::execute(args).await,
+        #[cfg(feature = "remote")]
+        Commands::Remote(args) => remote::execute(args).await,
         Commands::Test(args) => test::execute(args).await,
         Commands::Trace(args) => trace::execute(args),
         Commands::Repl(args) => repl::execute(args).await,
