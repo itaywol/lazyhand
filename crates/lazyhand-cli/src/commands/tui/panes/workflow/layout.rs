@@ -4,7 +4,7 @@ use lazyhand_format::{EdgeKind, GraphView, NodeKind};
 use lazyhand_telemetry::{GraphSnapshot, NodeSnapshot, NodeStatus};
 use ratatui::text::Line;
 
-use super::{card_label, fold_mark};
+use super::{card_label, fold_mark, hidden_count};
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Scale {
@@ -28,6 +28,8 @@ pub(super) struct Card<'a> {
     pub width: usize,
     pub height: usize,
     pub text: Vec<String>,
+    pub cascade: usize,
+    pub badge: String,
 }
 
 impl Card<'_> {
@@ -36,7 +38,7 @@ impl Card<'_> {
     }
 
     pub fn bottom(&self) -> usize {
-        self.top() + self.height - 1
+        self.top() + self.height - 1 + self.cascade
     }
 }
 
@@ -102,6 +104,8 @@ impl<'a> Scene<'a> {
                 width: 0,
                 height: 0,
                 text: vec![],
+                cascade: 0,
+                badge: String::new(),
             });
             if node.node.kind == NodeKind::Exit {
                 exit = Some(index);
@@ -275,7 +279,13 @@ impl<'a> Scene<'a> {
                 let card = &mut self.cards[index];
                 let terminal = matches!(card.node.node.kind, NodeKind::Entry | NodeKind::Exit);
                 let name = card_label(card.node, card.harness, card.depth, view);
-                let mark = fold_mark(card.node, folded).unwrap_or_default();
+                card.badge = fold_mark(card.node, folded).unwrap_or_default();
+                card.cascade = 0;
+                let collapsed_stack = folded
+                    .then(|| hidden_count(card.node))
+                    .flatten()
+                    .map(|count| if count >= 2 { 2 } else { 1 })
+                    .unwrap_or(0);
                 card.width = card_width - 4 * card.depth.min(2).min((card_width - 15) / 4);
                 let text_width = card.width
                     - if terminal || scale == Scale::Compact {
@@ -285,7 +295,7 @@ impl<'a> Scene<'a> {
                     };
                 card.text = wrap(
                     &name,
-                    text_width.saturating_sub(Line::from(mark.as_str()).width()),
+                    text_width,
                     if terminal || scale == Scale::Compact {
                         1
                     } else if card.width < 21 {
@@ -294,27 +304,30 @@ impl<'a> Scene<'a> {
                         2
                     },
                 );
-                if !mark.is_empty()
-                    && let Some(first) = card.text.first_mut()
-                {
-                    first.push_str(&mark);
-                }
                 card.height = if terminal || scale == Scale::Compact {
                     1
                 } else {
                     2 + card.text.len() + usize::from(scale == Scale::Expanded)
                 };
-                height = height.max(card.height);
+                if card.height > 1 {
+                    card.cascade = collapsed_stack;
+                }
+                height = height.max(card.height + card.cascade);
             }
+            let front = row
+                .iter()
+                .map(|&index| self.cards[index].height)
+                .max()
+                .unwrap_or(1);
             for &index in row {
                 let card = &mut self.cards[index];
-                card.center.y = y + height / 2;
-                card.height = height;
+                card.height = front;
+                card.center.y = y + front / 2;
             }
             y += height;
         }
         self.size = Point {
-            x: total,
+            x: total + 2,
             y: y + rails[rows.len()].height(),
         };
     }

@@ -401,21 +401,27 @@ fn capability_family(n: &NodeSnapshot) -> &'static str {
     }
 }
 
-fn fold_mark(n: &NodeSnapshot, collapsed: bool) -> Option<String> {
+pub(super) fn hidden_count(n: &NodeSnapshot) -> Option<usize> {
     let child = n.subgraph.as_ref()?;
-    if collapsed {
-        let count = child
+    Some(
+        child
             .nodes
             .iter()
             .filter(|node| !matches!(node.node.kind, NodeKind::Entry | NodeKind::Exit))
-            .count();
+            .count(),
+    )
+}
+
+fn fold_mark(n: &NodeSnapshot, collapsed: bool) -> Option<String> {
+    let count = hidden_count(n)?;
+    if collapsed {
         Some(if count == 0 {
-            " ▸".into()
+            "[+]".into()
         } else {
-            format!(" ▸ {count}")
+            format!("[+{count}]")
         })
     } else {
-        Some(" ▾".into())
+        Some("[-]".into())
     }
 }
 
@@ -473,6 +479,7 @@ fn nodes(
         };
         let mut label = label(n, &graph.harness, depth, view);
         if let Some(mark) = fold_mark(n, collapsed) {
+            label.push(' ');
             label.push_str(&mark);
         }
         let mut suffix = match n.status {

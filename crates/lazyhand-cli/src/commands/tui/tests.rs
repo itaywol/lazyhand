@@ -367,7 +367,7 @@ end"#,
     let mut previous = 0;
     for item in [
         "Call",
-        "second ▾",
+        "[-]",
         "Collect data",
         "Return · second",
         "Resume",
@@ -386,7 +386,9 @@ end"#,
     assert!(render(&mut app, 100, 40).contains("▶ ○ Collect data"));
     press(&mut app, Char(' '));
     let folded = render(&mut app, 100, 40);
-    assert!(folded.contains("▶ ○ second ▸") && !folded.contains("Collect data"));
+    assert!(
+        folded.contains("▶ ○ second") && folded.contains("[+") && !folded.contains("Collect data")
+    );
     assert_eq!(folded.matches('▼').count(), 4);
     press(&mut app, Down);
     press(&mut app, Char(' '));
@@ -698,7 +700,7 @@ end"#,
     press(&mut app, Char('g'));
     let detailed = render(&mut app, 110, 40);
     let agent_at = detailed
-        .find("draft ▾")
+        .find("[-]")
         .unwrap_or_else(|| panic!("agent card missing\n{detailed}"));
     let tool_at = detailed
         .find("note.txt")
@@ -706,7 +708,7 @@ end"#,
     assert!(
         detailed.contains("╭─ agent")
             && detailed.contains("╭─ fs")
-            && detailed.contains("draft ▾")
+            && detailed.contains("[-]")
             && tool_at > agent_at,
         "{detailed}"
     );
@@ -722,7 +724,10 @@ end"#,
     press(&mut app, Char(' '));
     let folded = render(&mut app, 110, 40);
     assert!(
-        !folded.contains("note.txt") && folded.contains("draft ▸") && folded.contains("╭─ agent"),
+        !folded.contains("note.txt")
+            && folded.contains("[+")
+            && folded.contains("╭─ agent")
+            && folded.contains('╯'),
         "{folded}"
     );
     press(&mut app, Char(' '));

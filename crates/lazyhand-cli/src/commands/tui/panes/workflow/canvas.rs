@@ -191,7 +191,11 @@ impl Surface<'_, '_> {
             }
         }
         if card.height == 1 {
-            let text = format!("{icon} {}", card.text[0]);
+            let text = if card.badge.is_empty() {
+                format!("{icon} {}", card.text[0])
+            } else {
+                format!("{icon} {} {}", card.text[0], card.badge)
+            };
             let pad = (w.saturating_sub(Line::from(text.as_str()).width())) / 2;
             let line = if selected {
                 self.text(x + pad - 1, top, 1, Line::from("▶").fg(ACCENT).bold());
@@ -202,16 +206,24 @@ impl Surface<'_, '_> {
             self.text(x + pad, top, w - pad, line);
             return;
         }
+        for layer in (1..=card.cascade).rev() {
+            self.cascade(x, top, w, card.height, layer);
+        }
         self.text(
             x,
             top,
             w,
-            Line::from(top_border(w, super::kind_tag(card.node))).fg(border),
+            Line::from(top_border(
+                w,
+                super::kind_tag(card.node),
+                (!card.badge.is_empty()).then_some(card.badge.as_str()),
+            ))
+            .fg(border),
         );
         let bar = "─".repeat(w - 2);
         self.text(
             x,
-            card.bottom(),
+            top + card.height - 1,
             w,
             Line::from(format!("╰{bar}╯")).fg(border),
         );
@@ -247,18 +259,49 @@ impl Surface<'_, '_> {
     }
 }
 
-fn top_border(width: usize, kind: Option<&str>) -> String {
+fn top_border(width: usize, kind: Option<&str>, badge: Option<&str>) -> String {
     let inner = width.saturating_sub(2);
     let plain = format!("╭{}╮", "─".repeat(inner));
-    let Some(kind) = kind.filter(|kind| !kind.is_empty()) else {
-        return plain;
-    };
-    let tag = format!(" {kind} ");
-    if inner < tag.len() + 1 {
+    let kind = kind.filter(|kind| !kind.is_empty());
+    let badge = badge.filter(|badge| !badge.is_empty());
+    if kind.is_none() && badge.is_none() {
         return plain;
     }
-    let rest = inner - 1 - tag.len();
-    format!("╭─{tag}{}╮", "─".repeat(rest))
+    let left = kind.map(|kind| format!(" {kind} ")).unwrap_or_default();
+    let right = badge.map(|badge| format!(" {badge} ")).unwrap_or_default();
+    let lead = usize::from(kind.is_some());
+    if inner < lead + left.len() + right.len() {
+        return if kind.is_some() && inner > left.len() {
+            let rest = inner - 1 - left.len();
+            format!("╭─{left}{}╮", "─".repeat(rest))
+        } else {
+            plain
+        };
+    }
+    let fill = inner - lead - left.len() - right.len();
+    if kind.is_some() {
+        format!("╭─{left}{}{right}╮", "─".repeat(fill))
+    } else {
+        format!("╭{}{right}╮", "─".repeat(fill))
+    }
+}
+
+impl Surface<'_, '_> {
+    fn cascade(&mut self, x: usize, top: usize, width: usize, height: usize, layer: usize) {
+        let right = x + width - 1 + layer;
+        let bottom = top + height - 1 + layer;
+        for y in top + layer..bottom {
+            self.text(right, y, 1, Line::from("│").fg(MUTED));
+        }
+        self.text(right, top + layer, 1, Line::from("╮").fg(MUTED));
+        let bar = "─".repeat(width.saturating_sub(2));
+        self.text(
+            x + layer,
+            bottom,
+            width,
+            Line::from(format!("╰{bar}╯")).fg(MUTED),
+        );
+    }
 }
 
 pub(super) fn paint(
