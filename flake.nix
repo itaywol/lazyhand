@@ -52,10 +52,6 @@
               "lazyhand-cli"
             ];
             cargoTestFlags = [ "--workspace" ];
-            # Times out on exit in the darwin sandbox; ci.yml runs it on macos-15.
-            checkFlags = lib.optionals pkgs.stdenv.hostPlatform.isDarwin [
-              "--skip=terminal_run_prompts_persists_and_restores_the_screen"
-            ];
 
             nativeBuildInputs = [ pkgs.pkg-config ];
             nativeCheckInputs = [
