@@ -4,7 +4,7 @@ The flake exports `nixosModules.lazyhand` (`nixosModules.default`) and `homeMana
 
 The repository uses SHA-256 git objects, which the `github:` flake fetcher rejects. Use the archive URL below, or `archive/refs/tags/<tag>.tar.gz` to pin a release. Apply `overlays.default` so `pkgs.lazyhand` is the flake package. Do not follow `inputs.nixpkgs` from this flake if you want the Cachix path.
 
-Secret values never belong in `settings` or anywhere else that Nix copies into `/nix/store`. `lazyhand.toml` may name a secret (`token_secret`, `bot_token_secret`) or use an `op://` reference. The value itself comes from a systemd `EnvironmentFile` or the user environment at runtime.
+Secret values never belong in `settings` or anywhere else that Nix copies into `/nix/store`. `lazyhand.toml` names a secret (`daemon.auth.bearer.token_secret`, or a provider `api_key.secret`) or uses an `op://` reference. The value itself comes from a systemd `EnvironmentFile` or the user environment at runtime.
 
 `pkgs._1password-cli` is unfree. The modules do not add it. Opt in yourself, and set `nixpkgs.config.allowUnfree`, if a harness should call it.
 
@@ -42,11 +42,13 @@ Secret values never belong in `settings` or anywhere else that Nix copies into `
                 ];
                 settings = {
                   daemon.auth = {
-                    methods = [ "token" ];
-                    token_secret = "LAZYHAND_DAEMON_TOKEN";
+                    methods = [ "bearer" ];
+                    bearer.token_secret = "LAZYHAND_DAEMON_TOKEN";
                   };
-                  approvals.telegram.bot_token_secret = "TELEGRAM_BOT_TOKEN";
-                  providers.example.api_key.secret = "op://example.1password.com/vault/item/credential";
+                  providers.example = {
+                    kind = "openai_compat";
+                    api_key.secret = "op://example.1password.com/vault/item/credential";
+                  };
                 };
                 # extraPackages = [ pkgs._1password-cli ];
               };
@@ -58,13 +60,15 @@ Secret values never belong in `settings` or anywhere else that Nix copies into `
 }
 ```
 
-`services.lazyhand.settings` is freeform TOML. The module writes `/etc/lazyhand/lazyhand.toml` and fills `daemon.bind`, `daemon.state_dir`, and `daemon.roots` from `bind`, `stateDir`, and `roots`. The systemd unit runs:
+`services.lazyhand.settings` is freeform TOML. The module writes `/etc/lazyhand/lazyhand.toml` and fills `daemon.bind`, `daemon.state_dir`, and `daemon.roots` from `bind`, `stateDir`, and `roots`. Bearer auth uses `methods = [ "bearer" ]` and `daemon.auth.bearer.token_secret`. The secret name is not a field of `daemon.auth` itself.
+
+The unit needs a `lazyhand` package that provides the `daemon` subcommand. It runs:
 
 ```bash
 lazyhand daemon --config /etc/lazyhand/lazyhand.toml
 ```
 
-`/run/secrets/lazyhand.env` is a systemd `EnvironmentFile`. Keep it outside the Nix store, mode `0400`. Pass the path as a string. A Nix path is coerced with `builtins.toString` so Nix does not copy the file into the store, and a path under `/nix/store` is refused.
+`/run/secrets/lazyhand.env` is a systemd `EnvironmentFile`. Keep it outside the Nix store, mode `0400`. Pass the path as a string. A Nix path is coerced with `builtins.toString` so Nix does not copy the file into the store. `/nix/store` and any path under `/nix/store/` are refused.
 
 ```bash
 # /run/secrets/lazyhand.env
@@ -73,7 +77,7 @@ TELEGRAM_BOT_TOKEN=<token>
 LAZYHAND_DAEMON_TOKEN=<token>
 ```
 
-The default `bind` is `127.0.0.1:7420`. Listening on anything else, including `0.0.0.0` or `100.64.0.10:7420`, requires `settings.daemon.auth.methods` to be a non-empty list. Loopback (`127.0.0.0/8`, `localhost`, `::1`) does not.
+The default `bind` is `127.0.0.1:7420`. Listening on anything else, including `0.0.0.0` or `100.64.0.10:7420`, requires `settings.daemon.auth.methods` to be a non-empty list. The built-in method is `"bearer"`, which also requires `settings.daemon.auth.bearer.token_secret`. Loopback (`127.0.0.0/8`, `localhost`, `::1`) does not require a method.
 
 By default the unit uses a dedicated `lazyhand` system user and group, `StateDirectory=lazyhand`, `Restart=on-failure`, `NoNewPrivileges=true`, `PrivateTmp=true`, `ProtectSystem=strict`, and `ProtectHome=read-only`. Root paths and `readWritePaths` are writable. Set `dynamicUser = true` to use a systemd dynamic user with the same `user` and `group` names instead of the static account. A `stateDir` other than `/var/lib/lazyhand` needs the static user so the directory has a stable owner.
 
@@ -101,7 +105,17 @@ By default the unit uses a dedicated `lazyhand` system user and group, `StateDir
 }
 ```
 
-`enable` adds the package to `home.packages` and writes `~/.config/lazyhand/lazyhand.toml`. `remote.url` and `remote.tokenSecret` become `remote.url` and `remote.token_secret`. `tokenSecret` is a name or an `op://` reference such as `op://example.1password.com/vault/item/credential`, not the token. `settings` overrides those convenience keys.
+`enable` adds the package to `home.packages` and writes `~/.config/lazyhand/lazyhand.toml`. `remote.tokenSecret` becomes `daemon.auth.bearer.token_secret` and sets `daemon.auth.methods` to `[ "bearer" ]` unless `settings` already sets those keys. It is a secret name such as `LAZYHAND_DAEMON_TOKEN`, or an `op://` reference such as `op://example.1password.com/vault/item/credential`, not the token.
+
+`remote.url` is not written into `lazyhand.toml`. The client has no `[remote]` table. Pass the URL on the command line:
+
+```bash
+lazyhand tui --connect http://100.64.0.10:7420 --token LAZYHAND_DAEMON_TOKEN
+lazyhand run --remote http://100.64.0.10:7420 <harness> --input note=hello
+lazyhand remote --url http://100.64.0.10:7420 health
+```
+
+`--token` selects the secret name. When it is omitted, the client reads `[daemon.auth.bearer].token_secret` from the discovered `lazyhand.toml`, then `LAZYHAND_DAEMON_TOKEN`. `settings` overrides `remote.tokenSecret`.
 
 Bash, zsh, and fish completions are installed with the package. Home Manager loads them when `programs.bash`, `programs.zsh`, or `programs.fish` is enabled.
 
@@ -113,4 +127,4 @@ Editor files point at the installed package's `share/lazyhand/` tree. That store
 | `ide.neovim.enable` | `~/.config/lazyhand/neovim.lua` | `{package}/share/lazyhand/lua` |
 | `ide.vscode.enable` or `ide.jsonSchemas.enable` | `~/.config/lazyhand/vscode.json` | `{package}/share/lazyhand/schemas/` |
 
-Load the Neovim helper with `dofile(vim.fn.expand("~/.config/lazyhand/neovim.lua"))`. `vscode.json` associates `manifest.yaml` with `manifest.schema.json` and `lazyhand.toml` with `lazyhand.toml.schema.json`, and adds the Lua library. When `programs.vscode.enable` is already set, `ide.vscode.enable` merges those associations into `programs.vscode.userSettings`. `ide.jsonSchemas.enable` writes the same JSON file and leaves VS Code settings alone.
+Load the Neovim helper with `dofile(vim.fn.expand("~/.config/lazyhand/neovim.lua"))`. `vscode.json` associates `manifest.yaml` with `manifest.schema.json` and `lazyhand.toml` with `lazyhand.toml.schema.json`, and adds the Lua library. When `programs.vscode.enable` is already set, `ide.vscode.enable` merges those associations into `programs.vscode.profiles.default.userSettings`. On a Home Manager that still only has `programs.vscode.userSettings`, that older option is used instead. `ide.jsonSchemas.enable` writes the same JSON file and leaves VS Code settings alone.

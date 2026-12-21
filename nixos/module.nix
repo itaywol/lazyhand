@@ -13,6 +13,9 @@ let
   authSettings = daemonSettings.auth or { };
   authMethods = authSettings.methods or [ ];
   authConfigured = builtins.isList authMethods && authMethods != [ ];
+  bearerSecret = (authSettings.bearer or { }).token_secret or "";
+  bearerSelected = authConfigured && lib.elem "bearer" authMethods;
+  inNixStore = path: path == "/nix/store" || lib.hasPrefix "/nix/store/" path;
   stateDirIsDefault = cfg.stateDir == "/var/lib/lazyhand";
   dedicatedUser = cfg.enable && !cfg.dynamicUser && cfg.user == "lazyhand";
   dedicatedGroup = cfg.enable && !cfg.dynamicUser && cfg.group == "lazyhand";
@@ -85,7 +88,8 @@ in
       description = ''
         `host:port` the daemon listens on. Written to `daemon.bind` in
         `/etc/lazyhand/lazyhand.toml`. A non-loopback address requires
-        `settings.daemon.auth.methods` to be a non-empty list.
+        `settings.daemon.auth.methods` to be a non-empty list, for example
+        `[ "bearer" ]`, with the secret name in `settings.daemon.auth.bearer.token_secret`.
       '';
     };
 
@@ -137,19 +141,22 @@ in
       example = lib.literalExpression ''
         {
           daemon.auth = {
-            methods = [ "token" ];
-            token_secret = "LAZYHAND_DAEMON_TOKEN";
+            methods = [ "bearer" ];
+            bearer.token_secret = "LAZYHAND_DAEMON_TOKEN";
           };
-          approvals.telegram.bot_token_secret = "TELEGRAM_BOT_TOKEN";
-          providers.example.api_key.secret = "op://example.1password.com/vault/item/credential";
+          providers.example = {
+            kind = "openai_compat";
+            api_key.secret = "op://example.1password.com/vault/item/credential";
+          };
         }
       '';
       description = ''
         Freeform `lazyhand.toml` written to `/etc/lazyhand/lazyhand.toml`.
         `daemon.bind`, `daemon.state_dir`, and `daemon.roots` are filled from
-        the module options. The file is in the Nix store: reference secret
-        names (`token_secret`, `bot_token_secret`) or `op://` references only.
-        Secret values belong in `environmentFile`.
+        the module options. The file is in the Nix store: name secrets
+        (`daemon.auth.bearer.token_secret`, provider `api_key.secret`) or use
+        `op://` references. Do not put `token_secret` directly under
+        `daemon.auth`. Secret values belong in `environmentFile`.
       '';
     };
 
@@ -211,18 +218,27 @@ in
         assertion = bind.isLoopback cfg.bind || authConfigured;
         message = ''
           services.lazyhand.bind is ${cfg.bind}, which is not a loopback address.
-          Set settings.daemon.auth.methods to a non-empty list (for example [ "token" ])
-          before listening beyond loopback. Keep the token in environmentFile
-          (for example /run/secrets/lazyhand.env) and reference it by name,
-          such as token_secret = "LAZYHAND_DAEMON_TOKEN".
+          Set settings.daemon.auth.methods to a non-empty list (for example
+          [ "bearer" ]) before listening beyond loopback. Put the secret name
+          at settings.daemon.auth.bearer.token_secret, for example
+          "LAZYHAND_DAEMON_TOKEN". Keep the token value in environmentFile
+          (for example /run/secrets/lazyhand.env).
         '';
       }
       {
-        assertion = cfg.environmentFile == null || !lib.hasPrefix "/nix/store/" cfg.environmentFile;
+        assertion = !bearerSelected || (builtins.isString bearerSecret && bearerSecret != "");
         message = ''
-          services.lazyhand.environmentFile must not point into the Nix store.
-          Use a runtime path such as /run/secrets/lazyhand.env so secret values
-          are never copied to /nix/store.
+          settings.daemon.auth.methods includes "bearer", which requires
+          settings.daemon.auth.bearer.token_secret. That value is a secret
+          name such as "LAZYHAND_DAEMON_TOKEN", not the token itself.
+        '';
+      }
+      {
+        assertion = cfg.environmentFile == null || !inNixStore cfg.environmentFile;
+        message = ''
+          services.lazyhand.environmentFile must not point into the Nix store
+          ("/nix/store" or "/nix/store/..."). Use a runtime path such as
+          /run/secrets/lazyhand.env so secret values are never copied to /nix/store.
         '';
       }
       {
@@ -233,9 +249,7 @@ in
         '';
       }
       {
-        assertion = lib.all (
-          root: lib.hasPrefix "/" root.path && !lib.hasPrefix "/nix/store/" root.path
-        ) cfg.roots;
+        assertion = lib.all (root: lib.hasPrefix "/" root.path && !inNixStore root.path) cfg.roots;
         message = "services.lazyhand.roots paths must be absolute and outside the Nix store.";
       }
     ];

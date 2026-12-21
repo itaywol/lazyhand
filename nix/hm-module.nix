@@ -16,14 +16,17 @@ let
   # builtins.toJSON rejects store-path context. The path text stays in the
   # JSON; home.packages keeps the package itself reachable.
   plain = builtins.unsafeDiscardStringContext;
-  remoteTable = lib.filterAttrs (_: value: value != null) {
-    url = cfg.remote.url;
-    token_secret = cfg.remote.tokenSecret;
+  inNixStore = path: path == "/nix/store" || lib.hasPrefix "/nix/store/" path;
+  # The remote client reads [daemon.auth.bearer].token_secret. It has no
+  # [remote] table; the URL is a command-line flag.
+  bearerFromOption = lib.optionalAttrs (cfg.remote.tokenSecret != null) {
+    daemon.auth = {
+      methods = [ "bearer" ];
+      bearer.token_secret = cfg.remote.tokenSecret;
+    };
   };
-  # Explicit settings win over the remote convenience options.
-  settingsValue = lib.recursiveUpdate (lib.optionalAttrs (remoteTable != { }) {
-    remote = remoteTable;
-  }) cfg.settings;
+  # Explicit settings win over the tokenSecret convenience option.
+  settingsValue = lib.recursiveUpdate bearerFromOption (removeAttrs cfg.settings [ "remote" ]);
   schemaSettings = {
     "yaml.schemas".${plain manifestSchema} = "manifest.yaml";
     "evenBetterToml.schema.associations"."lazyhand.toml" = plain tomlSchema;
@@ -44,6 +47,10 @@ let
   '';
   schemaAssociations = cfg.ide.vscode.enable || cfg.ide.jsonSchemas.enable;
   hasVscode = options ? programs && options.programs ? vscode;
+  # Home Manager 25.11 deprecates programs.vscode.userSettings. Current
+  # Home Manager removes it in favor of profiles.default.userSettings.
+  vscodeHasProfiles = hasVscode && options.programs.vscode ? profiles;
+  vscodeHasUserSettings = hasVscode && options.programs.vscode ? userSettings;
 in
 {
   options.programs.lazyhand = {
@@ -81,8 +88,10 @@ in
         default = null;
         example = "http://100.64.0.10:7420";
         description = ''
-          Remote daemon URL written to `remote.url`.
-          `settings.remote` overrides this when both are set.
+          Daemon base URL for the operator's own commands. This is not written
+          to `lazyhand.toml`: the client has no `[remote]` table. Pass it as
+          `lazyhand tui --connect`, `lazyhand run --remote`, or
+          `lazyhand remote --url`.
         '';
       };
 
@@ -91,10 +100,11 @@ in
         default = null;
         example = "LAZYHAND_DAEMON_TOKEN";
         description = ''
-          Secret *name* written to `remote.token_secret`.
-          Use an environment variable name or an `op://` reference such as
-          `op://example.1password.com/vault/item/credential`.
-          The token value stays out of the Nix store.
+          Secret *name* written to `daemon.auth.bearer.token_secret`, and
+          `daemon.auth.methods` is set to `[ "bearer" ]` unless `settings`
+          already sets those keys. Use a name such as `LAZYHAND_DAEMON_TOKEN`
+          or an `op://` reference. The token value stays out of the Nix store.
+          `settings` overrides this convenience value.
         '';
       };
     };
@@ -127,10 +137,19 @@ in
       {
         assertions = [
           {
-            assertion = cfg.remote.tokenSecret == null || !lib.hasPrefix "/nix/store/" cfg.remote.tokenSecret;
+            assertion = cfg.remote.tokenSecret == null || !inNixStore cfg.remote.tokenSecret;
             message = ''
               programs.lazyhand.remote.tokenSecret must be a secret name or an
-              op:// reference, not a Nix store path.
+              op:// reference, not a Nix store path ("/nix/store" or "/nix/store/...").
+            '';
+          }
+          {
+            assertion = !(cfg.settings ? remote);
+            message = ''
+              programs.lazyhand.settings.remote is not valid lazyhand.toml.
+              Pass the daemon URL as `lazyhand tui --connect`, `lazyhand run --remote`,
+              or `lazyhand remote --url`. Set programs.lazyhand.remote.tokenSecret
+              for daemon.auth.bearer.token_secret.
             '';
           }
         ];
@@ -164,8 +183,17 @@ in
       (lib.mkIf schemaAssociations {
         xdg.configFile."lazyhand/vscode.json".text = vscodeJson;
       })
-      (lib.mkIf (schemaAssociations && hasVscode && (config.programs.vscode.enable or false)) {
-        programs.vscode.userSettings = schemaSettings;
+      # optionalAttrs drops a key this Home Manager does not declare.
+      # The mkIf condition stays lazy; reading `options` here does not.
+      (lib.optionalAttrs vscodeHasProfiles {
+        programs.vscode.profiles.default.userSettings = lib.mkIf (
+          cfg.ide.vscode.enable && config.programs.vscode.enable
+        ) schemaSettings;
+      })
+      (lib.optionalAttrs (!vscodeHasProfiles && vscodeHasUserSettings) {
+        programs.vscode.userSettings = lib.mkIf (
+          cfg.ide.vscode.enable && config.programs.vscode.enable
+        ) schemaSettings;
       })
     ]
   );

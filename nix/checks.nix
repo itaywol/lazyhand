@@ -88,9 +88,11 @@ let
         }
       ];
       settings = {
-        daemon.auth.token_secret = "LAZYHAND_DAEMON_TOKEN";
-        approvals.telegram.bot_token_secret = "TELEGRAM_BOT_TOKEN";
-        providers.example.api_key.secret = "op://example.1password.com/vault/item/credential";
+        daemon.auth.bearer.token_secret = "LAZYHAND_DAEMON_TOKEN";
+        providers.example = {
+          kind = "openai_compat";
+          api_key.secret = "op://example.1password.com/vault/item/credential";
+        };
       };
     };
   };
@@ -102,7 +104,10 @@ let
       bind = "100.64.0.10:7420";
       dynamicUser = true;
       openFirewall = true;
-      settings.daemon.auth.methods = [ "token" ];
+      settings.daemon.auth = {
+        methods = [ "bearer" ];
+        bearer.token_secret = "LAZYHAND_DAEMON_TOKEN";
+      };
     };
   };
 
@@ -119,6 +124,14 @@ let
       enable = true;
       package = stub;
       environmentFile = "/nix/store/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee-lazyhand.env";
+    };
+  };
+
+  storeRoot = evalNixos {
+    services.lazyhand = {
+      enable = true;
+      package = stub;
+      environmentFile = "/nix/store";
     };
   };
 
@@ -148,6 +161,9 @@ let
     (lib.optionalString (
       !(lib.any (lib.hasInfix "Nix store") (messages storeSecret))
     ) "store environmentFile was accepted")
+    (lib.optionalString (
+      !(lib.any (lib.hasInfix "Nix store") (messages storeRoot))
+    ) "bare /nix/store environmentFile was accepted")
     (lib.optionalString (
       !loopback.config.users.users.lazyhand.isSystemUser
       || loopback.config.users.users.lazyhand.group != "lazyhand"
@@ -197,7 +213,7 @@ let
     (lib.optionalString (lib.hasInfix "/nix/store/" loopbackUnit.EnvironmentFile) "EnvironmentFile points into the Nix store")
   ];
 
-  hmOptions =
+  hmBaseOptions =
     { ... }:
     {
       options.assertions = lib.mkOption {
@@ -225,6 +241,33 @@ let
         );
         default = { };
       };
+    };
+
+  hmModernVscode =
+    { ... }:
+    {
+      options.programs.vscode = {
+        enable = lib.mkOption {
+          type = lib.types.bool;
+          default = false;
+        };
+        profiles = lib.mkOption {
+          type = lib.types.attrsOf (
+            lib.types.submodule {
+              options.userSettings = lib.mkOption {
+                type = lib.types.attrs;
+                default = { };
+              };
+            }
+          );
+          default = { };
+        };
+      };
+    };
+
+  hmLegacyVscode =
+    { ... }:
+    {
       options.programs.vscode = {
         enable = lib.mkOption {
           type = lib.types.bool;
@@ -238,48 +281,79 @@ let
     };
 
   evalHm =
-    module:
+    modules:
     lib.evalModules {
       specialArgs = { inherit pkgs; };
       modules = [
-        hmOptions
+        hmBaseOptions
         self.homeManagerModules.lazyhand
-        module
-      ];
+      ]
+      ++ modules;
     };
 
-  hm = evalHm {
-    programs.vscode.enable = true;
-    programs.lazyhand = {
-      enable = true;
-      package = stub;
-      remote.url = "http://100.64.0.10:7420";
-      remote.tokenSecret = "LAZYHAND_DAEMON_TOKEN";
-      settings.defaults.provider = "ollama";
-      ide.luaLs.enable = true;
-      ide.neovim.enable = true;
-      ide.vscode.enable = true;
-    };
-  };
+  hm = evalHm [
+    hmModernVscode
+    {
+      programs.vscode.enable = true;
+      programs.lazyhand = {
+        enable = true;
+        package = stub;
+        remote.url = "http://100.64.0.10:7420";
+        remote.tokenSecret = "LAZYHAND_DAEMON_TOKEN";
+        settings.defaults.provider = "ollama";
+        ide.luaLs.enable = true;
+        ide.neovim.enable = true;
+        ide.vscode.enable = true;
+      };
+    }
+  ];
 
-  hmSchemasOnly = evalHm {
-    programs.lazyhand = {
-      enable = true;
-      package = stub;
-      ide.jsonSchemas.enable = true;
-    };
-  };
+  hmLegacy = evalHm [
+    hmLegacyVscode
+    {
+      programs.vscode.enable = true;
+      programs.lazyhand = {
+        enable = true;
+        package = stub;
+        ide.vscode.enable = true;
+      };
+    }
+  ];
 
-  hmBadSecret = evalHm {
-    programs.lazyhand = {
-      enable = true;
-      package = stub;
-      remote.tokenSecret = "/nix/store/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee-token";
-    };
-  };
+  hmSchemasOnly = evalHm [
+    hmModernVscode
+    {
+      programs.lazyhand = {
+        enable = true;
+        package = stub;
+        ide.jsonSchemas.enable = true;
+      };
+    }
+  ];
+
+  hmBadSecret = evalHm [
+    {
+      programs.lazyhand = {
+        enable = true;
+        package = stub;
+        remote.tokenSecret = "/nix/store/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee-token";
+      };
+    }
+  ];
+
+  hmStoreRoot = evalHm [
+    {
+      programs.lazyhand = {
+        enable = true;
+        package = stub;
+        remote.tokenSecret = "/nix/store";
+      };
+    }
+  ];
 
   hmFiles = hm.config.xdg.configFile;
-  hmSettings = hm.config.programs.vscode.userSettings;
+  hmSettings = hm.config.programs.vscode.profiles.default.userSettings;
+  hmLegacySettings = hmLegacy.config.programs.vscode.userSettings;
   share = "${stub}/share/lazyhand";
   hmProblems = lib.filter (problem: problem != "") [
     (lib.optionalString (!bindOk) "bind classification")
@@ -301,13 +375,18 @@ let
       != plain "${share}/schemas/lazyhand.toml.schema.json"
       || hmSettings."Lua.workspace.library" != [ (plain "${share}/lua") ]
       || hmSettings."yaml.schemas".${plain "${share}/schemas/manifest.schema.json"} != "manifest.yaml"
-    ) "programs.vscode.userSettings schema associations did not match")
+    ) "programs.vscode.profiles.default.userSettings schema associations did not match")
+    (lib.optionalString (
+      hmLegacySettings."evenBetterToml.schema.associations"."lazyhand.toml"
+      != plain "${share}/schemas/lazyhand.toml.schema.json"
+    ) "programs.vscode.userSettings fallback did not match")
     (lib.optionalString (
       !(hmSchemasOnly.config.xdg.configFile ? "lazyhand/vscode.json")
     ) "ide.jsonSchemas.enable did not write vscode.json")
     (lib.optionalString (
-      hmSchemasOnly.config.programs.vscode.userSettings ? "yaml.schemas"
-    ) "ide.jsonSchemas.enable wrote programs.vscode.userSettings while vscode was disabled")
+      (hmSchemasOnly.config.programs.vscode.profiles ? default)
+      && (hmSchemasOnly.config.programs.vscode.profiles.default.userSettings ? "yaml.schemas")
+    ) "ide.jsonSchemas.enable wrote VS Code profile settings while vscode was disabled")
     (lib.optionalString (failedAssertions hm != [ ])
       "home manager assertions failed: ${
         lib.concatMapStringsSep " | " (item: item.message) (failedAssertions hm)
@@ -316,6 +395,9 @@ let
     (lib.optionalString (
       !(lib.any (lib.hasInfix "Nix store") (messages hmBadSecret))
     ) "store tokenSecret was accepted")
+    (lib.optionalString (
+      !(lib.any (lib.hasInfix "Nix store") (messages hmStoreRoot))
+    ) "bare /nix/store tokenSecret was accepted")
   ];
 in
 {
@@ -335,9 +417,13 @@ in
         test -s "$stub/share/zsh/site-functions/_lazyhand"
         test -s "$stub/share/fish/vendor_completions.d/lazyhand.fish"
         test -s "$stub/share/lazyhand/luarc.json"
-        grep -q -F 'LAZYHAND_DAEMON_TOKEN' "$toml"
-        grep -q -F 'http://100.64.0.10:7420' "$toml"
+        grep -q -F '[daemon.auth.bearer]' "$toml"
+        grep -q -F 'token_secret = "LAZYHAND_DAEMON_TOKEN"' "$toml"
         grep -q -F 'ollama' "$toml"
+        if grep -F 'http://100.64.0.10:7420' "$toml" || grep -F '[remote]' "$toml"; then
+          echo "remote URL must not be written into lazyhand.toml" >&2
+          exit 1
+        fi
         grep -q -F "$stub/share/lazyhand/lua" "$neovim"
         grep -q -F "$stub/share/lazyhand/schemas/manifest.schema.json" "$vscode"
         grep -q -F "$stub/share/lazyhand/schemas/lazyhand.toml.schema.json" "$vscode"
@@ -366,10 +452,15 @@ in
       ''
         set -eu
         grep -q -F '127.0.0.1:7420' "$toml"
-        grep -q -F 'LAZYHAND_DAEMON_TOKEN' "$toml"
-        grep -q -F 'TELEGRAM_BOT_TOKEN' "$toml"
+        grep -q -F '[daemon.auth.bearer]' "$toml"
+        grep -q -F 'token_secret = "LAZYHAND_DAEMON_TOKEN"' "$toml"
+        grep -q -F 'kind = "openai_compat"' "$toml"
         grep -q -F 'op://example.1password.com/vault/item/credential' "$toml"
         grep -q -F 'workspace' "$toml"
+        if grep -F 'TELEGRAM_BOT_TOKEN' "$toml" || grep -F 'methods = ["token"]' "$toml" || grep -F '[remote]' "$toml"; then
+          echo "generated lazyhand.toml does not match the daemon schema" >&2
+          exit 1
+        fi
         if grep -F '/run/secrets/lazyhand.env' "$toml"; then
           echo "environmentFile path must stay out of lazyhand.toml" >&2
           exit 1
