@@ -96,7 +96,13 @@ if len(sys.argv) > 2:
 else:
     expect(b'Private', b'\x03')
     expect(b'cancelled', b'\x03')
-assert proc.wait(timeout=5) == 0
+try:
+    assert proc.wait(timeout=5) == 0
+except subprocess.TimeoutExpired:
+    if sys.platform == 'darwin':
+        subprocess.run(['sample', str(proc.pid), '3', '-file', '/tmp/lazyhand.sample.txt'])
+        sys.stderr.write(open('/tmp/lazyhand.sample.txt').read())
+    raise
 assert original == termios.tcgetattr(slave)
 "#;
     let status = Command::new("python3")
