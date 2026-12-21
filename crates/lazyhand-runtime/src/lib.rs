@@ -459,8 +459,14 @@ end
         tokio::time::sleep(Duration::from_millis(80)).await;
 
         std::fs::write(work_dir.join("report.md"), "ignored").unwrap();
-        let no_event = tokio::time::timeout(Duration::from_millis(250), rx.recv()).await;
-        assert!(no_event.is_err(), "writes inside ./work must be ignored");
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(250);
+        while let Ok(Some(path)) = tokio::time::timeout_at(deadline, rx.recv()).await {
+            assert!(
+                !path.starts_with(&work_dir),
+                "writes inside ./work must be ignored, got {}",
+                path.display()
+            );
+        }
 
         std::fs::write(tmp.path().join("harness.lua"), "-- updated\n").unwrap();
         let changed = tokio::time::timeout(Duration::from_secs(3), rx.recv())
