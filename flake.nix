@@ -132,11 +132,21 @@
         system:
         let
           pkgs = pkgsFor system;
-          inherit (pkgs) stdenv;
+          inherit (pkgs) stdenv lib;
           lazyhand = self.packages.${system}.lazyhand;
           canExecute = stdenv.buildPlatform.canExecute stdenv.hostPlatform;
+          moduleChecks = import ./nix/checks.nix {
+            inherit
+              self
+              pkgs
+              lib
+              system
+              ;
+            nixpkgs = if system == "x86_64-darwin" then nixpkgs-darwin else nixpkgs;
+          };
         in
-        {
+        moduleChecks
+        // {
           package-contents = pkgs.runCommand "lazyhand-package-contents" {
             nativeBuildInputs = [ pkgs.jq ];
             inherit canExecute;
@@ -208,6 +218,20 @@
           meta.description = "Composable, self-evolving agentic workflows powered by an embedded Lua harness runtime";
         };
       });
+
+      nixosModules = {
+        lazyhand = ./nixos/module.nix;
+        default = self.nixosModules.lazyhand;
+      };
+
+      homeManagerModules = {
+        lazyhand = ./nix/hm-module.nix;
+        default = self.homeManagerModules.lazyhand;
+      };
+
+      # Nix's flake schema checks `homeModules`. Home Manager also accepts
+      # `homeManagerModules`, which is what the docs tell users to import.
+      homeModules = self.homeManagerModules;
 
       overlays.default = final: _prev: {
         lazyhand = self.packages.${final.system}.lazyhand;

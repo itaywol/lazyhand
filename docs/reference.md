@@ -46,7 +46,9 @@ lazyhand.override {
 }
 ```
 
-That override selects the `lua54` feature and writes `Lua 5.4` into `luarc.json`. NixOS configurations can apply `overlays.default` or consume `packages.<system>.lazyhand`. `nix develop` opens a shell with the Rust toolchain, a C compiler, and `cargo-deny` when the host platform provides it. `nix flake check` builds `checks.<system>.package-contents`, which checks the binary, completions, both man pages, the editor assets, and that `luarc.json` is valid JSON.
+That override selects the `lua54` feature and writes `Lua 5.4` into `luarc.json`. NixOS configurations can apply `overlays.default` or consume `packages.<system>.lazyhand`. `nix develop` opens a shell with the Rust toolchain, a C compiler, and `cargo-deny` when the host platform provides it. `nix flake check` builds `checks.<system>.package-contents`, which checks the binary, completions, both man pages, the editor assets, and that `luarc.json` is valid JSON. It also evaluates `checks.<system>.nixos-module` (Linux) and `checks.<system>.home-manager-module`.
+
+NixOS (`services.lazyhand`) and Home Manager (`programs.lazyhand`, including editor assets under `share/lazyhand/`) are documented in [NixOS and Home Manager](nix.md). The flake exports `nixosModules.lazyhand`, `nixosModules.default`, `homeManagerModules.lazyhand`, `homeManagerModules.default`, and the same Home Manager module as `homeModules`.
 
 ## Usage
 
