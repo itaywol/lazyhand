@@ -439,7 +439,7 @@ fn canvas_tracks_live_waits_until_navigation_then_resumes_on_end() {
     }
     let active = render(&mut app, 88, 18);
     assert!(
-        active.contains("? Stage 10") && active.contains("Waiting for input"),
+        active.contains("… Stage 10") && active.contains("Waiting for input"),
         "{active}"
     );
     press(&mut app, PageUp);
@@ -447,7 +447,7 @@ fn canvas_tracks_live_waits_until_navigation_then_resumes_on_end() {
     assert!(!manual.contains("Stage 10"));
     assert_eq!(manual, render(&mut app, 88, 18));
     press(&mut app, End);
-    assert!(render(&mut app, 88, 18).contains("? Stage 10"));
+    assert!(render(&mut app, 88, 18).contains("… Stage 10"));
 }
 
 #[test]
@@ -639,7 +639,7 @@ end"#,
     });
     let waiting = render(&mut app, 110, 40);
     assert!(
-        waiting.contains("fs.write") && waiting.contains('?'),
+        waiting.contains("fs.write") && waiting.contains('!') && !waiting.contains("? fs.write"),
         "{waiting}"
     );
     app.workflow.apply(&WorkflowEvent {
@@ -691,10 +691,31 @@ end"#,
         finished.contains('✓') && finished.contains('✗') && finished.contains("fs.write"),
         "{finished}"
     );
+    press(&mut app, Char('g'));
+    let detailed = render(&mut app, 110, 40);
+    let agent_at = detailed
+        .find("agent.run draft")
+        .unwrap_or_else(|| panic!("agent.run missing\n{detailed}"));
+    let tool_at = detailed
+        .find("fs.read")
+        .unwrap_or_else(|| panic!("tool call missing\n{detailed}"));
+    assert!(
+        detailed.contains("agent.run draft ▾") && tool_at > agent_at,
+        "{detailed}"
+    );
+    let agent_line = detailed[..agent_at].matches('\n').count();
+    let tool_line = detailed[..tool_at].matches('\n').count();
+    let step_line = detailed
+        .find("Work")
+        .map(|at| detailed[..at].matches('\n').count());
+    assert!(tool_line > agent_line, "{detailed}");
+    if let Some(step_line) = step_line {
+        assert_ne!(tool_line, step_line, "{detailed}");
+    }
     press(&mut app, Char(' '));
     let folded = render(&mut app, 110, 40);
     assert!(
-        !folded.contains("note.txt") && folded.contains('▸'),
+        !folded.contains("note.txt") && folded.contains("agent.run draft ▸"),
         "{folded}"
     );
     press(&mut app, Char(' '));

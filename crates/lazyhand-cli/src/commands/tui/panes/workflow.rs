@@ -260,7 +260,8 @@ fn status_icon(status: NodeStatus, spin: char) -> (char, Color) {
     match status {
         Pending => ('○', MUTED),
         Running => (spin, ACCENT),
-        WaitingInput | WaitingApproval => ('?', ATTENTION),
+        WaitingApproval => ('!', ATTENTION),
+        WaitingInput => ('…', ATTENTION),
         Ok => ('✓', SUCCESS),
         Error => ('✗', ERROR),
         Skipped => ('·', BORDER),
@@ -286,14 +287,8 @@ fn metrics(n: &NodeSnapshot) -> String {
     line
 }
 
-fn label(
-    n: &NodeSnapshot,
-    harness: &str,
-    depth: usize,
-    view: GraphView,
-    collapsed: bool,
-) -> String {
-    let mut name = match (view, n.node.kind) {
+fn label(n: &NodeSnapshot, harness: &str, depth: usize, view: GraphView) -> String {
+    match (view, n.node.kind) {
         (GraphView::Steps, NodeKind::Entry) => "Start".to_owned(),
         (GraphView::Steps, NodeKind::Exit) if depth > 0 => format!("Return · {harness}"),
         (GraphView::Steps, NodeKind::Exit) => "Finish".to_owned(),
@@ -320,11 +315,25 @@ fn label(
             })
             .unwrap_or_else(|| n.node.label.clone()),
         _ => n.node.label.clone(),
-    };
-    if n.subgraph.is_some() {
-        name.push_str(if collapsed { " ▸" } else { " ▾" });
     }
-    name
+}
+
+fn fold_mark(n: &NodeSnapshot, collapsed: bool) -> Option<String> {
+    let child = n.subgraph.as_ref()?;
+    if collapsed {
+        let count = child
+            .nodes
+            .iter()
+            .filter(|node| !matches!(node.node.kind, NodeKind::Entry | NodeKind::Exit))
+            .count();
+        Some(if count == 0 {
+            " ▸".into()
+        } else {
+            format!(" ▸ {count}")
+        })
+    } else {
+        Some(" ▾".into())
+    }
 }
 
 fn nodes(
@@ -379,7 +388,10 @@ fn nodes(
                 _ => "├─",
             },
         };
-        let label = label(n, &graph.harness, depth, view, collapsed);
+        let mut label = label(n, &graph.harness, depth, view);
+        if let Some(mark) = fold_mark(n, collapsed) {
+            label.push_str(&mark);
+        }
         let mut suffix = match n.status {
             Pending => String::new(),
             Skipped

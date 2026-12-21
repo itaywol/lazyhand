@@ -4,7 +4,7 @@ use lazyhand_format::{EdgeKind, GraphView, NodeKind};
 use lazyhand_telemetry::{GraphSnapshot, NodeSnapshot, NodeStatus};
 use ratatui::text::Line;
 
-use super::label;
+use super::{fold_mark, label};
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Scale {
@@ -108,9 +108,32 @@ impl<'a> Scene<'a> {
             }
             let mut end = index;
             if !folded && let Some(child) = &node.subgraph {
-                end = self
-                    .append(child, Some(index), depth + 1, folded)
-                    .unwrap_or(index);
+                let nested = !child.nodes.is_empty()
+                    && !child
+                        .nodes
+                        .iter()
+                        .any(|child_node| child_node.node.kind == NodeKind::Entry);
+                if nested {
+                    let first = self.cards.len();
+                    self.append(child, None, depth + 1, folded);
+                    let last = self.cards.len().saturating_sub(1);
+                    if first <= last {
+                        self.links.push(Link {
+                            from: index,
+                            to: first,
+                            kind: EdgeKind::Next,
+                            lane: None,
+                            bend: 1,
+                            arrival: 2,
+                            highlighted: false,
+                        });
+                        end = last;
+                    }
+                } else {
+                    end = self
+                        .append(child, Some(index), depth + 1, folded)
+                        .unwrap_or(index);
+                }
             }
             ports.insert(&node.node.id, (index, end));
         }
@@ -251,16 +274,18 @@ impl<'a> Scene<'a> {
             for &index in row {
                 let card = &mut self.cards[index];
                 let terminal = matches!(card.node.node.kind, NodeKind::Entry | NodeKind::Exit);
-                let name = label(card.node, card.harness, card.depth, view, folded);
+                let name = label(card.node, card.harness, card.depth, view);
+                let mark = fold_mark(card.node, folded).unwrap_or_default();
                 card.width = card_width - 4 * card.depth.min(2).min((card_width - 15) / 4);
+                let text_width = card.width
+                    - if terminal || scale == Scale::Compact {
+                        2
+                    } else {
+                        6
+                    };
                 card.text = wrap(
                     &name,
-                    card.width
-                        - if terminal || scale == Scale::Compact {
-                            2
-                        } else {
-                            6
-                        },
+                    text_width.saturating_sub(Line::from(mark.as_str()).width()),
                     if terminal || scale == Scale::Compact {
                         1
                     } else if card.width < 21 {
@@ -269,6 +294,11 @@ impl<'a> Scene<'a> {
                         2
                     },
                 );
+                if !mark.is_empty()
+                    && let Some(first) = card.text.first_mut()
+                {
+                    first.push_str(&mark);
+                }
                 card.height = if terminal || scale == Scale::Compact {
                     1
                 } else {
