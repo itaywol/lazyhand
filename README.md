@@ -34,6 +34,8 @@ Docker: `docker run --rm -it ghcr.io/itaywol/lazyhand --help`
 
 Nix: `nix run https://github.com/itaywol/lazyhand/archive/main.tar.gz`, prebuilt via [lazyhand.cachix.org](https://lazyhand.cachix.org) (see [docs/reference.md](docs/reference.md#nix))
 
+Release binaries and `cargo install` include every command. Optional Cargo features for a smaller build are in the [reference](docs/reference.md#build-features).
+
 ## Quickstart
 
 ```bash

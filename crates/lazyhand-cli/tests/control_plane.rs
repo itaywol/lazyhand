@@ -1,3 +1,5 @@
+#![cfg(feature = "tui")]
+
 #[cfg(unix)]
 use std::process::Command;
 

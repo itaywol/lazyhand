@@ -41,7 +41,7 @@ jobs:
         if: matrix.lua == 'lua54'
         run: |
           cargo test -p lazyhand-runtime --no-default-features --features lua54
-          cargo test -p lazyhand-cli --no-default-features --features lua54
+          cargo test -p lazyhand-cli --no-default-features --features lua54,tui,setup,init,repl
       - name: Verify examples and project templates check and test
         if: matrix.lua == 'lua55'
         run: |
@@ -65,6 +65,32 @@ jobs:
           toolchain: stable
       - name: Run workspace tests
         run: cargo test --workspace --no-fail-fast
+
+  features:
+    name: CLI features (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: minimal
+            args: --no-default-features --features lua55
+          - name: tui
+            args: --no-default-features --features lua55,tui
+          - name: setup-init-repl
+            args: --no-default-features --features lua55,setup,init,repl
+          - name: default
+            args: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - name: Check lazyhand-cli
+        run: cargo check -p lazyhand-cli ${{ matrix.args }}
 
   deny:
     name: cargo-deny

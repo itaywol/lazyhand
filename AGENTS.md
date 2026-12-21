@@ -33,7 +33,11 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test -p lazyhand-runtime --no-default-features --features lua54
-cargo test -p lazyhand-cli --no-default-features --features lua54
+cargo test -p lazyhand-cli --no-default-features --features lua54,tui,setup,init,repl
+cargo check -p lazyhand-cli --no-default-features --features lua55
+cargo check -p lazyhand-cli --no-default-features --features lua55,tui
+cargo check -p lazyhand-cli --no-default-features --features lua55,setup,init,repl
+cargo check -p lazyhand-cli
 cargo deny --all-features check
 cargo run -p lazyhand-cli -- check examples/ci-issue-triage
 cargo run -p lazyhand-cli -- test examples/ci-issue-triage

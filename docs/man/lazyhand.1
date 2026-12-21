@@ -17,8 +17,14 @@ Traces power the next evolution.
 .PP
 On a terminal, bare
 .B lazyhand
-opens the interactive workspace.
+opens the interactive workspace when the
+.B tui
+feature is compiled in.
+Default builds include it.
 Piped or non-TTY invocations print command usage instead.
+A build without
+.B tui
+prints command usage instead of opening the workspace.
 .SH COMMANDS
 .TP
 .B init
@@ -161,6 +167,49 @@ Validate and test a harness without a live model:
 .nf
 lazyhand check
 lazyhand test
+.fi
+.SH BUILD FEATURES
+Default builds, including
+.B cargo install
+and release binaries, enable
+.BR lua55 ,
+.BR tui ,
+.BR setup ,
+.BR init ,
+and
+.BR repl .
+.B tui
+includes
+.BR tui ,
+the interactive view of
+.BR run ,
+and bare
+.B lazyhand
+on a terminal.
+.B setup
+includes
+.BR setup .
+.B init
+includes
+.BR init .
+.B repl
+includes
+.BR repl .
+.B init\-lsp
+and the runner commands stay in every build.
+Use
+.B lua54
+instead of
+.B lua55
+for the Lua 5.4 runtime, and do not enable both.
+.PP
+Commands left out of a build are hidden from
+.B \-\-help
+and from shell completions.
+Invoking one exits with an error:
+.PP
+.nf
+init is not included in this build (rebuild with --features init)
 .fi
 .SH ENVIRONMENT
 .TP

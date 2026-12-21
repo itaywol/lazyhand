@@ -1,5 +1,7 @@
 use clap::ValueEnum;
-use lazyhand_providers::{ApiKeyConfig, ProviderDef, ProviderKind};
+use lazyhand_providers::ProviderKind;
+#[cfg(feature = "init")]
+use lazyhand_providers::{ApiKeyConfig, ProviderDef};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum ProviderPreset {
@@ -11,6 +13,7 @@ pub(crate) enum ProviderPreset {
 }
 
 pub(crate) struct PresetSpec {
+    #[cfg_attr(not(feature = "init"), allow(dead_code))]
     pub(crate) alias: &'static str,
     pub(crate) kind: ProviderKind,
     pub(crate) model: &'static str,
@@ -73,6 +76,7 @@ pub(crate) fn preset_for_alias(alias: &str) -> Option<ProviderPreset> {
     }
 }
 
+#[cfg(feature = "init")]
 pub(crate) fn provider_def(spec: &PresetSpec, model: &str, base_url: &str) -> ProviderDef {
     ProviderDef {
         kind: spec.kind,

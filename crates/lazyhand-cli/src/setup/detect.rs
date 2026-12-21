@@ -1,3 +1,5 @@
+#![cfg_attr(not(any(feature = "setup", feature = "init")), allow(dead_code))]
+
 use std::path::{Path, PathBuf};
 
 use clap::ValueEnum;

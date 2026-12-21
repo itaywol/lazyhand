@@ -662,6 +662,19 @@ fn choose_template(
     if !interactive {
         return Ok(ProjectTemplate::SelfEvolvingWorkflow);
     }
+    prompt_for_template()
+}
+
+#[cfg(not(any(feature = "init", feature = "setup")))]
+fn prompt_for_template() -> Result<ProjectTemplate> {
+    eprintln!(
+        "template picker is not included in this build; using self-evolving-workflow (pass --template, or rebuild with --features init)"
+    );
+    Ok(ProjectTemplate::SelfEvolvingWorkflow)
+}
+
+#[cfg(any(feature = "init", feature = "setup"))]
+fn prompt_for_template() -> Result<ProjectTemplate> {
     cliclack::intro("lazyhand new")?;
     let template = cliclack::select("Template")
         .item(

@@ -39,6 +39,7 @@ struct CompletionRecord {
 
 pub(crate) fn completion_script(shell: ShellKind) -> Result<String> {
     let mut cmd = crate::Cli::command();
+    let hidden = hidden_completion_words(&cmd);
     let mut buf = Vec::new();
     match shell {
         ShellKind::Bash => {
@@ -58,10 +59,63 @@ pub(crate) fn completion_script(shell: ShellKind) -> Result<String> {
         ),
     }
     let mut script = String::from_utf8(buf).context("completion script was not utf-8")?;
+    // clap_complete's shell generators still emit hidden subcommands and flags.
+    script = omit_completion_words(&script, &hidden);
     if !script.ends_with('\n') {
         script.push('\n');
     }
     Ok(script)
+}
+
+fn hidden_completion_words(cmd: &clap::Command) -> Vec<String> {
+    let mut words = Vec::new();
+    collect_hidden_completion_words(cmd, &mut words);
+    words
+}
+
+fn collect_hidden_completion_words(cmd: &clap::Command, words: &mut Vec<String>) {
+    for sub in cmd.get_subcommands() {
+        if sub.is_hide_set() {
+            words.push(sub.get_name().to_string());
+        }
+        collect_hidden_completion_words(sub, words);
+    }
+    for arg in cmd.get_arguments() {
+        if !arg.is_hide_set() {
+            continue;
+        }
+        if let Some(long) = arg.get_long() {
+            words.push(format!("--{long}"));
+        }
+        if let Some(short) = arg.get_short() {
+            words.push(format!("-{short}"));
+        }
+    }
+}
+
+fn omit_completion_words(script: &str, hidden: &[String]) -> String {
+    if hidden.is_empty() {
+        return script.to_string();
+    }
+    let mut out = String::with_capacity(script.len());
+    let mut word = String::new();
+    for ch in script.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' {
+            word.push(ch);
+            continue;
+        }
+        push_visible_word(&mut out, &mut word, hidden);
+        out.push(ch);
+    }
+    push_visible_word(&mut out, &mut word, hidden);
+    out
+}
+
+fn push_visible_word(out: &mut String, word: &mut String, hidden: &[String]) {
+    if !word.is_empty() && !hidden.iter().any(|hidden| hidden == word) {
+        out.push_str(word);
+    }
+    word.clear();
 }
 
 pub(crate) fn install(request: &InstallRequest<'_>) -> Result<Report> {
@@ -217,6 +271,7 @@ pub(crate) fn uninstall(
     Ok(report)
 }
 
+#[cfg(feature = "setup")]
 pub(crate) fn status_lines(layout: &Layout) -> Vec<String> {
     let receipt = load_receipt(&receipt_path(layout)).unwrap_or_default();
     let mut lines = vec!["completions:".to_string()];
@@ -441,6 +496,27 @@ mod tests {
             home: root.join("home"),
             config: root.join("xdg"),
             lazyhand: root.join("xdg/lazyhand"),
+        }
+    }
+
+    #[test]
+    fn scripts_follow_visible_subcommands() {
+        use clap::CommandFactory;
+
+        let script = completion_script(ShellKind::Bash).unwrap();
+        let words: std::collections::BTreeSet<&str> = script
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+            .filter(|word| !word.is_empty())
+            .collect();
+        let mut cmd = crate::Cli::command();
+        for sub in cmd.get_subcommands_mut() {
+            let name = sub.get_name();
+            assert_eq!(
+                words.contains(name),
+                !sub.is_hide_set(),
+                "bash completions for `{name}` (hidden={})",
+                sub.is_hide_set()
+            );
         }
     }
 

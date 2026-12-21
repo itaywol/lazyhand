@@ -1,3 +1,5 @@
+#![cfg_attr(not(any(feature = "setup", feature = "init")), allow(dead_code))]
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};

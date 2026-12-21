@@ -3,6 +3,7 @@ pub(crate) mod completions;
 pub(crate) mod grants;
 pub(crate) mod graph;
 pub(crate) mod harness;
+#[cfg(feature = "init")]
 pub(crate) mod init;
 pub(crate) mod init_lsp;
 pub(crate) mod mcp;
@@ -10,12 +11,15 @@ pub(crate) mod new;
 pub(crate) mod onboard;
 pub(crate) mod presets;
 pub(crate) mod providers;
+#[cfg(feature = "repl")]
 pub(crate) mod repl;
 pub(crate) mod run;
+#[cfg(feature = "setup")]
 pub(crate) mod setup;
 pub(crate) mod spec;
 pub(crate) mod test;
 pub(crate) mod trace;
+#[cfg(feature = "tui")]
 pub(crate) mod tui;
 
 use std::path::{Path, PathBuf};
@@ -169,19 +173,39 @@ fn find_enclosing_harness(start: &Path) -> Option<PathBuf> {
     }
 }
 
+#[cfg_attr(
+    all(feature = "init", feature = "setup", feature = "tui", feature = "repl"),
+    allow(dead_code)
+)]
+pub(crate) fn feature_excluded(command: &str, feature: &str) -> anyhow::Error {
+    anyhow::anyhow!("{command} is not included in this build (rebuild with --features {feature})")
+}
+
 pub(crate) async fn dispatch(command: Commands) -> Result<ExitCode> {
     match command {
+        #[cfg(feature = "init")]
         Commands::Init(args) => init::execute(args).await,
+        #[cfg(not(feature = "init"))]
+        Commands::Init(_) => Err(feature_excluded("init", "init")),
         Commands::New(args) => new::execute(args).await,
         Commands::Completions(args) => completions::execute(args),
+        #[cfg(feature = "setup")]
         Commands::Setup(args) => setup::execute(args),
+        #[cfg(not(feature = "setup"))]
+        Commands::Setup(_) => Err(feature_excluded("setup", "setup")),
         Commands::Check(args) => check::execute(args).await,
         Commands::Graph(args) => graph::execute(args),
+        #[cfg(feature = "tui")]
         Commands::Tui(args) => tui::execute(args),
+        #[cfg(not(feature = "tui"))]
+        Commands::Tui(_) => Err(feature_excluded("tui", "tui")),
         Commands::Run(args) => run::execute(args).await,
         Commands::Test(args) => test::execute(args).await,
         Commands::Trace(args) => trace::execute(args),
+        #[cfg(feature = "repl")]
         Commands::Repl(args) => repl::execute(args).await,
+        #[cfg(not(feature = "repl"))]
+        Commands::Repl(_) => Err(feature_excluded("repl", "repl")),
         Commands::Providers(args) => providers::execute(args).await,
         Commands::InitLsp(args) => init_lsp::execute(args),
         Commands::Schema => {
@@ -308,5 +332,54 @@ mod tests {
             two_unknown.to_string().contains("check git status"),
             "{two_unknown}"
         );
+    }
+
+    #[tokio::test]
+    async fn compiled_out_commands_name_the_feature_to_rebuild_with() {
+        assert_eq!(
+            feature_excluded("init", "init").to_string(),
+            "init is not included in this build (rebuild with --features init)"
+        );
+
+        #[cfg(not(feature = "init"))]
+        {
+            let err = dispatch(Commands::Init(crate::cli::ExcludedArgs::default()))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "init is not included in this build (rebuild with --features init)"
+            );
+        }
+        #[cfg(not(feature = "setup"))]
+        {
+            let err = dispatch(Commands::Setup(crate::cli::ExcludedArgs::default()))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "setup is not included in this build (rebuild with --features setup)"
+            );
+        }
+        #[cfg(not(feature = "tui"))]
+        {
+            let err = dispatch(Commands::Tui(crate::cli::ExcludedArgs::default()))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "tui is not included in this build (rebuild with --features tui)"
+            );
+        }
+        #[cfg(not(feature = "repl"))]
+        {
+            let err = dispatch(Commands::Repl(crate::cli::ExcludedArgs::default()))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "repl is not included in this build (rebuild with --features repl)"
+            );
+        }
     }
 }
