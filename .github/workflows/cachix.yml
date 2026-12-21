@@ -1,0 +1,32 @@
+name: Cachix
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cachix-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  push:
+    name: Push (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    steps:
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
+        with:
+          name: lazyhand
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      # Consumers fetch the GitHub tarball (the github: fetcher rejects SHA-256 revs).
+      # Building the same tarball yields the same store paths they look up.
+      - name: Build
+        run: nix build --print-build-logs "https://github.com/${GITHUB_REPOSITORY}/archive/${GITHUB_SHA}.tar.gz#lazyhand"

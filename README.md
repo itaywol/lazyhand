@@ -32,7 +32,7 @@ Homebrew: `brew install itaywol/tap/lazyhand`
 
 Docker: `docker run --rm -it ghcr.io/itaywol/lazyhand --help`
 
-Nix: `nix run github:itaywol/lazyhand`
+Nix: `nix run https://github.com/itaywol/lazyhand/archive/main.tar.gz`, prebuilt via [lazyhand.cachix.org](https://lazyhand.cachix.org) (see [docs/reference.md](docs/reference.md#nix))
 
 ## Quickstart
 
