@@ -10,6 +10,8 @@ Agents hallucinating on you? Tired of managing context and grinding your teeth k
 
 **Lazyhand puts you in control.** A harness built around workflows, with agents as steps inside them composable, locked down with explicit permissions and grants, and built for workflows that draft workflows.
 
+https://github.com/user-attachments/assets/ba6a0c4e-2a8c-43a6-8b1a-5b72018f5c16
+
 ## Install
 
 macOS and Linux:
