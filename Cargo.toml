@@ -54,7 +54,7 @@ globset = "0.4.22"
 sha2 = "0.11.3"
 zeroize = { version = "1.9.2", features = ["derive"] }
 schemars = { version = "1.2.3", features = ["derive", "preserve_order"] }
-jsonschema = { version = "0.65.0", default-features = false }
+jsonschema = { version = "0.66.0", default-features = false }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt", "json", "registry"] }
 opentelemetry = "0.33.1"
