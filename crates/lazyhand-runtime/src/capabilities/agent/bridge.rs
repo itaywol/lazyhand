@@ -1,6 +1,6 @@
-use lazyhand_providers::{ToolDefinition, wire_name};
+use lazyhand_mcp::{JSONRPC, PROTOCOL_VERSION};
+use lazyhand_providers::{ToolDefinition, WireNames, wire_name};
 use serde_json::{Value, json};
-use std::collections::HashMap;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot};
@@ -29,7 +29,7 @@ impl McpBridge {
             .map_err(|err| format!("mcp bridge address failed: {err}"))?;
         let token = uuid::Uuid::new_v4().to_string();
         let (tx, requests) = mpsc::channel(8);
-        let names = tool_names(&tools);
+        let names = WireNames::new("grok", &tools).map_err(|err| err.to_string())?;
         let task = tokio::spawn(serve(listener, token.clone(), tools, names, tx));
         Ok(Self {
             url: format!("http://{addr}/mcp"),
@@ -50,22 +50,11 @@ impl Drop for McpBridge {
     }
 }
 
-fn tool_names(tools: &[ToolDefinition]) -> HashMap<String, String> {
-    let mut names = HashMap::new();
-    for tool in tools {
-        let wire = wire_name(&tool.name);
-        names.insert(wire.clone(), tool.name.clone());
-        names.insert(format!("lazyhand__{wire}"), tool.name.clone());
-        names.insert(tool.name.clone(), tool.name.clone());
-    }
-    names
-}
-
 async fn serve(
     listener: TcpListener,
     token: String,
     tools: Vec<ToolDefinition>,
-    names: HashMap<String, String>,
+    names: WireNames,
     tx: mpsc::Sender<ToolRequest>,
 ) {
     loop {
@@ -86,7 +75,7 @@ async fn handle(
     mut stream: TcpStream,
     token: &str,
     tools: &[ToolDefinition],
-    names: &HashMap<String, String>,
+    names: &WireNames,
     tx: mpsc::Sender<ToolRequest>,
 ) -> Result<(), String> {
     let (headers, body) = read_http(&mut stream).await?;
@@ -108,7 +97,7 @@ async fn handle(
     }
     let result = match method {
         "initialize" => json!({
-            "protocolVersion": "2025-03-26",
+            "protocolVersion": PROTOCOL_VERSION,
             "capabilities": { "tools": {} },
             "serverInfo": { "name": "lazyhand", "version": env!("CARGO_PKG_VERSION") }
         }),
@@ -126,12 +115,12 @@ async fn handle(
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            match names.get(raw) {
+            match names.resolve(raw) {
                 Some(name) => {
                     let (reply, rx) = oneshot::channel();
                     if tx
                         .send(ToolRequest {
-                            name: name.clone(),
+                            name: name.to_string(),
                             arguments,
                             reply,
                         })
@@ -159,7 +148,7 @@ async fn handle(
         }
         other => {
             let payload = json!({
-                "jsonrpc": "2.0",
+                "jsonrpc": JSONRPC,
                 "id": id,
                 "error": { "code": -32601, "message": format!("unknown method `{other}`") }
             });
@@ -169,7 +158,7 @@ async fn handle(
     };
     write_json(
         &mut stream,
-        &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+        &json!({ "jsonrpc": JSONRPC, "id": id, "result": result }),
     )
     .await
 }

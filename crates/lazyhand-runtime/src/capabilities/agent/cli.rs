@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+use lazyhand_format::PromptTemplate;
 use lazyhand_providers::{AgentToolCall, CliAgent, ToolDefinition, Usage};
 use lazyhand_telemetry::{EventKind, redact_json_value};
 use mlua::Lua;
@@ -9,8 +10,10 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
+use super::allow::AllowSet;
 use super::bridge::McpBridge;
-use super::{AllowSet, Limits, ToolFailure, dispatch_tool};
+use super::dispatch::{dispatch_tool, record_tool_step, tool_outcome};
+use super::{Limits, token_total, validate_artifact};
 use crate::capabilities::CapabilityCx;
 
 const DISALLOWED_TOOLS: &str = "run_terminal_command,read_file,search_replace,list_dir,grep,kill_command_or_subagent,todo_write,get_command_or_subagent_output,spawn_subagent,scheduler_create,scheduler_delete,scheduler_list,monitor,workflow,enter_plan_mode,exit_plan_mode,ask_user_question,send_feedback,web_fetch,image_gen,image_edit,image_to_video,reference_to_video,write,update_goal";
@@ -26,13 +29,16 @@ pub(super) struct CliOutcome {
 }
 
 struct IsolatedHome {
-    path: PathBuf,
+    dir: tempfile::TempDir,
 }
 
 impl IsolatedHome {
     fn create(bridge_url: &str, token: &str) -> Result<Self, String> {
-        let path = std::env::temp_dir().join(format!("lazyhand-grok-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&path).map_err(|err| format!("GROK_HOME create failed: {err}"))?;
+        let dir = tempfile::Builder::new()
+            .prefix("lazyhand-grok-")
+            .tempdir()
+            .map_err(|err| format!("GROK_HOME create failed: {err}"))?;
+        let path = dir.path();
         if let Some(home) = std::env::var_os("HOME") {
             let auth = PathBuf::from(home).join(".grok").join("auth.json");
             if auth.is_file() {
@@ -52,13 +58,11 @@ impl IsolatedHome {
         );
         std::fs::write(path.join("config.toml"), config)
             .map_err(|err| format!("GROK_HOME config failed: {err}"))?;
-        Ok(Self { path })
+        Ok(Self { dir })
     }
-}
 
-impl Drop for IsolatedHome {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
+    fn path(&self) -> &Path {
+        self.dir.path()
     }
 }
 
@@ -97,7 +101,7 @@ pub(super) async fn run_cli_agent(run: CliRun<'_>) -> Result<CliOutcome, String>
     let command = resolve_command(&cli.command)?;
     let mut child = spawn_grok(SpawnGrok {
         command: &command,
-        grok_home: &home.path,
+        grok_home: home.path(),
         cx,
         limits,
         system,
@@ -217,18 +221,9 @@ async fn dispatch_bridge(
         arguments: arguments.clone(),
     };
     let outcome = dispatch_tool(lua, cx, provider_alias, allow, &call).await;
-    let (ok, result) = match outcome {
-        Ok(value) => (true, value),
-        Err(ToolFailure::Message(err)) => (false, json!({ "error": err })),
-        Err(ToolFailure::Value(value)) => (false, value),
-    };
+    let (ok, result) = tool_outcome(outcome);
+    record_tool_step(steps, cx.trace.redactor(), name, &arguments, ok, &result);
     let redacted = redact_json_value(cx.trace.redactor(), result);
-    steps.push(json!({
-        "tool": name,
-        "arguments": arguments,
-        "ok": ok,
-        "result": redacted,
-    }));
     json!({
         "content": [{ "type": "text", "text": redacted.to_string() }],
         "isError": !ok
@@ -479,9 +474,54 @@ fn usage_from(event: &Value) -> Option<Usage> {
     })
 }
 
-fn token_total(usage: &Usage) -> u64 {
-    usage
-        .input_tokens
-        .unwrap_or(0)
-        .saturating_add(usage.output_tokens.unwrap_or(0))
+pub(super) struct CliFinished {
+    pub steps: Vec<Value>,
+    pub usage: Usage,
+    pub turns_used: u32,
+    pub stop_reason: String,
+    pub artifact: Value,
+    pub validation_error: Option<String>,
+}
+
+pub(super) struct CliError {
+    pub message: String,
+    pub steps: Vec<Value>,
+}
+
+pub(super) fn finish_cli_outcome(
+    tpl: &PromptTemplate,
+    outcome: CliOutcome,
+    redactor: &lazyhand_secrets::Redactor,
+) -> Result<CliFinished, CliError> {
+    if outcome.stop_reason == "error" {
+        return Err(CliError {
+            message: redactor.redact(&outcome.text),
+            steps: outcome.steps,
+        });
+    }
+    let mut artifact = Value::Null;
+    let mut validation_error = None;
+    let mut stop_reason = outcome.stop_reason;
+    if stop_reason == "finished" {
+        let raw = outcome
+            .artifact_raw
+            .as_ref()
+            .map(Value::to_string)
+            .unwrap_or(outcome.text);
+        match validate_artifact(tpl, &raw) {
+            Ok(value) => artifact = value,
+            Err(err) => {
+                validation_error = Some(err);
+                stop_reason = "invalid_output".into();
+            }
+        }
+    }
+    Ok(CliFinished {
+        steps: outcome.steps,
+        usage: outcome.usage,
+        turns_used: outcome.turns_used,
+        stop_reason,
+        artifact,
+        validation_error,
+    })
 }

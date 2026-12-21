@@ -35,7 +35,7 @@ pub fn missing_provider_message() -> &'static str {
     "no model provider is configured; set providers.default in manifest.yaml and add [providers.<alias>] to lazyhand.toml"
 }
 
-pub use tool_names::wire_name;
+pub use tool_names::{WireNames, wire_name};
 pub use types::{
     Answer, CallContext, CliAgent, DecisionProvider, DecisionRequest, DecisionResponse,
     ProviderCaps, ProviderError, TokenLimits, Usage,

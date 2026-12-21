@@ -432,6 +432,30 @@ async fn grok_cli_rejects_tools_outside_allow_and_cancels() {
     );
 }
 
+#[tokio::test]
+async fn grok_cli_timeout_preserves_stop_reason() {
+    let tmp = tempfile::tempdir().unwrap();
+    let command = fake_grok(tmp.path());
+    let pkg = harness(tmp.path());
+    std::fs::write(tmp.path().join("fake-grok-mode"), "hang").unwrap();
+    let res = runtime(&command)
+        .run(
+            &pkg,
+            RunOptions {
+                inputs: IndexMap::from([
+                    ("task".into(), json!("look")),
+                    ("timeout_ms".into(), json!(800)),
+                ]),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.outputs["stop_reason"], json!("timeout"));
+    assert_ne!(res.outputs["stop_reason"], json!("finished"));
+    assert_ne!(res.outputs["stop_reason"], json!("invalid_output"));
+}
+
 struct CountingAllow {
     asks: Arc<std::sync::atomic::AtomicU32>,
 }

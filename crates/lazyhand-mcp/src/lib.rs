@@ -12,7 +12,7 @@ pub use lock::{
     LOCK_FILE, LOCK_SCHEMA, LockIssue, McpLock, ServerLock, ToolPin, build_lock, read_lock,
     verify_declared, write_harness_lock, write_lock,
 };
-pub use protocol::{McpToolInfo, RpcError, ToolResponse};
+pub use protocol::{JSONRPC, McpToolInfo, PROTOCOL_VERSION, RpcError, ToolResponse};
 pub use session::McpHub;
 
 fn redact_json(
