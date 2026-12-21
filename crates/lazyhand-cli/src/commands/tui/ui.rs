@@ -57,10 +57,13 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
         doc.draw(frame, regions.main);
     } else {
         if regions.activity.width > 0 {
+            let overview = app.overview_label();
             app.activity.draw(
                 frame,
                 regions.activity,
-                app.pkg.as_ref(),
+                overview
+                    .as_ref()
+                    .map(|(name, description)| (name.as_str(), description.as_deref())),
                 focus == Focus::Activity,
                 app.view.showing_details(),
                 app.clock.elapsed().as_millis(),

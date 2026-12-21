@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand, ValueEnum};
 use indexmap::IndexMap;
 use lazyhand_policy::{ApprovalOutcome, ApprovalScope, InputStatus, PersistTarget};
+use lazyhand_telemetry::EventKind;
 use serde_json::{Value, json};
 
 use crate::commands::run::{RunArgs, RunOutput};
@@ -359,7 +360,18 @@ fn print_event(args: &RunArgs, event: &DaemonEvent) -> Result<()> {
         return Ok(());
     }
     match event {
-        DaemonEvent::Workflow(workflow) => {
+        DaemonEvent::Workflow {
+            event: workflow, ..
+        } => {
+            if workflow.event == EventKind::InteractionRequested {
+                let request_id = workflow
+                    .data
+                    .get("request_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                println!("{} interaction.requested {request_id}", workflow.seq);
+                return Ok(());
+            }
             let action = workflow
                 .data
                 .get("action")
@@ -375,14 +387,23 @@ fn print_event(args: &RunArgs, event: &DaemonEvent) -> Result<()> {
                 workflow.seq,
                 workflow.event.as_str()
             );
+            if workflow.event == EventKind::RunFinished
+                && workflow.parent_span_id.is_none()
+                && let Some(outputs) = workflow
+                    .data
+                    .get("outputs")
+                    .filter(|value| !value.is_null())
+            {
+                println!("{}", serde_json::to_string_pretty(outputs)?);
+            }
         }
-        DaemonEvent::Interaction { seq, data } => {
+        DaemonEvent::Interaction { data, .. } => {
             let kind = data
                 .get("kind")
                 .and_then(Value::as_str)
                 .unwrap_or("interaction");
             let request_id = data.get("request_id").and_then(Value::as_str).unwrap_or("");
-            println!("{seq} interaction {kind} {request_id}");
+            println!("interaction {kind} {request_id}");
         }
         DaemonEvent::Reset { reason } => println!("reset {reason}"),
     }
@@ -391,10 +412,12 @@ fn print_event(args: &RunArgs, event: &DaemonEvent) -> Result<()> {
 
 fn event_value(event: &DaemonEvent) -> Result<Value> {
     match event {
-        DaemonEvent::Workflow(workflow) => Ok(serde_json::to_value(workflow)?),
-        DaemonEvent::Interaction { seq, data } => Ok(json!({
+        DaemonEvent::Workflow {
+            event: workflow, ..
+        } => Ok(serde_json::to_value(workflow)?),
+        DaemonEvent::Interaction { sse_id, data } => Ok(json!({
             "event": "interaction",
-            "id": seq,
+            "id": sse_id,
             "data": data,
         })),
         DaemonEvent::Reset { reason } => Ok(json!({

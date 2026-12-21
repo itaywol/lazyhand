@@ -776,3 +776,135 @@ fn idle_overview_animates_the_braille_mascot_until_a_run_starts() {
         "{running}"
     );
 }
+
+#[cfg(all(feature = "remote", feature = "daemon"))]
+#[test]
+fn enter_and_r_launch_a_remote_harness_without_a_local_package() {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use lazyhand_daemon::DaemonOptions;
+    use lazyhand_secrets::{MapSecretProvider, Secret};
+
+    use super::catalog::RemoteMeta;
+    use super::keymap::{self, Action};
+
+    fn write_harness(dir: &Path, name: &str, inputs: &str, lua: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(
+            dir.join("manifest.yaml"),
+            format!(
+                "schema: lazyhand/1\nname: {name}\nversion: 0.1.0\ndescription: {name}\n{inputs}"
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.join("harness.lua"), lua).unwrap();
+    }
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        write_harness(
+            &root.join("quick"),
+            "quick",
+            "",
+            "function harness.main()\n  return { ok = true }\nend\n",
+        );
+        write_harness(
+            &root.join("ask"),
+            "ask",
+            "inputs:\n  note:\n    type: string\n    required: false\n",
+            "function harness.main()\n  return { ok = true }\nend\n",
+        );
+        let state = tmp.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let config = tmp.path().join("lazyhand.toml");
+        std::fs::write(
+            &config,
+            format!(
+                "[daemon]\nbind = \"127.0.0.1:0\"\nstate_dir = \"{}\"\nroots = [{{ id = \"local\", path = \"{}\" }}]\n",
+                state.display(),
+                root.display()
+            ),
+        )
+        .unwrap();
+        let daemon = lazyhand_daemon::serve(DaemonOptions {
+            config: Some(config),
+            bind: Some("127.0.0.1:0".into()),
+            secrets: Arc::new(MapSecretProvider::new()),
+            authenticators: Vec::new(),
+        })
+        .await
+        .unwrap();
+        let client = crate::remote::RemoteClient::new(
+            &format!("http://{}", daemon.addr()),
+            Some(Secret::new("unused")),
+        )
+        .unwrap();
+        let harnesses = client.harnesses().await.unwrap();
+        let metas: Vec<RemoteMeta> = harnesses
+            .into_iter()
+            .map(|harness| RemoteMeta {
+                id: harness.id,
+                name: harness.name,
+                description: harness.description,
+                quarantined: harness.trust == "quarantined",
+                inputs: harness.inputs,
+            })
+            .collect();
+        let quick = metas
+            .iter()
+            .find(|meta| meta.id == "local/quick")
+            .unwrap()
+            .clone();
+        let ask = metas
+            .iter()
+            .find(|meta| meta.id == "local/ask")
+            .unwrap()
+            .clone();
+        let ordered = vec![quick, ask];
+
+        let mut launched = App::remote(Catalog::remote(ordered.clone()), Arc::new(client.clone()));
+        assert!(launched.pkg.is_none());
+        let shown = render(&mut launched, 120, 30);
+        assert!(shown.contains("local/quick"), "{shown}");
+        assert!(!shown.contains("No harness loaded"), "{shown}");
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        assert_eq!(
+            keymap::resolve(&launched, key(KeyCode::Char('r'))),
+            Some(Action::Run)
+        );
+        assert_eq!(
+            keymap::resolve(&launched, key(KeyCode::Enter)),
+            Some(Action::Run)
+        );
+        press(&mut launched, KeyCode::Char('r'));
+        assert!(launched.live.is_some(), "r did not start the remote run");
+        assert_eq!(launched.status, "Running");
+
+        let mut by_enter = App::remote(Catalog::remote(ordered.clone()), Arc::new(client.clone()));
+        assert!(by_enter.pkg.is_none());
+        press(&mut by_enter, KeyCode::Enter);
+        assert!(
+            by_enter.live.is_some(),
+            "Enter did not start the remote run"
+        );
+
+        let mut form = App::remote(Catalog::remote(ordered), Arc::new(client));
+        press(&mut form, KeyCode::Down);
+        assert!(form.pkg.is_none());
+        assert!(form.inputs.has_fields());
+        press(&mut form, KeyCode::Enter);
+        assert!(
+            form.inputs.editing(),
+            "Enter should open the remote input form"
+        );
+        assert!(form.live.is_none());
+        daemon.shutdown().await.unwrap();
+    });
+}

@@ -26,23 +26,30 @@ pub(crate) struct EventEnvelope {
 /// `reset` means the retained log no longer contains `Last-Event-ID`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum DaemonEvent {
-    Workflow(WorkflowEvent),
-    Interaction { seq: u64, data: Value },
+    Workflow { sse_id: u64, event: WorkflowEvent },
+    Interaction { sse_id: u64, data: Value },
     Reset { reason: String },
 }
 
 impl DaemonEvent {
+    pub(crate) fn sse_id(&self) -> Option<u64> {
+        match self {
+            Self::Workflow { sse_id, .. } | Self::Interaction { sse_id, .. } => Some(*sse_id),
+            Self::Reset { .. } => None,
+        }
+    }
+
     pub(crate) fn is_root_finished(&self) -> bool {
         matches!(
             self,
-            Self::Workflow(event)
+            Self::Workflow { event, .. }
                 if event.event == EventKind::RunFinished && event.parent_span_id.is_none()
         )
     }
 
     pub(crate) fn finish_status(&self) -> Option<&str> {
         match self {
-            Self::Workflow(event) if self.is_root_finished() => {
+            Self::Workflow { event, .. } if self.is_root_finished() => {
                 event.data.get("status").and_then(Value::as_str)
             }
             _ => None,
@@ -152,18 +159,11 @@ impl EventFollow {
     }
 
     fn observe(&mut self, event: &DaemonEvent) {
-        match event {
-            DaemonEvent::Workflow(workflow) => {
-                self.last_id = Some(match self.last_id {
-                    Some(prev) => prev.max(workflow.seq),
-                    None => workflow.seq,
-                });
-                if event.is_root_finished() {
-                    self.terminal = true;
-                }
-            }
-            DaemonEvent::Reset { .. } => self.last_id = None,
-            DaemonEvent::Interaction { .. } => {}
+        if let Some(id) = event.sse_id() {
+            self.last_id = Some(self.last_id.map(|prev| prev.max(id)).unwrap_or(id));
+        }
+        if event.is_root_finished() {
+            self.terminal = true;
         }
     }
 
@@ -235,7 +235,7 @@ impl EventEnvelope {
     fn into_daemon_event(self) -> Option<DaemonEvent> {
         match self.event.as_str() {
             "interaction" => Some(DaemonEvent::Interaction {
-                seq: self.id.unwrap_or(0),
+                sse_id: self.id.unwrap_or(0),
                 data: self.data,
             }),
             "reset" => Some(DaemonEvent::Reset {
@@ -246,9 +246,13 @@ impl EventEnvelope {
                     .unwrap_or("retention")
                     .to_string(),
             }),
-            _ => serde_json::from_value(self.data)
-                .ok()
-                .map(DaemonEvent::Workflow),
+            _ => {
+                let event = serde_json::from_value(self.data).ok()?;
+                Some(DaemonEvent::Workflow {
+                    sse_id: self.id.unwrap_or(0),
+                    event,
+                })
+            }
         }
     }
 }
@@ -266,10 +270,13 @@ event: interaction\nid: 4\ndata: {\"request_id\":\"r-1\",\"kind\":\"user_input\"
 event: reset\ndata: {\"reason\":\"retention\"}\n\nid: 5\ndata: {\"v\":1",
         );
         assert_eq!(first.len(), 3);
-        assert!(matches!(first[0], super::DaemonEvent::Workflow(_)));
+        assert!(matches!(
+            first[0],
+            super::DaemonEvent::Workflow { sse_id: 4, .. }
+        ));
         assert!(matches!(
             first[1],
-            super::DaemonEvent::Interaction { seq: 4, .. }
+            super::DaemonEvent::Interaction { sse_id: 4, .. }
         ));
         assert!(matches!(
             first[2],

@@ -163,7 +163,7 @@ async fn drive_remote(
                 let _ = tx.send(Update::Link(Link::Reconnecting));
             }
             Ok(Some(FollowItem::Event(event))) => match *event {
-                DaemonEvent::Workflow(event) => {
+                DaemonEvent::Workflow { event, .. } => {
                     let finished = event.event == lazyhand_telemetry::EventKind::RunFinished
                         && event.parent_span_id.is_none();
                     let status = event

@@ -44,6 +44,13 @@ async fn token_resolution_prefers_explicit_then_config_then_default() {
         .await
         .unwrap_err();
     assert!(missing.to_string().contains("MISSING"), "{missing}");
+    let raw = "sk-live-raw-token-value";
+    let leaked = resolve_daemon_token(&MapSecretProvider::new(), Some(raw), None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(!leaked.contains(raw), "{leaked}");
+    assert!(leaked.contains("not the raw token"), "{leaked}");
     assert!(
         resolve_daemon_token(&MapSecretProvider::new(), None, Some(&path))
             .await
@@ -100,7 +107,9 @@ async fn event_follow_reconnects_with_last_event_id() {
     let seqs: Vec<_> = events
         .iter()
         .filter_map(|event| match event {
-            DaemonEvent::Workflow(workflow) => Some(workflow.seq),
+            DaemonEvent::Workflow {
+                event: workflow, ..
+            } => Some(workflow.seq),
             _ => None,
         })
         .collect();
@@ -326,22 +335,25 @@ token_secret = "LAZYHAND_DAEMON_TOKEN"
         let asked = client.start("ask", inputs).await.unwrap();
         let mut live = client.follow(&asked.id, tokio_util::sync::CancellationToken::new());
         let started = next_matching(&mut live, |event| {
-            matches!(
-                event,
-                DaemonEvent::Workflow(workflow)
-                    if workflow.event == EventKind::RunStarted && workflow.parent_span_id.is_none()
-            )
+            matches!(event, DaemonEvent::Interaction { .. })
         })
         .await;
-        let seq = match &started[0] {
-            DaemonEvent::Workflow(workflow) => workflow.seq,
-            other => panic!("expected run.started, got {other:?}"),
-        };
+        let cursor = started
+            .iter()
+            .find_map(|event| match event {
+                DaemonEvent::Workflow { sse_id, event }
+                    if event.event == EventKind::RunStarted && event.parent_span_id.is_none() =>
+                {
+                    Some(*sse_id)
+                }
+                _ => None,
+            })
+            .expect("run.started sse id");
         drop(live);
 
         let mut resumed = client.follow_from(
             &asked.id,
-            Some(seq),
+            Some(cursor),
             tokio_util::sync::CancellationToken::new(),
         );
         let replayed = next_matching(&mut resumed, |event| {
@@ -349,15 +361,10 @@ token_secret = "LAZYHAND_DAEMON_TOKEN"
         })
         .await;
         assert!(
-            replayed.iter().all(|event| {
-                !matches!(
-                    event,
-                    DaemonEvent::Workflow(workflow)
-                        if workflow.event == EventKind::RunStarted
-                            && workflow.parent_span_id.is_none()
-                )
-            }),
-            "replay included run.started: {replayed:?}"
+            replayed
+                .iter()
+                .all(|event| event.sse_id().is_none_or(|id| id > cursor)),
+            "replay included events at or before {cursor}: {replayed:?}"
         );
         let request_id = replayed
             .iter()

@@ -102,7 +102,7 @@ impl App {
         app
     }
 
-    fn select(&mut self, index: usize) {
+    pub(super) fn select(&mut self, index: usize) {
         self.catalog.index = index;
         self.inputs = Inputs::default();
         if matches!(self.overlay, Some(Overlay::Document(_))) {
@@ -381,6 +381,24 @@ impl App {
             Some(Overlay::Document(doc)) => Some(doc),
             _ => None,
         }
+    }
+
+    pub(super) fn runnable(&self) -> bool {
+        self.pkg.is_some() || self.remote_selected()
+    }
+
+    pub(super) fn remote_selected(&self) -> bool {
+        self.catalog
+            .selected()
+            .is_ok_and(|item| item.remote.is_some())
+    }
+
+    pub(super) fn overview_label(&self) -> Option<(String, Option<String>)> {
+        if let Some(pkg) = &self.pkg {
+            return Some((pkg.manifest.name.clone(), pkg.manifest.description.clone()));
+        }
+        let meta = self.catalog.selected().ok()?.remote.as_ref()?;
+        Some((meta.id.clone(), meta.description.clone()))
     }
 
     pub(super) fn doc_mut(&mut self) -> Option<&mut Document> {

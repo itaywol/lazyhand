@@ -41,11 +41,23 @@ pub(crate) async fn resolve_daemon_token(
 async fn resolve_named(secrets: &dyn SecretProvider, name: &str) -> Result<Secret> {
     match secrets.resolve(&SecretName::new(name)).await {
         Ok(secret) => Ok(secret),
-        Err(SecretError::NotFound { .. }) => {
+        Err(SecretError::NotFound { .. }) if echoable_secret_name(name) => {
             bail!("secret `{name}` was not found")
         }
-        Err(err) => Err(anyhow::anyhow!(err)),
+        Err(_) => bail!(
+            "configured daemon token secret was not found (pass a secret name like LAZYHAND_DAEMON_TOKEN, not the raw token)"
+        ),
     }
+}
+
+fn echoable_secret_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && name.len() <= 64
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
 }
 
 fn configured_token_secret(config: Option<&Path>) -> Option<String> {
