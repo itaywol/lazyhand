@@ -76,14 +76,17 @@ fn completions_print_install_protect_and_uninstall() {
         .stdout(predicate::str::contains("fpath=("));
     assert!(zsh.is_file());
     assert!(root.join("xdg/lazyhand/completions-receipt.json").is_file());
-    isolated(root)
-        .args(["setup", "status"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("zsh: installed"))
-        .stdout(predicate::str::contains("editors:"))
-        .stdout(predicate::str::contains("lua-language-server:"))
-        .stdout(predicate::str::contains("schemas:"));
+    #[cfg(feature = "setup")]
+    {
+        isolated(root)
+            .args(["setup", "status"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("zsh: installed"))
+            .stdout(predicate::str::contains("editors:"))
+            .stdout(predicate::str::contains("lua-language-server:"))
+            .stdout(predicate::str::contains("schemas:"));
+    }
 
     std::fs::write(&zsh, "user changed this file\n").unwrap();
     isolated(root)

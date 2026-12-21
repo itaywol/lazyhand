@@ -104,10 +104,8 @@ fn bash_completions_omit_compiled_out_commands() {
         .stdout
         .clone();
     let script = String::from_utf8(output).unwrap();
-    let words: Vec<&str> = script
-        .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
-        .filter(|word| !word.is_empty())
-        .collect();
+    assert!(script.contains("init-lsp"), "{script}");
+    assert!(!script.contains("____subcmd__"), "{script}");
     for (name, enabled) in [
         ("tui", cfg!(feature = "tui")),
         ("setup", cfg!(feature = "setup")),
@@ -115,9 +113,12 @@ fn bash_completions_omit_compiled_out_commands() {
         ("repl", cfg!(feature = "repl")),
         ("check", true),
         ("run", true),
-        ("init-lsp", true),
     ] {
-        assert_eq!(words.contains(&name), enabled, "{name} in completions");
+        let offered = script.contains(&format!(",{name})"))
+            || script.contains(&format!(" {name} "))
+            || script.contains(&format!("'{name}:"))
+            || script.contains(&format!("-a \"{name}\""));
+        assert_eq!(offered, enabled, "{name} in completions:\n{script}");
     }
 }
 

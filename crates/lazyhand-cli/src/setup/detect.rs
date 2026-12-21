@@ -14,6 +14,7 @@ pub(crate) enum ShellKind {
 }
 
 impl ShellKind {
+    #[cfg(feature = "setup")]
     pub(crate) const ALL: [Self; 4] = [Self::Bash, Self::Zsh, Self::Fish, Self::Powershell];
 
     pub(crate) fn as_str(self) -> &'static str {
