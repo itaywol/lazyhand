@@ -1,11 +1,17 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::Result;
-use lazyhand_format::{ApprovalChannelSetting, HarnessPackage};
+use anyhow::{Context, Result};
+use lazyhand_format::{
+    ApprovalChannelSetting, HarnessPackage, OnePasswordSecretsConfig, SecretsConfig, Workspace,
+    secrets_from_toml,
+};
 use lazyhand_policy::{ApprovalChannel, AutoChannel, ScriptedChannel, TerminalChannel};
 use lazyhand_providers::{ProviderRegistry, UserConfig};
-use lazyhand_secrets::{ChainSecretProvider, SecretProvider};
+use lazyhand_secrets::{
+    ChainSecretProvider, DEFAULT_OP_BIN, DEFAULT_OP_FIELD, OnePasswordProviderConfig,
+    SecretChainPlan, SecretProvider, user_config_path,
+};
 use tokio_util::sync::CancellationToken;
 
 pub(crate) const NON_TTY_TERMINAL_NOTE: &str =
@@ -82,8 +88,67 @@ pub(crate) fn parse_approval_channel(spec: &str) -> Result<Arc<dyn ApprovalChann
     }
 }
 
-pub(crate) fn host_secrets() -> Arc<dyn SecretProvider> {
-    Arc::new(ChainSecretProvider::new())
+pub(crate) fn load_secrets_config() -> Result<SecretsConfig> {
+    let user_path = user_config_path();
+    let mut selected = match user_path.as_ref() {
+        Some(path) => read_secrets_file(path)?,
+        None => None,
+    };
+    if let Ok(cwd) = std::env::current_dir()
+        && let Some(workspace) = Workspace::discover(&cwd)
+    {
+        let path = workspace.toml_path();
+        let same_file = user_path.as_ref().is_some_and(|user| user == &path);
+        if !same_file && let Some(project) = workspace.secrets().map_err(anyhow::Error::msg)? {
+            selected = Some(project);
+        }
+    }
+    Ok(selected.unwrap_or_default())
+}
+
+pub(crate) fn onepassword_provider_config(
+    cfg: &OnePasswordSecretsConfig,
+) -> OnePasswordProviderConfig {
+    OnePasswordProviderConfig {
+        vault: nonempty(cfg.vault.clone()),
+        account: nonempty(cfg.account.clone()),
+        field: nonempty(cfg.field.clone()).unwrap_or_else(|| DEFAULT_OP_FIELD.to_string()),
+        op_bin: nonempty(cfg.op_bin.clone()).unwrap_or_else(|| DEFAULT_OP_BIN.to_string()),
+        timeout: cfg.timeout_or_default(),
+        cache_ttl: cfg.cache_ttl_or_default(),
+        refs: cfg.refs.clone(),
+    }
+}
+
+pub(crate) fn chain_plan(cfg: &SecretsConfig) -> SecretChainPlan {
+    SecretChainPlan {
+        order: cfg.resolution_order(),
+        onepassword: onepassword_provider_config(&cfg.onepassword),
+    }
+}
+
+pub(crate) fn host_chain() -> Result<ChainSecretProvider> {
+    Ok(ChainSecretProvider::from_plan(chain_plan(
+        &load_secrets_config()?,
+    )))
+}
+
+pub(crate) fn host_secrets() -> Result<Arc<dyn SecretProvider>> {
+    Ok(Arc::new(host_chain()?))
+}
+
+fn read_secrets_file(path: &Path) -> Result<Option<SecretsConfig>> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("failed to read {}", path.display()))?;
+    secrets_from_toml(&text)
+        .map_err(|err| anyhow::anyhow!("invalid TOML in {}: {err}", path.display()))
+}
+
+fn nonempty(value: Option<String>) -> Option<String> {
+    value.filter(|text| !text.trim().is_empty())
 }
 
 pub(crate) fn build_provider_registry(

@@ -169,10 +169,27 @@ Override the user config directory.
 .TP
 .B LAZYHAND_DISABLE_KEYCHAIN
 Skip the OS keychain and use the credentials file.
+.TP
+.B OP_SERVICE_ACCOUNT_TOKEN
+Headless credential for the
+.B op
+CLI when
+.B [secrets.onepassword]
+is enabled.
+Lazyhand does not print the token or pass it as an argument.
 .SH FILES
 .TP
 .I lazyhand.toml
 Workspace and project configuration.
+.TP
+.B [secrets]
+Optional table in
+.I lazyhand.toml
+for the secret resolution order and the 1Password
+.B op
+backend.
+See
+.I docs/reference.md .
 .TP
 .I manifest.yaml
 Harness package manifest.

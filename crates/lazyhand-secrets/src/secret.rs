@@ -112,4 +112,12 @@ pub enum SecretError {
         name: String,
         message: String,
     },
+
+    /// The backend cannot be used for this lookup. Callers that chain providers skip it.
+    #[error("secret provider `{provider}` is unavailable for `{name}`: {message}")]
+    Unavailable {
+        provider: String,
+        name: String,
+        message: String,
+    },
 }

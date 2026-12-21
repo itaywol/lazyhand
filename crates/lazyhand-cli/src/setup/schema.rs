@@ -110,6 +110,27 @@ mod tests {
         });
         assert_valid(&validator, &sample);
 
+        let with_secrets = json!({
+            "secrets": {
+                "order": ["env", "1password", "keychain", "file"],
+                "onepassword": {
+                    "enabled": true,
+                    "vault": "Example",
+                    "account": "example.1password.com",
+                    "field": "credential",
+                    "op_bin": "op",
+                    "timeout": "10s",
+                    "cache_ttl": "5m",
+                    "refs": { "OPENAI_API_KEY": "op://Example/OpenAI/credential" }
+                }
+            }
+        });
+        assert_valid(&validator, &with_secrets);
+
+        let mut unknown = json!({});
+        unknown["not_a_real_table"] = json!({});
+        assert!(!validator.is_valid(&unknown));
+
         let mut invalid = sample;
         invalid["providers"]["openai"]["kind"] = json!("nope");
         assert!(!validator.is_valid(&invalid));

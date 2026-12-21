@@ -6,6 +6,7 @@ use serde::Deserialize;
 use serde::de::{self, Deserializer};
 
 use crate::manifest::{GrantDuration, GrantSpec};
+use crate::secrets_config::{SecretsConfig, secrets_from_toml};
 
 pub const HARNESSES_DIR: &str = "harnesses";
 pub const DRAFTS_DIR: &str = "_drafts";
@@ -121,6 +122,17 @@ impl Workspace {
 
     pub fn approvals(&self) -> Result<ApprovalsConfig, String> {
         Ok(self.read_toml()?.approvals.unwrap_or_default())
+    }
+
+    /// `[secrets]` from this workspace file. `Ok(None)` when the table is absent.
+    pub fn secrets(&self) -> Result<Option<SecretsConfig>, String> {
+        let path = self.toml_path();
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+        secrets_from_toml(&text).map_err(|e| format!("invalid TOML in {}: {e}", path.display()))
     }
 
     fn read_toml(&self) -> Result<LazyhandToml, String> {
