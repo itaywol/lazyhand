@@ -71,7 +71,7 @@
       "properties": {
         "kind": {
           "type": "string",
-          "enum": ["mock", "systemone", "ollama", "openai_compat"]
+          "enum": ["mock", "systemone", "ollama", "openai_compat", "grok_cli"]
         },
         "model": {
           "type": "string",
@@ -105,6 +105,16 @@
         "max_output_tokens": {
           "type": "integer",
           "minimum": 1
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1,
+          "description": "CLI binary path for grok_cli. Defaults to grok on PATH."
+        },
+        "bin": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Alias for command."
         }
       }
     },

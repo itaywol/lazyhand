@@ -302,6 +302,23 @@ fn label(
             .as_ref()
             .map_or_else(|| n.node.label.clone(), |child| child.harness.clone()),
         (_, NodeKind::Entry) if depth > 0 => harness.to_owned(),
+        (_, NodeKind::Capability | NodeKind::Permission | NodeKind::Judge) if depth > 0 => n
+            .node
+            .meta
+            .get("target")
+            .and_then(|value| value.as_str())
+            .filter(|target| !target.is_empty())
+            .map(|target| {
+                format!(
+                    "{} {target}",
+                    n.node
+                        .meta
+                        .get("action")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or(&n.node.label)
+                )
+            })
+            .unwrap_or_else(|| n.node.label.clone()),
         _ => n.node.label.clone(),
     };
     if n.subgraph.is_some() {

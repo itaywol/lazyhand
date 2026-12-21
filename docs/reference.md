@@ -80,6 +80,8 @@ The image is a minimal `debian:trixie-slim` build for `linux/amd64` and `linux/a
 
 `lazyhand init` writes the user config at `$LAZYHAND_CONFIG_DIR/lazyhand.toml`, or `dirs::config_dir()/lazyhand/lazyhand.toml` when that variable is unset. It stores `[providers.<alias>]` and `[defaults] provider`. API presets (`openai`, `openrouter`, `openai-compat`) use the `openai_compat` adapter. Ollama does not need a key.
 
+A `grok_cli` provider runs `agent.run` through the official Grok CLI and the existing subscription login in `~/.grok/auth.json`. Set `kind = "grok_cli"` and optionally `command` or `bin` when the binary is not `grok` on `PATH`. Lazyhand starts an isolated temporary `GROK_HOME`, exposes only the step `allow` list through a local MCP bridge, and still evaluates permissions, approvals, secret redaction, traces, and `mcp.lock.json` in the runtime.
+
 Secrets are resolved from the environment, then the OS keychain, then `credentials.toml` in that same directory. The file is owner-only (`0600` on Unix). `init` tries the keychain first and falls back to the file when no secret service is running. `LAZYHAND_DISABLE_KEYCHAIN=1` skips the keychain. `init --show` prints which backend holds each key and never prints secret values. Pass a key with `--key-stdin` or an environment variable. Arguments are rejected.
 
 `init` copies `manifest.schema.json`, `lazyhand.toml.schema.json`, and `lazyhand.d.lua` next to the user config. Before it exits it runs the same authenticated check as `lazyhand providers doctor`. On a TTY, after that check, it prints what it detected and asks two questions that default to no: install shell completions for the current shell, and set up detected editors. `--non-interactive`, `--key-stdin`, and a non-TTY run skip those questions. A failure in that optional step does not change the exit code.
@@ -149,7 +151,7 @@ end
 
 Place contiguous `---` lines immediately above the statement calling `step(id, fn)`. The first plain line labels the step, further lines describe it, and `@group` groups related steps. Without a label `choose_destination` becomes “Choose destination”. Use literal IDs to match live events; dynamic IDs can still have static labels.
 
-`lazyhand graph` defaults to the detailed static graph (`v: 1`). `--view steps` keeps steps and harness calls, falling back to individual actions when there are no steps. `--expand` adds statically resolvable child graphs. `--from-trace last` reads `.lazyhand/last-trace.jsonl`; a path accepts either `runs/*.jsonl` span records or `--events file:...` event streams. The `lazyhand.graph/1` snapshot shows status, elapsed time, nested activity and usage. `--format mermaid` also accepts these options.
+`lazyhand graph` defaults to the detailed static graph (`v: 1`). `--view steps` keeps steps and harness calls, falling back to individual actions when there are no steps. `--expand` adds statically resolvable child graphs. `--from-trace last` reads `.lazyhand/last-trace.jsonl`; a path accepts either `runs/*.jsonl` span records or `--events file:...` event streams. The `lazyhand.graph/1` snapshot shows status, elapsed time, nested activity and usage. After an `agent.run` starts, each tool call appears under that agent as a live subgraph with running, waiting approval, ok, and error states. `--view steps` attaches the same subgraph to the enclosing step when the agent node is hidden. `--format mermaid` also accepts these options.
 
 `input.ask` accepts `text` (default), `confirm`, or `choice` with string `options`. Its status is `answered`, `cancelled`, `timeout`, or `unavailable`. Only an answer has a value. `secret = true` hides text and registers it for redaction. A default is used without an interactive channel only with `fallback_default = true`; cancellation and timeout do not select it. This is not a grantable host action. In Lua tests use `t.mock.input("local")` or queue responses with `t.mock.input({"local", false, {status = "cancelled"}})`.
 
@@ -254,7 +256,7 @@ The default `lazyhand new` project derives a contract and examples from the task
 
 ## Model budgets and usage
 
-`lazyhand providers doctor` checks configured providers. For `openai_compat` it calls `GET /models` with the resolved bearer token. HTTP 404 and 405 fall back to a HEAD of the base URL. HTTP 401 and 403 are authentication failures. When an Ollama model is not pulled, the doctor prints `ollama pull <model>`.
+`lazyhand providers doctor` checks configured providers. For `openai_compat` it calls `GET /models` with the resolved bearer token. HTTP 404 and 405 fall back to a HEAD of the base URL. HTTP 401 and 403 are authentication failures. When an Ollama model is not pulled, the doctor prints `ollama pull <model>`. For `grok_cli` it checks that the configured binary is present.
 
 For an OpenAI-compatible endpoint that supports it, add `reasoning_effort = "low"` under the provider's table in `lazyhand.toml`. The adapter forwards this string on judge and agent requests. Supported values depend on the model; omit it to leave the provider default unchanged.
 

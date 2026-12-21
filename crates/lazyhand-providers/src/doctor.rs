@@ -103,6 +103,20 @@ pub async fn run_providers_doctor(
                 ok = checked.ok;
                 checked.detail
             }
+            ProviderKind::GrokCli => {
+                let command = def
+                    .command
+                    .clone()
+                    .unwrap_or_else(|| crate::grok_cli::DEFAULT_GROK_COMMAND.into());
+                match which::which(&command) {
+                    Ok(path) => {
+                        reachable = true;
+                        ok = true;
+                        format!("grok CLI found at {}", path.display())
+                    }
+                    Err(_) => format!("grok CLI `{command}` was not found on PATH"),
+                }
+            }
         };
 
         out.push(DoctorEntry {
@@ -278,6 +292,7 @@ mod tests {
                 reasoning_effort: None,
                 max_context_tokens: None,
                 max_output_tokens: None,
+                command: None,
             },
         );
         cfg
@@ -364,6 +379,7 @@ mod tests {
                 reasoning_effort: None,
                 max_context_tokens: None,
                 max_output_tokens: None,
+                command: None,
             },
         );
         let report = run_providers_doctor(&cfg, &MapSecretProvider::new()).await;

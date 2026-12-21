@@ -7,7 +7,7 @@ pub(crate) struct WireNames {
     originals: HashMap<String, String>,
 }
 
-pub(crate) fn wire_name(name: &str) -> String {
+pub fn wire_name(name: &str) -> String {
     name.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '_' || c == '-' {

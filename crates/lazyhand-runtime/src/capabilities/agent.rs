@@ -16,6 +16,9 @@ use lazyhand_telemetry::{EventKind, SpanStatus, redact_json_value};
 use mlua::{Function, Lua, LuaSerdeExt, Table, Value as LuaValue};
 use serde_json::{Value as JsonValue, json};
 
+mod bridge;
+mod cli;
+
 use crate::capabilities::fault::{Fault, KIND_LIMIT};
 use crate::capabilities::mcp::{self, McpFail, McpScope};
 use crate::capabilities::prompt::{self, AgentBrief, estimate_text};
@@ -153,20 +156,26 @@ async fn run_agent(
             return Err(runtime(err.to_string()));
         }
     };
-    let Some(backend) = provider.as_agent() else {
+    let cli = provider.cli_agent();
+    let backend = provider.as_agent();
+    if cli.is_none() && backend.is_none() {
         span.set_status(SpanStatus::Error);
         span.finish();
         return Err(runtime(format!(
             "provider `{provider_alias}` does not support agent tool calling"
         )));
-    };
+    }
 
     let channel = cx
         .approval_channel
         .as_ref()
         .map(|ch| ch.id().to_string())
         .unwrap_or_else(|| cx.policy.default_channel_name().to_string());
-    let model = backend.model().to_string();
+    let model = cli
+        .as_ref()
+        .map(|cli| cli.model.clone())
+        .or_else(|| backend.map(|backend| backend.model().to_string()))
+        .unwrap_or_default();
     let utc_date = prompt::utc_date();
     let harnesses = if allow.names.iter().any(|name| name == "harness.run") {
         prompt::callable_harnesses(
@@ -279,7 +288,79 @@ async fn run_agent(
         );
     }
 
+    if let Some(cli) = cli.as_ref() {
+        let system = messages
+            .first()
+            .map(|message| message.content.clone())
+            .unwrap_or_default();
+        let user = messages
+            .get(1)
+            .map(|message| message.content.clone())
+            .unwrap_or_else(|| "Begin.".into());
+        match cli::run_cli_agent(cli::CliRun {
+            lua,
+            cx,
+            provider_alias: &provider_alias,
+            prompt_id,
+            allow: &allow,
+            limits: &limits,
+            tools: &tools,
+            system: &system,
+            user: &user,
+            schema: &schema,
+            cli,
+            deadline,
+        })
+        .await
+        {
+            Ok(outcome) => {
+                steps = outcome.steps;
+                usage = outcome.usage;
+                turns_used = outcome.turns_used;
+                span.set_attr("turns_used", json!(turns_used));
+                span.set_attr("usage", json!(usage));
+                stop_reason = outcome.stop_reason;
+                if stop_reason == "cancelled" {
+                    span.set_status(SpanStatus::Cancelled);
+                } else if stop_reason == "error" {
+                    span.set_status(SpanStatus::Error);
+                    span.set_attr("steps", json!(steps));
+                    span.finish();
+                    return Err(runtime(cx.trace.redactor().redact(&outcome.text)));
+                } else {
+                    let raw = outcome
+                        .artifact_raw
+                        .as_ref()
+                        .map(JsonValue::to_string)
+                        .unwrap_or(outcome.text);
+                    match validate_artifact(tpl, &raw) {
+                        Ok(value) => {
+                            artifact = value;
+                            stop_reason = "finished".into();
+                        }
+                        Err(err) => {
+                            last_validation_err = Some(err.clone());
+                            stop_reason = "invalid_output".into();
+                            span.set_attr("validation_error", json!(err));
+                            span.set_status(SpanStatus::Error);
+                        }
+                    }
+                }
+            }
+            Err(err) => {
+                let redacted = cx.trace.redactor().redact(&err);
+                span.set_attr("steps", json!(steps));
+                span.set_status(SpanStatus::Error);
+                span.finish();
+                return Err(runtime(redacted));
+            }
+        }
+    }
+
     for step in 0..limits.max_steps {
+        if cli.is_some() {
+            break;
+        }
         if cx.cancel.is_cancelled() {
             stop_reason = "cancelled".into();
             span.set_status(SpanStatus::Cancelled);
@@ -309,6 +390,7 @@ async fn run_agent(
             redactor: cx.trace.redactor().clone(),
         };
         let reply = backend
+            .expect("agent backend")
             .complete(
                 AgentCompletion {
                     prompt_name: prompt_id.to_string(),

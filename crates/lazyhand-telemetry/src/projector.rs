@@ -1,8 +1,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
-use lazyhand_format::{GraphNode, GraphView, NodeKind, WorkflowGraph};
-use serde_json::Value;
+use lazyhand_format::{
+    EdgeKind, GraphEdge, GraphNode, GraphView, NodeKind, WORKFLOW_GRAPH_VERSION, WorkflowGraph,
+};
+use serde_json::{Map, Value};
 
 use crate::{EventKind, GraphEffect, NodeRef, WorkflowEvent};
 
@@ -20,6 +22,9 @@ struct Frame {
     children: HashMap<String, usize>,
     usage: UsageTotal,
     location: Option<(String, usize)>,
+    runtime: bool,
+    pending_call: Option<String>,
+    last_call: Option<String>,
 }
 
 struct Span {
@@ -40,6 +45,7 @@ pub struct GraphProjector {
     active: HashMap<String, Span>,
     order: Vec<String>,
     now: u64,
+    static_frames: usize,
 }
 
 impl GraphProjector {
@@ -49,12 +55,14 @@ impl GraphProjector {
             active: HashMap::new(),
             order: Vec::new(),
             now: 0,
+            static_frames: 0,
         };
-        projector.add_frame(graph);
+        projector.add_frame(graph, false);
+        projector.static_frames = projector.frames.len();
         projector
     }
 
-    fn add_frame(&mut self, mut graph: WorkflowGraph) -> usize {
+    fn add_frame(&mut self, mut graph: WorkflowGraph, runtime: bool) -> usize {
         let index = self.frames.len();
         let mut children = Vec::new();
         let mut states = HashMap::new();
@@ -71,9 +79,12 @@ impl GraphProjector {
             children: HashMap::new(),
             usage: UsageTotal::default(),
             location: None,
+            runtime,
+            pending_call: None,
+            last_call: None,
         });
         for (id, child) in children {
-            let child_index = self.add_frame(child);
+            let child_index = self.add_frame(child, false);
             self.frames[index].children.insert(id, child_index);
         }
         index
@@ -112,37 +123,51 @@ impl GraphProjector {
         if is_run && reference.parent_span_id.is_none() {
             self.reset();
         }
-        let parent = reference.parent_span_id.and_then(|id| self.active.get(id));
-        let frame = if is_run && reference.parent_span_id.is_some() {
-            parent.and_then(|span| {
-                self.frames[span.frame?]
-                    .children
-                    .get(span.node.as_ref()?)
-                    .copied()
-            })
-        } else {
-            parent.map_or(Some(0), |span| span.frame)
-        };
-        let node = frame.and_then(|index| {
-            if parent.is_some_and(|span| span.kind == EventKind::ApprovalRequested) {
-                return None;
-            }
-            let frame = &mut self.frames[index];
-            let parent_node = parent
-                .filter(|_| !is_run)
-                .and_then(|p| p.node.as_ref())
-                .and_then(|id| frame.graph.nodes.iter().find(|n| &n.id == id));
-            let node = frame.match_node(event, reference, parent_node)?;
-            let id = node.id.clone();
-            let state = frame.states.get_mut(&id)?;
-            state.started_at_ms.get_or_insert(event.ts_ms);
-            state.status = if is_run {
-                NodeStatus::Ok
-            } else {
-                NodeStatus::Running
-            };
-            (!is_run).then_some(id)
+        let parent_is_approval = reference
+            .parent_span_id
+            .and_then(|id| self.active.get(id))
+            .is_some_and(|span| span.kind == EventKind::ApprovalRequested);
+        let agent_tool = reference.parent_span_id.and_then(|id| {
+            let span = self.active.get(id)?;
+            (span.kind == EventKind::AgentStart && agent_tool_event(event))
+                .then(|| (span.frame, span.node.clone()))
         });
+        let (frame, node) = if let Some((agent_frame, agent_node)) = agent_tool {
+            self.start_agent_tool(event, agent_frame, agent_node, wait)
+        } else {
+            let parent = reference.parent_span_id.and_then(|id| self.active.get(id));
+            let frame = if is_run && reference.parent_span_id.is_some() {
+                parent.and_then(|span| {
+                    self.frames[span.frame?]
+                        .children
+                        .get(span.node.as_ref()?)
+                        .copied()
+                })
+            } else {
+                parent.map_or(Some(0), |span| span.frame)
+            };
+            let node = frame.and_then(|index| {
+                if parent_is_approval {
+                    return None;
+                }
+                let frame = &mut self.frames[index];
+                let parent_node = parent
+                    .filter(|_| !is_run)
+                    .and_then(|p| p.node.as_ref())
+                    .and_then(|id| frame.graph.nodes.iter().find(|n| &n.id == id));
+                let node = frame.match_node(event, reference, parent_node)?;
+                let id = node.id.clone();
+                let state = frame.states.get_mut(&id)?;
+                state.started_at_ms.get_or_insert(event.ts_ms);
+                state.status = if is_run {
+                    NodeStatus::Ok
+                } else {
+                    NodeStatus::Running
+                };
+                (!is_run).then_some(id)
+            });
+            (frame, node)
+        };
         let waiting = wait.then(|| {
             if event.event == EventKind::ApprovalRequested || event.data["kind"] == "approval" {
                 NodeStatus::WaitingApproval
@@ -183,13 +208,144 @@ impl GraphProjector {
     fn reset(&mut self) {
         self.active.clear();
         self.order.clear();
+        self.frames.truncate(self.static_frames);
+        let static_frames = self.static_frames;
         for frame in &mut self.frames {
             frame.location = None;
             frame.usage = UsageTotal::default();
+            frame.pending_call = None;
+            frame.last_call = None;
+            frame.children.retain(|_, child| *child < static_frames);
             for state in frame.states.values_mut() {
                 *state = State::default();
             }
         }
+    }
+
+    fn start_agent_tool(
+        &mut self,
+        event: &WorkflowEvent,
+        parent_frame: Option<usize>,
+        agent_id: Option<String>,
+        wait: bool,
+    ) -> (Option<usize>, Option<String>) {
+        let Some(parent_frame) = parent_frame else {
+            return (None, None);
+        };
+        let Some(agent_id) = agent_id else {
+            return (None, None);
+        };
+        let child = self.ensure_agent_frame(parent_frame, &agent_id);
+        let action = tool_action(event);
+        let reuse = (!wait)
+            .then(|| self.frames[child].pending_call.clone())
+            .flatten()
+            .filter(|id| {
+                self.frames[child]
+                    .graph
+                    .nodes
+                    .iter()
+                    .find(|node| &node.id == id)
+                    .and_then(|node| node.meta.get("action"))
+                    .and_then(Value::as_str)
+                    == Some(action.as_str())
+            });
+        let id = if let Some(id) = reuse {
+            self.frames[child].pending_call = None;
+            id
+        } else {
+            self.push_agent_call(child, parent_frame, &agent_id, event, &action)
+        };
+        let state = self.frames[child].states.get_mut(&id).unwrap();
+        state.started_at_ms.get_or_insert(event.ts_ms);
+        state.status = if wait {
+            NodeStatus::WaitingApproval
+        } else {
+            NodeStatus::Running
+        };
+        if wait {
+            self.frames[child].pending_call = Some(id.clone());
+        }
+        (Some(child), Some(id))
+    }
+
+    fn ensure_agent_frame(&mut self, parent_frame: usize, agent_id: &str) -> usize {
+        if let Some(&index) = self.frames[parent_frame].children.get(agent_id) {
+            return index;
+        }
+        let parent = &self.frames[parent_frame].graph;
+        let graph = WorkflowGraph {
+            v: WORKFLOW_GRAPH_VERSION,
+            harness: parent.harness.clone(),
+            version: parent.version.clone(),
+            nodes: Vec::new(),
+            edges: Vec::new(),
+        };
+        let index = self.add_frame(graph, true);
+        self.frames[parent_frame]
+            .children
+            .insert(agent_id.to_string(), index);
+        index
+    }
+
+    fn push_agent_call(
+        &mut self,
+        child: usize,
+        parent_frame: usize,
+        agent_id: &str,
+        event: &WorkflowEvent,
+        action: &str,
+    ) -> String {
+        let agent = self.frames[parent_frame]
+            .graph
+            .nodes
+            .iter()
+            .find(|node| node.id == agent_id);
+        let file = agent
+            .map(|node| node.file.clone())
+            .unwrap_or_else(|| "harness.lua".into());
+        let line = agent.map(|node| node.line_start).unwrap_or(1);
+        let target = event.data["target"]
+            .as_str()
+            .or_else(|| event.data["tool"].as_str())
+            .or_else(|| event.data["prompt"].as_str())
+            .unwrap_or("");
+        let label = if target.is_empty() {
+            action.to_string()
+        } else {
+            format!("{action} {target}")
+        };
+        let frame = &mut self.frames[child];
+        let id = format!("t{}", frame.graph.nodes.len());
+        let mut meta = Map::new();
+        meta.insert("action".into(), Value::String(action.to_string()));
+        if !target.is_empty() {
+            meta.insert("target".into(), Value::String(target.to_string()));
+        }
+        if let Some(previous) = frame.last_call.clone() {
+            frame.graph.edges.push(GraphEdge {
+                from: previous,
+                to: id.clone(),
+                kind: EdgeKind::Next,
+            });
+        }
+        frame.graph.nodes.push(GraphNode {
+            id: id.clone(),
+            kind: if event.event == EventKind::ApprovalRequested {
+                NodeKind::Permission
+            } else {
+                NodeKind::Capability
+            },
+            label,
+            file,
+            line_start: line,
+            line_end: line,
+            meta,
+            subgraph: None,
+        });
+        frame.states.insert(id.clone(), State::default());
+        frame.last_call = Some(id.clone());
+        id
     }
 
     fn finish(&mut self, event: &WorkflowEvent, reference: NodeRef<'_>) {
@@ -231,6 +387,12 @@ impl GraphProjector {
                 .as_u64()
                 .unwrap_or_else(|| event.ts_ms.saturating_sub(span.started));
             state.duration_ms = state.duration_ms.saturating_add(elapsed);
+            if span.kind == EventKind::ApprovalRequested
+                && frame.pending_call.as_deref() == Some(id.as_str())
+                && status == NodeStatus::Error
+            {
+                frame.pending_call = None;
+            }
         }
     }
 
@@ -298,7 +460,7 @@ impl GraphProjector {
     fn snapshot_frame(&self, index: usize, view: GraphView) -> GraphSnapshot {
         let frame = &self.frames[index];
         let graph = frame.view(view);
-        let nodes = graph
+        let mut nodes: Vec<_> = graph
             .nodes
             .iter()
             .cloned()
@@ -328,10 +490,14 @@ impl GraphProjector {
                         }
                     }
                 }
-                let subgraph = frame
-                    .children
-                    .get(&node.id)
-                    .map(|i| Box::new(self.snapshot_frame(*i, view)));
+                let subgraph = frame.children.get(&node.id).map(|i| {
+                    let child_view = if self.frames[*i].runtime {
+                        GraphView::Detailed
+                    } else {
+                        view
+                    };
+                    Box::new(self.snapshot_frame(*i, child_view))
+                });
                 NodeSnapshot {
                     node,
                     status,
@@ -343,6 +509,9 @@ impl GraphProjector {
                 }
             })
             .collect();
+        if view == GraphView::Steps && !frame.runtime {
+            self.attach_hidden_agent_calls(index, &mut nodes);
+        }
         GraphSnapshot {
             schema: "lazyhand.graph/1",
             harness: graph.harness.clone(),
@@ -352,10 +521,41 @@ impl GraphProjector {
             usage: frame.usage.value.clone(),
         }
     }
+
+    fn attach_hidden_agent_calls(&self, index: usize, nodes: &mut [NodeSnapshot]) {
+        let frame = &self.frames[index];
+        for agent in &frame.graph.nodes {
+            if agent.kind != NodeKind::Agent {
+                continue;
+            }
+            let Some(&child) = frame.children.get(&agent.id) else {
+                continue;
+            };
+            if self.frames[child].graph.nodes.is_empty() {
+                continue;
+            }
+            if nodes.iter().any(|node| node.node.id == agent.id) {
+                continue;
+            }
+            let subgraph = Box::new(self.snapshot_frame(child, GraphView::Detailed));
+            if let Some(step) = nodes.iter_mut().find(|node| {
+                node.node.kind == NodeKind::Step
+                    && node.node.file == agent.file
+                    && node.node.line_start <= agent.line_start
+                    && agent.line_end <= node.node.line_end
+                    && node.subgraph.is_none()
+            }) {
+                step.subgraph = Some(subgraph);
+            }
+        }
+    }
 }
 
 impl Frame {
     fn view(&self, view: GraphView) -> &WorkflowGraph {
+        if self.runtime {
+            return &self.graph;
+        }
         match view {
             GraphView::Detailed => &self.graph,
             GraphView::Steps => self
@@ -363,6 +563,26 @@ impl Frame {
                 .get_or_init(|| self.graph.filtered(GraphView::Steps)),
         }
     }
+}
+
+fn agent_tool_event(event: &WorkflowEvent) -> bool {
+    matches!(
+        event.event,
+        EventKind::CapabilityStarted
+            | EventKind::McpCall
+            | EventKind::McpList
+            | EventKind::McpSearch
+            | EventKind::JudgeStarted
+            | EventKind::ApprovalRequested
+    )
+}
+
+fn tool_action(event: &WorkflowEvent) -> String {
+    event.data["action"]
+        .as_str()
+        .or_else(|| event.data["capability"].as_str())
+        .map(str::to_owned)
+        .unwrap_or_else(|| event.event.as_str().to_string())
 }
 
 fn ancestors<'a>(

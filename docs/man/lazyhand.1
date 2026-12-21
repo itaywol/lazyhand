@@ -45,6 +45,9 @@ Explore workspace harnesses, run workflows, and review drafts and traces.
 .TP
 .B graph
 Write a workflow graph, optionally projected from a recorded run.
+Live and replayed
+.B agent.run
+tool calls appear as a nested subgraph.
 .TP
 .B run
 Run a harness package.
@@ -63,7 +66,9 @@ for the most recent run.
 Interactive Lua REPL loaded with the harness environment in dry-run mode.
 .TP
 .B providers
-Inspect and diagnose configured model providers.
+Inspect and diagnose configured model providers, including
+.B grok_cli
+when that binary is installed.
 .TP
 .B init\-lsp
 Write LuaLS typings, manifest schema, and
