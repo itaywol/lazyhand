@@ -71,6 +71,10 @@ Lazy hand. It came naturally, and a glove was the most aesthetic way to draw the
 
 </details>
 
+## Roadmap
+
+See [the roadmap](.github/ROADMAP.md).
+
 ## Contributing
 
 See [CONTRIBUTING.md](.github/CONTRIBUTING.md), [CODE_OF_CONDUCT.md](.github/CODE_OF_CONDUCT.md), and [SECURITY.md](.github/SECURITY.md). Licensed under [Apache-2.0](LICENSE); attribution is in [NOTICE](NOTICE).
