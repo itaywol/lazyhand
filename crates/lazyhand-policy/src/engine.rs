@@ -1,6 +1,7 @@
 mod matcher;
 
 use std::collections::HashMap;
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -16,8 +17,9 @@ use thiserror::Error;
 use crate::action::Action;
 use crate::approval::{
     ApprovalDecision, ApprovalKind, ApprovalOutcome, ApprovalRequest, ApprovalScope, AutoChannel,
-    ScriptedChannel, TerminalChannel,
+    ScriptedChannel, TerminalChannel, UnavailableTerminalChannel,
 };
+use crate::composite::CompositeInteractionChannel;
 use crate::grants::{GrantRecordSource, RecordedGrant, action_to_grant};
 use crate::limits::{AccessMode, HostEnforcer, LimitEnforcer, LimitError};
 use crate::resolver::PathResolver;
@@ -268,15 +270,46 @@ impl PolicyEngine {
     }
 
     /// Replace terminal I/O only. Names (including "terminal") are user-defined.
+    /// A fan-out channel keeps its other legs and swaps only the terminal leg.
     pub fn replace_terminal_channel(&mut self, channel: Arc<dyn ApprovalChannel>) {
         for candidate in self
             .override_channel
             .iter_mut()
             .chain(self.channels.values_mut().map(|entry| &mut entry.channel))
         {
+            if candidate.replace_terminal_leg(&channel) {
+                continue;
+            }
             if candidate.is_terminal() {
                 *candidate = Arc::clone(&channel);
             }
+        }
+    }
+
+    /// Ask `companion` alongside every terminal leg. An existing fan-out is left as-is.
+    /// With no terminal attached, the terminal leg answers unavailable so the companion
+    /// can still decide.
+    pub fn attach_companion(&mut self, companion: Arc<dyn ApprovalChannel>) {
+        let wrap = |channel: Arc<dyn ApprovalChannel>| -> Arc<dyn ApprovalChannel> {
+            if channel.fans_out() || !channel.is_terminal() {
+                return channel;
+            }
+            let primary = if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+                channel
+            } else {
+                Arc::new(UnavailableTerminalChannel::new(channel.id().to_string()))
+                    as Arc<dyn ApprovalChannel>
+            };
+            Arc::new(CompositeInteractionChannel::new(vec![
+                primary,
+                Arc::clone(&companion),
+            ]))
+        };
+        if let Some(channel) = self.override_channel.take() {
+            self.override_channel = Some(wrap(channel));
+        }
+        for entry in self.channels.values_mut() {
+            entry.channel = wrap(Arc::clone(&entry.channel));
         }
     }
 
@@ -292,13 +325,18 @@ impl PolicyEngine {
     }
 
     /// Input uses the attached UI even when an approval override automates decisions.
+    /// A fan-out channel already contains that UI plus its other legs.
     pub fn input_channel(
         &self,
         terminal: Option<Arc<dyn ApprovalChannel>>,
     ) -> Arc<dyn ApprovalChannel> {
+        let resolved = self.raw_channel(&self.default_channel);
+        if resolved.fans_out() {
+            return self.adapt(resolved);
+        }
         match terminal {
             Some(channel) => self.adapt(channel),
-            None => self.resolve_channel(&self.default_channel).0,
+            None => self.adapt(resolved),
         }
     }
 
@@ -508,17 +546,18 @@ impl PolicyEngine {
             .channels
             .get(channel_name)
             .map_or(Duration::from_secs(120), |c| c.timeout);
+        (self.adapt(self.raw_channel(channel_name)), timeout)
+    }
 
-        let channel = self
-            .override_channel
+    fn raw_channel(&self, channel_name: &str) -> Arc<dyn ApprovalChannel> {
+        self.override_channel
             .clone()
             .or_else(|| {
                 self.channels
                     .get(channel_name)
                     .map(|entry| Arc::clone(&entry.channel))
             })
-            .unwrap_or_else(|| Arc::new(AutoChannel::deny()));
-        (self.adapt(channel), timeout)
+            .unwrap_or_else(|| Arc::new(AutoChannel::deny()))
     }
 
     fn adapt(&self, channel: Arc<dyn ApprovalChannel>) -> Arc<dyn ApprovalChannel> {

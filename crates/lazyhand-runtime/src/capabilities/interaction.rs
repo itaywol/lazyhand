@@ -31,6 +31,26 @@ impl InteractionChannel for ObservedChannel {
         self.channel.id()
     }
 
+    fn is_terminal(&self) -> bool {
+        self.channel.is_terminal()
+    }
+
+    fn fans_out(&self) -> bool {
+        self.channel.fans_out()
+    }
+
+    fn matches_raw_target(&self) -> bool {
+        self.channel.matches_raw_target()
+    }
+
+    fn replace_terminal_leg(&self, channel: &std::sync::Arc<dyn InteractionChannel>) -> bool {
+        self.channel.replace_terminal_leg(channel)
+    }
+
+    async fn cancel(&self, request_id: &str, resolution: &str) {
+        self.channel.cancel(request_id, resolution).await;
+    }
+
     async fn request(
         &self,
         mut req: InteractionRequest,

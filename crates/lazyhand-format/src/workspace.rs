@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use serde::Deserialize;
 use serde::de::{self, Deserializer};
 
-use crate::manifest::{GrantDuration, GrantSpec};
+use crate::manifest::{DurationSpec, GrantDuration, GrantSpec};
 
 pub const HARNESSES_DIR: &str = "harnesses";
 pub const DRAFTS_DIR: &str = "_drafts";
@@ -50,10 +51,37 @@ fn is_approval_script_path(value: &str) -> bool {
     path.extension().is_some() || value.contains('/') || value.contains('\\')
 }
 
+pub const DEFAULT_TELEGRAM_BOT_TOKEN_SECRET: &str = "TELEGRAM_BOT_TOKEN";
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct TelegramApprovalsConfig {
+    pub enabled: bool,
+    pub bot_token_secret: String,
+    pub allowed_chat_ids: Vec<i64>,
+    pub api_base_url: Option<String>,
+    pub poll_timeout_secs: u64,
+    pub request_timeout: DurationSpec,
+}
+
+impl Default for TelegramApprovalsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bot_token_secret: DEFAULT_TELEGRAM_BOT_TOKEN_SECRET.to_string(),
+            allowed_chat_ids: Vec::new(),
+            api_base_url: None,
+            poll_timeout_secs: 25,
+            request_timeout: DurationSpec(Duration::from_secs(30)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
 pub struct ApprovalsConfig {
-    #[serde(default)]
     pub channel: Option<ApprovalChannelSetting>,
+    pub telegram: TelegramApprovalsConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1106,5 +1134,47 @@ mod tests {
         .unwrap();
         let err = ws.approvals().unwrap_err();
         assert!(err.contains("terminal") && err.contains("deny"), "{err}");
+    }
+
+    #[test]
+    fn telegram_approvals_are_additive_and_reject_unknown_keys() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).unwrap();
+        std::fs::write(
+            root.join("lazyhand.toml"),
+            "[approvals]\nchannel = \"terminal\"\n",
+        )
+        .unwrap();
+        let ws = Workspace::at(&root);
+        let approvals = ws.approvals().unwrap();
+        assert!(!approvals.telegram.enabled);
+        assert_eq!(
+            approvals.telegram.bot_token_secret,
+            DEFAULT_TELEGRAM_BOT_TOKEN_SECRET
+        );
+
+        std::fs::write(
+            root.join("lazyhand.toml"),
+            "[approvals.telegram]\nenabled = true\nallowed_chat_ids = [100, -200]\nrequest_timeout = \"15s\"\n",
+        )
+        .unwrap();
+        let telegram = ws.approvals().unwrap().telegram;
+        assert!(telegram.enabled);
+        assert_eq!(telegram.allowed_chat_ids, vec![100, -200]);
+        assert_eq!(telegram.poll_timeout_secs, 25);
+        assert_eq!(
+            telegram.request_timeout.as_duration(),
+            Duration::from_secs(15)
+        );
+        assert_eq!(telegram.bot_token_secret, DEFAULT_TELEGRAM_BOT_TOKEN_SECRET);
+        assert_eq!(telegram.api_base_url, None);
+
+        std::fs::write(
+            root.join("lazyhand.toml"),
+            "[approvals.telegram]\nenabled = true\nnope = 1\n",
+        )
+        .unwrap();
+        let err = ws.approvals().unwrap_err();
+        assert!(err.contains("nope"), "{err}");
     }
 }

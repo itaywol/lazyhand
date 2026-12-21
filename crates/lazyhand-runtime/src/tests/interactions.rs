@@ -1,8 +1,8 @@
 use std::sync::Mutex;
 
 use lazyhand_policy::{
-    ApprovalScope, InputStatus, InteractionChannel, InteractionPayload, InteractionRequest,
-    InteractionResponse, PersistTarget,
+    ApprovalDecision, ApprovalScope, CompositeInteractionChannel, InputStatus, InteractionChannel,
+    InteractionPayload, InteractionRequest, InteractionResponse, PersistTarget,
 };
 use lazyhand_telemetry::{EventKind, MemoryEventSink};
 use tokio_util::sync::CancellationToken;
@@ -345,5 +345,71 @@ end"#,
             resolved.data["status"],
             if cancelled { "cancelled" } else { "timeout" }
         );
+    }
+}
+
+struct ReasonLog(Mutex<Vec<String>>);
+
+#[async_trait::async_trait]
+impl InteractionChannel for ReasonLog {
+    fn id(&self) -> &str {
+        "reason-log"
+    }
+
+    async fn request(&self, req: InteractionRequest, _: Duration) -> InteractionResponse {
+        match req.payload {
+            InteractionPayload::Approval { request, .. } => {
+                self.0.lock().unwrap().push(request.reason);
+                ApprovalDecision::once(ApprovalOutcome::Approved).into()
+            }
+            InteractionPayload::UserInput { .. } => InteractionResponse::UserInput {
+                status: InputStatus::Answered,
+                value: json!("private answer"),
+            },
+        }
+    }
+}
+
+#[tokio::test]
+async fn composite_channel_receives_the_redacted_request() {
+    let root = tempfile::tempdir().unwrap();
+    let pkg = write_harness(
+        root.path(),
+        &format!("{BASE}approvals:\n  rules:\n    - {{ action: fs.read, effect: ask }}\n"),
+        r#"
+function harness.main()
+  local text = input.ask { prompt = "Who?", type = "text", secret = true }
+  local access = permissions.request { action = "fs.read", path = ".", reason = text.value }
+  return { permission = access.status }
+end"#,
+        &[],
+        &[],
+    );
+    let log = Arc::new(ReasonLog(Mutex::new(Vec::new())));
+    let channel = Arc::new(CompositeInteractionChannel::new(vec![
+        log.clone() as Arc<dyn InteractionChannel>,
+        log.clone(),
+    ]));
+    let res = runtime()
+        .run(
+            &pkg,
+            RunOptions {
+                approval_channel: Some(channel),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        res.outputs,
+        json!({"permission": "approved"}),
+        "{:?}",
+        res.error
+    );
+    let reasons = log.0.lock().unwrap().clone();
+    assert!(!reasons.is_empty());
+    for reason in reasons {
+        assert!(!reason.contains("private answer"), "{reason}");
+        assert!(reason.contains("[sensitive]"), "{reason}");
     }
 }

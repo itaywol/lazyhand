@@ -169,6 +169,13 @@ impl App {
                         break;
                     }
                 }
+                Ok(Update::Cancel(request_id)) => {
+                    if let Some(Overlay::Prompt(prompt)) = &self.overlay
+                        && prompt.request_id() == request_id
+                    {
+                        self.overlay = None;
+                    }
+                }
                 Ok(Update::Done(result)) => {
                     self.live = None;
                     if matches!(self.overlay, Some(Overlay::Prompt(_))) {

@@ -173,6 +173,11 @@ Skip the OS keychain and use the credentials file.
 .TP
 .I lazyhand.toml
 Workspace and project configuration.
+.B [approvals.telegram]
+optionally fans approval and input prompts out to a Telegram bot
+listed in
+.BR allowed_chat_ids .
+The bot token is a secret name, not a value stored in this file.
 .TP
 .I manifest.yaml
 Harness package manifest.

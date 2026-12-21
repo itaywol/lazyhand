@@ -1,0 +1,1168 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use async_trait::async_trait;
+use lazyhand_policy::{
+    ApprovalDecision, ApprovalOutcome, ApprovalScope, InputKind, InteractionChannel,
+    InteractionPayload, InteractionRequest, InteractionResponse, interaction_resolution,
+};
+use serde_json::{Value, json};
+use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
+use zeroize::Zeroizing;
+
+pub const DEFAULT_API_BASE: &str = "https://api.telegram.org";
+const CALLBACK_LIMIT: usize = 64;
+const MAX_TEXT_CHARS: usize = 4000;
+const MAX_BUTTON_CHARS: usize = 64;
+
+pub struct TelegramConfig {
+    pub bot_token: String,
+    pub allowed_chat_ids: Vec<i64>,
+    pub api_base_url: String,
+    pub poll_timeout: Duration,
+    pub request_timeout: Duration,
+}
+
+enum PromptKind {
+    Approval,
+    Confirm,
+    Choice(Vec<String>),
+    Text { secret: bool },
+}
+
+struct Pending {
+    request_id: String,
+    token: String,
+    kind: PromptKind,
+    text: String,
+    messages: Vec<(i64, i64)>,
+    notify: Option<oneshot::Sender<InteractionResponse>>,
+}
+
+struct State {
+    pending: HashMap<String, Pending>,
+    by_token: HashMap<String, String>,
+    expired: HashSet<String>,
+    resolved: HashSet<String>,
+    offset: i64,
+}
+
+struct Inner {
+    http: reqwest::Client,
+    api_base: String,
+    token: Zeroizing<String>,
+    allowed: HashSet<i64>,
+    poll_timeout: Duration,
+    request_timeout: Duration,
+    state: Mutex<State>,
+    stop: CancellationToken,
+}
+
+pub struct TelegramInteractionChannel {
+    inner: Arc<Inner>,
+}
+
+impl Drop for TelegramInteractionChannel {
+    fn drop(&mut self) {
+        self.inner.stop.cancel();
+    }
+}
+
+impl TelegramInteractionChannel {
+    pub async fn connect(config: TelegramConfig) -> Result<Arc<Self>, String> {
+        let inner = Arc::new(Inner::new(config)?);
+        if let Err(err) = inner.poll_once().await
+            && is_auth_error(&err)
+        {
+            inner.stop.cancel();
+            return Err("telegram bot token was rejected".into());
+        }
+        let poller = Arc::clone(&inner);
+        tokio::spawn(async move { poller.run().await });
+        Ok(Arc::new(Self { inner }))
+    }
+}
+
+impl Inner {
+    fn new(config: TelegramConfig) -> Result<Self, String> {
+        let token = config.bot_token.trim().to_string();
+        if token.is_empty() || token.chars().any(char::is_whitespace) {
+            return Err("telegram bot token is empty".into());
+        }
+        let allowed: HashSet<i64> = config
+            .allowed_chat_ids
+            .into_iter()
+            .filter(|id| *id != 0)
+            .collect();
+        if allowed.is_empty() {
+            return Err("telegram allowed_chat_ids must name at least one chat".into());
+        }
+        let poll_secs = config.poll_timeout.as_secs();
+        if poll_secs > 50 {
+            return Err("telegram poll_timeout_secs must be from 0 to 50".into());
+        }
+        if config.request_timeout.is_zero() {
+            return Err("telegram request_timeout must be greater than zero".into());
+        }
+        let api_base = config.api_base_url.trim().trim_end_matches('/').to_string();
+        if !(api_base.starts_with("https://") || api_base.starts_with("http://")) {
+            return Err("telegram api_base_url must be an http(s) URL".into());
+        }
+        let http = reqwest::Client::builder()
+            .timeout(config.poll_timeout + config.request_timeout + Duration::from_secs(5))
+            .build()
+            .map_err(|err| redact(&token, &err.to_string()))?;
+        Ok(Self {
+            http,
+            api_base,
+            token: Zeroizing::new(token),
+            allowed,
+            poll_timeout: config.poll_timeout,
+            request_timeout: config.request_timeout,
+            state: Mutex::new(State {
+                pending: HashMap::new(),
+                by_token: HashMap::new(),
+                expired: HashSet::new(),
+                resolved: HashSet::new(),
+                offset: 0,
+            }),
+            stop: CancellationToken::new(),
+        })
+    }
+
+    async fn run(&self) {
+        let mut backoff = Duration::from_millis(200);
+        while !self.stop.is_cancelled() {
+            match self.poll_once().await {
+                Ok(()) => backoff = Duration::from_millis(200),
+                Err(err) => {
+                    if self.stop.is_cancelled() {
+                        break;
+                    }
+                    tracing::debug!(error = %err, "telegram getUpdates failed");
+                    if !sleep_or_stop(&self.stop, backoff).await {
+                        break;
+                    }
+                    backoff = (backoff * 2).min(Duration::from_secs(30));
+                }
+            }
+        }
+    }
+
+    async fn poll_once(&self) -> Result<(), String> {
+        if self.stop.is_cancelled() {
+            return Err("stopped".into());
+        }
+        let offset = self.state.lock().unwrap().offset;
+        let mut body = json!({
+            "timeout": self.poll_timeout.as_secs(),
+            "allowed_updates": ["callback_query", "message"],
+        });
+        if offset > 0 {
+            body["offset"] = json!(offset);
+        }
+        let value = tokio::select! {
+            _ = self.stop.cancelled() => return Err("stopped".into()),
+            result = self.post(
+                "getUpdates",
+                &body,
+                self.poll_timeout + self.request_timeout,
+            ) => result?,
+        };
+        let updates = value
+            .get("result")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut next_offset = offset;
+        for update in &updates {
+            if let Some(id) = update.get("update_id").and_then(Value::as_i64) {
+                next_offset = next_offset.max(id.saturating_add(1));
+            }
+        }
+        if next_offset > offset {
+            self.state.lock().unwrap().offset = next_offset;
+        }
+        for update in &updates {
+            self.handle_update(update).await;
+        }
+        if updates.is_empty() && !self.stop.is_cancelled() {
+            let _ = sleep_or_stop(&self.stop, Duration::from_millis(15)).await;
+        }
+        Ok(())
+    }
+
+    async fn handle_update(&self, update: &Value) {
+        if let Some(callback) = update.get("callback_query") {
+            self.handle_callback(callback).await;
+        } else if let Some(message) = update.get("message") {
+            self.handle_message(message).await;
+        }
+    }
+
+    async fn handle_callback(&self, callback: &Value) {
+        let query_id = callback
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let chat_id = callback.pointer("/message/chat/id").and_then(Value::as_i64);
+        let data = callback.get("data").and_then(Value::as_str).unwrap_or("");
+        let Some(chat_id) = chat_id else {
+            self.answer(&query_id, "Expired", true).await;
+            return;
+        };
+        if !self.allowed.contains(&chat_id) {
+            self.answer(&query_id, "Unauthorized", true).await;
+            return;
+        }
+        let Some((token, action)) = data.split_once(':') else {
+            self.answer(&query_id, "Expired", true).await;
+            return;
+        };
+        let token = token.to_string();
+        let action = action.to_string();
+        let lookup = {
+            let state = self.state.lock().unwrap();
+            if state.resolved.contains(&token) {
+                Lookup::Resolved
+            } else if state.expired.contains(&token) {
+                Lookup::Expired
+            } else if let Some(request_id) = state.by_token.get(&token).cloned() {
+                Lookup::Pending(request_id)
+            } else {
+                Lookup::Expired
+            }
+        };
+        let request_id = match lookup {
+            Lookup::Resolved => {
+                self.answer(&query_id, "Already resolved", true).await;
+                return;
+            }
+            Lookup::Expired => {
+                self.answer(&query_id, "Expired", true).await;
+                return;
+            }
+            Lookup::Pending(request_id) => request_id,
+        };
+        let Some(mut pending) = self.take(&request_id) else {
+            self.answer(&query_id, "Already resolved", true).await;
+            return;
+        };
+        let Some(response) = decode_action(&pending.kind, &action) else {
+            self.restore(pending);
+            self.answer(&query_id, "Unrecognized", true).await;
+            return;
+        };
+        self.state.lock().unwrap().resolved.insert(token);
+        let label = interaction_resolution(&response);
+        self.edit_messages(&pending, &format!("Resolved: {label}"))
+            .await;
+        self.answer(&query_id, answer_label(&response), false).await;
+        if let Some(tx) = pending.notify.take() {
+            let _ = tx.send(response);
+        }
+    }
+
+    async fn handle_message(&self, message: &Value) {
+        let Some(chat_id) = message.pointer("/chat/id").and_then(Value::as_i64) else {
+            return;
+        };
+        if !self.allowed.contains(&chat_id) {
+            return;
+        }
+        let Some(text) = message.get("text").and_then(Value::as_str) else {
+            return;
+        };
+        let text = text.trim();
+        if text.is_empty() || text.starts_with('/') {
+            return;
+        }
+        let reply_to = message
+            .pointer("/reply_to_message/message_id")
+            .and_then(Value::as_i64);
+        let Some(mut pending) = self.take_text_reply(chat_id, reply_to) else {
+            return;
+        };
+        let secret = matches!(pending.kind, PromptKind::Text { secret: true });
+        let response = InteractionResponse::UserInput {
+            status: lazyhand_policy::InputStatus::Answered,
+            value: Value::String(text.to_string()),
+        };
+        self.state
+            .lock()
+            .unwrap()
+            .resolved
+            .insert(pending.token.clone());
+        let status = if secret {
+            "Resolved: answered".to_string()
+        } else {
+            format!("Resolved: {}", interaction_resolution(&response))
+        };
+        self.edit_messages(&pending, &status).await;
+        if let Some(tx) = pending.notify.take() {
+            let _ = tx.send(response);
+        }
+    }
+
+    fn take_text_reply(&self, chat_id: i64, reply_to: Option<i64>) -> Option<Pending> {
+        let mut state = self.state.lock().unwrap();
+        let matches = |pending: &Pending| {
+            let PromptKind::Text { .. } = pending.kind else {
+                return false;
+            };
+            if let Some(reply) = reply_to {
+                return pending
+                    .messages
+                    .iter()
+                    .any(|(chat, message_id)| *chat == chat_id && *message_id == reply);
+            }
+            pending.messages.iter().any(|(chat, _)| *chat == chat_id)
+        };
+        if reply_to.is_none() {
+            let hits = state
+                .pending
+                .iter()
+                .filter(|(_, pending)| matches(pending))
+                .count();
+            if hits != 1 {
+                return None;
+            }
+        }
+        let request_id = state
+            .pending
+            .iter()
+            .find(|(_, pending)| matches(pending))
+            .map(|(id, _)| id.clone())?;
+        let pending = state.pending.remove(&request_id)?;
+        state.by_token.remove(&pending.token);
+        Some(pending)
+    }
+
+    fn restore(&self, pending: Pending) {
+        let mut state = self.state.lock().unwrap();
+        state
+            .by_token
+            .insert(pending.token.clone(), pending.request_id.clone());
+        state.pending.insert(pending.request_id.clone(), pending);
+    }
+
+    fn take(&self, request_id: &str) -> Option<Pending> {
+        let mut state = self.state.lock().unwrap();
+        let pending = state.pending.remove(request_id)?;
+        state.by_token.remove(&pending.token);
+        Some(pending)
+    }
+
+    async fn expire(&self, request_id: &str) {
+        let Some(pending) = self.take(request_id) else {
+            return;
+        };
+        self.state
+            .lock()
+            .unwrap()
+            .expired
+            .insert(pending.token.clone());
+        self.edit_messages(&pending, "Expired").await;
+    }
+
+    async fn edit_messages(&self, pending: &Pending, status: &str) {
+        let text = truncate_chars(&format!("{}\n\n{status}", pending.text), MAX_TEXT_CHARS);
+        for (chat_id, message_id) in &pending.messages {
+            let body = json!({
+                "chat_id": chat_id,
+                "message_id": message_id,
+                "text": text,
+                "reply_markup": {"inline_keyboard": []},
+            });
+            if let Err(err) = self
+                .post("editMessageText", &body, self.request_timeout)
+                .await
+            {
+                tracing::debug!(error = %err, "telegram editMessageText failed");
+            }
+        }
+    }
+
+    async fn answer(&self, query_id: &str, text: &str, alert: bool) {
+        if query_id.is_empty() {
+            return;
+        }
+        let body = json!({
+            "callback_query_id": query_id,
+            "text": truncate_chars(text, 180),
+            "show_alert": alert,
+        });
+        if let Err(err) = self
+            .post("answerCallbackQuery", &body, self.request_timeout)
+            .await
+        {
+            tracing::debug!(error = %err, "telegram answerCallbackQuery failed");
+        }
+    }
+
+    async fn send_message(&self, chat_id: i64, text: &str, markup: &Value) -> Result<i64, String> {
+        let body = json!({
+            "chat_id": chat_id,
+            "text": text,
+            "reply_markup": markup,
+        });
+        let value = self
+            .post("sendMessage", &body, self.request_timeout)
+            .await?;
+        value
+            .pointer("/result/message_id")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| "telegram sendMessage returned no message_id".into())
+    }
+
+    async fn post(&self, method: &str, body: &Value, timeout: Duration) -> Result<Value, String> {
+        let url = format!("{}/bot{}/{}", self.api_base, self.token.as_str(), method);
+        let response = self
+            .http
+            .post(&url)
+            .timeout(timeout)
+            .json(body)
+            .send()
+            .await
+            .map_err(|err| redact(self.token.as_str(), &err.to_string()))?;
+        let status = response.status();
+        let text = response
+            .text()
+            .await
+            .map_err(|err| redact(self.token.as_str(), &err.to_string()))?;
+        let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        let ok = value.get("ok").and_then(Value::as_bool).unwrap_or(false);
+        if !status.is_success() || !ok {
+            let description = value
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("telegram api error");
+            return Err(redact(
+                self.token.as_str(),
+                &format!("telegram api {status}: {description}"),
+            ));
+        }
+        Ok(value)
+    }
+}
+
+enum Lookup {
+    Pending(String),
+    Resolved,
+    Expired,
+}
+
+fn decode_action(kind: &PromptKind, action: &str) -> Option<InteractionResponse> {
+    match kind {
+        PromptKind::Approval => match action {
+            "1" => Some(decision(ApprovalOutcome::Approved, ApprovalScope::Once)),
+            "a" => Some(decision(ApprovalOutcome::Approved, ApprovalScope::Run)),
+            "n" => Some(decision(ApprovalOutcome::Denied, ApprovalScope::Once)),
+            _ => None,
+        },
+        PromptKind::Confirm => match action {
+            "y" => Some(answered(Value::Bool(true))),
+            "n" => Some(answered(Value::Bool(false))),
+            _ => None,
+        },
+        PromptKind::Choice(options) => {
+            let index = action.strip_prefix('c')?.parse::<usize>().ok()?;
+            let option = options.get(index)?.clone();
+            Some(answered(Value::String(option)))
+        }
+        PromptKind::Text { .. } => None,
+    }
+}
+
+fn decision(outcome: ApprovalOutcome, scope: ApprovalScope) -> InteractionResponse {
+    ApprovalDecision {
+        outcome,
+        scope,
+        persist: None,
+    }
+    .into()
+}
+
+fn answered(value: Value) -> InteractionResponse {
+    InteractionResponse::UserInput {
+        status: lazyhand_policy::InputStatus::Answered,
+        value,
+    }
+}
+
+fn answer_label(response: &InteractionResponse) -> &'static str {
+    match response {
+        InteractionResponse::Approval { outcome, .. } => match outcome {
+            ApprovalOutcome::Approved => "Approved",
+            ApprovalOutcome::Denied => "Denied",
+            _ => "Resolved",
+        },
+        _ => "Answered",
+    }
+}
+
+fn callback_data(token: &str, action: &str) -> Option<String> {
+    let data = format!("{token}:{action}");
+    (data.len() <= CALLBACK_LIMIT).then_some(data)
+}
+
+fn new_token() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let tick = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    format!("{:016x}", tick ^ n.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+}
+
+fn approval_markup(token: &str) -> Option<Value> {
+    Some(json!({
+        "inline_keyboard": [[
+            button("Approve once", &callback_data(token, "1")?),
+            button("Approve run", &callback_data(token, "a")?),
+            button("Deny", &callback_data(token, "n")?),
+        ]]
+    }))
+}
+
+fn confirm_markup(token: &str) -> Option<Value> {
+    Some(json!({
+        "inline_keyboard": [[
+            button("Yes", &callback_data(token, "y")?),
+            button("No", &callback_data(token, "n")?),
+        ]]
+    }))
+}
+
+fn choice_markup(token: &str, options: &[String]) -> Option<Value> {
+    let mut rows = Vec::new();
+    for (index, option) in options.iter().enumerate() {
+        let action = format!("c{index}");
+        rows.push(json!([button(option, &callback_data(token, &action)?)]));
+    }
+    Some(json!({ "inline_keyboard": rows }))
+}
+
+fn button(text: &str, data: &str) -> Value {
+    json!({
+        "text": truncate_chars(text, MAX_BUTTON_CHARS),
+        "callback_data": data,
+    })
+}
+
+fn approval_text(req: &lazyhand_policy::ApprovalRequest) -> String {
+    let target = req
+        .action
+        .as_ref()
+        .map(|action| format!("{} ({})", action.kind(), action.target_summary()))
+        .unwrap_or_else(|| format!("{:?}", req.kind));
+    truncate_chars(
+        &format!("Approval\n{target}\n{}\nRun {}", req.reason, req.run_id),
+        MAX_TEXT_CHARS,
+    )
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+fn redact(token: &str, text: &str) -> String {
+    if token.is_empty() {
+        text.to_string()
+    } else {
+        text.replace(token, "[redacted]")
+    }
+}
+
+fn is_auth_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("unauthorized") || lower.contains("401")
+}
+
+async fn sleep_or_stop(stop: &CancellationToken, delay: Duration) -> bool {
+    tokio::select! {
+        _ = stop.cancelled() => false,
+        _ = tokio::time::sleep(delay) => true,
+    }
+}
+
+fn closed_for(req: &InteractionRequest, timed_out: bool) -> InteractionResponse {
+    let approval = matches!(req.payload, InteractionPayload::Approval { .. });
+    InteractionResponse::closed(approval, timed_out)
+}
+
+#[async_trait]
+impl InteractionChannel for TelegramInteractionChannel {
+    fn id(&self) -> &str {
+        "telegram"
+    }
+
+    async fn request(&self, req: InteractionRequest, deadline: Duration) -> InteractionResponse {
+        let token = new_token();
+        let (kind, text, markup) = match &req.payload {
+            InteractionPayload::Approval { request, .. } => {
+                let Some(markup) = approval_markup(&token) else {
+                    return closed_for(&req, false);
+                };
+                (PromptKind::Approval, approval_text(request), markup)
+            }
+            InteractionPayload::UserInput { prompt, input } => {
+                let text = truncate_chars(&format!("Input\n{prompt}"), MAX_TEXT_CHARS);
+                let markup = match input.kind {
+                    InputKind::Text => json!({"force_reply": true}),
+                    InputKind::Confirm => match confirm_markup(&token) {
+                        Some(markup) => markup,
+                        None => return closed_for(&req, false),
+                    },
+                    InputKind::Choice => match choice_markup(&token, &input.options) {
+                        Some(markup) => markup,
+                        None => return closed_for(&req, false),
+                    },
+                };
+                let kind = match input.kind {
+                    InputKind::Text => PromptKind::Text {
+                        secret: input.secret,
+                    },
+                    InputKind::Confirm => PromptKind::Confirm,
+                    InputKind::Choice => PromptKind::Choice(input.options.clone()),
+                };
+                (kind, text, markup)
+            }
+        };
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut state = self.inner.state.lock().unwrap();
+            state.by_token.insert(token.clone(), req.request_id.clone());
+            state.pending.insert(
+                req.request_id.clone(),
+                Pending {
+                    request_id: req.request_id.clone(),
+                    token,
+                    kind,
+                    text: text.clone(),
+                    messages: Vec::new(),
+                    notify: Some(tx),
+                },
+            );
+        }
+        let chats: Vec<i64> = self.inner.allowed.iter().copied().collect();
+        let request_id = req.request_id.clone();
+        let approval = matches!(req.payload, InteractionPayload::Approval { .. });
+        let send = async {
+            let mut delivered = false;
+            for chat_id in chats {
+                match self.inner.send_message(chat_id, &text, &markup).await {
+                    Ok(message_id) => {
+                        delivered = true;
+                        if let Some(pending) = self
+                            .inner
+                            .state
+                            .lock()
+                            .unwrap()
+                            .pending
+                            .get_mut(&request_id)
+                        {
+                            pending.messages.push((chat_id, message_id));
+                        }
+                    }
+                    Err(err) => tracing::debug!(error = %err, "telegram sendMessage failed"),
+                }
+            }
+            if !delivered {
+                self.inner.take(&request_id);
+                return InteractionResponse::closed(approval, false);
+            }
+            rx.await
+                .unwrap_or_else(|_| InteractionResponse::closed(approval, false))
+        };
+        tokio::select! {
+            _ = tokio::time::sleep(deadline) => {
+                self.inner.expire(&request_id).await;
+                InteractionResponse::closed(approval, true)
+            }
+            response = send => response,
+        }
+    }
+
+    async fn cancel(&self, request_id: &str, resolution: &str) {
+        let Some(pending) = self.inner.take(request_id) else {
+            return;
+        };
+        self.inner
+            .state
+            .lock()
+            .unwrap()
+            .resolved
+            .insert(pending.token.clone());
+        self.inner
+            .edit_messages(&pending, &format!("Resolved: {resolution}"))
+            .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    use std::time::{Duration, Instant};
+
+    use lazyhand_policy::{
+        ApprovalKind, ApprovalOutcome, ApprovalRequest, ApprovalScope, InputKind, InputSpec,
+        InputStatus, InteractionPayload, InteractionRequest,
+    };
+    use serde_json::{Value, json};
+    use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate, matchers::method};
+
+    use super::*;
+
+    struct Queued {
+        id: i64,
+        body: Value,
+    }
+
+    struct ApiState {
+        sends: Mutex<Vec<Value>>,
+        answers: Mutex<Vec<Value>>,
+        edits: Mutex<Vec<Value>>,
+        updates: Mutex<Vec<Queued>>,
+        next_id: AtomicI64,
+    }
+
+    #[derive(Clone)]
+    struct SharedApi(Arc<ApiState>);
+
+    impl SharedApi {
+        fn new() -> Self {
+            Self(Arc::new(ApiState {
+                sends: Mutex::new(Vec::new()),
+                answers: Mutex::new(Vec::new()),
+                edits: Mutex::new(Vec::new()),
+                updates: Mutex::new(Vec::new()),
+                next_id: AtomicI64::new(1),
+            }))
+        }
+
+        fn push_callback(&self, chat_id: i64, data: &str) {
+            let id = self.0.next_id.fetch_add(1, Ordering::SeqCst);
+            self.0.updates.lock().unwrap().push(Queued {
+                id,
+                body: json!({
+                    "update_id": id,
+                    "callback_query": {
+                        "id": format!("cq-{id}"),
+                        "from": {"id": chat_id, "is_bot": false, "first_name": "User"},
+                        "message": {
+                            "message_id": 70,
+                            "chat": {"id": chat_id, "type": "private"},
+                            "text": "Approval"
+                        },
+                        "chat_instance": "1",
+                        "data": data
+                    }
+                }),
+            });
+        }
+
+        fn push_text(&self, chat_id: i64, text: &str, reply_to: i64) {
+            let id = self.0.next_id.fetch_add(1, Ordering::SeqCst);
+            self.0.updates.lock().unwrap().push(Queued {
+                id,
+                body: json!({
+                    "update_id": id,
+                    "message": {
+                        "message_id": 80,
+                        "chat": {"id": chat_id, "type": "private"},
+                        "text": text,
+                        "reply_to_message": {"message_id": reply_to}
+                    }
+                }),
+            });
+        }
+    }
+
+    impl Respond for SharedApi {
+        fn respond(&self, request: &Request) -> ResponseTemplate {
+            let path = request.url.path();
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+            if path.ends_with("/sendMessage") {
+                self.0.sends.lock().unwrap().push(body.clone());
+                let chat = body.get("chat_id").cloned().unwrap_or(json!(1));
+                return ok(json!({
+                    "message_id": 70,
+                    "chat": {"id": chat},
+                    "text": body.get("text").cloned().unwrap_or(json!(""))
+                }));
+            }
+            if path.ends_with("/getUpdates") {
+                let offset = body.get("offset").and_then(Value::as_i64).unwrap_or(0);
+                let updates: Vec<Value> = self
+                    .0
+                    .updates
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|update| update.id >= offset)
+                    .map(|update| update.body.clone())
+                    .collect();
+                return ok(Value::Array(updates));
+            }
+            if path.ends_with("/answerCallbackQuery") {
+                self.0.answers.lock().unwrap().push(body);
+                return ok(Value::Bool(true));
+            }
+            if path.ends_with("/editMessageText") {
+                self.0.edits.lock().unwrap().push(body);
+                return ok(json!({"message_id": 70, "text": "edited"}));
+            }
+            ResponseTemplate::new(404)
+        }
+    }
+
+    fn ok(result: Value) -> ResponseTemplate {
+        ResponseTemplate::new(200).set_body_json(json!({"ok": true, "result": result}))
+    }
+
+    fn callback_datas(body: &Value) -> Vec<String> {
+        body.pointer("/reply_markup/inline_keyboard")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .flat_map(|row| row.as_array().into_iter().flatten())
+            .filter_map(|button| {
+                button
+                    .get("callback_data")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .collect()
+    }
+
+    fn button_data(body: &Value, label: &str) -> String {
+        body.pointer("/reply_markup/inline_keyboard")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .flat_map(|row| row.as_array().into_iter().flatten())
+            .find(|button| button.get("text").and_then(Value::as_str) == Some(label))
+            .and_then(|button| button.get("callback_data").and_then(Value::as_str))
+            .unwrap_or_else(|| panic!("missing button {label}"))
+            .to_string()
+    }
+
+    async fn mount(api: SharedApi) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(api)
+            .mount(&server)
+            .await;
+        server
+    }
+
+    async fn channel(server: &MockServer, chats: Vec<i64>) -> Arc<TelegramInteractionChannel> {
+        TelegramInteractionChannel::connect(TelegramConfig {
+            bot_token: "12345:abc".into(),
+            allowed_chat_ids: chats,
+            api_base_url: server.uri(),
+            poll_timeout: Duration::from_secs(0),
+            request_timeout: Duration::from_secs(2),
+        })
+        .await
+        .unwrap()
+    }
+
+    fn approval_req() -> InteractionRequest {
+        InteractionRequest::new(
+            "run-1",
+            InteractionPayload::Approval {
+                request: ApprovalRequest {
+                    kind: ApprovalKind::Action,
+                    action: None,
+                    reason: "need access".into(),
+                    run_id: "run-1".into(),
+                    details: Value::Null,
+                },
+                allow_persist: false,
+            },
+            Duration::from_secs(2),
+        )
+    }
+
+    async fn wait_until(mut ready: impl FnMut() -> bool) {
+        let started = Instant::now();
+        while !ready() {
+            assert!(
+                started.elapsed() < Duration::from_secs(2),
+                "timed out waiting for the telegram mock"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    fn assert_callback_budget(body: &Value) {
+        let datas = callback_datas(body);
+        assert!(!datas.is_empty());
+        for data in datas {
+            assert!(
+                data.len() <= 64,
+                "callback_data is {len} bytes: {data}",
+                len = data.len()
+            );
+            assert!(data.len() <= 32, "callback_data should stay well under 64");
+        }
+    }
+
+    fn cleared(edit: &Value) -> bool {
+        edit.pointer("/reply_markup/inline_keyboard")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+    }
+
+    #[test]
+    fn approval_callback_data_stays_under_64_bytes() {
+        let token = new_token();
+        assert_eq!(token.len(), 16);
+        for action in ["1", "a", "n", "y", "c0", "c100"] {
+            let data = callback_data(&token, action).unwrap();
+            assert!(data.len() <= 32, "{data}");
+            assert!(data.len() <= 64);
+        }
+        let markup = approval_markup(&token).unwrap();
+        assert_callback_budget(&json!({"reply_markup": markup}));
+    }
+
+    #[tokio::test]
+    async fn callback_approves_once_and_clears_the_keyboard() {
+        let api = SharedApi::new();
+        let server = mount(api.clone()).await;
+        let channel = channel(&server, vec![100]).await;
+        let pending = tokio::spawn({
+            let channel = Arc::clone(&channel);
+            async move {
+                channel
+                    .request(approval_req(), Duration::from_secs(2))
+                    .await
+            }
+        });
+        wait_until(|| !api.0.sends.lock().unwrap().is_empty()).await;
+        let sent = api.0.sends.lock().unwrap()[0].clone();
+        let text = sent.get("text").and_then(Value::as_str).unwrap_or("");
+        assert!(!text.contains("12345:abc"));
+        assert!(text.contains("need access"));
+        assert_callback_budget(&sent);
+        let data = button_data(&sent, "Approve once");
+        api.push_callback(100, &data);
+        let response = pending.await.unwrap();
+        assert!(matches!(
+            response,
+            InteractionResponse::Approval {
+                outcome: ApprovalOutcome::Approved,
+                scope: ApprovalScope::Once,
+                ..
+            }
+        ));
+        wait_until(|| !api.0.edits.lock().unwrap().is_empty()).await;
+        let edit = api.0.edits.lock().unwrap()[0].clone();
+        assert!(cleared(&edit));
+        assert!(
+            edit.get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .contains("approved")
+        );
+        api.push_callback(100, &data);
+        wait_until(|| {
+            api.0.answers.lock().unwrap().iter().any(|answer| {
+                answer.get("text").and_then(Value::as_str) == Some("Already resolved")
+            })
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn callback_denies() {
+        let api = SharedApi::new();
+        let server = mount(api.clone()).await;
+        let channel = channel(&server, vec![100]).await;
+        let pending = tokio::spawn({
+            let channel = Arc::clone(&channel);
+            async move {
+                channel
+                    .request(approval_req(), Duration::from_secs(2))
+                    .await
+            }
+        });
+        wait_until(|| !api.0.sends.lock().unwrap().is_empty()).await;
+        let data = button_data(&api.0.sends.lock().unwrap()[0], "Deny");
+        api.push_callback(100, &data);
+        let response = pending.await.unwrap();
+        assert!(matches!(
+            response,
+            InteractionResponse::Approval {
+                outcome: ApprovalOutcome::Denied,
+                ..
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn unauthorized_chat_is_rejected_and_a_later_allowlisted_chat_wins() {
+        let api = SharedApi::new();
+        let server = mount(api.clone()).await;
+        let channel = channel(&server, vec![100]).await;
+        let pending = tokio::spawn({
+            let channel = Arc::clone(&channel);
+            async move {
+                channel
+                    .request(approval_req(), Duration::from_secs(2))
+                    .await
+            }
+        });
+        wait_until(|| !api.0.sends.lock().unwrap().is_empty()).await;
+        let data = button_data(&api.0.sends.lock().unwrap()[0], "Approve once");
+        api.push_callback(999, &data);
+        wait_until(|| {
+            api.0
+                .answers
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|answer| answer.get("text").and_then(Value::as_str) == Some("Unauthorized"))
+        })
+        .await;
+        assert!(api.0.edits.lock().unwrap().is_empty());
+        api.push_callback(100, &data);
+        let response = pending.await.unwrap();
+        assert!(matches!(
+            response,
+            InteractionResponse::Approval {
+                outcome: ApprovalOutcome::Approved,
+                scope: ApprovalScope::Once,
+                ..
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn expired_callback_is_rejected_after_the_deadline() {
+        let api = SharedApi::new();
+        let server = mount(api.clone()).await;
+        let channel = channel(&server, vec![100]).await;
+        let response = channel
+            .request(approval_req(), Duration::from_millis(150))
+            .await;
+        assert!(matches!(
+            response,
+            InteractionResponse::Approval {
+                outcome: ApprovalOutcome::Timeout,
+                ..
+            }
+        ));
+        wait_until(|| !api.0.sends.lock().unwrap().is_empty()).await;
+        wait_until(|| {
+            api.0.edits.lock().unwrap().iter().any(|edit| {
+                edit.get("text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| text.contains("Expired"))
+                    && cleared(edit)
+            })
+        })
+        .await;
+        let data = button_data(&api.0.sends.lock().unwrap()[0], "Deny");
+        api.push_callback(100, &data);
+        wait_until(|| {
+            api.0
+                .answers
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|answer| answer.get("text").and_then(Value::as_str) == Some("Expired"))
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn cancel_edits_the_message_and_clears_buttons() {
+        let api = SharedApi::new();
+        let server = mount(api.clone()).await;
+        let channel = channel(&server, vec![100]).await;
+        let req = approval_req();
+        let request_id = req.request_id.clone();
+        let pending = tokio::spawn({
+            let channel = Arc::clone(&channel);
+            async move { channel.request(req, Duration::from_secs(2)).await }
+        });
+        wait_until(|| !api.0.sends.lock().unwrap().is_empty()).await;
+        channel.cancel(&request_id, "approved").await;
+        wait_until(|| {
+            api.0.edits.lock().unwrap().iter().any(|edit| {
+                edit.get("text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| text.contains("Resolved: approved"))
+                    && cleared(edit)
+            })
+        })
+        .await;
+        let _ = pending.await;
+    }
+
+    #[tokio::test]
+    async fn text_prompt_accepts_a_reply_from_an_allowed_chat() {
+        let api = SharedApi::new();
+        let server = mount(api.clone()).await;
+        let channel = channel(&server, vec![100]).await;
+        let req = InteractionRequest::new(
+            "run-1",
+            InteractionPayload::UserInput {
+                prompt: "Ship name".into(),
+                input: InputSpec {
+                    kind: InputKind::Text,
+                    options: Vec::new(),
+                    default: None,
+                    fallback_default: false,
+                    secret: false,
+                },
+            },
+            Duration::from_secs(2),
+        );
+        let pending = tokio::spawn({
+            let channel = Arc::clone(&channel);
+            async move { channel.request(req, Duration::from_secs(2)).await }
+        });
+        wait_until(|| !api.0.sends.lock().unwrap().is_empty()).await;
+        let sent = api.0.sends.lock().unwrap()[0].clone();
+        assert_eq!(
+            sent.pointer("/reply_markup/force_reply")
+                .and_then(Value::as_bool),
+            Some(true)
+        );
+        api.push_text(999, "stolen", 70);
+        api.push_text(100, "north", 70);
+        let response = pending.await.unwrap();
+        assert_eq!(
+            response,
+            InteractionResponse::UserInput {
+                status: InputStatus::Answered,
+                value: json!("north"),
+            }
+        );
+        let edit = api
+            .0
+            .edits
+            .lock()
+            .unwrap()
+            .last()
+            .cloned()
+            .unwrap_or(Value::Null);
+        let edited = edit.get("text").and_then(Value::as_str).unwrap_or("");
+        assert!(!edited.contains("north"));
+    }
+}

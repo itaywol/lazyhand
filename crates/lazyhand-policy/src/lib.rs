@@ -1,5 +1,6 @@
 mod action;
 mod approval;
+mod composite;
 mod engine;
 mod grants;
 mod interaction;
@@ -11,7 +12,9 @@ pub use action::Action;
 pub use approval::{
     ApprovalDecision, ApprovalKind, ApprovalOutcome, ApprovalRequest, ApprovalScope,
     ApprovalScript, AutoChannel, ScriptRule, ScriptedChannel, TerminalChannel,
+    UnavailableTerminalChannel,
 };
+pub use composite::CompositeInteractionChannel;
 pub use engine::{
     AuthRecord, PermissionError, PermissionRequest, PolicyEngine, RequestOutcome, Verdict,
 };
@@ -19,7 +22,7 @@ pub use grants::{GrantRecordSource, RecordedGrant, action_to_grant, constrain_gr
 pub use interaction::{
     INTERACTION_VERSION, InputKind, InputSpec, InputStatus, InteractionChannel,
     InteractionChannel as ApprovalChannel, InteractionPayload, InteractionRequest,
-    InteractionResponse, PersistTarget,
+    InteractionResponse, PersistTarget, interaction_resolution,
 };
 pub use limits::{
     AccessMode, BoundedEnforcer, EnforcerHandle, FolderRule, HostEnforcer, LimitEnforcer,

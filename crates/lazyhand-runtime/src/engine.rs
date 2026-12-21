@@ -101,6 +101,8 @@ pub struct RunOptions {
     pub approval_channel: Option<Arc<dyn ApprovalChannel>>,
     /// Replace terminal prompts without overriding automated or scripted channels.
     pub terminal_channel: Option<Arc<dyn lazyhand_policy::InteractionChannel>>,
+    /// Asked together with each terminal leg. Terminal replacement keeps this leg.
+    pub companion_channel: Option<Arc<dyn lazyhand_policy::InteractionChannel>>,
     pub test_mocks: Option<Arc<TestMockState>>,
     pub work_base_override: Option<PathBuf>,
     /// Subscribers for the versioned workflow event stream.
@@ -245,6 +247,9 @@ impl Runtime {
         .map_err(RuntimeError::ApprovalScript)?;
         crate::capabilities::prepare_prompts(&mut engine, trace.clone());
         engine.set_allow_persist(opts.mode == RunMode::Normal);
+        if let Some(channel) = &opts.companion_channel {
+            engine.attach_companion(Arc::clone(channel));
+        }
         if let Some(channel) = &opts.terminal_channel {
             engine.replace_terminal_channel(Arc::clone(channel));
         }
@@ -352,6 +357,7 @@ impl Runtime {
             },
             approval_channel: opts.approval_channel.clone(),
             terminal_channel: opts.terminal_channel.clone(),
+            companion_channel: opts.companion_channel.clone(),
             nested_grants: Mutex::new(Vec::new()),
             work_base: opts.work_base_override.clone(),
             workspace,

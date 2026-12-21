@@ -131,6 +131,35 @@ impl Default for TerminalChannel {
     }
 }
 
+/// Terminal leg used when no terminal is attached. Keeps the leg replaceable
+/// without answering the interaction, so another leg can still respond.
+#[derive(Debug, Clone)]
+pub struct UnavailableTerminalChannel {
+    id: String,
+}
+
+impl UnavailableTerminalChannel {
+    pub fn new(id: impl Into<String>) -> Self {
+        Self { id: id.into() }
+    }
+}
+
+#[async_trait]
+impl InteractionChannel for UnavailableTerminalChannel {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn is_terminal(&self) -> bool {
+        true
+    }
+
+    async fn request(&self, req: InteractionRequest, _deadline: Duration) -> InteractionResponse {
+        let approval = matches!(req.payload, InteractionPayload::Approval { .. });
+        InteractionResponse::closed(approval, false)
+    }
+}
+
 #[async_trait]
 impl InteractionChannel for TerminalChannel {
     fn id(&self) -> &str {

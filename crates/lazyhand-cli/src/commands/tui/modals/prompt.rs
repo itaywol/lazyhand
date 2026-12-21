@@ -40,6 +40,10 @@ impl Prompt {
         &self.req.payload
     }
 
+    pub fn request_id(&self) -> &str {
+        &self.req.request_id
+    }
+
     pub fn title(&self) -> &'static str {
         match self.req.payload {
             InteractionPayload::Approval { .. } => "Waiting for approval",

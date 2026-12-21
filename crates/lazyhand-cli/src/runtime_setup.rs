@@ -3,13 +3,17 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use lazyhand_format::{ApprovalChannelSetting, HarnessPackage};
-use lazyhand_policy::{ApprovalChannel, AutoChannel, ScriptedChannel, TerminalChannel};
+use lazyhand_policy::{
+    ApprovalChannel, AutoChannel, ScriptedChannel, TerminalChannel, UnavailableTerminalChannel,
+};
 use lazyhand_providers::{ProviderRegistry, UserConfig};
 use lazyhand_secrets::{ChainSecretProvider, SecretProvider};
 use tokio_util::sync::CancellationToken;
 
 pub(crate) const NON_TTY_TERMINAL_NOTE: &str =
     "approvals.channel is \"terminal\" but stdin/stdout is not a TTY; denying approvals";
+pub(crate) const TELEGRAM_HEADLESS_NOTE: &str =
+    "terminal is not attached; approval requests go to Telegram";
 
 pub(crate) struct ResolvedApprovalChannel {
     /// `None` leaves the manifest channels in effect.
@@ -19,11 +23,13 @@ pub(crate) struct ResolvedApprovalChannel {
 
 /// `--approve` wins over `[approvals].channel`. When neither is set, manifest channels apply.
 /// `script_base` is the workspace root used for a relative script path in `lazyhand.toml`.
+/// `telegram` keeps a terminal leg when stdin is not a TTY so a Telegram companion can answer.
 pub(crate) fn resolve_run_approval_channel(
     cli: Option<&str>,
     configured: Option<&ApprovalChannelSetting>,
     stdio_is_tty: bool,
     script_base: &Path,
+    telegram: bool,
 ) -> Result<ResolvedApprovalChannel> {
     if let Some(mode) = cli {
         return Ok(ResolvedApprovalChannel {
@@ -31,20 +37,24 @@ pub(crate) fn resolve_run_approval_channel(
             note: None,
         });
     }
-    match (configured, stdio_is_tty) {
-        (Some(ApprovalChannelSetting::Terminal), true) => Ok(ResolvedApprovalChannel {
+    match (configured, stdio_is_tty, telegram) {
+        (Some(ApprovalChannelSetting::Terminal), true, _) => Ok(ResolvedApprovalChannel {
             channel: Some(Arc::new(TerminalChannel::default())),
             note: None,
         }),
-        (Some(ApprovalChannelSetting::Terminal), false) => Ok(ResolvedApprovalChannel {
+        (Some(ApprovalChannelSetting::Terminal), false, true) => Ok(ResolvedApprovalChannel {
+            channel: Some(Arc::new(UnavailableTerminalChannel::new("terminal"))),
+            note: Some(TELEGRAM_HEADLESS_NOTE),
+        }),
+        (Some(ApprovalChannelSetting::Terminal), false, false) => Ok(ResolvedApprovalChannel {
             channel: Some(Arc::new(AutoChannel::deny())),
             note: Some(NON_TTY_TERMINAL_NOTE),
         }),
-        (Some(ApprovalChannelSetting::Deny), _) => Ok(ResolvedApprovalChannel {
+        (Some(ApprovalChannelSetting::Deny), _, _) => Ok(ResolvedApprovalChannel {
             channel: Some(Arc::new(AutoChannel::deny())),
             note: None,
         }),
-        (Some(ApprovalChannelSetting::Script(path)), _) => {
+        (Some(ApprovalChannelSetting::Script(path)), _, _) => {
             let script = config_script_path(script_base, path);
             let channel =
                 ScriptedChannel::from_file(&script).map_err(|err| anyhow::anyhow!(err))?;
@@ -53,7 +63,7 @@ pub(crate) fn resolve_run_approval_channel(
                 note: None,
             })
         }
-        (None, _) => Ok(ResolvedApprovalChannel {
+        (None, _, _) => Ok(ResolvedApprovalChannel {
             channel: None,
             note: None,
         }),
@@ -130,6 +140,7 @@ mod tests {
             Some(&ApprovalChannelSetting::Terminal),
             false,
             base,
+            false,
         )
         .unwrap();
         assert_eq!(cli_allow.channel.unwrap().id(), "auto-allow");
@@ -140,19 +151,25 @@ mod tests {
             Some(&ApprovalChannelSetting::Terminal),
             true,
             base,
+            false,
         )
         .unwrap();
         assert_eq!(cli_deny.channel.unwrap().id(), "auto-deny");
         assert!(cli_deny.note.is_none());
 
         let cli_terminal =
-            resolve_run_approval_channel(Some("terminal"), None, false, base).unwrap();
+            resolve_run_approval_channel(Some("terminal"), None, false, base, false).unwrap();
         assert_eq!(cli_terminal.channel.unwrap().id(), "terminal");
         assert!(cli_terminal.note.is_none());
 
-        let configured =
-            resolve_run_approval_channel(None, Some(&ApprovalChannelSetting::Terminal), true, base)
-                .unwrap();
+        let configured = resolve_run_approval_channel(
+            None,
+            Some(&ApprovalChannelSetting::Terminal),
+            true,
+            base,
+            false,
+        )
+        .unwrap();
         assert_eq!(configured.channel.unwrap().id(), "terminal");
         assert!(configured.note.is_none());
 
@@ -161,19 +178,36 @@ mod tests {
             Some(&ApprovalChannelSetting::Terminal),
             false,
             base,
+            false,
         )
         .unwrap();
         assert_eq!(headless.channel.unwrap().id(), "auto-deny");
         assert_eq!(headless.note, Some(NON_TTY_TERMINAL_NOTE));
 
+        let telegram = resolve_run_approval_channel(
+            None,
+            Some(&ApprovalChannelSetting::Terminal),
+            false,
+            base,
+            true,
+        )
+        .unwrap();
+        assert!(telegram.channel.unwrap().is_terminal());
+        assert_eq!(telegram.note, Some(TELEGRAM_HEADLESS_NOTE));
+
         for tty in [true, false] {
-            let resolved =
-                resolve_run_approval_channel(None, Some(&ApprovalChannelSetting::Deny), tty, base)
-                    .unwrap();
+            let resolved = resolve_run_approval_channel(
+                None,
+                Some(&ApprovalChannelSetting::Deny),
+                tty,
+                base,
+                false,
+            )
+            .unwrap();
             assert_eq!(resolved.channel.unwrap().id(), "auto-deny");
             assert!(resolved.note.is_none());
 
-            let manifest = resolve_run_approval_channel(None, None, tty, base).unwrap();
+            let manifest = resolve_run_approval_channel(None, None, tty, base, false).unwrap();
             assert!(manifest.channel.is_none());
             assert!(manifest.note.is_none());
         }
@@ -191,12 +225,18 @@ mod tests {
         let configured = ApprovalChannelSetting::Script("approvals.yaml".into());
 
         let from_toml =
-            resolve_run_approval_channel(None, Some(&configured), false, tmp.path()).unwrap();
+            resolve_run_approval_channel(None, Some(&configured), false, tmp.path(), false)
+                .unwrap();
         assert_eq!(from_toml.channel.unwrap().id(), "scripted");
 
-        let cli_allow =
-            resolve_run_approval_channel(Some("allow"), Some(&configured), false, tmp.path())
-                .unwrap();
+        let cli_allow = resolve_run_approval_channel(
+            Some("allow"),
+            Some(&configured),
+            false,
+            tmp.path(),
+            false,
+        )
+        .unwrap();
         assert_eq!(cli_allow.channel.unwrap().id(), "auto-allow");
 
         let cli_script = resolve_run_approval_channel(
@@ -204,6 +244,7 @@ mod tests {
             Some(&ApprovalChannelSetting::Script("missing.yaml".into())),
             false,
             tmp.path(),
+            false,
         )
         .unwrap();
         assert_eq!(cli_script.channel.unwrap().id(), "scripted");
@@ -213,6 +254,7 @@ mod tests {
             Some(&ApprovalChannelSetting::Script("missing.yaml".into())),
             false,
             tmp.path(),
+            false,
         )
         .map(|_| ())
         .unwrap_err();
@@ -229,6 +271,7 @@ mod tests {
             Some(&ApprovalChannelSetting::Script("bad.yaml".into())),
             false,
             tmp.path(),
+            false,
         )
         .map(|_| ())
         .unwrap_err();

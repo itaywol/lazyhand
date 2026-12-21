@@ -8,6 +8,7 @@ Guidance for coding agents working in this repo. Humans: see [CONTRIBUTING.md](.
 - `crates/lazyhand-runtime` — embedded Lua runtime (Lua 5.5 by default, `lua54` feature), capabilities, REPL, test runner
 - `crates/lazyhand-format` — `manifest.yaml`, `lazyhand.toml` workspace, prompts, overlays, workflow graph, `lazyhand spec`
 - `crates/lazyhand-policy` — permissions, grants, approvals, interactions, limits
+- `crates/lazyhand-channels` — remote approval channels (Telegram). Optional; the CLI `telegram` feature is on by default
 - `crates/lazyhand-providers` — model providers
 - `crates/lazyhand-mcp` — MCP client, lockfile, drift checks
 - `crates/lazyhand-secrets` — secret resolution, keychain/file store, redaction

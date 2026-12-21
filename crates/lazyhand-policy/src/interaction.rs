@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -99,7 +100,7 @@ pub enum InputStatus {
     Unavailable,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum InteractionResponse {
     Approval {
@@ -139,6 +140,24 @@ impl InteractionResponse {
     }
 }
 
+pub fn interaction_resolution(response: &InteractionResponse) -> &'static str {
+    match response {
+        InteractionResponse::Approval { outcome, scope, .. } => match outcome {
+            ApprovalOutcome::Approved if *scope == ApprovalScope::Run => "approved for this run",
+            ApprovalOutcome::Approved => "approved",
+            ApprovalOutcome::Denied => "denied",
+            ApprovalOutcome::Timeout => "expired",
+            ApprovalOutcome::Unavailable => "unavailable",
+        },
+        InteractionResponse::UserInput { status, .. } => match status {
+            InputStatus::Answered => "answered",
+            InputStatus::Cancelled => "cancelled",
+            InputStatus::Timeout => "expired",
+            InputStatus::Unavailable => "unavailable",
+        },
+    }
+}
+
 impl From<ApprovalDecision> for InteractionResponse {
     fn from(decision: ApprovalDecision) -> Self {
         Self::Approval {
@@ -155,10 +174,22 @@ pub trait InteractionChannel: Send + Sync {
     fn is_terminal(&self) -> bool {
         false
     }
+    /// This channel fans an interaction out to more than one destination.
+    fn fans_out(&self) -> bool {
+        false
+    }
     fn matches_raw_target(&self) -> bool {
         false
     }
+    /// Swap a nested terminal leg and keep every other leg. Returns false when
+    /// this channel has no terminal leg, so the caller replaces it wholesale.
+    fn replace_terminal_leg(&self, _channel: &Arc<dyn InteractionChannel>) -> bool {
+        false
+    }
     async fn request(&self, req: InteractionRequest, deadline: Duration) -> InteractionResponse;
+
+    /// The interaction was settled elsewhere. Default is a no-op.
+    async fn cancel(&self, _request_id: &str, _resolution: &str) {}
 
     async fn ask(&self, request: ApprovalRequest, deadline: Duration) -> ApprovalDecision {
         let run_id = request.run_id.clone();

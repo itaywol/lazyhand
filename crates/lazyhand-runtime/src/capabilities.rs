@@ -308,6 +308,7 @@ pub(crate) struct CapabilityCx {
     pub(crate) harness_dir: String,
     pub(crate) approval_channel: Option<Arc<dyn lazyhand_policy::ApprovalChannel>>,
     pub(crate) terminal_channel: Option<Arc<dyn lazyhand_policy::InteractionChannel>>,
+    pub(crate) companion_channel: Option<Arc<dyn lazyhand_policy::InteractionChannel>>,
     pub(crate) nested_grants: Mutex<Vec<RecordedGrant>>,
     pub(crate) work_base: Option<std::path::PathBuf>,
     pub(crate) protected_roots: Vec<std::path::PathBuf>,

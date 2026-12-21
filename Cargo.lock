@@ -2020,6 +2020,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
+name = "lazyhand-channels"
+version = "0.2.2"
+dependencies = [
+ "async-trait",
+ "lazyhand-policy",
+ "reqwest",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "wiremock",
+ "zeroize",
+]
+
+[[package]]
 name = "lazyhand-cli"
 version = "0.2.2"
 dependencies = [
@@ -2035,6 +2050,7 @@ dependencies = [
  "dirs",
  "indexmap",
  "jsonschema",
+ "lazyhand-channels",
  "lazyhand-format",
  "lazyhand-mcp",
  "lazyhand-policy",
