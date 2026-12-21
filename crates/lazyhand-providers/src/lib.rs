@@ -2,6 +2,7 @@ mod agent;
 mod chat_schema;
 mod config;
 mod doctor;
+mod grok_cli;
 mod mock;
 mod ollama;
 mod openai_compat;
@@ -22,6 +23,7 @@ pub use config::{
     UserDefaults, resolve_ollama_env_url,
 };
 pub use doctor::{DoctorEntry, run_providers_doctor};
+pub use grok_cli::{DEFAULT_GROK_COMMAND, GrokCliProvider};
 pub use mock::{
     AgentScriptStep, MockProvider, RecordedFixture, RecordingProvider, fixture_filename,
 };
@@ -33,9 +35,10 @@ pub fn missing_provider_message() -> &'static str {
     "no model provider is configured; set providers.default in manifest.yaml and add [providers.<alias>] to lazyhand.toml"
 }
 
+pub use tool_names::{WireNames, wire_name};
 pub use types::{
-    Answer, CallContext, DecisionProvider, DecisionRequest, DecisionResponse, ProviderCaps,
-    ProviderError, TokenLimits, Usage,
+    Answer, CallContext, CliAgent, DecisionProvider, DecisionRequest, DecisionResponse,
+    ProviderCaps, ProviderError, TokenLimits, Usage,
 };
 
 #[cfg(test)]

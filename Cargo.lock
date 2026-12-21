@@ -2140,6 +2140,7 @@ dependencies = [
  "tokio-util",
  "toml",
  "url",
+ "which",
  "wiremock",
 ]
 

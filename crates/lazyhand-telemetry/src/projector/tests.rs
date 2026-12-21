@@ -218,6 +218,138 @@ fn step_free_interactions_bind_by_position_and_preserve_approval_ancestry() {
 }
 
 #[test]
+fn agent_tool_calls_build_a_live_subgraph_for_replay_and_steps() {
+    let mut p = GraphProjector::new(graph(vec![
+        json!({"kind":"step","meta":{"id":"work"}}),
+        json!({"kind":"agent","meta":{"prompt_id":"draft"}}),
+    ]));
+    p.apply(&event(RunStarted, "r", "", json!({})));
+    p.apply(&event(StepStarted, "s", "r", json!({"name":"work"})));
+    p.apply(&event(AgentStart, "a", "s", json!({"prompt":"draft"})));
+    p.apply(&event(
+        ApprovalRequested,
+        "p",
+        "a",
+        json!({"action":"fs.read","target":"./note.txt"}),
+    ));
+    let waiting = p.snapshot(GraphView::Detailed);
+    let agent = waiting
+        .nodes
+        .iter()
+        .find(|node| node.node.kind == NodeKind::Agent)
+        .unwrap();
+    let calls = agent.subgraph.as_ref().expect("agent subgraph");
+    assert_eq!(calls.nodes.len(), 1);
+    assert_eq!(calls.nodes[0].status, NodeStatus::WaitingApproval);
+    assert_eq!(calls.nodes[0].node.label, "fs.read ./note.txt");
+    let steps = p.snapshot(GraphView::Steps);
+    let step = steps
+        .nodes
+        .iter()
+        .find(|node| node.node.kind == NodeKind::Step)
+        .unwrap();
+    assert_eq!(
+        step.subgraph.as_ref().unwrap().nodes[0].status,
+        NodeStatus::WaitingApproval
+    );
+
+    p.apply(&event(
+        ApprovalResolved,
+        "p",
+        "a",
+        json!({"outcome":"approved"}),
+    ));
+    p.apply(&event(
+        CapabilityStarted,
+        "c1",
+        "a",
+        json!({"action":"fs.read","target":"./note.txt"}),
+    ));
+    let running = p.snapshot(GraphView::Detailed);
+    let call = &running
+        .nodes
+        .iter()
+        .find(|node| node.node.kind == NodeKind::Agent)
+        .unwrap()
+        .subgraph
+        .as_ref()
+        .unwrap()
+        .nodes[0];
+    assert_eq!(call.status, NodeStatus::Running);
+
+    p.apply(&event(
+        CapabilityFinished,
+        "c1",
+        "a",
+        json!({"status":"ok","duration_ms":12}),
+    ));
+    p.apply(&event(
+        CapabilityStarted,
+        "c2",
+        "a",
+        json!({"action":"introspect.run"}),
+    ));
+    p.apply(&event(
+        CapabilityFinished,
+        "c2",
+        "a",
+        json!({"status":"error","duration_ms":3}),
+    ));
+    p.apply(&event(AgentEnd, "a", "s", json!({})));
+    p.apply(&event(StepFinished, "s", "r", json!({})));
+    p.apply(&event(RunFinished, "r", "", json!({})));
+
+    let detailed = p.snapshot(GraphView::Detailed);
+    let agent = detailed
+        .nodes
+        .iter()
+        .find(|node| node.node.kind == NodeKind::Agent)
+        .unwrap();
+    let calls = agent.subgraph.as_ref().unwrap();
+    assert_eq!(calls.nodes.len(), 2);
+    assert_eq!(calls.nodes[0].status, NodeStatus::Ok);
+    assert_eq!(calls.nodes[0].duration_ms, 12);
+    assert_eq!(calls.nodes[1].status, NodeStatus::Error);
+    assert_eq!(calls.edges.len(), 1);
+    assert_eq!(calls.edges[0].from, calls.nodes[0].node.id);
+    assert_eq!(calls.edges[0].to, calls.nodes[1].node.id);
+    let json = serde_json::to_value(&detailed).unwrap();
+    assert_eq!(json["nodes"][1]["subgraph"]["nodes"][0]["status"], "ok");
+
+    let mut replay = GraphProjector::new(graph(vec![
+        json!({"kind":"step","meta":{"id":"work"}}),
+        json!({"kind":"agent","meta":{"prompt_id":"draft"}}),
+    ]));
+    for e in [
+        event(RunStarted, "r", "", json!({})),
+        event(StepStarted, "s", "r", json!({"name":"work"})),
+        event(AgentStart, "a", "s", json!({"prompt":"draft"})),
+        event(
+            CapabilityStarted,
+            "c1",
+            "a",
+            json!({"action":"fs.read","target":"./note.txt"}),
+        ),
+        event(
+            CapabilityFinished,
+            "c1",
+            "a",
+            json!({"status":"ok","duration_ms":12}),
+        ),
+        event(AgentEnd, "a", "s", json!({})),
+        event(StepFinished, "s", "r", json!({})),
+        event(RunFinished, "r", "", json!({})),
+    ] {
+        replay.apply(&e);
+    }
+    let replayed = replay.snapshot(GraphView::Detailed);
+    assert_eq!(
+        replayed.nodes[1].subgraph.as_ref().unwrap().nodes[0].status,
+        NodeStatus::Ok
+    );
+}
+
+#[test]
 fn unknown_wire_names_round_trip_without_mutating_the_graph() {
     let raw = json!("future.feature");
     let kind: EventKind = serde_json::from_value(raw.clone()).unwrap();

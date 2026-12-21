@@ -84,6 +84,7 @@ pub(crate) fn provider_def(spec: &PresetSpec, model: &str, base_url: &str) -> Pr
         reasoning_effort: None,
         max_context_tokens: Some(spec.max_context_tokens),
         max_output_tokens: Some(spec.max_output_tokens),
+        command: None,
     }
 }
 
@@ -93,6 +94,7 @@ pub(crate) fn kind_name(kind: ProviderKind) -> &'static str {
         ProviderKind::Systemone => "systemone",
         ProviderKind::Ollama => "ollama",
         ProviderKind::OpenaiCompat => "openai_compat",
+        ProviderKind::GrokCli => "grok_cli",
     }
 }
 

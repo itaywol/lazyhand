@@ -13,6 +13,7 @@ pub enum ProviderKind {
     Systemone,
     Ollama,
     OpenaiCompat,
+    GrokCli,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,6 +39,9 @@ pub struct ProviderDef {
     /// Per-turn completion cap for agent calls against this model.
     #[serde(default)]
     pub max_output_tokens: Option<u64>,
+    /// Optional CLI binary. `bin` is accepted as an alias. Defaults to `grok` on `PATH`.
+    #[serde(default, alias = "bin", skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -231,6 +235,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn grok_cli_accepts_command_and_bin_alias() {
+        let parsed: UserConfig = toml::from_str(
+            r#"
+[providers.grok]
+kind = "grok_cli"
+command = "/opt/grok"
+
+[providers.other]
+kind = "grok_cli"
+bin = "grok-next"
+"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.providers["grok"].kind, ProviderKind::GrokCli);
+        assert_eq!(
+            parsed.providers["grok"].command.as_deref(),
+            Some("/opt/grok")
+        );
+        assert_eq!(
+            parsed.providers["other"].command.as_deref(),
+            Some("grok-next")
+        );
+    }
+
+    #[test]
     fn defaults_parse_and_older_configs_stay_valid() {
         let older: UserConfig = toml::from_str(
             r#"
@@ -278,6 +307,7 @@ model = "gpt-4o-mini"
             reasoning_effort: None,
             max_context_tokens: Some(128_000),
             max_output_tokens: Some(16_384),
+            command: None,
         };
         UserConfig::save_provider_file(&path, "openai", &def, "openai").unwrap();
         let text = std::fs::read_to_string(&path).unwrap();

@@ -3,11 +3,12 @@ use std::collections::HashMap;
 use crate::agent::{AgentMessage, AgentToolCall, AgentTurn, ToolDefinition};
 use crate::types::ProviderError;
 
-pub(crate) struct WireNames {
+#[derive(Clone)]
+pub struct WireNames {
     originals: HashMap<String, String>,
 }
 
-pub(crate) fn wire_name(name: &str) -> String {
+pub fn wire_name(name: &str) -> String {
     name.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
@@ -20,7 +21,7 @@ pub(crate) fn wire_name(name: &str) -> String {
 }
 
 impl WireNames {
-    pub(crate) fn new(provider: &str, tools: &[ToolDefinition]) -> Result<Self, ProviderError> {
+    pub fn new(provider: &str, tools: &[ToolDefinition]) -> Result<Self, ProviderError> {
         let mut originals: HashMap<String, String> = HashMap::new();
         for tool in tools {
             let wire = wire_name(&tool.name);
@@ -73,6 +74,18 @@ impl WireNames {
             }
         }
         turn
+    }
+
+    pub fn resolve(&self, raw: &str) -> Option<&str> {
+        if let Some((_, original)) = self
+            .originals
+            .iter()
+            .find(|(_, original)| original.as_str() == raw)
+        {
+            return Some(original);
+        }
+        let wire = raw.strip_prefix("lazyhand__").unwrap_or(raw);
+        self.originals.get(wire).map(String::as_str)
     }
 }
 

@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use crate::{EventKind, GraphEffect, NodeRef, WorkflowEvent};
 
+mod agent_calls;
 #[cfg(test)]
 mod tests;
 mod types;
@@ -20,6 +21,9 @@ struct Frame {
     children: HashMap<String, usize>,
     usage: UsageTotal,
     location: Option<(String, usize)>,
+    runtime: bool,
+    pending_call: Option<String>,
+    last_call: Option<String>,
 }
 
 struct Span {
@@ -40,6 +44,7 @@ pub struct GraphProjector {
     active: HashMap<String, Span>,
     order: Vec<String>,
     now: u64,
+    static_frames: usize,
 }
 
 impl GraphProjector {
@@ -49,12 +54,14 @@ impl GraphProjector {
             active: HashMap::new(),
             order: Vec::new(),
             now: 0,
+            static_frames: 0,
         };
-        projector.add_frame(graph);
+        projector.add_frame(graph, false);
+        projector.static_frames = projector.frames.len();
         projector
     }
 
-    fn add_frame(&mut self, mut graph: WorkflowGraph) -> usize {
+    fn add_frame(&mut self, mut graph: WorkflowGraph, runtime: bool) -> usize {
         let index = self.frames.len();
         let mut children = Vec::new();
         let mut states = HashMap::new();
@@ -71,9 +78,12 @@ impl GraphProjector {
             children: HashMap::new(),
             usage: UsageTotal::default(),
             location: None,
+            runtime,
+            pending_call: None,
+            last_call: None,
         });
         for (id, child) in children {
-            let child_index = self.add_frame(child);
+            let child_index = self.add_frame(child, false);
             self.frames[index].children.insert(id, child_index);
         }
         index
@@ -112,37 +122,51 @@ impl GraphProjector {
         if is_run && reference.parent_span_id.is_none() {
             self.reset();
         }
-        let parent = reference.parent_span_id.and_then(|id| self.active.get(id));
-        let frame = if is_run && reference.parent_span_id.is_some() {
-            parent.and_then(|span| {
-                self.frames[span.frame?]
-                    .children
-                    .get(span.node.as_ref()?)
-                    .copied()
-            })
-        } else {
-            parent.map_or(Some(0), |span| span.frame)
-        };
-        let node = frame.and_then(|index| {
-            if parent.is_some_and(|span| span.kind == EventKind::ApprovalRequested) {
-                return None;
-            }
-            let frame = &mut self.frames[index];
-            let parent_node = parent
-                .filter(|_| !is_run)
-                .and_then(|p| p.node.as_ref())
-                .and_then(|id| frame.graph.nodes.iter().find(|n| &n.id == id));
-            let node = frame.match_node(event, reference, parent_node)?;
-            let id = node.id.clone();
-            let state = frame.states.get_mut(&id)?;
-            state.started_at_ms.get_or_insert(event.ts_ms);
-            state.status = if is_run {
-                NodeStatus::Ok
-            } else {
-                NodeStatus::Running
-            };
-            (!is_run).then_some(id)
+        let parent_is_approval = reference
+            .parent_span_id
+            .and_then(|id| self.active.get(id))
+            .is_some_and(|span| span.kind == EventKind::ApprovalRequested);
+        let agent_tool = reference.parent_span_id.and_then(|id| {
+            let span = self.active.get(id)?;
+            (span.kind == EventKind::AgentStart && agent_calls::agent_tool_event(event))
+                .then(|| (span.frame, span.node.clone()))
         });
+        let (frame, node) = if let Some((agent_frame, agent_node)) = agent_tool {
+            self.start_agent_tool(event, agent_frame, agent_node, wait)
+        } else {
+            let parent = reference.parent_span_id.and_then(|id| self.active.get(id));
+            let frame = if is_run && reference.parent_span_id.is_some() {
+                parent.and_then(|span| {
+                    self.frames[span.frame?]
+                        .children
+                        .get(span.node.as_ref()?)
+                        .copied()
+                })
+            } else {
+                parent.map_or(Some(0), |span| span.frame)
+            };
+            let node = frame.and_then(|index| {
+                if parent_is_approval {
+                    return None;
+                }
+                let frame = &mut self.frames[index];
+                let parent_node = parent
+                    .filter(|_| !is_run)
+                    .and_then(|p| p.node.as_ref())
+                    .and_then(|id| frame.graph.nodes.iter().find(|n| &n.id == id));
+                let node = frame.match_node(event, reference, parent_node)?;
+                let id = node.id.clone();
+                let state = frame.states.get_mut(&id)?;
+                state.started_at_ms.get_or_insert(event.ts_ms);
+                state.status = if is_run {
+                    NodeStatus::Ok
+                } else {
+                    NodeStatus::Running
+                };
+                (!is_run).then_some(id)
+            });
+            (frame, node)
+        };
         let waiting = wait.then(|| {
             if event.event == EventKind::ApprovalRequested || event.data["kind"] == "approval" {
                 NodeStatus::WaitingApproval
@@ -183,9 +207,14 @@ impl GraphProjector {
     fn reset(&mut self) {
         self.active.clear();
         self.order.clear();
+        self.frames.truncate(self.static_frames);
+        let static_frames = self.static_frames;
         for frame in &mut self.frames {
             frame.location = None;
             frame.usage = UsageTotal::default();
+            frame.pending_call = None;
+            frame.last_call = None;
+            frame.children.retain(|_, child| *child < static_frames);
             for state in frame.states.values_mut() {
                 *state = State::default();
             }
@@ -231,6 +260,12 @@ impl GraphProjector {
                 .as_u64()
                 .unwrap_or_else(|| event.ts_ms.saturating_sub(span.started));
             state.duration_ms = state.duration_ms.saturating_add(elapsed);
+            if span.kind == EventKind::ApprovalRequested
+                && frame.pending_call.as_deref() == Some(id.as_str())
+                && status == NodeStatus::Error
+            {
+                frame.pending_call = None;
+            }
         }
     }
 
@@ -298,7 +333,7 @@ impl GraphProjector {
     fn snapshot_frame(&self, index: usize, view: GraphView) -> GraphSnapshot {
         let frame = &self.frames[index];
         let graph = frame.view(view);
-        let nodes = graph
+        let mut nodes: Vec<_> = graph
             .nodes
             .iter()
             .cloned()
@@ -328,10 +363,14 @@ impl GraphProjector {
                         }
                     }
                 }
-                let subgraph = frame
-                    .children
-                    .get(&node.id)
-                    .map(|i| Box::new(self.snapshot_frame(*i, view)));
+                let subgraph = frame.children.get(&node.id).map(|i| {
+                    let child_view = if self.frames[*i].runtime {
+                        GraphView::Detailed
+                    } else {
+                        view
+                    };
+                    Box::new(self.snapshot_frame(*i, child_view))
+                });
                 NodeSnapshot {
                     node,
                     status,
@@ -343,6 +382,9 @@ impl GraphProjector {
                 }
             })
             .collect();
+        if view == GraphView::Steps && !frame.runtime {
+            self.attach_hidden_agent_calls(index, &mut nodes);
+        }
         GraphSnapshot {
             schema: "lazyhand.graph/1",
             harness: graph.harness.clone(),
@@ -356,6 +398,9 @@ impl GraphProjector {
 
 impl Frame {
     fn view(&self, view: GraphView) -> &WorkflowGraph {
+        if self.runtime {
+            return &self.graph;
+        }
         match view {
             GraphView::Detailed => &self.graph,
             GraphView::Steps => self

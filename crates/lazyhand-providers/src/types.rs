@@ -76,6 +76,13 @@ pub struct DecisionResponse {
     pub raw: Value,
 }
 
+/// Launch settings for a CLI agent that owns its own tool loop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliAgent {
+    pub command: String,
+    pub model: String,
+}
+
 /// Configured per-model token ceilings from `lazyhand.toml`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TokenLimits {
@@ -176,6 +183,9 @@ pub enum ProviderError {
     #[error("provider `{provider}` call cancelled")]
     Cancelled { provider: String },
 
+    #[error("provider `{provider}` {message}")]
+    Unsupported { provider: String, message: String },
+
     #[error(
         "unknown provider alias `{0}`; add [providers.{0}] to lazyhand.toml (kind, model, and base_url)"
     )]
@@ -210,6 +220,11 @@ pub trait DecisionProvider: Send + Sync {
 
     /// Tool-calling backend when this provider can run an agent loop.
     fn as_agent(&self) -> Option<&dyn crate::agent::AgentBackend> {
+        None
+    }
+
+    /// CLI agent that owns its own tool loop. The runtime still dispatches tools.
+    fn cli_agent(&self) -> Option<crate::CliAgent> {
         None
     }
 

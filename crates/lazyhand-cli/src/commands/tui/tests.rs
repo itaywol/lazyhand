@@ -90,7 +90,7 @@ fn workspace_views_and_neutral_runner_picker() {
     press(&mut app, Char('g'));
     let narrow = render(&mut app, 56, 24);
     assert!(
-        narrow.contains("Detailed") && narrow.contains("fs.read"),
+        narrow.contains("Detailed") && (narrow.contains("fs.read") || narrow.contains("╭─ fs")),
         "{narrow}"
     );
     press(&mut app, Char('w'));
@@ -367,7 +367,7 @@ end"#,
     let mut previous = 0;
     for item in [
         "Call",
-        "second ▾",
+        "[-]",
         "Collect data",
         "Return · second",
         "Resume",
@@ -386,7 +386,9 @@ end"#,
     assert!(render(&mut app, 100, 40).contains("▶ ○ Collect data"));
     press(&mut app, Char(' '));
     let folded = render(&mut app, 100, 40);
-    assert!(folded.contains("▶ ○ second ▸") && !folded.contains("Collect data"));
+    assert!(
+        folded.contains("▶ ○ second") && folded.contains("[+") && !folded.contains("Collect data")
+    );
     assert_eq!(folded.matches('▼').count(), 4);
     press(&mut app, Down);
     press(&mut app, Char(' '));
@@ -501,7 +503,8 @@ fn approval_shows_exact_target_and_only_persists_when_offered() {
         );
         let text = render(&mut app, 94, 24);
         assert!(
-            text.contains("fs.read") && text.contains("data/example.txt"),
+            (text.contains("fs.read") || text.contains("╭─ fs"))
+                && text.contains("data/example.txt"),
             "{text}"
         );
         assert_eq!(text.contains("[o] overrides"), allowed);
@@ -574,6 +577,169 @@ fn input_prompts_mask_text_select_choices_and_cancel() {
         );
         assert_eq!(value, expected);
     }
+}
+
+#[test]
+fn workflow_renders_live_agent_tool_calls_and_folds_them() {
+    use KeyCode::*;
+    use lazyhand_telemetry::{EventKind::*, WorkflowEvent};
+    let (tmp, mut app) = fixture();
+    std::fs::create_dir_all(tmp.path().join("prompts")).unwrap();
+    std::fs::write(
+        tmp.path().join("prompts/draft.md"),
+        "---\nname: draft\noutput:\n  type: object\n  additionalProperties: true\n---\nDraft.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.path().join("harness.lua"),
+        r#"function harness.main()
+  step("work", function()
+    agent.run("draft")
+  end)
+end"#,
+    )
+    .unwrap();
+    app.reload().unwrap();
+    press(&mut app, Char('z'));
+    for (event, span, parent, data) in [
+        (RunStarted, "root", None, json!({})),
+        (StepStarted, "step", Some("root"), json!({"name":"work"})),
+        (AgentStart, "agent", Some("step"), json!({"prompt":"draft"})),
+        (
+            CapabilityStarted,
+            "read",
+            Some("agent"),
+            json!({"action":"fs.read","target":"./note.txt"}),
+        ),
+    ] {
+        app.workflow.apply(&WorkflowEvent {
+            v: 1,
+            seq: 1,
+            trace_id: "trace".into(),
+            ts_ms: 1,
+            run_id: "run".into(),
+            event,
+            span_id: span.into(),
+            parent_span_id: parent.map(str::to_owned),
+            data,
+        });
+    }
+    let live = render(&mut app, 110, 40);
+    assert!(
+        live.contains("╭─ step")
+            && live.contains("╭─ fs")
+            && live.contains("read")
+            && live.contains("note.txt"),
+        "{live}"
+    );
+    app.workflow.apply(&WorkflowEvent {
+        v: 1,
+        seq: 2,
+        trace_id: "trace".into(),
+        ts_ms: 2,
+        run_id: "run".into(),
+        event: ApprovalRequested,
+        span_id: "approve".into(),
+        parent_span_id: Some("agent".into()),
+        data: json!({"action":"fs.write","target":"./out.txt"}),
+    });
+    let waiting = render(&mut app, 110, 40);
+    assert!(
+        waiting.contains("write") && waiting.contains("out.txt") && waiting.contains('!'),
+        "{waiting}"
+    );
+    app.workflow.apply(&WorkflowEvent {
+        v: 1,
+        seq: 3,
+        trace_id: "trace".into(),
+        ts_ms: 3,
+        run_id: "run".into(),
+        event: ApprovalResolved,
+        span_id: "approve".into(),
+        parent_span_id: Some("agent".into()),
+        data: json!({"outcome":"approved"}),
+    });
+    app.workflow.apply(&WorkflowEvent {
+        v: 1,
+        seq: 4,
+        trace_id: "trace".into(),
+        ts_ms: 4,
+        run_id: "run".into(),
+        event: CapabilityFinished,
+        span_id: "read".into(),
+        parent_span_id: Some("agent".into()),
+        data: json!({"status":"ok","duration_ms":8}),
+    });
+    app.workflow.apply(&WorkflowEvent {
+        v: 1,
+        seq: 5,
+        trace_id: "trace".into(),
+        ts_ms: 5,
+        run_id: "run".into(),
+        event: CapabilityStarted,
+        span_id: "write".into(),
+        parent_span_id: Some("agent".into()),
+        data: json!({"action":"fs.write","target":"./out.txt"}),
+    });
+    app.workflow.apply(&WorkflowEvent {
+        v: 1,
+        seq: 6,
+        trace_id: "trace".into(),
+        ts_ms: 6,
+        run_id: "run".into(),
+        event: CapabilityFinished,
+        span_id: "write".into(),
+        parent_span_id: Some("agent".into()),
+        data: json!({"status":"error","duration_ms":4}),
+    });
+    let finished = render(&mut app, 110, 40);
+    assert!(
+        finished.contains('✓') && finished.contains('✗') && finished.contains("out.txt"),
+        "{finished}"
+    );
+    press(&mut app, Char('g'));
+    let detailed = render(&mut app, 110, 40);
+    let agent_at = detailed
+        .find("[-]")
+        .unwrap_or_else(|| panic!("agent card missing\n{detailed}"));
+    let tool_at = detailed
+        .find("note.txt")
+        .unwrap_or_else(|| panic!("tool call missing\n{detailed}"));
+    assert!(
+        detailed.contains("╭─ agent")
+            && detailed.contains("╭─ fs")
+            && detailed.contains("[-]")
+            && tool_at > agent_at,
+        "{detailed}"
+    );
+    let agent_line = detailed[..agent_at].matches('\n').count();
+    let tool_line = detailed[..tool_at].matches('\n').count();
+    let step_line = detailed
+        .find("Work")
+        .map(|at| detailed[..at].matches('\n').count());
+    assert!(tool_line > agent_line, "{detailed}");
+    if let Some(step_line) = step_line {
+        assert_ne!(tool_line, step_line, "{detailed}");
+    }
+    press(&mut app, Char(' '));
+    let folded = render(&mut app, 110, 40);
+    assert!(
+        !folded.contains("note.txt")
+            && folded.contains("[+")
+            && folded.contains("╭─ agent")
+            && folded.contains('╯'),
+        "{folded}"
+    );
+    press(&mut app, Char(' '));
+    press(&mut app, Char('c'));
+    let list = render(&mut app, 110, 40);
+    assert!(
+        list.contains("fs.read") && list.contains("fs.write"),
+        "{list}"
+    );
+    let snapshot = app.workflow.snapshot().expect("snapshot");
+    let encoded = serde_json::to_value(&snapshot).unwrap();
+    assert!(encoded.to_string().contains("\"subgraph\""), "{encoded}");
 }
 
 #[test]

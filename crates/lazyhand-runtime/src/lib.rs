@@ -100,6 +100,7 @@ fn mcp_lock_diagnostics(pkg: &lazyhand_format::HarnessPackage) -> Vec<lazyhand_f
 
 #[cfg(test)]
 mod tests {
+    mod grok_cli;
     mod interactions;
 
     use std::io::IsTerminal;

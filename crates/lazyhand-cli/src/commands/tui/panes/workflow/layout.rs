@@ -4,7 +4,7 @@ use lazyhand_format::{EdgeKind, GraphView, NodeKind};
 use lazyhand_telemetry::{GraphSnapshot, NodeSnapshot, NodeStatus};
 use ratatui::text::Line;
 
-use super::label;
+use super::{card_label, fold_mark, hidden_count};
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Scale {
@@ -28,6 +28,8 @@ pub(super) struct Card<'a> {
     pub width: usize,
     pub height: usize,
     pub text: Vec<String>,
+    pub cascade: usize,
+    pub badge: String,
 }
 
 impl Card<'_> {
@@ -36,7 +38,7 @@ impl Card<'_> {
     }
 
     pub fn bottom(&self) -> usize {
-        self.top() + self.height - 1
+        self.top() + self.height - 1 + self.cascade
     }
 }
 
@@ -102,15 +104,40 @@ impl<'a> Scene<'a> {
                 width: 0,
                 height: 0,
                 text: vec![],
+                cascade: 0,
+                badge: String::new(),
             });
             if node.node.kind == NodeKind::Exit {
                 exit = Some(index);
             }
             let mut end = index;
             if !folded && let Some(child) = &node.subgraph {
-                end = self
-                    .append(child, Some(index), depth + 1, folded)
-                    .unwrap_or(index);
+                let nested = !child.nodes.is_empty()
+                    && !child
+                        .nodes
+                        .iter()
+                        .any(|child_node| child_node.node.kind == NodeKind::Entry);
+                if nested {
+                    let first = self.cards.len();
+                    self.append(child, None, depth + 1, folded);
+                    let last = self.cards.len().saturating_sub(1);
+                    if first <= last {
+                        self.links.push(Link {
+                            from: index,
+                            to: first,
+                            kind: EdgeKind::Next,
+                            lane: None,
+                            bend: 1,
+                            arrival: 2,
+                            highlighted: false,
+                        });
+                        end = last;
+                    }
+                } else {
+                    end = self
+                        .append(child, Some(index), depth + 1, folded)
+                        .unwrap_or(index);
+                }
             }
             ports.insert(&node.node.id, (index, end));
         }
@@ -251,16 +278,24 @@ impl<'a> Scene<'a> {
             for &index in row {
                 let card = &mut self.cards[index];
                 let terminal = matches!(card.node.node.kind, NodeKind::Entry | NodeKind::Exit);
-                let name = label(card.node, card.harness, card.depth, view, folded);
+                let name = card_label(card.node, card.harness, card.depth, view);
+                card.badge = fold_mark(card.node, folded).unwrap_or_default();
+                card.cascade = 0;
+                let collapsed_stack = folded
+                    .then(|| hidden_count(card.node))
+                    .flatten()
+                    .map(|count| if count >= 2 { 2 } else { 1 })
+                    .unwrap_or(0);
                 card.width = card_width - 4 * card.depth.min(2).min((card_width - 15) / 4);
+                let text_width = card.width
+                    - if terminal || scale == Scale::Compact {
+                        2
+                    } else {
+                        6
+                    };
                 card.text = wrap(
                     &name,
-                    card.width
-                        - if terminal || scale == Scale::Compact {
-                            2
-                        } else {
-                            6
-                        },
+                    text_width,
                     if terminal || scale == Scale::Compact {
                         1
                     } else if card.width < 21 {
@@ -274,17 +309,25 @@ impl<'a> Scene<'a> {
                 } else {
                     2 + card.text.len() + usize::from(scale == Scale::Expanded)
                 };
-                height = height.max(card.height);
+                if card.height > 1 {
+                    card.cascade = collapsed_stack;
+                }
+                height = height.max(card.height + card.cascade);
             }
+            let front = row
+                .iter()
+                .map(|&index| self.cards[index].height)
+                .max()
+                .unwrap_or(1);
             for &index in row {
                 let card = &mut self.cards[index];
-                card.center.y = y + height / 2;
-                card.height = height;
+                card.height = front;
+                card.center.y = y + front / 2;
             }
             y += height;
         }
         self.size = Point {
-            x: total,
+            x: total + 2,
             y: y + rails[rows.len()].height(),
         };
     }

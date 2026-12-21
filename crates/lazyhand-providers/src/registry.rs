@@ -5,6 +5,7 @@ use indexmap::IndexMap;
 use lazyhand_secrets::{SecretName, SecretProvider};
 
 use crate::config::{DEFAULT_OLLAMA_MODEL, DEFAULT_OLLAMA_URL, ProviderKind, UserConfig};
+use crate::grok_cli::{DEFAULT_GROK_COMMAND, GrokCliProvider};
 use crate::mock::{MockProvider, RecordingProvider};
 use crate::ollama::OllamaProvider;
 use crate::openai_compat::OpenAiCompatProvider;
@@ -79,6 +80,16 @@ impl ProviderRegistry {
                         Arc::clone(&secrets),
                     )
                     .with_reasoning_effort(def.reasoning_effort.clone())
+                    .with_token_limits(limits),
+                ),
+                ProviderKind::GrokCli => Arc::new(
+                    GrokCliProvider::new(
+                        alias.clone(),
+                        def.command
+                            .clone()
+                            .unwrap_or_else(|| DEFAULT_GROK_COMMAND.into()),
+                        def.model.clone().unwrap_or_else(|| "grok".into()),
+                    )
                     .with_token_limits(limits),
                 ),
             };

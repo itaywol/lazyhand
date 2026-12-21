@@ -2,43 +2,35 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use indexmap::IndexMap;
-use lazyhand_format::{
-    ActionKind, ApprovalRuleSpec, GrantDuration, GrantSpec, PromptInputValue, PromptTemplate,
-    RenderedPrompt, RuleEffect, capability_doc, resolve_draft_file,
-};
-use lazyhand_policy::{Action, constrain_grants};
+use lazyhand_format::{PromptInputValue, PromptTemplate, RenderedPrompt};
 use lazyhand_providers::{
-    AgentCompletion, AgentMessage, AgentRole, CallContext, ProviderError, ToolDefinition,
-    TurnFinish, Usage, build_questions_json_schema, ensure_json_schema,
-    parse_chat_structured_answers, parse_validated_json,
+    AgentCompletion, AgentMessage, AgentRole, CallContext, ProviderError, TurnFinish, Usage,
+    build_questions_json_schema, ensure_json_schema, parse_chat_structured_answers,
+    parse_validated_json,
 };
 use lazyhand_telemetry::{EventKind, SpanStatus, redact_json_value};
-use mlua::{Function, Lua, LuaSerdeExt, Table, Value as LuaValue};
+use mlua::{Lua, LuaSerdeExt, Table, Value as LuaValue};
 use serde_json::{Value as JsonValue, json};
 
+mod allow;
+mod bridge;
+mod cli;
+mod dispatch;
+mod tools;
+
+use allow::resolve_allow;
+use dispatch::{dispatch_tool, record_tool_step, tool_outcome};
+use tools::tool_definitions;
+
 use crate::capabilities::fault::{Fault, KIND_LIMIT};
-use crate::capabilities::mcp::{self, McpFail, McpScope};
 use crate::capabilities::prompt::{self, AgentBrief, estimate_text};
-use crate::capabilities::{CapabilityCx, SensitiveValue, elevate_with_events};
+use crate::capabilities::{CapabilityCx, SensitiveValue};
 use crate::engine::RunMode;
 
 const AGENT_SYSTEM_OPENER: &str = "You are an agent running inside a Lazyhand harness. You can act only through the tools listed below, within the grants and budgets shown; there is no other network, file, or shell access.";
 const TRUNCATED_EXCERPT_CHARS: usize = 2_000;
 
-#[derive(Debug, PartialEq, Eq)]
-struct AllowSet {
-    names: Vec<String>,
-    mcp: Option<McpScope>,
-    narrowed: Option<NarrowedAllow>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct NarrowedAllow {
-    grants: Vec<GrantSpec>,
-    asks: Vec<GrantSpec>,
-}
-
-enum ToolFailure {
+pub(super) enum ToolFailure {
     Message(String),
     Value(JsonValue),
 }
@@ -73,12 +65,12 @@ pub(crate) fn install_agent(lua: &Lua, cx: Arc<CapabilityCx>) -> mlua::Result<()
     lua.globals().set("agent", agent)
 }
 
-struct Limits {
-    max_steps: u32,
-    max_tokens: u64,
-    max_output_tokens: u64,
-    max_context_tokens: u64,
-    timeout_ms: u64,
+pub(super) struct Limits {
+    pub(super) max_steps: u32,
+    pub(super) max_tokens: u64,
+    pub(super) max_output_tokens: u64,
+    pub(super) max_context_tokens: u64,
+    pub(super) timeout_ms: u64,
 }
 
 #[derive(Default, serde::Serialize)]
@@ -153,20 +145,26 @@ async fn run_agent(
             return Err(runtime(err.to_string()));
         }
     };
-    let Some(backend) = provider.as_agent() else {
+    let cli = provider.cli_agent();
+    let backend = provider.as_agent();
+    if cli.is_none() && backend.is_none() {
         span.set_status(SpanStatus::Error);
         span.finish();
         return Err(runtime(format!(
             "provider `{provider_alias}` does not support agent tool calling"
         )));
-    };
+    }
 
     let channel = cx
         .approval_channel
         .as_ref()
         .map(|ch| ch.id().to_string())
         .unwrap_or_else(|| cx.policy.default_channel_name().to_string());
-    let model = backend.model().to_string();
+    let model = cli
+        .as_ref()
+        .map(|cli| cli.model.clone())
+        .or_else(|| backend.map(|backend| backend.model().to_string()))
+        .unwrap_or_default();
     let utc_date = prompt::utc_date();
     let harnesses = if allow.names.iter().any(|name| name == "harness.run") {
         prompt::callable_harnesses(
@@ -279,7 +277,69 @@ async fn run_agent(
         );
     }
 
+    if let Some(cli) = cli.as_ref() {
+        let system = messages
+            .first()
+            .map(|message| message.content.clone())
+            .unwrap_or_default();
+        let user = messages
+            .get(1)
+            .map(|message| message.content.clone())
+            .unwrap_or_else(|| "Begin.".into());
+        match cli::run_cli_agent(cli::CliRun {
+            lua,
+            cx,
+            provider_alias: &provider_alias,
+            prompt_id,
+            allow: &allow,
+            limits: &limits,
+            tools: &tools,
+            system: &system,
+            user: &user,
+            schema: &schema,
+            cli,
+            deadline,
+        })
+        .await
+        {
+            Ok(outcome) => match cli::finish_cli_outcome(tpl, outcome, cx.trace.redactor()) {
+                Ok(finished) => {
+                    steps = finished.steps;
+                    usage = finished.usage;
+                    turns_used = finished.turns_used;
+                    span.set_attr("turns_used", json!(turns_used));
+                    span.set_attr("usage", json!(usage));
+                    stop_reason = finished.stop_reason;
+                    artifact = finished.artifact;
+                    last_validation_err = finished.validation_error;
+                    if stop_reason == "cancelled" {
+                        span.set_status(SpanStatus::Cancelled);
+                    } else if let Some(err) = &last_validation_err {
+                        span.set_attr("validation_error", json!(err));
+                        span.set_status(SpanStatus::Error);
+                    }
+                }
+                Err(err) => {
+                    span.set_attr("steps", json!(err.steps));
+                    span.set_status(SpanStatus::Error);
+                    span.finish();
+                    return Err(runtime(err.message));
+                }
+            },
+            Err(err) => {
+                let redacted = cx.trace.redactor().redact(&err);
+                span.set_attr("steps", json!(steps));
+                span.set_status(SpanStatus::Error);
+                span.finish();
+                return Err(runtime(redacted));
+            }
+        }
+    }
+
     for step in 0..limits.max_steps {
+        if cli.is_some() {
+            break;
+        }
         if cx.cancel.is_cancelled() {
             stop_reason = "cancelled".into();
             span.set_status(SpanStatus::Cancelled);
@@ -309,6 +369,7 @@ async fn run_agent(
             redactor: cx.trace.redactor().clone(),
         };
         let reply = backend
+            .expect("agent backend")
             .complete(
                 AgentCompletion {
                     prompt_name: prompt_id.to_string(),
@@ -385,17 +446,15 @@ async fn run_agent(
                         break;
                     }
                     let outcome = dispatch_tool(lua, cx, &provider_alias, &allow, call).await;
-                    let (ok, result) = match outcome {
-                        Ok(value) => (true, value),
-                        Err(ToolFailure::Message(err)) => (false, json!({ "error": err })),
-                        Err(ToolFailure::Value(value)) => (false, value),
-                    };
-                    steps.push(json!({
-                        "tool": call.name,
-                        "arguments": call.arguments,
-                        "ok": ok,
-                        "result": result,
-                    }));
+                    let (ok, result) = tool_outcome(outcome);
+                    record_tool_step(
+                        &mut steps,
+                        cx.trace.redactor(),
+                        &call.name,
+                        &call.arguments,
+                        ok,
+                        &result,
+                    );
                     messages.push(AgentMessage::tool(
                         &call.id,
                         &call.name,
@@ -494,7 +553,6 @@ async fn run_agent(
     out.set("stop_reason", stop_reason)?;
     Ok(out)
 }
-
 fn truncated_turn_summary(
     turn: &lazyhand_providers::AgentTurn,
     cap: u64,
@@ -661,7 +719,7 @@ fn output_schema(tpl: &PromptTemplate) -> Result<JsonValue, String> {
     Ok(build_questions_json_schema(&tpl.meta.questions))
 }
 
-fn validate_artifact(tpl: &PromptTemplate, raw: &str) -> Result<JsonValue, String> {
+pub(super) fn validate_artifact(tpl: &PromptTemplate, raw: &str) -> Result<JsonValue, String> {
     if let Some(schema) = &tpl.meta.output {
         return parse_validated_json(raw, schema).map_err(|err| err.to_string());
     }
@@ -747,298 +805,6 @@ fn optional_u64(opts: Option<&Table>, key: &str) -> mlua::Result<Option<u64>> {
     };
     opts.get(key)
 }
-
-fn resolve_allow(lua: &Lua, cx: &CapabilityCx, opts: Option<&Table>) -> mlua::Result<AllowSet> {
-    let Some(opts) = opts else {
-        return Ok(AllowSet {
-            names: Vec::new(),
-            mcp: None,
-            narrowed: None,
-        });
-    };
-    let listed = match opts.get::<LuaValue>("allow")? {
-        LuaValue::Nil => {
-            return Ok(AllowSet {
-                names: Vec::new(),
-                mcp: None,
-                narrowed: None,
-            });
-        }
-        LuaValue::Table(table) => table,
-        _ => {
-            return Err(runtime(
-                "agent.run allow must be a list of capability names or grants",
-            ));
-        }
-    };
-    let mut strings = Vec::new();
-    let mut grants = Vec::new();
-    for item in listed.sequence_values::<LuaValue>() {
-        match item? {
-            LuaValue::String(text) => strings.push(text.to_str()?.to_string()),
-            LuaValue::Table(grant) => {
-                let parsed = lua
-                    .from_value::<GrantSpec>(LuaValue::Table(grant))
-                    .map_err(|err| runtime(format!("invalid agent.run allow grant: {err}")))?;
-                grants.push(parsed);
-            }
-            _ => {
-                return Err(runtime(
-                    "agent.run allow entries must be capability names or grants",
-                ));
-            }
-        }
-    }
-    let mut allow = expand_allow(&strings).map_err(runtime)?;
-    for grant in &grants {
-        push_unique(
-            &mut allow.names,
-            grant_tool_name(grant.action).map_err(runtime)?,
-        );
-    }
-    if !grants.is_empty() {
-        allow.narrowed = Some(narrow_allow(cx, &grants).map_err(runtime)?);
-    }
-    if let Some(scope) = &allow.mcp {
-        for selector in &scope.entries {
-            mcp::selector_within_policy(cx, selector).map_err(runtime)?;
-        }
-    }
-    for name in &allow.names {
-        if name == "mcp.search" || name == "mcp.call" || name.starts_with("mcp.") {
-            continue;
-        }
-        let kind = tool_kind(name).expect("expand_allow only returns known tools");
-        if !cx.policy.permits_action_kind(kind) {
-            return Err(runtime(format!(
-                "agent allow `{name}` widens the parent policy"
-            )));
-        }
-    }
-    Ok(allow)
-}
-
-fn expand_allow(listed: &[String]) -> Result<AllowSet, String> {
-    let mut names = Vec::new();
-    let mut selectors = Vec::new();
-    for item in listed {
-        match item.as_str() {
-            "fs.*" => {
-                for name in ["fs.read", "fs.write", "fs.list", "fs.exists"] {
-                    push_unique(&mut names, name.to_string());
-                }
-            }
-            "judge" | "judge.call" => push_unique(&mut names, "judge".into()),
-            "fs.read"
-            | "fs.write"
-            | "fs.list"
-            | "fs.exists"
-            | "shell.run"
-            | "http.request"
-            | "harness.run"
-            | "drafts.write"
-            | "introspect.run"
-            | "introspect.spec"
-            | "introspect.workspace" => push_unique(&mut names, item.clone()),
-            "introspect.*" => {
-                for name in ["introspect.run", "introspect.spec", "introspect.workspace"] {
-                    push_unique(&mut names, name.to_string());
-                }
-            }
-            other if other.starts_with("mcp.") => {
-                let selector = mcp::parse_mcp_selector(other)?;
-                selectors.push(selector);
-                push_unique(&mut names, other.to_string());
-                push_unique(&mut names, "mcp.search".into());
-                push_unique(&mut names, "mcp.call".into());
-            }
-            other => {
-                return Err(format!(
-                    "unknown agent allow `{other}`; expected fs.*, fs.read, fs.write, fs.list, fs.exists, shell.run, http.request, judge, harness.run, drafts.write, introspect.*, introspect.run, introspect.spec, introspect.workspace, mcp.*, mcp.<server>, or mcp.<server>.<tool>"
-                ));
-            }
-        }
-    }
-    Ok(AllowSet {
-        names,
-        mcp: (!selectors.is_empty()).then(|| mcp::scope_from(selectors)),
-        narrowed: None,
-    })
-}
-
-fn grant_tool_name(action: ActionKind) -> Result<String, String> {
-    let name = match action {
-        ActionKind::FsRead => "fs.read",
-        ActionKind::FsWrite => "fs.write",
-        ActionKind::ShellRun => "shell.run",
-        ActionKind::HttpRequest => "http.request",
-        ActionKind::JudgeCall => "judge",
-        ActionKind::HarnessRun => "harness.run",
-        ActionKind::DraftsWrite => "drafts.write",
-        ActionKind::IntrospectRun => "introspect.run",
-        ActionKind::IntrospectSpec => "introspect.spec",
-        ActionKind::IntrospectWorkspace => "introspect.workspace",
-        other => {
-            return Err(format!(
-                "agent allow grant `{other}` is not an agent tool; use a capability name"
-            ));
-        }
-    };
-    Ok(name.into())
-}
-
-fn ask_grants(rules: &[ApprovalRuleSpec]) -> Vec<GrantSpec> {
-    rules
-        .iter()
-        .filter(|rule| rule.effect == RuleEffect::Ask)
-        .map(|rule| GrantSpec {
-            id: rule.id.clone(),
-            action: rule.action,
-            when: rule.when.clone(),
-            duration: GrantDuration::Ongoing,
-            max_uses: None,
-        })
-        .collect()
-}
-
-fn when_unusable(when: &lazyhand_format::WhenSpec) -> bool {
-    fn empty(values: &Option<Vec<String>>) -> bool {
-        values.as_ref().is_some_and(Vec::is_empty)
-    }
-    empty(&when.program)
-        || empty(&when.dir)
-        || empty(&when.path_within)
-        || empty(&when.host)
-        || empty(&when.provider)
-        || empty(&when.secret)
-        || empty(&when.custom_name)
-        || empty(&when.target)
-        || empty(&when.prompt)
-        || empty(&when.server)
-        || empty(&when.tool)
-}
-
-fn narrow_allow(cx: &CapabilityCx, caps: &[GrantSpec]) -> Result<NarrowedAllow, String> {
-    let grants = constrain_grants(&cx.effective.grants, caps);
-    let asks = constrain_grants(&ask_grants(&cx.effective.approvals.rules), caps);
-    for cap in caps {
-        let usable = |list: &[GrantSpec]| {
-            list.iter()
-                .any(|grant| grant.action == cap.action && !when_unusable(&grant.when))
-        };
-        if usable(&grants) || usable(&asks) {
-            continue;
-        }
-        let mentioned = grants.iter().any(|grant| grant.action == cap.action)
-            || asks.iter().any(|grant| grant.action == cap.action);
-        if mentioned {
-            return Err(format!(
-                "agent allow `{}` does not overlap the parent policy",
-                cap.action
-            ));
-        }
-        return Err(format!(
-            "agent allow `{}` widens the parent policy",
-            cap.action
-        ));
-    }
-    Ok(NarrowedAllow { grants, asks })
-}
-
-fn ceiling_covers(cx: &CapabilityCx, grants: &[GrantSpec], action: &Action) -> bool {
-    grants
-        .iter()
-        .any(|grant| cx.policy.matches_grant(grant, action))
-}
-
-fn push_unique(out: &mut Vec<String>, value: String) {
-    if !out.iter().any(|existing| existing == &value) {
-        out.push(value);
-    }
-}
-
-fn tool_kind(name: &str) -> Option<ActionKind> {
-    match name {
-        "fs.read" | "fs.list" | "fs.exists" => Some(ActionKind::FsRead),
-        "fs.write" => Some(ActionKind::FsWrite),
-        "shell.run" => Some(ActionKind::ShellRun),
-        "http.request" => Some(ActionKind::HttpRequest),
-        "judge" => Some(ActionKind::JudgeCall),
-        "harness.run" => Some(ActionKind::HarnessRun),
-        "drafts.write" => Some(ActionKind::DraftsWrite),
-        "introspect.run" => Some(ActionKind::IntrospectRun),
-        "introspect.spec" => Some(ActionKind::IntrospectSpec),
-        "introspect.workspace" => Some(ActionKind::IntrospectWorkspace),
-        _ => None,
-    }
-}
-
-fn tool_definitions(allow: &[String]) -> Vec<ToolDefinition> {
-    allow
-        .iter()
-        .filter_map(|name| tool_definition(name))
-        .collect()
-}
-
-fn tool_definition(name: &str) -> Option<ToolDefinition> {
-    let doc = capability_doc(name)?;
-    let parameters = tool_parameters(name)?;
-    Some(ToolDefinition {
-        name: name.to_string(),
-        description: doc.notes.to_string(),
-        parameters,
-    })
-}
-
-fn tool_parameters(name: &str) -> Option<JsonValue> {
-    Some(match name {
-        "fs.read" | "fs.list" | "fs.exists" => {
-            json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false})
-        }
-        "fs.write" => {
-            json!({"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"],"additionalProperties":false})
-        }
-        "shell.run" => {
-            json!({"type":"object","properties":{"program":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string"}},"required":["program"],"additionalProperties":false})
-        }
-        "http.request" => {
-            json!({"type":"object","properties":{"method":{"type":"string"},"url":{"type":"string"},"body":{"type":"string"}},"required":["url"],"additionalProperties":false})
-        }
-        "judge" => {
-            json!({"type":"object","properties":{"prompt":{"type":"string"},"inputs":{"type":"object"},"provider":{"type":"string"}},"required":["prompt"],"additionalProperties":false})
-        }
-        "harness.run" => {
-            json!({"type":"object","properties":{"target":{"type":"string"},"inputs":{"type":"object"}},"required":["target"],"additionalProperties":false})
-        }
-        "drafts.write" => {
-            json!({"type":"object","properties":{"name":{"type":"string"},"path":{"type":"string"},"content":{"type":"string"}},"required":["name","path","content"],"additionalProperties":false})
-        }
-        "introspect.run" | "introspect.workspace" => {
-            json!({"type":"object","properties":{},"additionalProperties":false})
-        }
-        "introspect.spec" => {
-            json!({
-                "type": "object",
-                "properties": {
-                    "section": {
-                        "type": "string",
-                        "enum": ["capabilities", "capability", "manifest", "prompt", "test", "workspace"]
-                    },
-                    "name": { "type": "string" }
-                },
-                "additionalProperties": false
-            })
-        }
-        "mcp.search" => {
-            json!({"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false})
-        }
-        "mcp.call" => {
-            json!({"type":"object","properties":{"server":{"type":"string"},"tool":{"type":"string"},"arguments":{"type":"object"}},"required":["server","tool"],"additionalProperties":false})
-        }
-        _ => return None,
-    })
-}
-
 fn provider_alias(cx: &CapabilityCx, opts: Option<&Table>) -> mlua::Result<String> {
     let from_opts = match opts {
         Some(opts) => opts.get::<Option<String>>("provider")?,
@@ -1125,353 +891,14 @@ fn extract_context(
     }
 }
 
-async fn dispatch_tool(
-    lua: &Lua,
-    cx: &CapabilityCx,
-    provider_alias: &str,
-    allow: &AllowSet,
-    call: &lazyhand_providers::AgentToolCall,
-) -> Result<JsonValue, ToolFailure> {
-    if !allow.names.iter().any(|name| name == &call.name) {
-        return Err(format!(
-            "`{}` is outside this agent allow {:?}",
-            call.name, allow.names
-        )
-        .into());
-    }
-    if call.name == "mcp.search" || call.name == "mcp.call" {
-        return dispatch_mcp(cx, allow, call).await;
-    }
-    let action = action_for(cx, provider_alias, &call.name, &call.arguments)?;
-    if let Some(narrowed) = &allow.narrowed {
-        let covered = ceiling_covers(cx, &narrowed.grants, &action)
-            || ceiling_covers(cx, &narrowed.asks, &action);
-        if !covered {
-            return Err(format!(
-                "`{}` ({}) is outside the narrowed agent allow",
-                call.name,
-                action.target_summary()
-            )
-            .into());
-        }
-    }
-    if let lazyhand_policy::Verdict::Deny { .. } = cx.policy.evaluate(&action) {
-        if let Some(reason) = cx.policy.explicit_denial(&action) {
-            return Err(reason.into());
-        }
-        if allow.narrowed.is_some()
-            && !ceiling_covers(cx, &allow.narrowed.as_ref().unwrap().asks, &action)
-        {
-            return Err(format!(
-                "`{}` ({}) is outside the narrowed agent allow",
-                call.name,
-                action.target_summary()
-            )
-            .into());
-        }
-        elevate_with_events(
-            cx,
-            action,
-            &format!("agent `{}` requests elevation", call.name),
-        )
-        .await
-        .map_err(|err| err.to_string())?;
-    }
-    invoke_lua(lua, cx, provider_alias, &call.name, &call.arguments)
-        .await
-        .map_err(ToolFailure::from)
-}
-
-async fn dispatch_mcp(
-    cx: &CapabilityCx,
-    allow: &AllowSet,
-    call: &lazyhand_providers::AgentToolCall,
-) -> Result<JsonValue, ToolFailure> {
-    let Some(scope) = &allow.mcp else {
-        return Err("mcp tools are outside this agent allow".to_string().into());
-    };
-    let result = match call.name.as_str() {
-        "mcp.search" => {
-            let query = call
-                .arguments
-                .get("query")
-                .and_then(JsonValue::as_str)
-                .unwrap_or("");
-            mcp::mcp_search(cx, query, Some(scope)).await
-        }
-        "mcp.call" => {
-            let server = required_string(&call.arguments, "server")?;
-            let tool = required_string(&call.arguments, "tool")?;
-            let args = call
-                .arguments
-                .get("arguments")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
-            mcp::mcp_call(cx, &server, &tool, &args, Some(scope)).await
-        }
-        other => return Err(format!("unknown agent tool `{other}`").into()),
-    };
-    result.map_err(|err| match err {
-        McpFail::Drift(value) => ToolFailure::Value(value),
-        McpFail::Message(message) => ToolFailure::Message(cx.trace.redactor().redact(&message)),
-    })
-}
-
-fn action_for(
-    cx: &CapabilityCx,
-    provider_alias: &str,
-    name: &str,
-    args: &JsonValue,
-) -> Result<Action, String> {
-    match name {
-        "fs.read" | "fs.list" | "fs.exists" => {
-            let path = required_string(args, "path")?;
-            let resolved = cx
-                .policy
-                .resolver()
-                .resolve_path(&path)
-                .map_err(|err| err.to_string())?;
-            Ok(Action::FsRead { path: resolved })
-        }
-        "fs.write" => {
-            let path = required_string(args, "path")?;
-            let resolved = cx
-                .policy
-                .resolver()
-                .resolve_path(&path)
-                .map_err(|err| err.to_string())?;
-            Ok(Action::FsWrite { path: resolved })
-        }
-        "shell.run" => {
-            let program = required_string(args, "program")?;
-            let shell_args = string_list(args, "args");
-            let cwd_raw = args.get("cwd").and_then(|v| v.as_str()).unwrap_or("./");
-            let resolved_prog = cx
-                .policy
-                .resolver()
-                .resolve_program(&program)
-                .map_err(|err| err.to_string())?;
-            let cwd = cx
-                .policy
-                .resolver()
-                .resolve_path(cwd_raw)
-                .map_err(|err| err.to_string())?;
-            Ok(Action::ShellRun {
-                program: resolved_prog,
-                program_name: program,
-                args: shell_args,
-                cwd,
-            })
-        }
-        "http.request" => {
-            let url = required_string(args, "url")?;
-            let method = args
-                .get("method")
-                .and_then(|v| v.as_str())
-                .unwrap_or("GET")
-                .to_ascii_uppercase();
-            let host = lazyhand_providers::extract_host_from_url(&url).unwrap_or_default();
-            Ok(Action::HttpRequest { method, url, host })
-        }
-        "judge" => {
-            let prompt = required_string(args, "prompt")?;
-            let provider = args
-                .get("provider")
-                .and_then(|v| v.as_str())
-                .unwrap_or(provider_alias)
-                .to_string();
-            Ok(Action::JudgeCall { provider, prompt })
-        }
-        "harness.run" => Ok(Action::HarnessRun {
-            target: required_string(args, "target")?,
-        }),
-        "drafts.write" => {
-            let name = required_string(args, "name")?;
-            let rel = required_string(args, "path")?;
-            let workspace = cx
-                .workspace
-                .as_ref()
-                .ok_or_else(|| "drafts.write requires a workspace (lazyhand.toml)".to_string())?;
-            let path = resolve_draft_file(workspace, &name, &rel)?;
-            Ok(Action::DraftsWrite { name, rel, path })
-        }
-        "introspect.run" => Ok(Action::Introspect {
-            method: "run".into(),
-        }),
-        "introspect.spec" => Ok(Action::Introspect {
-            method: "spec".into(),
-        }),
-        "introspect.workspace" => Ok(Action::Introspect {
-            method: "workspace".into(),
-        }),
-        other => Err(format!("unknown agent tool `{other}`")),
-    }
-}
-
-async fn invoke_lua(
-    lua: &Lua,
-    cx: &CapabilityCx,
-    provider_alias: &str,
-    name: &str,
-    args: &JsonValue,
-) -> Result<JsonValue, String> {
-    let value = match name {
-        "fs.read" | "fs.list" | "fs.exists" => {
-            let method = name.trim_start_matches("fs.");
-            let path = required_string(args, "path")?;
-            let func = lua_method(lua, "fs", method)?;
-            func.call_async::<LuaValue>(path)
-                .await
-                .map_err(|err| err.to_string())?
-        }
-        "fs.write" => {
-            let path = required_string(args, "path")?;
-            let content = required_string(args, "content")?;
-            let func = lua_method(lua, "fs", "write")?;
-            func.call_async::<LuaValue>((path, content))
-                .await
-                .map_err(|err| err.to_string())?
-        }
-        "shell.run" => {
-            let opts = lua.create_table().map_err(|err| err.to_string())?;
-            opts.set("program", required_string(args, "program")?)
-                .map_err(|err| err.to_string())?;
-            opts.set("args", string_list(args, "args"))
-                .map_err(|err| err.to_string())?;
-            if let Some(cwd) = args.get("cwd").and_then(|v| v.as_str()) {
-                opts.set("cwd", cwd).map_err(|err| err.to_string())?;
-            }
-            let func = lua_method(lua, "shell", "run")?;
-            func.call_async::<LuaValue>(opts)
-                .await
-                .map_err(|err| err.to_string())?
-        }
-        "http.request" => {
-            let opts = lua.create_table().map_err(|err| err.to_string())?;
-            opts.set(
-                "method",
-                args.get("method").and_then(|v| v.as_str()).unwrap_or("GET"),
-            )
-            .map_err(|err| err.to_string())?;
-            opts.set("url", required_string(args, "url")?)
-                .map_err(|err| err.to_string())?;
-            if let Some(body) = args.get("body").and_then(|v| v.as_str()) {
-                opts.set("body", body).map_err(|err| err.to_string())?;
-            }
-            let func = lua_method(lua, "http", "request")?;
-            func.call_async::<LuaValue>(opts)
-                .await
-                .map_err(|err| err.to_string())?
-        }
-        "judge" => {
-            let opts = lua.create_table().map_err(|err| err.to_string())?;
-            opts.set("prompt", required_string(args, "prompt")?)
-                .map_err(|err| err.to_string())?;
-            let provider = args
-                .get("provider")
-                .and_then(|v| v.as_str())
-                .unwrap_or(provider_alias);
-            opts.set("provider", provider)
-                .map_err(|err| err.to_string())?;
-            if let Some(inputs) = args.get("inputs") {
-                opts.set(
-                    "inputs",
-                    lua.to_value(inputs).map_err(|err| err.to_string())?,
-                )
-                .map_err(|err| err.to_string())?;
-            }
-            let func: Function = lua.globals().get("judge").map_err(|err| err.to_string())?;
-            func.call_async::<LuaValue>(opts)
-                .await
-                .map_err(|err| cx.trace.redactor().redact(&err.to_string()))?
-        }
-        "harness.run" => {
-            let target = required_string(args, "target")?;
-            let inputs = args.get("inputs").cloned().unwrap_or(json!({}));
-            let inputs = lua.to_value(&inputs).map_err(|err| err.to_string())?;
-            let harness: Table = lua
-                .globals()
-                .get("harness")
-                .map_err(|err| err.to_string())?;
-            let func: Function = harness.get("run").map_err(|err| err.to_string())?;
-            func.call_async::<LuaValue>((target, inputs, LuaValue::Nil))
-                .await
-                .map_err(|err| cx.trace.redactor().redact(&err.to_string()))?
-        }
-        "drafts.write" => {
-            let func = lua_method(lua, "drafts", "write")?;
-            func.call_async::<LuaValue>((
-                required_string(args, "name")?,
-                required_string(args, "path")?,
-                required_string(args, "content")?,
-            ))
-            .await
-            .map_err(|err| cx.trace.redactor().redact(&err.to_string()))?
-        }
-        "introspect.run" | "introspect.workspace" => {
-            let method = name.trim_start_matches("introspect.");
-            let func = lua_method(lua, "introspect", method)?;
-            func.call_async::<LuaValue>(())
-                .await
-                .map_err(|err| cx.trace.redactor().redact(&err.to_string()))?
-        }
-        "introspect.spec" => {
-            let section = args
-                .get("section")
-                .and_then(|v| v.as_str())
-                .map(str::to_string);
-            if section.as_deref().map(str::trim) == Some("full") {
-                return Err(
-                    "introspect.spec(\"full\") is disabled for agents; request one section/name instead (e.g. section: \"capability\", name: \"http.request\" or section: \"manifest\", name: \"grants\")"
-                        .into(),
-                );
-            }
-            let item_name = args
-                .get("name")
-                .and_then(|v| v.as_str())
-                .map(str::to_string);
-            let func = lua_method(lua, "introspect", "spec")?;
-            func.call_async::<LuaValue>((section, item_name))
-                .await
-                .map_err(|err| cx.trace.redactor().redact(&err.to_string()))?
-        }
-        other => return Err(format!("unknown agent tool `{other}`")),
-    };
-    lua.from_value(value).map_err(|err| err.to_string())
-}
-
-fn lua_method(lua: &Lua, table: &str, method: &str) -> Result<Function, String> {
-    let tbl: Table = lua.globals().get(table).map_err(|err| err.to_string())?;
-    tbl.get(method).map_err(|err| err.to_string())
-}
-
-fn required_string(args: &JsonValue, key: &str) -> Result<String, String> {
-    args.get(key)
-        .and_then(|value| value.as_str())
-        .map(str::to_string)
-        .ok_or_else(|| format!("`{key}` must be a string"))
-}
-
-fn string_list(args: &JsonValue, key: &str) -> Vec<String> {
-    args.get(key)
-        .and_then(|value| value.as_array())
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| item.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn token_total(usage: &Usage) -> u64 {
+pub(super) fn token_total(usage: &Usage) -> u64 {
     usage
         .input_tokens
         .unwrap_or(0)
         .saturating_add(usage.output_tokens.unwrap_or(0))
 }
 
-fn runtime(message: impl Into<String>) -> mlua::Error {
+pub(super) fn runtime(message: impl Into<String>) -> mlua::Error {
     mlua::Error::RuntimeError(message.into())
 }
 
@@ -1641,34 +1068,6 @@ mod tests {
         compact_messages(&mut again, limit);
         assert_eq!(messages, again);
         assert!(estimate_messages(&messages) <= limit);
-    }
-
-    #[test]
-    fn allow_expands_fs_star_and_rejects_unknown() {
-        let allow = expand_allow(&["fs.*".into(), "judge.call".into()])
-            .unwrap()
-            .names;
-        assert_eq!(
-            allow,
-            vec![
-                "fs.read".to_string(),
-                "fs.write".to_string(),
-                "fs.list".to_string(),
-                "fs.exists".to_string(),
-                "judge".to_string(),
-            ]
-        );
-        let err = expand_allow(&["secret.use".into()]).unwrap_err();
-        assert!(err.contains("unknown agent allow"), "{err}");
-        let introspect = expand_allow(&["introspect.*".into()]).unwrap().names;
-        assert_eq!(
-            introspect,
-            vec![
-                "introspect.run".to_string(),
-                "introspect.spec".to_string(),
-                "introspect.workspace".to_string(),
-            ]
-        );
     }
 
     #[test]

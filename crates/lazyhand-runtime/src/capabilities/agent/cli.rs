@@ -1,0 +1,527 @@
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use lazyhand_format::PromptTemplate;
+use lazyhand_providers::{AgentToolCall, CliAgent, ToolDefinition, Usage};
+use lazyhand_telemetry::{EventKind, redact_json_value};
+use mlua::Lua;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::Command;
+
+use super::allow::AllowSet;
+use super::bridge::McpBridge;
+use super::dispatch::{dispatch_tool, record_tool_step, tool_outcome};
+use super::{Limits, token_total, validate_artifact};
+use crate::capabilities::CapabilityCx;
+
+const DISALLOWED_TOOLS: &str = "run_terminal_command,read_file,search_replace,list_dir,grep,kill_command_or_subagent,todo_write,get_command_or_subagent_output,spawn_subagent,scheduler_create,scheduler_delete,scheduler_list,monitor,workflow,enter_plan_mode,exit_plan_mode,ask_user_question,send_feedback,web_fetch,image_gen,image_edit,image_to_video,reference_to_video,write,update_goal";
+const TOOL_TIMEOUT_SEC: u64 = 6000;
+
+pub(super) struct CliOutcome {
+    pub artifact_raw: Option<Value>,
+    pub text: String,
+    pub steps: Vec<Value>,
+    pub usage: Usage,
+    pub turns_used: u32,
+    pub stop_reason: String,
+}
+
+struct IsolatedHome {
+    dir: tempfile::TempDir,
+}
+
+impl IsolatedHome {
+    fn create(bridge_url: &str, token: &str) -> Result<Self, String> {
+        let dir = tempfile::Builder::new()
+            .prefix("lazyhand-grok-")
+            .tempdir()
+            .map_err(|err| format!("GROK_HOME create failed: {err}"))?;
+        let path = dir.path();
+        if let Some(home) = std::env::var_os("HOME") {
+            let auth = PathBuf::from(home).join(".grok").join("auth.json");
+            if auth.is_file() {
+                let link = path.join("auth.json");
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(&auth, &link)
+                    .map_err(|err| format!("auth symlink failed: {err}"))?;
+                #[cfg(windows)]
+                std::os::windows::fs::symlink_file(&auth, &link)
+                    .map_err(|err| format!("auth symlink failed: {err}"))?;
+            }
+        }
+        let skills = path.join("bundled").join("skills");
+        let config = format!(
+            "[compat.claude]\nmcps = false\n\n[compat.cursor]\nmcps = false\n\n[workflows]\nenabled = false\n\n[skills]\nignore = [\"{}\"]\n\n[mcp_servers.lazyhand]\nurl = \"{bridge_url}\"\nheaders = {{ Authorization = \"Bearer {token}\" }}\ntool_timeout_sec = {TOOL_TIMEOUT_SEC}\n",
+            skills.display()
+        );
+        std::fs::write(path.join("config.toml"), config)
+            .map_err(|err| format!("GROK_HOME config failed: {err}"))?;
+        Ok(Self { dir })
+    }
+
+    fn path(&self) -> &Path {
+        self.dir.path()
+    }
+}
+
+pub(super) struct CliRun<'a> {
+    pub lua: &'a Lua,
+    pub cx: &'a CapabilityCx,
+    pub provider_alias: &'a str,
+    pub prompt_id: &'a str,
+    pub allow: &'a AllowSet,
+    pub limits: &'a Limits,
+    pub tools: &'a [ToolDefinition],
+    pub system: &'a str,
+    pub user: &'a str,
+    pub schema: &'a Value,
+    pub cli: &'a CliAgent,
+    pub deadline: Instant,
+}
+
+pub(super) async fn run_cli_agent(run: CliRun<'_>) -> Result<CliOutcome, String> {
+    let CliRun {
+        lua,
+        cx,
+        provider_alias,
+        prompt_id,
+        allow,
+        limits,
+        tools,
+        system,
+        user,
+        schema,
+        cli,
+        deadline,
+    } = run;
+    let mut bridge = McpBridge::start(tools.to_vec()).await?;
+    let home = IsolatedHome::create(&bridge.url, &bridge.token)?;
+    let command = resolve_command(&cli.command)?;
+    let mut child = spawn_grok(SpawnGrok {
+        command: &command,
+        grok_home: home.path(),
+        cx,
+        limits,
+        system,
+        user,
+        schema,
+        model: cli.model.as_str(),
+    })?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "grok stdout missing".to_string())?;
+    let mut lines = BufReader::new(stdout).lines();
+    let mut outcome = CliOutcome {
+        artifact_raw: None,
+        text: String::new(),
+        steps: Vec::new(),
+        usage: Usage {
+            input_tokens: Some(0),
+            output_tokens: Some(0),
+            ..Default::default()
+        },
+        turns_used: 0,
+        stop_reason: "finished".into(),
+    };
+    let mut stderr = child.stderr.take();
+    loop {
+        if cx.cancel.is_cancelled() {
+            let _ = child.kill().await;
+            outcome.stop_reason = "cancelled".into();
+            break;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill().await;
+            outcome.stop_reason = "timeout".into();
+            break;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        tokio::select! {
+            biased;
+            _ = cx.cancel.cancelled() => {
+                let _ = child.kill().await;
+                outcome.stop_reason = "cancelled".into();
+                break;
+            }
+            request = bridge.recv() => {
+                let Some(request) = request else { break; };
+                let result = dispatch_bridge(lua, cx, provider_alias, allow, &request.name, request.arguments, &mut outcome.steps).await;
+                let _ = request.reply.send(result);
+            }
+            line = lines.next_line() => {
+                match line {
+                    Ok(Some(line)) => apply_stream_event(cx, prompt_id, provider_alias, &cli.model, &line, &mut outcome),
+                    Ok(None) => break,
+                    Err(err) => {
+                        let _ = child.kill().await;
+                        return Err(format!("grok stream failed: {err}"));
+                    }
+                }
+            }
+            status = child.wait() => {
+                drain_lines(cx, prompt_id, provider_alias, &cli.model, &mut lines, &mut outcome).await;
+                match status {
+                    Ok(status) if status.success() || outcome.artifact_raw.is_some() || !outcome.text.is_empty() => {}
+                    Ok(status) => {
+                        let err = read_stderr(stderr.take()).await;
+                        return Err(format!("grok exited {status}: {err}"));
+                    }
+                    Err(err) => return Err(format!("grok wait failed: {err}")),
+                }
+                break;
+            }
+            _ = tokio::time::sleep(remaining.min(Duration::from_millis(200))) => {}
+        }
+        if outcome.turns_used > limits.max_steps {
+            let _ = child.kill().await;
+            outcome.stop_reason = "max_steps".into();
+            break;
+        }
+        if token_total(&outcome.usage) > limits.max_tokens {
+            let _ = child.kill().await;
+            outcome.stop_reason = "max_tokens".into();
+            break;
+        }
+    }
+    let _ = child.kill().await;
+    while let Ok(Some(request)) =
+        tokio::time::timeout(Duration::from_millis(10), bridge.recv()).await
+    {
+        let result = dispatch_bridge(
+            lua,
+            cx,
+            provider_alias,
+            allow,
+            &request.name,
+            request.arguments,
+            &mut outcome.steps,
+        )
+        .await;
+        let _ = request.reply.send(result);
+    }
+    drop(home);
+    Ok(outcome)
+}
+
+async fn dispatch_bridge(
+    lua: &Lua,
+    cx: &CapabilityCx,
+    provider_alias: &str,
+    allow: &AllowSet,
+    name: &str,
+    arguments: Value,
+    steps: &mut Vec<Value>,
+) -> Value {
+    let call = AgentToolCall {
+        id: format!("cli_{}", steps.len() + 1),
+        name: name.to_string(),
+        arguments: arguments.clone(),
+    };
+    let outcome = dispatch_tool(lua, cx, provider_alias, allow, &call).await;
+    let (ok, result) = tool_outcome(outcome);
+    record_tool_step(steps, cx.trace.redactor(), name, &arguments, ok, &result);
+    let redacted = redact_json_value(cx.trace.redactor(), result);
+    json!({
+        "content": [{ "type": "text", "text": redacted.to_string() }],
+        "isError": !ok
+    })
+}
+
+struct SpawnGrok<'a> {
+    command: &'a Path,
+    grok_home: &'a Path,
+    cx: &'a CapabilityCx,
+    limits: &'a Limits,
+    system: &'a str,
+    user: &'a str,
+    schema: &'a Value,
+    model: &'a str,
+}
+
+fn spawn_grok(spawn: SpawnGrok<'_>) -> Result<tokio::process::Child, String> {
+    let SpawnGrok {
+        command,
+        grok_home,
+        cx,
+        limits,
+        system,
+        user,
+        schema,
+        model,
+    } = spawn;
+    let mut cmd = Command::new(command);
+    cmd.arg("-p")
+        .arg(user)
+        .arg("--system-prompt-override")
+        .arg(system)
+        .arg("--output-format")
+        .arg("stream-json")
+        .arg("--max-turns")
+        .arg(limits.max_steps.to_string())
+        .arg("--disallowed-tools")
+        .arg(DISALLOWED_TOOLS)
+        .arg("--no-subagents")
+        .arg("--no-plan")
+        .arg("--disable-web-search")
+        .arg("--no-memory")
+        .arg("--permission-mode")
+        .arg("default")
+        .arg("--allow")
+        .arg("MCPTool(lazyhand__*)")
+        .arg("--json-schema")
+        .arg(schema.to_string())
+        .current_dir(cx.pkg.root.as_std_path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .env_clear();
+    if !model.is_empty() && model != "grok" {
+        cmd.arg("-m").arg(model);
+    }
+    if let Ok(path) = std::env::var("PATH") {
+        cmd.env("PATH", path);
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        cmd.env("HOME", home);
+    }
+    cmd.env("GROK_HOME", grok_home);
+    cmd.env(
+        "TERM",
+        std::env::var("TERM").unwrap_or_else(|_| "dumb".into()),
+    );
+    cmd.spawn()
+        .map_err(|err| format!("failed to spawn grok: {err}"))
+}
+
+fn resolve_command(command: &str) -> Result<PathBuf, String> {
+    if command.contains(std::path::MAIN_SEPARATOR) || command.contains('/') {
+        let path = PathBuf::from(command);
+        if path.is_file() {
+            return Ok(path);
+        }
+        return Err(format!("grok CLI `{command}` was not found"));
+    }
+    which::which(command).map_err(|_| format!("grok CLI `{command}` was not found on PATH"))
+}
+
+fn apply_stream_event(
+    cx: &CapabilityCx,
+    prompt_id: &str,
+    provider_alias: &str,
+    model: &str,
+    line: &str,
+    outcome: &mut CliOutcome,
+) {
+    let Ok(event) = serde_json::from_str::<Value>(line) else {
+        return;
+    };
+    let kind = event["type"].as_str().unwrap_or("");
+    match kind {
+        "system" | "system/init" => {}
+        "thinking" | "thought" => {}
+        "assistant" => {
+            outcome.turns_used = outcome.turns_used.saturating_add(1);
+            if let Some(text) = assistant_text(&event) {
+                outcome.text = text;
+            }
+            if let Some(usage) = usage_from(&event) {
+                outcome.usage.add_turn(&usage, outcome.turns_used - 1);
+                cx.trace.emit(EventKind::UsageUpdated, json!(usage));
+            }
+            cx.trace.emit(
+                EventKind::AgentTurn,
+                json!({
+                    "turn": outcome.turns_used,
+                    "prompt": prompt_id,
+                    "provider": provider_alias,
+                    "model": event["model"].as_str().or_else(|| event["message"]["model"].as_str()).unwrap_or(model),
+                    "finish": "tool_calls",
+                    "tool_calls": assistant_tool_calls(&event),
+                }),
+            );
+        }
+        "tool_call" => {}
+        "result" => {
+            if let Some(usage) = usage_from(&event) {
+                if outcome.turns_used == 0 {
+                    outcome.turns_used = event["num_turns"].as_u64().unwrap_or(1) as u32;
+                    outcome.usage.add_turn(&usage, 0);
+                    cx.trace.emit(EventKind::UsageUpdated, json!(usage));
+                    cx.trace.emit(
+                        EventKind::AgentTurn,
+                        json!({
+                            "turn": outcome.turns_used,
+                            "prompt": prompt_id,
+                            "provider": provider_alias,
+                            "model": model,
+                            "finish": "stop",
+                            "tool_calls": 0,
+                        }),
+                    );
+                } else if outcome.usage.input_tokens == Some(0)
+                    && outcome.usage.output_tokens == Some(0)
+                {
+                    outcome.usage = usage.clone();
+                    cx.trace.emit(EventKind::UsageUpdated, json!(usage));
+                }
+            }
+            if let Some(structured) = event
+                .get("structured_output")
+                .cloned()
+                .filter(|v| !v.is_null())
+            {
+                outcome.artifact_raw = Some(structured);
+            }
+            if let Some(text) = event["result"].as_str() {
+                outcome.text = text.to_string();
+            }
+            if event["is_error"] == true
+                || event["subtype"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("error"))
+            {
+                outcome.stop_reason = "error".into();
+            }
+        }
+        "error" => {
+            outcome.stop_reason = "error".into();
+            if let Some(message) = event["message"]
+                .as_str()
+                .or_else(|| event["error"].as_str())
+            {
+                outcome.text = message.to_string();
+            }
+        }
+        _ => {}
+    }
+}
+
+async fn drain_lines(
+    cx: &CapabilityCx,
+    prompt_id: &str,
+    provider_alias: &str,
+    model: &str,
+    lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    outcome: &mut CliOutcome,
+) {
+    while let Ok(Some(line)) = lines.next_line().await {
+        apply_stream_event(cx, prompt_id, provider_alias, model, &line, outcome);
+    }
+}
+
+async fn read_stderr(stderr: Option<tokio::process::ChildStderr>) -> String {
+    let Some(stderr) = stderr else {
+        return String::new();
+    };
+    let mut reader = BufReader::new(stderr);
+    let mut out = String::new();
+    let _ = tokio::io::AsyncReadExt::read_to_string(&mut reader, &mut out).await;
+    out
+}
+
+fn assistant_text(event: &Value) -> Option<String> {
+    if let Some(text) = event["text"].as_str().or_else(|| event["data"].as_str()) {
+        return Some(text.to_string());
+    }
+    let content = event["message"]["content"].as_array()?;
+    let mut text = String::new();
+    for block in content {
+        if block["type"] == "text"
+            && let Some(part) = block["text"].as_str()
+        {
+            text.push_str(part);
+        }
+    }
+    (!text.is_empty()).then_some(text)
+}
+
+fn assistant_tool_calls(event: &Value) -> usize {
+    event["message"]["content"]
+        .as_array()
+        .map(|blocks| {
+            blocks
+                .iter()
+                .filter(|block| block["type"] == "tool_use")
+                .count()
+        })
+        .unwrap_or_else(|| {
+            usize::from(event.get("toolName").is_some() || event.get("name").is_some())
+        })
+}
+
+fn usage_from(event: &Value) -> Option<Usage> {
+    let usage = event
+        .get("usage")
+        .or_else(|| event.pointer("/message/usage"))?;
+    if !usage.is_object() {
+        return None;
+    }
+    Some(Usage {
+        input_tokens: usage["input_tokens"]
+            .as_u64()
+            .or_else(|| usage["inputTokens"].as_u64()),
+        output_tokens: usage["output_tokens"]
+            .as_u64()
+            .or_else(|| usage["outputTokens"].as_u64()),
+        reasoning_tokens: usage["reasoning_tokens"].as_u64(),
+        cost: usage["cost"]
+            .as_f64()
+            .or_else(|| event["total_cost_usd"].as_f64()),
+    })
+}
+
+pub(super) struct CliFinished {
+    pub steps: Vec<Value>,
+    pub usage: Usage,
+    pub turns_used: u32,
+    pub stop_reason: String,
+    pub artifact: Value,
+    pub validation_error: Option<String>,
+}
+
+pub(super) struct CliError {
+    pub message: String,
+    pub steps: Vec<Value>,
+}
+
+pub(super) fn finish_cli_outcome(
+    tpl: &PromptTemplate,
+    outcome: CliOutcome,
+    redactor: &lazyhand_secrets::Redactor,
+) -> Result<CliFinished, CliError> {
+    if outcome.stop_reason == "error" {
+        return Err(CliError {
+            message: redactor.redact(&outcome.text),
+            steps: outcome.steps,
+        });
+    }
+    let mut artifact = Value::Null;
+    let mut validation_error = None;
+    let mut stop_reason = outcome.stop_reason;
+    if stop_reason == "finished" {
+        let raw = outcome
+            .artifact_raw
+            .as_ref()
+            .map(Value::to_string)
+            .unwrap_or(outcome.text);
+        match validate_artifact(tpl, &raw) {
+            Ok(value) => artifact = value,
+            Err(err) => {
+                validation_error = Some(err);
+                stop_reason = "invalid_output".into();
+            }
+        }
+    }
+    Ok(CliFinished {
+        steps: outcome.steps,
+        usage: outcome.usage,
+        turns_used: outcome.turns_used,
+        stop_reason,
+        artifact,
+        validation_error,
+    })
+}
