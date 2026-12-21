@@ -202,8 +202,13 @@ impl Surface<'_, '_> {
             self.text(x + pad, top, w - pad, line);
             return;
         }
+        self.text(
+            x,
+            top,
+            w,
+            Line::from(top_border(w, super::kind_tag(card.node))).fg(border),
+        );
         let bar = "─".repeat(w - 2);
-        self.text(x, top, w, Line::from(format!("╭{bar}╮")).fg(border));
         self.text(
             x,
             card.bottom(),
@@ -240,6 +245,20 @@ impl Surface<'_, '_> {
             self.text(x + w - 1, y, 1, Line::from("│").fg(border));
         }
     }
+}
+
+fn top_border(width: usize, kind: Option<&str>) -> String {
+    let inner = width.saturating_sub(2);
+    let plain = format!("╭{}╮", "─".repeat(inner));
+    let Some(kind) = kind.filter(|kind| !kind.is_empty()) else {
+        return plain;
+    };
+    let tag = format!(" {kind} ");
+    if inner < tag.len() + 1 {
+        return plain;
+    }
+    let rest = inner - 1 - tag.len();
+    format!("╭─{tag}{}╮", "─".repeat(rest))
 }
 
 pub(super) fn paint(

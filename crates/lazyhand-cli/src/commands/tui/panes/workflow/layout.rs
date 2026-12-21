@@ -4,7 +4,7 @@ use lazyhand_format::{EdgeKind, GraphView, NodeKind};
 use lazyhand_telemetry::{GraphSnapshot, NodeSnapshot, NodeStatus};
 use ratatui::text::Line;
 
-use super::{fold_mark, label};
+use super::{card_label, fold_mark};
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Scale {
@@ -274,7 +274,7 @@ impl<'a> Scene<'a> {
             for &index in row {
                 let card = &mut self.cards[index];
                 let terminal = matches!(card.node.node.kind, NodeKind::Entry | NodeKind::Exit);
-                let name = label(card.node, card.harness, card.depth, view);
+                let name = card_label(card.node, card.harness, card.depth, view);
                 let mark = fold_mark(card.node, folded).unwrap_or_default();
                 card.width = card_width - 4 * card.depth.min(2).min((card_width - 15) / 4);
                 let text_width = card.width

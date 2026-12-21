@@ -261,10 +261,10 @@ fn status_icon(status: NodeStatus, spin: char) -> (char, Color) {
         Pending => ('○', MUTED),
         Running => (spin, ACCENT),
         WaitingApproval => ('!', ATTENTION),
-        WaitingInput => ('…', ATTENTION),
+        WaitingInput => ('?', ATTENTION),
         Ok => ('✓', SUCCESS),
         Error => ('✗', ERROR),
-        Skipped => ('·', BORDER),
+        Skipped => ('⊘', MUTED),
     }
 }
 
@@ -315,6 +315,89 @@ fn label(n: &NodeSnapshot, harness: &str, depth: usize, view: GraphView) -> Stri
             })
             .unwrap_or_else(|| n.node.label.clone()),
         _ => n.node.label.clone(),
+    }
+}
+
+fn card_label(n: &NodeSnapshot, harness: &str, depth: usize, view: GraphView) -> String {
+    match n.node.kind {
+        NodeKind::Agent => n
+            .node
+            .meta
+            .get("prompt_id")
+            .and_then(|value| value.as_str())
+            .map(str::to_owned)
+            .or_else(|| n.node.label.strip_prefix("agent.run ").map(str::to_owned))
+            .unwrap_or_else(|| n.node.label.clone()),
+        NodeKind::Capability | NodeKind::Permission | NodeKind::Judge => {
+            let action = n
+                .node
+                .meta
+                .get("action")
+                .and_then(|value| value.as_str())
+                .unwrap_or(n.node.label.as_str());
+            let target = n
+                .node
+                .meta
+                .get("target")
+                .and_then(|value| value.as_str())
+                .filter(|target| !target.is_empty());
+            if let Some(target) = target {
+                let method = action.rsplit('.').next().unwrap_or(action);
+                if matches!(method, "run" | "call" | "request" | "ask") {
+                    target.to_owned()
+                } else {
+                    format!("{method} {target}")
+                }
+            } else if let Some((_, rest)) = action.split_once('.') {
+                rest.to_owned()
+            } else {
+                n.node
+                    .label
+                    .strip_prefix("judge ")
+                    .unwrap_or(n.node.label.as_str())
+                    .to_owned()
+            }
+        }
+        _ => label(n, harness, depth, view),
+    }
+}
+
+pub(super) fn kind_tag(n: &NodeSnapshot) -> Option<&'static str> {
+    match n.node.kind {
+        NodeKind::Entry | NodeKind::Exit => None,
+        NodeKind::Agent => Some("agent"),
+        NodeKind::Judge => Some("judge"),
+        NodeKind::Branch => Some("if"),
+        NodeKind::Loop => Some("loop"),
+        NodeKind::Permission => Some("grant"),
+        NodeKind::Check => Some("check"),
+        NodeKind::Subharness => Some("sub"),
+        NodeKind::Step => Some("step"),
+        NodeKind::Return => Some("return"),
+        NodeKind::Capability => Some(capability_family(n)),
+    }
+}
+
+fn capability_family(n: &NodeSnapshot) -> &'static str {
+    let action = n
+        .node
+        .meta
+        .get("action")
+        .or_else(|| n.node.meta.get("capability"))
+        .and_then(|value| value.as_str())
+        .unwrap_or(n.node.label.as_str());
+    let family = action.split(['.', ' ']).next().unwrap_or(action);
+    match family {
+        "fs" => "fs",
+        "shell" => "shell",
+        "http" => "http",
+        "mcp" => "mcp",
+        "introspect" => "introspect",
+        "drafts" => "drafts",
+        "judge" => "judge",
+        "harness" => "sub",
+        "input" => "input",
+        _ => "tool",
     }
 }
 
