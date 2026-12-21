@@ -1,6 +1,11 @@
 {
   description = "Composable, self-evolving agentic workflows powered by an embedded Lua harness runtime";
 
+  nixConfig = {
+    extra-substituters = [ "https://lazyhand.cachix.org" ];
+    extra-trusted-public-keys = [ "lazyhand.cachix.org-1:xgqhV/BSmdtpUrYQERhSBCfZYtOKZVgFyp7XGtkY5+M=" ];
+  };
+
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     nixpkgs-darwin.url = "github:NixOS/nixpkgs/nixpkgs-26.05-darwin";

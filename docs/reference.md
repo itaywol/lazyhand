@@ -3,9 +3,22 @@
 ## Nix
 
 ```bash
-nix run github:itaywol/lazyhand
-nix profile install github:itaywol/lazyhand
+nix run https://github.com/itaywol/lazyhand/archive/main.tar.gz
+nix profile add https://github.com/itaywol/lazyhand/archive/main.tar.gz
 ```
+
+The repository uses SHA-256 git objects, which the `github:` flake fetcher rejects. Use the archive URL, or `archive/refs/tags/<tag>.tar.gz` to pin a release.
+
+Prebuilt binaries for `x86_64-linux`, `aarch64-linux`, and `aarch64-darwin` are pushed to [lazyhand.cachix.org](https://lazyhand.cachix.org) on every commit to `main`. The flake's `nixConfig` offers the cache on first use. To trust it system-wide on NixOS:
+
+```nix
+nix.settings = {
+  substituters = [ "https://lazyhand.cachix.org" ];
+  trusted-public-keys = [ "lazyhand.cachix.org-1:xgqhV/BSmdtpUrYQERhSBCfZYtOKZVgFyp7XGtkY5+M=" ];
+};
+```
+
+Consume the flake without `inputs.nixpkgs.follows`, or the derivation differs from the cached one and builds from source.
 
 From a checkout, `nix build` produces `./result/bin/lazyhand`. NixOS configurations can apply `overlays.default` or consume `packages.<system>.lazyhand`. `nix develop` opens a shell with the Rust toolchain, a C compiler, and `cargo-deny` when the host platform provides it.
 
