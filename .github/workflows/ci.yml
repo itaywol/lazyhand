@@ -31,6 +31,9 @@ jobs:
       - name: Check formatting
         if: matrix.lua == 'lua55'
         run: cargo fmt --all -- --check
+      - name: Check CLI without the daemon feature
+        if: matrix.lua == 'lua55'
+        run: cargo check -p lazyhand-cli --no-default-features --features lua55
       - name: Clippy
         if: matrix.lua == 'lua55'
         run: cargo clippy --workspace --all-targets -- -D warnings

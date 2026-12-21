@@ -21,6 +21,16 @@ opens the interactive workspace.
 Piped or non-TTY invocations print command usage instead.
 .SH COMMANDS
 .TP
+.B daemon
+Serve configured harness roots over HTTP.
+.B \-\-config
+selects
+.I lazyhand.toml
+and
+.B \-\-bind
+overrides
+.BR [daemon].bind .
+.TP
 .B init
 Configure the model provider, API key, and editor hints for this machine.
 .TP

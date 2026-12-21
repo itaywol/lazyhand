@@ -1,3 +1,4 @@
+mod daemon_config;
 mod error;
 mod graph;
 mod manifest;
@@ -10,6 +11,11 @@ mod spec;
 mod workspace;
 pub mod yaml;
 
+pub use daemon_config::{
+    DEFAULT_BIND, DEFAULT_EVENT_RETENTION_RUNS, DEFAULT_MAX_CONCURRENT_RUNS, DaemonAuthConfig,
+    DaemonBearerConfig, DaemonConfig, DaemonRootConfig, LoadedDaemonFile,
+    headless_approval_warning, load_daemon_file,
+};
 pub use error::{Diagnostic, DiagnosticLevel, FormatError, SourceLocation};
 pub use graph::{
     EdgeKind, GraphEdge, GraphNode, GraphView, NodeKind, WORKFLOW_GRAPH_VERSION, WorkflowGraph,

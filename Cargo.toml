@@ -9,6 +9,7 @@ members = [
     "crates/lazyhand-mcp",
     "crates/lazyhand-runtime",
     "crates/lazyhand-testkit",
+    "crates/lazyhand-daemon",
     "crates/lazyhand-cli",
 ]
 
@@ -32,6 +33,7 @@ lazyhand-providers = { path = "crates/lazyhand-providers" }
 lazyhand-mcp = { path = "crates/lazyhand-mcp" }
 lazyhand-runtime = { path = "crates/lazyhand-runtime" }
 lazyhand-testkit = { path = "crates/lazyhand-testkit" }
+lazyhand-daemon = { path = "crates/lazyhand-daemon" }
 
 mlua = { version = "0.12.3", default-features = false, features = ["vendored", "async", "serde", "send"] }
 tokio = { version = "1.54.1", features = ["full"] }

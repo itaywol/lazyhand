@@ -2,6 +2,8 @@ use clap::{Parser, Subcommand};
 
 use crate::commands::check::CheckArgs;
 use crate::commands::completions::CompletionsArgs;
+#[cfg(feature = "daemon")]
+use crate::commands::daemon::DaemonArgs;
 use crate::commands::grants::GrantsArgs;
 use crate::commands::graph::GraphArgs;
 use crate::commands::harness::HarnessArgs;
@@ -33,6 +35,10 @@ pub struct Cli {
 pub(crate) enum Commands {
     /// Configure the model provider, API key, and editor hints for this machine.
     Init(InitArgs),
+
+    /// Serve harness roots over HTTP.
+    #[cfg(feature = "daemon")]
+    Daemon(DaemonArgs),
 
     /// Create a project from a built-in template.
     New(NewArgs),

@@ -1,5 +1,7 @@
 pub(crate) mod check;
 pub(crate) mod completions;
+#[cfg(feature = "daemon")]
+pub(crate) mod daemon;
 pub(crate) mod grants;
 pub(crate) mod graph;
 pub(crate) mod harness;
@@ -172,6 +174,8 @@ fn find_enclosing_harness(start: &Path) -> Option<PathBuf> {
 pub(crate) async fn dispatch(command: Commands) -> Result<ExitCode> {
     match command {
         Commands::Init(args) => init::execute(args).await,
+        #[cfg(feature = "daemon")]
+        Commands::Daemon(args) => daemon::execute(args).await,
         Commands::New(args) => new::execute(args).await,
         Commands::Completions(args) => completions::execute(args),
         Commands::Setup(args) => setup::execute(args),

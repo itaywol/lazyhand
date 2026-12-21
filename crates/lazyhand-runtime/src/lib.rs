@@ -5,6 +5,7 @@ mod error;
 #[cfg(test)]
 mod graph_align;
 mod observe;
+mod process;
 mod repl;
 mod step;
 mod strict;

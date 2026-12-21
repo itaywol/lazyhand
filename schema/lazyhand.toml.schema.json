@@ -61,6 +61,54 @@
       "additionalProperties": {
         "$ref": "#/$defs/mcpServer"
       }
+    },
+    "daemon": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "HTTP daemon settings. Omitted fields use defaults.",
+      "properties": {
+        "bind": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Listen address. Defaults to 127.0.0.1:7420. A non-loopback address requires [daemon.auth].methods.",
+          "default": "127.0.0.1:7420"
+        },
+        "state_dir": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Daemon state directory. Defaults to the XDG state directory."
+        },
+        "roots": {
+          "type": "array",
+          "description": "Harness roots. Each entry is a workspace or harness directory. Runtime roots are stored separately and do not change this file.",
+          "items": {
+            "$ref": "#/$defs/daemonRoot"
+          }
+        },
+        "max_concurrent_runs": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 4,
+          "description": "Maximum number of runs in the running state."
+        },
+        "shutdown_drain": {
+          "description": "How long to wait for active runs after SIGINT or SIGTERM. A duration string such as 30s, or integer seconds.",
+          "default": "30s",
+          "oneOf": [
+            { "type": "string", "minLength": 1 },
+            { "type": "integer", "minimum": 0 }
+          ]
+        },
+        "event_retention_runs": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 100,
+          "description": "How many finished runs keep an event log."
+        },
+        "auth": {
+          "$ref": "#/$defs/daemonAuth"
+        }
+      }
     }
   },
   "$defs": {
@@ -144,6 +192,50 @@
           "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/secretOrString"
+          }
+        }
+      }
+    },
+    "daemonRoot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "path"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Stable root id used in canonical harness ids."
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Workspace or harness directory, relative to this file or absolute."
+        }
+      }
+    },
+    "daemonAuth": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Ordered authentication methods for the daemon.",
+      "properties": {
+        "methods": {
+          "type": "array",
+          "description": "Authenticator methods tried in order. The built-in method is bearer.",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "bearer": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["token_secret"],
+          "properties": {
+            "token_secret": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Environment or stored secret name. Resolved through the secret chain."
+            }
           }
         }
       }

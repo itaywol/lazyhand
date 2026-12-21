@@ -1,0 +1,687 @@
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use lazyhand_secrets::MapSecretProvider;
+use serde_json::{Value, json};
+use tokio_stream::StreamExt;
+
+use crate::DaemonAuthenticator;
+use crate::auth::{AuthPrincipal, HeaderTokenAuthenticator, Scope};
+use crate::server::{DaemonOptions, RunningDaemon};
+
+struct TestServer {
+    daemon: RunningDaemon,
+    base: String,
+    token: Option<String>,
+    _tmp: tempfile::TempDir,
+    state: PathBuf,
+    config: PathBuf,
+}
+
+impl TestServer {
+    async fn start(spec: ServerSpec) -> Self {
+        let tmp = spec.tmp;
+        let config = tmp.path().join("lazyhand.toml");
+        std::fs::write(&config, &spec.toml).unwrap();
+        let mut options = DaemonOptions {
+            config: Some(config.clone()),
+            bind: spec.bind,
+            secrets: Arc::new(spec.secrets),
+            authenticators: spec.authenticators,
+        };
+        if options.bind.is_none() {
+            options.bind = Some("127.0.0.1:0".into());
+        }
+        let daemon = crate::serve(options).await.expect("daemon starts");
+        let base = format!("http://{}", daemon.addr());
+        Self {
+            daemon,
+            base,
+            token: spec.token,
+            _tmp: tmp,
+            state: spec.state,
+            config,
+        }
+    }
+
+    fn client(&self) -> reqwest::Client {
+        reqwest::Client::new()
+    }
+
+    fn auth(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match &self.token {
+            Some(token) => request.header("authorization", format!("Bearer {token}")),
+            None => request,
+        }
+    }
+
+    async fn get(&self, path: &str) -> reqwest::Response {
+        self.auth(self.client().get(format!("{}{path}", self.base)))
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn post(&self, path: &str, body: &Value) -> reqwest::Response {
+        self.auth(self.client().post(format!("{}{path}", self.base)))
+            .json(body)
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn delete(&self, path: &str) -> reqwest::Response {
+        self.auth(self.client().delete(format!("{}{path}", self.base)))
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn shutdown(self) {
+        self.daemon.shutdown().await.unwrap();
+    }
+}
+
+struct ServerSpec {
+    tmp: tempfile::TempDir,
+    toml: String,
+    state: PathBuf,
+    secrets: MapSecretProvider,
+    token: Option<String>,
+    bind: Option<String>,
+    authenticators: Vec<Arc<dyn DaemonAuthenticator>>,
+}
+
+fn write_harness(dir: &Path, name: &str, description: &str, lua: &str) {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(
+        dir.join("manifest.yaml"),
+        format!(
+            "schema: lazyhand/1\nname: {name}\nversion: 0.1.0\ndescription: {description}\ninputs:\n  note:\n    type: string\n    required: false\n    description: A note\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.join("harness.lua"), lua).unwrap();
+}
+
+const RETURN_OK: &str = "function harness.main()\n  return { ok = true }\nend\n";
+const ASK: &str = "function harness.main()\n  local reply = input.ask { prompt = \"Approve deploy?\", timeout = \"30s\" }\n  return { status = reply.status, value = reply.value }\nend\n";
+
+fn bearer_spec(roots: &[(&str, &Path)], extra: &str) -> ServerSpec {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let mut root_lines = String::new();
+    for (id, path) in roots {
+        root_lines.push_str(&format!(
+            "  {{ id = \"{id}\", path = \"{}\" }},\n",
+            path.display()
+        ));
+    }
+    let toml = format!(
+        r#"[approvals]
+channel = "terminal"
+
+[daemon]
+bind = "127.0.0.1:0"
+state_dir = "{state}"
+max_concurrent_runs = 4
+shutdown_drain = "2s"
+event_retention_runs = 100
+roots = [
+{root_lines}]
+
+[daemon.auth]
+methods = ["bearer"]
+
+[daemon.auth.bearer]
+token_secret = "LAZYHAND_DAEMON_TOKEN"
+{extra}
+"#,
+        state = state.display()
+    );
+    ServerSpec {
+        tmp,
+        toml,
+        state,
+        secrets: MapSecretProvider::new().with("LAZYHAND_DAEMON_TOKEN", "test-token"),
+        token: Some("test-token".into()),
+        bind: None,
+        authenticators: Vec::new(),
+    }
+}
+
+async fn wait_for<F, Fut>(mut probe: F) -> bool
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        if probe().await {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
+}
+
+async fn read_sse(response: reqwest::Response, until: impl Fn(&str) -> bool) -> String {
+    let mut stream = response.bytes_stream();
+    let mut body = String::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(remaining, stream.next()).await {
+            Ok(Some(Ok(bytes))) => {
+                body.push_str(&String::from_utf8_lossy(&bytes));
+                if until(&body) {
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    body
+}
+
+fn seq_of(body: &str, needle: &str) -> Option<u64> {
+    for block in body.split("\n\n") {
+        if block.contains(needle) {
+            for line in block.lines() {
+                if let Some(id) = line.trim().strip_prefix("id:") {
+                    return id.trim().parse().ok();
+                }
+            }
+        }
+    }
+    None
+}
+
+#[tokio::test]
+async fn auth_scopes_and_non_loopback_bind() {
+    let tmp = tempfile::tempdir().unwrap();
+    let harness = tmp.path().join("harness");
+    write_harness(&harness, "demo", "first", RETURN_OK);
+    let mut spec = bearer_spec(&[("local", harness.as_path())], "");
+    let open_dir = tempfile::tempdir().unwrap();
+    let open_state = open_dir.path().join("state");
+    std::fs::create_dir_all(&open_state).unwrap();
+    std::fs::write(
+        open_dir.path().join("lazyhand.toml"),
+        format!(
+            "[daemon]\nbind = \"0.0.0.0:9\"\nstate_dir = \"{}\"\nroots = [{{ id = \"local\", path = \"{}\" }}]\n",
+            open_state.display(),
+            harness.display()
+        ),
+    )
+    .unwrap();
+    let err = match crate::serve(DaemonOptions {
+        config: Some(open_dir.path().join("lazyhand.toml")),
+        bind: Some("0.0.0.0:9".into()),
+        secrets: Arc::new(MapSecretProvider::new()),
+        authenticators: Vec::new(),
+    })
+    .await
+    {
+        Ok(_) => panic!("non-loopback bind was accepted"),
+        Err(err) => err,
+    };
+    let message = err.to_string();
+    assert!(
+        message.contains("refusing to bind") && message.contains("0.0.0.0:9"),
+        "{message}"
+    );
+
+    spec.toml = spec.toml.replace(
+        "methods = [\"bearer\"]",
+        "methods = [\"bearer\", \"limited\"]",
+    );
+    let mut scopes = BTreeSet::new();
+    scopes.insert(Scope::HarnessesRead);
+    spec.authenticators
+        .push(Arc::new(HeaderTokenAuthenticator::new(
+            "limited",
+            "x-test-token",
+            "limited-token",
+            AuthPrincipal {
+                id: "limited".into(),
+                method: "limited".into(),
+                scopes,
+            },
+        )));
+    let server = TestServer::start(spec).await;
+    let health = server.client().get(format!("{}/v1/health", server.base));
+    assert_eq!(health.send().await.unwrap().status(), 200);
+
+    let missing = server
+        .client()
+        .get(format!("{}/v1/harnesses", server.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), 401);
+
+    let bad = server
+        .client()
+        .get(format!("{}/v1/harnesses", server.base))
+        .header("authorization", "Bearer wrong")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), 401);
+
+    let listed = server.get("/v1/harnesses").await;
+    assert_eq!(listed.status(), 200);
+    let body: Value = listed.json().await.unwrap();
+    assert_eq!(body["harnesses"][0]["id"], "local/demo");
+    assert_eq!(body["harnesses"][0]["description"], "first");
+    assert_eq!(
+        body["harnesses"][0]["inputs"]["properties"]["note"]["type"],
+        "string"
+    );
+    assert_eq!(body["harnesses"][0]["trust"], "trusted");
+
+    let limited = server
+        .client()
+        .get(format!("{}/v1/harnesses", server.base))
+        .header("x-test-token", "limited-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(limited.status(), 200);
+    let denied = server
+        .client()
+        .post(format!("{}/v1/runs", server.base))
+        .header("x-test-token", "limited-token")
+        .json(&json!({"harness": "demo", "inputs": {}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), 403);
+
+    let rejected = server
+        .client()
+        .get(format!("{}/v1/harnesses", server.base))
+        .header("authorization", "Bearer wrong")
+        .header("x-test-token", "limited-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rejected.status(), 401);
+    assert!(
+        server
+            .daemon
+            .approval_warning()
+            .unwrap()
+            .contains("terminal")
+    );
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn ambiguous_names_return_conflict_and_canonical_ids_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let left = tmp.path().join("left");
+    let right = tmp.path().join("right");
+    write_harness(&left, "demo", "left", RETURN_OK);
+    write_harness(&right, "demo", "right", RETURN_OK);
+    let server = TestServer::start(bearer_spec(
+        &[("a", left.as_path()), ("b", right.as_path())],
+        "",
+    ))
+    .await;
+    let conflict = server
+        .post("/v1/runs", &json!({"harness": "demo", "inputs": {}}))
+        .await;
+    assert_eq!(conflict.status(), 409);
+    let body: Value = conflict.json().await.unwrap();
+    let matches = body["matches"].as_array().unwrap();
+    let ids: Vec<_> = matches.iter().filter_map(Value::as_str).collect();
+    assert_eq!(ids, vec!["a/demo", "b/demo"]);
+
+    let started = server
+        .post("/v1/runs", &json!({"harness": "b/demo", "inputs": {}}))
+        .await;
+    assert_eq!(started.status(), 202);
+    let started: Value = started.json().await.unwrap();
+    let id = started["id"].as_str().unwrap();
+    assert!(
+        wait_for(|| {
+            let server = &server;
+            async move {
+                server.get(&format!("/v1/runs/{id}")).await.status() == 200
+                    && server
+                        .get(&format!("/v1/runs/{id}"))
+                        .await
+                        .json::<Value>()
+                        .await
+                        .unwrap()["status"]
+                        == "succeeded"
+            }
+        })
+        .await
+    );
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn hot_reload_picks_up_added_and_edited_harnesses() {
+    let tmp = tempfile::tempdir().unwrap();
+    let workspace = tmp.path().join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(
+        workspace.join("lazyhand.toml"),
+        "[workspace]\nharnesses = [\"*\"]\n",
+    )
+    .unwrap();
+    write_harness(&workspace.join("alpha"), "alpha", "first", RETURN_OK);
+    let server = TestServer::start(bearer_spec(&[("local", workspace.as_path())], "")).await;
+    let initial: Value = server.get("/v1/harnesses").await.json().await.unwrap();
+    assert_eq!(initial["harnesses"][0]["id"], "local/alpha");
+
+    write_harness(&workspace.join("beta"), "beta", "added", RETURN_OK);
+    assert!(
+        wait_for(|| {
+            let server = &server;
+            async move {
+                let body: Value = server.get("/v1/harnesses").await.json().await.unwrap();
+                body["harnesses"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|item| item["id"] == "local/beta")
+            }
+        })
+        .await,
+        "added harness did not appear"
+    );
+
+    std::fs::write(
+        workspace.join("alpha").join("manifest.yaml"),
+        "schema: lazyhand/1\nname: alpha\nversion: 0.1.0\ndescription: second\n",
+    )
+    .unwrap();
+    assert!(
+        wait_for(|| {
+            let server = &server;
+            async move {
+                let body: Value = server.get("/v1/harnesses").await.json().await.unwrap();
+                body["harnesses"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|item| item["id"] == "local/alpha" && item["description"] == "second")
+            }
+        })
+        .await,
+        "edited description did not reload"
+    );
+
+    let extra = tmp.path().join("extra");
+    write_harness(&extra, "extra", "runtime", RETURN_OK);
+    let created = server
+        .post(
+            "/v1/registry/roots",
+            &json!({"id": "extra", "path": extra.display().to_string(), "trust": "quarantined"}),
+        )
+        .await;
+    assert_eq!(created.status(), 201);
+    let toml = std::fs::read_to_string(&server.config).unwrap();
+    assert!(!toml.contains("extra"), "{toml}");
+    assert!(server.state.join("roots.json").is_file());
+    let roots: Value = server.get("/v1/registry/roots").await.json().await.unwrap();
+    assert!(
+        roots["roots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|root| root["id"] == "extra" && root["source"] == "runtime")
+    );
+    let blocked = server
+        .post("/v1/runs", &json!({"harness": "extra/extra", "inputs": {}}))
+        .await;
+    assert_eq!(blocked.status(), 403);
+    let removed = server.delete("/v1/registry/roots/extra").await;
+    assert_eq!(removed.status(), 204);
+    let config_root = server.delete("/v1/registry/roots/local").await;
+    assert_eq!(config_root.status(), 409);
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn runs_replay_events_cap_concurrency_and_keep_snapshots() {
+    let tmp = tempfile::tempdir().unwrap();
+    let harness = tmp.path().join("harness");
+    write_harness(&harness, "demo", "snap", ASK);
+    let mut spec = bearer_spec(&[("local", harness.as_path())], "");
+    spec.toml = spec
+        .toml
+        .replace("max_concurrent_runs = 4", "max_concurrent_runs = 1");
+    spec.toml = spec
+        .toml
+        .replace("event_retention_runs = 100", "event_retention_runs = 1");
+    let server = TestServer::start(spec).await;
+
+    let first = server
+        .post(
+            "/v1/runs",
+            &json!({"harness": "demo", "inputs": {"note": "one"}}),
+        )
+        .await;
+    let first_status = first.status();
+    let first_body = first.text().await.unwrap();
+    assert_eq!(first_status, 202, "{first_body}");
+    let first: Value = serde_json::from_str(&first_body).unwrap();
+    let first_id = first["id"].as_str().unwrap().to_string();
+    let snapshot = server
+        .state
+        .join("snapshots")
+        .join(&first_id)
+        .join("harness.lua");
+    let original = std::fs::read_to_string(&snapshot).unwrap();
+    assert!(original.contains("Approve deploy?"));
+    std::fs::write(
+        harness.join("harness.lua"),
+        "function harness.main()\n  return { edited = true }\nend\n",
+    )
+    .unwrap();
+    assert_eq!(std::fs::read_to_string(&snapshot).unwrap(), original);
+
+    let second = server
+        .post("/v1/runs", &json!({"harness": "demo", "inputs": {}}))
+        .await;
+    assert_eq!(second.status(), 429);
+    let body: Value = second.json().await.unwrap();
+    assert_eq!(body["error"], "too_many_requests");
+
+    let stream = server
+        .auth(
+            server
+                .client()
+                .get(format!("{}/v1/runs/{first_id}/events", server.base)),
+        )
+        .send()
+        .await
+        .unwrap();
+    let live = read_sse(stream, |body| body.contains("interaction")).await;
+    let seq = seq_of(&live, "run.started").expect(&live);
+    drop(live);
+    assert!(
+        wait_for(|| {
+            let server = &server;
+            async move {
+                !server
+                    .get("/v1/approvals")
+                    .await
+                    .json::<Value>()
+                    .await
+                    .unwrap()["approvals"]
+                    .as_array()
+                    .unwrap()
+                    .is_empty()
+            }
+        })
+        .await,
+        "prompt disappeared when the event stream disconnected"
+    );
+
+    let replay = server
+        .auth(
+            server
+                .client()
+                .get(format!("{}/v1/runs/{first_id}/events", server.base))
+                .header("last-event-id", seq.to_string()),
+        )
+        .send()
+        .await
+        .unwrap();
+    let replayed = read_sse(replay, |body| {
+        body.contains("interaction") || body.contains("event: interaction")
+    })
+    .await;
+    assert!(!replayed.contains("run.started"), "{replayed}");
+    assert!(
+        replayed.contains("interaction"),
+        "replay missed later events: {replayed}"
+    );
+
+    let pending: Value = server.get("/v1/approvals").await.json().await.unwrap();
+    let request_id = pending["approvals"][0]["request_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let answered = server
+        .post(
+            &format!("/v1/approvals/{request_id}"),
+            &json!({"status": "answered", "value": "yes"}),
+        )
+        .await;
+    let answered_status = answered.status();
+    let answered_body = answered.text().await.unwrap();
+    assert_eq!(answered_status, 200, "{answered_body}");
+    assert!(
+        wait_for(|| {
+            let server = &server;
+            let first_id = first_id.clone();
+            async move {
+                let body: Value = server
+                    .get(&format!("/v1/runs/{first_id}"))
+                    .await
+                    .json()
+                    .await
+                    .unwrap();
+                body["status"] == "succeeded" && body["outputs"]["value"] == "yes"
+            }
+        })
+        .await,
+        "run did not finish with the remote answer"
+    );
+
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let quick = tmp.path().join("quick");
+    write_harness(&quick, "quick", "quick", RETURN_OK);
+    server
+        .post(
+            "/v1/registry/roots",
+            &json!({"id": "quick", "path": quick.display().to_string()}),
+        )
+        .await;
+    let third = server
+        .post("/v1/runs", &json!({"harness": "quick/quick", "inputs": {}}))
+        .await;
+    let third_status = third.status();
+    let third_body = third.text().await.unwrap();
+    assert_eq!(third_status, 202, "{third_body}");
+    let third: Value = serde_json::from_str(&third_body).unwrap();
+    let third_id = third["id"].as_str().unwrap().to_string();
+    assert!(
+        wait_for(|| {
+            let server = &server;
+            let third_id = third_id.clone();
+            async move {
+                server
+                    .get(&format!("/v1/runs/{third_id}"))
+                    .await
+                    .json::<Value>()
+                    .await
+                    .unwrap()["status"]
+                    == "succeeded"
+            }
+        })
+        .await
+    );
+    let reset = server
+        .auth(
+            server
+                .client()
+                .get(format!("{}/v1/runs/{first_id}/events", server.base))
+                .header("last-event-id", "1"),
+        )
+        .send()
+        .await
+        .unwrap();
+    let reset_body = read_sse(reset, |body| body.contains("event: reset")).await;
+    assert!(
+        reset_body.contains("event: reset"),
+        "expected retention reset, got {reset_body}"
+    );
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn shutdown_interrupts_active_runs_and_startup_recovers_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let harness = tmp.path().join("harness");
+    write_harness(&harness, "demo", "block", ASK);
+    let spec = bearer_spec(&[("local", harness.as_path())], "");
+    let state = spec.state.clone();
+    std::fs::create_dir_all(state.join("runs")).unwrap();
+    std::fs::write(
+        state.join("runs/oldrun.json"),
+        r#"{"id":"oldrun","harness":"local/demo","status":"running","inputs":{},"outputs":null,"error":null,"started_at_ms":1,"finished_at_ms":null,"snapshot_hash":""}"#,
+    )
+    .unwrap();
+    let server = TestServer::start(spec).await;
+    let recovered: Value = server.get("/v1/runs/oldrun").await.json().await.unwrap();
+    assert_eq!(recovered["status"], "interrupted");
+
+    let started = server
+        .post("/v1/runs", &json!({"harness": "demo", "inputs": {}}))
+        .await;
+    assert_eq!(started.status(), 202);
+    let started: Value = started.json().await.unwrap();
+    let id = started["id"].as_str().unwrap().to_string();
+    assert!(
+        wait_for(|| {
+            let server = &server;
+            async move {
+                !server
+                    .get("/v1/approvals")
+                    .await
+                    .json::<Value>()
+                    .await
+                    .unwrap()["approvals"]
+                    .as_array()
+                    .unwrap()
+                    .is_empty()
+            }
+        })
+        .await
+    );
+    let TestServer {
+        daemon,
+        state,
+        _tmp,
+        ..
+    } = server;
+    daemon.shutdown().await.unwrap();
+    let record: Value = serde_json::from_str(
+        &std::fs::read_to_string(state.join("runs").join(format!("{id}.json"))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(record["status"], "interrupted", "{record}");
+    drop(_tmp);
+}

@@ -67,6 +67,18 @@ fn cli_version_reports_crate_version() {
         )));
 }
 
+#[cfg(feature = "daemon")]
+#[test]
+fn daemon_help_lists_bind_and_config() {
+    AssertCommand::new(lazyhand_bin())
+        .args(["daemon", "--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("--bind"))
+        .stdout(predicate::str::contains("--config"))
+        .stdout(predicate::str::contains("lazyhand.toml"));
+}
+
 #[test]
 fn piped_help_stays_free_of_ansi_art() {
     for flag in ["--help", "-h"] {
