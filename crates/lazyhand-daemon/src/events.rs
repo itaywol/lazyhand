@@ -18,9 +18,30 @@ pub enum LiveKind {
 
 #[derive(Debug, Clone)]
 pub struct LiveEvent {
-    pub seq: u64,
+    /// SSE `id:` for this frame. Unique and increasing across a run's stream.
+    pub id: u64,
     pub kind: LiveKind,
     pub payload: Value,
+}
+
+/// Workflow event `seq` and a separate interaction frame must not share an SSE id.
+/// Interaction frames use `2*seq - 1` and the workflow frame uses `2*seq`.
+pub fn frames_for(event: &WorkflowEvent) -> Vec<LiveEvent> {
+    let workflow_id = event.seq.saturating_mul(2);
+    let mut frames = Vec::new();
+    if event.event == EventKind::InteractionRequested && workflow_id > 0 {
+        frames.push(LiveEvent {
+            id: workflow_id - 1,
+            kind: LiveKind::Interaction,
+            payload: event.data.clone(),
+        });
+    }
+    frames.push(LiveEvent {
+        id: workflow_id,
+        kind: LiveKind::Workflow,
+        payload: serde_json::to_value(event).unwrap_or(Value::Null),
+    });
+    frames
 }
 
 pub struct EventLog {
@@ -48,18 +69,8 @@ impl EventLog {
         file.flush()?;
 
         let sender = self.sender(&event.run_id);
-        let payload = serde_json::to_value(event).unwrap_or(Value::Null);
-        let _ = sender.send(LiveEvent {
-            seq: event.seq,
-            kind: LiveKind::Workflow,
-            payload,
-        });
-        if event.event == EventKind::InteractionRequested {
-            let _ = sender.send(LiveEvent {
-                seq: event.seq,
-                kind: LiveKind::Interaction,
-                payload: event.data.clone(),
-            });
+        for frame in frames_for(event) {
+            let _ = sender.send(frame);
         }
         Ok(())
     }
@@ -107,5 +118,44 @@ impl EventLog {
         live.entry(run_id.to_string())
             .or_insert_with(|| broadcast::channel(256).0)
             .clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lazyhand_telemetry::EventKind;
+    use serde_json::json;
+
+    #[test]
+    fn interaction_frames_do_not_reuse_the_workflow_id() {
+        let event = WorkflowEvent {
+            v: 1,
+            seq: 4,
+            ts_ms: 1,
+            trace_id: "t".into(),
+            run_id: "r".into(),
+            span_id: "s".into(),
+            parent_span_id: None,
+            event: EventKind::InteractionRequested,
+            data: json!({"prompt": "go"}),
+        };
+        let frames = frames_for(&event);
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].id, 7);
+        assert_eq!(frames[0].kind, LiveKind::Interaction);
+        assert_eq!(frames[1].id, 8);
+        assert_eq!(frames[1].kind, LiveKind::Workflow);
+        assert!(frames[0].id < frames[1].id);
+
+        let plain = WorkflowEvent {
+            event: EventKind::RunStarted,
+            seq: 1,
+            data: json!({}),
+            ..event
+        };
+        let frames = frames_for(&plain);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].id, 2);
     }
 }

@@ -300,6 +300,7 @@ impl RunService {
             tokens
         };
         self.inner.approvals.close_unavailable();
+        self.inner.approvals.wait_idle().await;
         for token in tokens {
             token.cancel();
         }
