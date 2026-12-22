@@ -1,0 +1,29 @@
+name: lazyhand
+arch: ${NFPM_ARCH}
+platform: linux
+version: ${VERSION}
+release: 1
+section: utils
+priority: optional
+maintainer: itaywol <https://github.com/itaywol>
+description: Composable, self-evolving agentic workflows powered by an embedded Lua workflow runtime
+vendor: itaywol
+homepage: https://lazyhand.ai
+license: Apache-2.0
+contents:
+  - src: dist/lazyhand
+    dst: /usr/bin/lazyhand
+    file_info:
+      mode: 0755
+  - src: LICENSE
+    dst: /usr/share/doc/lazyhand/LICENSE
+    file_info:
+      mode: 0644
+  - src: NOTICE
+    dst: /usr/share/doc/lazyhand/NOTICE
+    file_info:
+      mode: 0644
+  - src: README.md
+    dst: /usr/share/doc/lazyhand/README.md
+    file_info:
+      mode: 0644

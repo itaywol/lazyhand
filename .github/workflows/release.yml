@@ -125,6 +125,47 @@ jobs:
           fi
           echo "packaged dist/${asset}"
 
+      - name: Build .deb and .rpm packages
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          TAG: ${{ needs.release-please.outputs.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          nfpm_version=2.49.2
+          case "$TARGET" in
+            x86_64-unknown-linux-musl)
+              nfpm_arch=Linux_x86_64
+              nfpm_sha=494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15
+              deb_arch=amd64
+              rpm_arch=x86_64
+              nfpm_pkg_arch=amd64
+              ;;
+            aarch64-unknown-linux-musl)
+              nfpm_arch=Linux_arm64
+              nfpm_sha=c8fbda66464c76d0dff238ac6edbca5d818c14b333a10611f7dd9a492b7cefde
+              deb_arch=arm64
+              rpm_arch=aarch64
+              nfpm_pkg_arch=arm64
+              ;;
+            *)
+              echo "::error::unsupported Linux target ${TARGET}"
+              exit 1
+              ;;
+          esac
+          tmp="$(mktemp -d)"
+          curl -fsSL "https://github.com/goreleaser/nfpm/releases/download/v${nfpm_version}/nfpm_${nfpm_version}_${nfpm_arch}.tar.gz" -o "$tmp/nfpm.tar.gz"
+          echo "${nfpm_sha}  $tmp/nfpm.tar.gz" | sha256sum -c -
+          tar -xzf "$tmp/nfpm.tar.gz" -C "$tmp" nfpm
+          export VERSION="${TAG#v}"
+          export NFPM_ARCH="$nfpm_pkg_arch"
+          cp "target/${TARGET}/release/lazyhand" dist/lazyhand
+          "$tmp/nfpm" package --config packaging/nfpm.yaml --packager deb --target "dist/lazyhand-${TAG}-${deb_arch}.deb"
+          "$tmp/nfpm" package --config packaging/nfpm.yaml --packager rpm --target "dist/lazyhand-${TAG}-${rpm_arch}.rpm"
+          rm -f dist/lazyhand
+          rm -rf "$tmp"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.target }}
@@ -173,6 +214,20 @@ jobs:
             echo "::error::tag ${TAG} does not match Cargo.toml version ${version} (expected v${version})"
             exit 1
           fi
+
+      - name: Render package manager manifests
+        env:
+          TAG: ${{ needs.release-please.outputs.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          python3 packaging/render.py --version "$version" --tag "$TAG" --sums dist/SHA256SUMS --out dist/packaging
+          tar -C dist -czf "dist/lazyhand-${TAG}-packaging.tar.gz" packaging
+          rm -rf dist/packaging
+          (
+            cd dist
+            sha256sum lazyhand-* | tee SHA256SUMS
+          )
 
       - name: Upload assets to GitHub Release
         env:

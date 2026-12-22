@@ -573,7 +573,7 @@ mod tests {
     #[test]
     fn committed_manifest_schema_matches_generator() {
         let generated = serde_json::to_string_pretty(&generate_manifest_schema()).unwrap() + "\n";
-        let committed = include_str!("../../../schema/manifest.schema.json").replace("\r\n", "\n");
+        let committed = include_str!("../schema/manifest.schema.json").replace("\r\n", "\n");
         assert_eq!(committed, generated);
     }
 }

@@ -9,6 +9,8 @@ homepage.workspace = true
 description.workspace = true
 keywords.workspace = true
 categories.workspace = true
+readme.workspace = true
+publish = false
 
 [lints]
 workspace = true

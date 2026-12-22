@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.12.0.schema.json
+PackageIdentifier: itaywol.Lazyhand
+PackageVersion: "@version@"
+PackageLocale: en-US
+Publisher: itaywol
+PublisherUrl: https://github.com/itaywol
+PublisherSupportUrl: https://github.com/itaywol/lazyhand/issues
+PackageName: Lazyhand
+PackageUrl: https://lazyhand.ai
+License: Apache-2.0
+LicenseUrl: https://github.com/itaywol/lazyhand/blob/main/LICENSE
+ShortDescription: Composable, self-evolving agentic workflows powered by an embedded Lua workflow runtime.
+Moniker: lazyhand
+Tags:
+  - agent
+  - cli
+  - lua
+  - workflow
+ReleaseNotesUrl: https://github.com/itaywol/lazyhand/releases/tag/@tag@
+ManifestType: defaultLocale
+ManifestVersion: 1.12.0

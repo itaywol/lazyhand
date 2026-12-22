@@ -7,10 +7,10 @@ use ratatui::text::{Line, Text};
 use std::sync::OnceLock;
 
 const FRAMES: [&str; 4] = [
-    include_str!("../../../assets/brand/ascii/frame1.txt"),
-    include_str!("../../../assets/brand/ascii/frame2.txt"),
-    include_str!("../../../assets/brand/ascii/frame3.txt"),
-    include_str!("../../../assets/brand/ascii/frame4.txt"),
+    include_str!("../assets/brand/ascii/frame1.txt"),
+    include_str!("../assets/brand/ascii/frame2.txt"),
+    include_str!("../assets/brand/ascii/frame3.txt"),
+    include_str!("../assets/brand/ascii/frame4.txt"),
 ];
 
 pub(crate) const WIDTH: u16 = 40;

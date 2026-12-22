@@ -9,6 +9,7 @@ homepage.workspace = true
 description = "Hot-loaded workflow registry and HTTP daemon for lazyhand"
 keywords.workspace = true
 categories.workspace = true
+readme.workspace = true
 
 [lints]
 workspace = true

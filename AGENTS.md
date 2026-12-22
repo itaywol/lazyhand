@@ -23,6 +23,7 @@ Guidance for coding agents working in this repo. Humans: see [CONTRIBUTING.md](.
 - `assets/brand/` — README banners and Braille mascot frames used by the CLI (`crates/lazyhand-cli/src/brand.rs`)
 - `flake.nix` — Nix package, app, overlay, package check, and dev shell (`nix build`, `nix flake check`, `nix develop`)
 - `scripts/install.sh`, `scripts/install.ps1` — release installers
+- `packaging/` — nFPM `.deb`/`.rpm` config and package-manager manifests rendered on release
 - `.cargo/deny.toml` — cargo-deny policy (auto-discovered; no `-c` needed)
 - `.github/` — community health files, release-please config, workflows (CI, security, PR titles, release, issue triage)
 

@@ -26,7 +26,7 @@ pub use watcher::{
     start_debounced_watcher,
 };
 
-pub const LAZYHAND_D_LUA: &str = include_str!("../../../lua/lazyhand.d.lua");
+pub const LAZYHAND_D_LUA: &str = include_str!("../lua/lazyhand.d.lua");
 
 /// Run static checks on a workflow package: manifest, prompts, module graph, Lua syntax, and entrypoint load.
 pub fn check_package(pkg: &lazyhand_format::WorkflowPackage) -> Vec<lazyhand_format::Diagnostic> {

@@ -27,8 +27,7 @@ exceptions = [
 
 [bans]
 multiple-versions = "warn"
-# Internal workspace path dependencies do not pin crates.io versions yet.
-wildcards = "allow"
+wildcards = "deny"
 highlight = "all"
 
 [sources]

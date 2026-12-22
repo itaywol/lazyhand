@@ -1,5 +1,5 @@
 pub(crate) fn toml_schema_text() -> String {
-    let text = include_str!("../../../../schema/lazyhand.toml.schema.json");
+    let text = include_str!("../../schema/lazyhand.toml.schema.json");
     if text.ends_with('\n') {
         text.to_string()
     } else {

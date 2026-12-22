@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
+  <metadata>
+    <id>lazyhand</id>
+    <version>@version@</version>
+    <title>Lazyhand</title>
+    <authors>itaywol</authors>
+    <owners>itaywol</owners>
+    <projectUrl>https://lazyhand.ai</projectUrl>
+    <licenseUrl>https://github.com/itaywol/lazyhand/blob/main/LICENSE</licenseUrl>
+    <requireLicenseAcceptance>false</requireLicenseAcceptance>
+    <projectSourceUrl>https://github.com/itaywol/lazyhand</projectSourceUrl>
+    <docsUrl>https://github.com/itaywol/lazyhand/blob/main/docs/reference.md</docsUrl>
+    <bugTrackerUrl>https://github.com/itaywol/lazyhand/issues</bugTrackerUrl>
+    <tags>lazyhand agent workflow lua cli</tags>
+    <summary>Composable, self-evolving agentic workflows powered by an embedded Lua workflow runtime</summary>
+    <description>Lazyhand runs agentic workflows with an embedded Lua runtime, explicit permissions, and release binaries for Windows.</description>
+    <releaseNotes>https://github.com/itaywol/lazyhand/releases/tag/@tag@</releaseNotes>
+  </metadata>
+  <files>
+    <file src="tools\**" target="tools" />
+  </files>
+</package>
