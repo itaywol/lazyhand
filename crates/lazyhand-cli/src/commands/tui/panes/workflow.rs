@@ -21,6 +21,7 @@ pub(in super::super) struct Workflow {
     nav: Navigation,
     cached: Option<(GraphView, GraphSnapshot)>,
     root: Option<(String, String, String)>,
+    frozen: bool,
 }
 
 impl Default for Workflow {
@@ -34,6 +35,7 @@ impl Default for Workflow {
             nav: Navigation::default(),
             cached: None,
             root: None,
+            frozen: false,
         }
     }
 }
@@ -46,6 +48,16 @@ impl Workflow {
         self.nav.reset();
         self.cached = None;
         self.root = None;
+        self.frozen = false;
+    }
+
+    #[cfg(feature = "remote")]
+    pub fn freeze(&mut self) {
+        self.frozen = true;
+    }
+
+    pub fn frozen(&self) -> bool {
+        self.frozen
     }
 
     #[cfg(feature = "remote")]

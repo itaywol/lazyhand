@@ -1283,7 +1283,7 @@ fn remote_history_attaches_without_cancelling_on_leave() {
         .unwrap();
         std::fs::write(
             dir.join("harness.lua"),
-            "function harness.main()\n  local reply = input.ask { prompt = \"Approve deploy?\", timeout = \"30s\" }\n  return { status = reply.status, value = reply.value }\nend\n",
+            "function harness.main()\n  step(\"run\", function()\n    local n = 0\n    while n < 1000000000 do n = n + 1 end\n    return n\n  end)\nend\n",
         )
         .unwrap();
     }
@@ -1334,13 +1334,11 @@ fn remote_history_attaches_without_cancelling_on_leave() {
         )
         .unwrap();
         let started = client.start("local/ask", Default::default()).await.unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(8);
-        while client.approvals().await.unwrap().is_empty() {
-            if std::time::Instant::now() >= deadline {
-                panic!("prompt did not open");
-            }
-            tokio::time::sleep(Duration::from_millis(30)).await;
-        }
+        assert_eq!(
+            client.run(&started.id).await.unwrap().status,
+            "running",
+            "sleeping run finished before attach"
+        );
         let harnesses = client.harnesses().await.unwrap();
         let metas: Vec<RemoteMeta> = harnesses
             .into_iter()
@@ -1362,8 +1360,23 @@ fn remote_history_attaches_without_cancelling_on_leave() {
         press(&mut app, KeyCode::Char('h'));
         wait_for(&mut app, |app| app.picker().is_some()).await;
         press(&mut app, KeyCode::Enter);
-        wait_for(&mut app, |app| app.prompt().is_some()).await;
-        assert!(app.live.is_some());
+        wait_for(&mut app, |app| app.live.is_some()).await;
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        loop {
+            app.tick();
+            if app.workflow.snapshot().is_some_and(|snapshot| {
+                snapshot
+                    .nodes
+                    .iter()
+                    .any(|node| node.status == lazyhand_telemetry::NodeStatus::Running)
+            }) {
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                panic!("attached run never showed a running node");
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
         let footer = render(&mut app, 120, 30);
         assert!(footer.contains("^C leave"), "{footer}");
         assert!(!footer.contains("^C cancel"), "{footer}");
@@ -1380,6 +1393,40 @@ fn remote_history_attaches_without_cancelling_on_leave() {
         );
         let record = client.run(&started.id).await.unwrap();
         assert_eq!(record.status, "running", "{record:?}");
+        assert!(app.workflow.frozen());
+        let snapshot = app.workflow.snapshot().expect("snapshot");
+        assert!(
+            snapshot.nodes.iter().any(|node| {
+                matches!(
+                    node.status,
+                    lazyhand_telemetry::NodeStatus::Running
+                        | lazyhand_telemetry::NodeStatus::WaitingInput
+                        | lazyhand_telemetry::NodeStatus::WaitingApproval
+                )
+            }),
+            "{snapshot:?}"
+        );
+        assert!(
+            snapshot
+                .nodes
+                .iter()
+                .all(|node| node.status != lazyhand_telemetry::NodeStatus::Error),
+            "{snapshot:?}"
+        );
+        assert!(
+            snapshot.nodes.iter().all(|node| {
+                node.node.kind != lazyhand_format::NodeKind::Exit
+                    || node.status != lazyhand_telemetry::NodeStatus::Ok
+            }),
+            "{snapshot:?}"
+        );
+        let first = render(&mut app, 120, 30);
+        app.clock = std::time::Instant::now() - Duration::from_millis(400);
+        let second = render(&mut app, 120, 30);
+        for frame in ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧'] {
+            assert!(!first.contains(frame), "{first}");
+            assert!(!second.contains(frame), "{second}");
+        }
         daemon.shutdown().await.unwrap();
     });
 }
@@ -1518,4 +1565,46 @@ fn cancelled_and_interrupted_runs_settle_the_workflow_graph() {
             .any(|node| node.status == NodeStatus::Running),
         "{snapshot:?}"
     );
+}
+
+#[test]
+fn failed_run_with_interrupted_in_the_error_is_not_labeled_interrupted() {
+    use lazyhand_runtime::RunStatus;
+    use tokio::sync::mpsc;
+
+    use super::session::{Live, RunDone, Update};
+
+    let (_tmp, mut app) = fixture();
+    let (tx, updates) = mpsc::unbounded_channel();
+    app.live = Some(Live {
+        cancel: tokio_util::sync::CancellationToken::new(),
+        started: std::time::Instant::now(),
+        updates,
+        owned: true,
+    });
+    tx.send(Update::Done(Ok(RunDone {
+        status: RunStatus::Error,
+        error: Some("lua error: interrupted by user callback".into()),
+        interrupted: false,
+    })))
+    .unwrap();
+    app.tick();
+    assert_eq!(app.status, "Error");
+    assert_ne!(app.status, "Interrupted");
+
+    let (tx, updates) = mpsc::unbounded_channel();
+    app.live = Some(Live {
+        cancel: tokio_util::sync::CancellationToken::new(),
+        started: std::time::Instant::now(),
+        updates,
+        owned: true,
+    });
+    tx.send(Update::Done(Ok(RunDone {
+        status: RunStatus::Error,
+        error: Some("interrupted by daemon restart".into()),
+        interrupted: true,
+    })))
+    .unwrap();
+    app.tick();
+    assert_eq!(app.status, "Interrupted");
 }

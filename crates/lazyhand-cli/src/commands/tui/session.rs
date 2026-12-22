@@ -57,7 +57,24 @@ pub(super) enum Update {
         run_id: String,
         still_running: bool,
     },
-    Done(Result<(RunStatus, Option<String>)>),
+    Done(Result<RunDone>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RunDone {
+    pub status: RunStatus,
+    pub error: Option<String>,
+    pub interrupted: bool,
+}
+
+impl RunDone {
+    pub(super) fn local(status: RunStatus, error: Option<String>) -> Self {
+        Self {
+            status,
+            error,
+            interrupted: false,
+        }
+    }
 }
 
 struct Channel(mpsc::UnboundedSender<Update>);
@@ -115,7 +132,7 @@ impl Live {
         tokio::spawn(async move {
             let result = run::interactive_run(&args, &pkg, inputs, token, channel.clone(), channel)
                 .await
-                .map(|r| (r.status, r.error));
+                .map(|r| RunDone::local(r.status, r.error));
             let _ = tx.send(Update::Done(result));
         });
         Self {
@@ -324,7 +341,7 @@ async fn finish_follow(
 ) {
     if owned {
         finish_cancel(client, run_id).await;
-        let _ = tx.send(Update::Done(Ok((RunStatus::Cancelled, None))));
+        let _ = tx.send(Update::Done(Ok(RunDone::local(RunStatus::Cancelled, None))));
         return;
     }
     let still_running = client
@@ -344,10 +361,7 @@ async fn finish_cancel(client: &crate::remote::RemoteClient, run_id: &str) {
 }
 
 #[cfg(feature = "remote")]
-async fn finish_from_record(
-    client: &crate::remote::RemoteClient,
-    run_id: &str,
-) -> Result<(RunStatus, Option<String>)> {
+async fn finish_from_record(client: &crate::remote::RemoteClient, run_id: &str) -> Result<RunDone> {
     match client.run(run_id).await {
         Ok(record) => Ok(finish_status(&record.status, record.error)),
         Err(err) => Err(err),
@@ -355,16 +369,17 @@ async fn finish_from_record(
 }
 
 #[cfg(feature = "remote")]
-fn finish_status(status: &str, error: Option<String>) -> (RunStatus, Option<String>) {
+fn finish_status(status: &str, error: Option<String>) -> RunDone {
     match status {
-        "succeeded" => (RunStatus::Ok, None),
-        "cancelled" => (RunStatus::Cancelled, error),
-        "interrupted" => (
-            RunStatus::Error,
-            error.or_else(|| Some("interrupted".into())),
-        ),
-        "failed" => (RunStatus::Error, error.or_else(|| Some("failed".into()))),
-        other => (RunStatus::Error, error.or_else(|| Some(other.to_string()))),
+        "succeeded" => RunDone::local(RunStatus::Ok, None),
+        "cancelled" => RunDone::local(RunStatus::Cancelled, error),
+        "interrupted" => RunDone {
+            status: RunStatus::Error,
+            error: error.or_else(|| Some("interrupted".into())),
+            interrupted: true,
+        },
+        "failed" => RunDone::local(RunStatus::Error, error.or_else(|| Some("failed".into()))),
+        other => RunDone::local(RunStatus::Error, error.or_else(|| Some(other.to_string()))),
     }
 }
 

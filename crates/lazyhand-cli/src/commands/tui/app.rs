@@ -333,6 +333,7 @@ impl App {
                         self.overlay = None;
                     }
                     self.link = Link::Connected;
+                    self.workflow.freeze();
                     self.status = "Left run".into();
                     self.notice = if still_running {
                         format!("Stopped following {run_id}; the run is still running")
@@ -350,31 +351,26 @@ impl App {
                         self.link = Link::Connected;
                     }
                     match result {
-                        Ok((status, error)) => {
-                            self.status = if error.as_deref().is_some_and(|text| {
-                                text.to_ascii_lowercase().contains("interrupted")
-                            }) {
+                        Ok(done) => {
+                            self.status = if done.interrupted {
                                 "Interrupted".into()
                             } else {
-                                format!("{status:?}")
+                                format!("{:?}", done.status)
                             };
-                            match status {
+                            match done.status {
                                 lazyhand_runtime::RunStatus::Cancelled => {
                                     self.workflow.finish_root("cancelled");
                                 }
                                 lazyhand_runtime::RunStatus::Error => {
-                                    let finish = if error.as_deref().is_some_and(|text| {
-                                        text.to_ascii_lowercase().contains("interrupted")
-                                    }) {
+                                    self.workflow.finish_root(if done.interrupted {
                                         "interrupted"
                                     } else {
                                         "failed"
-                                    };
-                                    self.workflow.finish_root(finish);
+                                    });
                                 }
                                 lazyhand_runtime::RunStatus::Ok => {}
                             }
-                            if let Some(error) = error {
+                            if let Some(error) = done.error {
                                 self.activity.error(error);
                             }
                         }

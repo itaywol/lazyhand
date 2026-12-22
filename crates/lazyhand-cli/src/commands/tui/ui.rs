@@ -12,7 +12,11 @@ use ratatui::widgets::{Paragraph, Wrap};
 
 pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
-    let spin = SPINNER[(app.clock.elapsed().as_millis() / 90) as usize % SPINNER.len()];
+    let spin = if app.workflow.frozen() {
+        '○'
+    } else {
+        SPINNER[(app.clock.elapsed().as_millis() / 90) as usize % SPINNER.len()]
+    };
     let mut footer = hints(app, area.width, false);
     let width = app.view.content_width(
         area.width,
