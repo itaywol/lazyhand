@@ -20,7 +20,33 @@ nix.settings = {
 
 Consume the flake without `inputs.nixpkgs.follows`, or the derivation differs from the cached one and builds from source.
 
-From a checkout, `nix build` produces `./result/bin/lazyhand`. NixOS configurations can apply `overlays.default` or consume `packages.<system>.lazyhand`. `nix develop` opens a shell with the Rust toolchain, a C compiler, and `cargo-deny` when the host platform provides it.
+From a checkout, `nix build` produces `./result/bin/lazyhand`. That output also installs bash, zsh, and fish completions, the `lazyhand(1)` and `lazyhand-lua(7)` man pages, and editor assets under `share/lazyhand/`:
+
+| Path | Contents |
+| --- | --- |
+| `share/bash-completion/completions/lazyhand.bash` | bash completions |
+| `share/zsh/site-functions/_lazyhand` | zsh completions |
+| `share/fish/vendor_completions.d/lazyhand.fish` | fish completions |
+| `share/man/man1/lazyhand.1.gz` | `lazyhand(1)` |
+| `share/man/man7/lazyhand-lua.7.gz` | `lazyhand-lua(7)` |
+| `share/lazyhand/lua/lazyhand.d.lua` | LuaLS typings |
+| `share/lazyhand/lua/lazyhand/test.lua` | `require("lazyhand.test")` |
+| `share/lazyhand/schemas/manifest.schema.json` | manifest schema |
+| `share/lazyhand/schemas/lazyhand.toml.schema.json` | workspace schema |
+| `share/lazyhand/luarc.json` | LuaLS config for this store path |
+
+`luarc.json` sets `Lua.runtime.version` to `Lua 5.5` and `Lua.workspace.library` to that package's `share/lazyhand/lua`, so a Home Manager module can point at the store path from the installed generation. Completions are generated from the built binary only when the build platform can run it. A cross build, such as `aarch64-linux` from `x86_64-linux`, still installs the binary, man pages, and editor assets.
+
+Override Cargo features on the package. `buildNoDefaultFeatures` and `buildFeatures` are the same knobs later minimal and daemon feature sets can use:
+
+```nix
+lazyhand.override {
+  buildNoDefaultFeatures = true;
+  buildFeatures = [ "lua54" ];
+}
+```
+
+That override selects the `lua54` feature and writes `Lua 5.4` into `luarc.json`. NixOS configurations can apply `overlays.default` or consume `packages.<system>.lazyhand`. `nix develop` opens a shell with the Rust toolchain, a C compiler, and `cargo-deny` when the host platform provides it. `nix flake check` builds `checks.<system>.package-contents`, which checks the binary, completions, both man pages, the editor assets, and that `luarc.json` is valid JSON.
 
 ## Usage
 
