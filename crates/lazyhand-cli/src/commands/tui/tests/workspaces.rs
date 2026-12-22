@@ -149,13 +149,18 @@ async fn duplicate_local_names_keep_selection_runs_and_history_across_empty_grou
             .history(app.pkg.as_ref().unwrap(), 10)
             .unwrap();
         assert_eq!(runs.len(), 1);
-        assert!(runs[0].path.starts_with(tmp.path().join(name)));
+        assert!(
+            runs[0]
+                .path
+                .starts_with(tmp.path().join(name).canonicalize().unwrap())
+        );
         press(&mut app, Down);
     }
     press(&mut app, Char('h'));
     until(&mut app, |app| app.picker().is_some()).await;
     press(&mut app, Enter);
-    assert!(render(&mut app, 120, 30).contains("\"one\""));
+    let replay = render(&mut app, 120, 30);
+    assert!(replay.contains("source  one"), "{replay}");
     press(&mut app, Esc);
     press(&mut app, Char('w'));
     assert!(render(&mut app, 72, 30).contains("two / demo"));
