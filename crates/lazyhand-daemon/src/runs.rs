@@ -345,8 +345,8 @@ impl RunService {
                 record.error = Some("interrupted by daemon restart".into());
                 self.persist(&record);
             }
-            if record.status == RunPhase::Interrupted {
-                self.append_interrupted_finished(&record);
+            if record.status != RunPhase::Running {
+                self.ensure_finished_event(&record);
             }
             recovered.push(record);
         }
@@ -406,6 +406,7 @@ impl RunService {
         let record = slot.record.clone();
         drop(gate);
         self.persist(&record);
+        self.ensure_finished_event(&record);
         self.release_active();
         let _ = fs::remove_dir_all(self.snapshot_dir(id));
     }
@@ -470,6 +471,7 @@ impl RunService {
         let records: Vec<_> = gate.runs.values().map(|slot| slot.record.clone()).collect();
         drop(gate);
         self.persist(&record);
+        self.ensure_finished_event(&record);
         self.prune_finished(&records);
         self.release_active();
         let _ = fs::remove_dir_all(self.snapshot_dir(&id));
@@ -490,6 +492,7 @@ impl RunService {
         drop(gate);
         for record in &changed {
             self.persist(record);
+            self.ensure_finished_event(record);
         }
     }
 
@@ -555,7 +558,10 @@ impl RunService {
         self.inner.events.prune(&remaining, self.inner.retention);
     }
 
-    fn append_interrupted_finished(&self, record: &RunRecord) {
+    fn ensure_finished_event(&self, record: &RunRecord) {
+        if record.status == RunPhase::Running {
+            return;
+        }
         let existing = self.inner.events.read(&record.id);
         if existing
             .iter()
@@ -573,6 +579,13 @@ impl RunService {
             .find(|event| event.event == lazyhand_telemetry::EventKind::RunStarted)
             .map(|event| event.span_id.clone())
             .unwrap_or_else(|| record.id.clone());
+        let mut data = json!({
+            "status": phase_name(record.status),
+            "harness": record.harness,
+        });
+        if let Some(error) = &record.error {
+            data["error"] = json!(self.inner.redactor.redact(error));
+        }
         let event = lazyhand_telemetry::WorkflowEvent {
             v: lazyhand_telemetry::EVENT_PROTOCOL_VERSION,
             seq,
@@ -582,10 +595,7 @@ impl RunService {
             span_id,
             parent_span_id: None,
             event: lazyhand_telemetry::EventKind::RunFinished,
-            data: json!({
-                "status": "interrupted",
-                "harness": record.harness,
-            }),
+            data,
         };
         let _ = self.inner.events.append(&event);
     }

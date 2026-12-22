@@ -1131,6 +1131,78 @@ async fn recovery_writes_run_finished_once_across_restarts() {
     drop(tmp);
 }
 
+#[tokio::test]
+async fn missing_required_input_emits_one_finished_event() {
+    let tmp = tempfile::tempdir().unwrap();
+    let harness = tmp.path().join("harness");
+    std::fs::create_dir_all(&harness).unwrap();
+    std::fs::write(
+        harness.join("manifest.yaml"),
+        "schema: lazyhand/1\nname: demo\nversion: 0.1.0\ninputs:\n  note:\n    type: string\n    required: true\n",
+    )
+    .unwrap();
+    std::fs::write(harness.join("harness.lua"), RETURN_OK).unwrap();
+    let server = TestServer::start(bearer_spec(&[("local", harness.as_path())], "")).await;
+    let started = server
+        .post("/v1/runs", &json!({"harness": "demo", "inputs": {}}))
+        .await;
+    assert_eq!(started.status(), 202);
+    let started: Value = started.json().await.unwrap();
+    let id = started["id"].as_str().unwrap().to_string();
+    let stream = server
+        .auth(
+            server
+                .client()
+                .get(format!("{}/v1/runs/{id}/events", server.base)),
+        )
+        .send()
+        .await
+        .unwrap();
+    let live = read_sse(stream, |body| body.contains("run.finished")).await;
+    assert!(live.contains("run.finished"), "{live}");
+    assert!(live.contains("missing required input"), "{live}");
+    assert!(
+        wait_for(|| {
+            let server = &server;
+            let id = id.clone();
+            async move {
+                server
+                    .get(&format!("/v1/runs/{id}"))
+                    .await
+                    .json::<Value>()
+                    .await
+                    .unwrap()["status"]
+                    == "failed"
+            }
+        })
+        .await
+    );
+    let events = std::fs::read_to_string(server.state.join("events").join(format!("{id}.jsonl")))
+        .unwrap_or_default();
+    assert_eq!(
+        events
+            .lines()
+            .filter(|line| line.contains("\"event\":\"run.finished\""))
+            .count(),
+        1,
+        "{events}"
+    );
+    let replay = server
+        .auth(
+            server
+                .client()
+                .get(format!("{}/v1/runs/{id}/events", server.base))
+                .header("last-event-id", "0"),
+        )
+        .send()
+        .await
+        .unwrap();
+    let replayed = read_sse(replay, |body| body.contains("run.finished")).await;
+    assert!(replayed.contains("run.finished"), "{replayed}");
+    assert!(replayed.contains("missing required input"), "{replayed}");
+    server.shutdown().await;
+}
+
 #[cfg(unix)]
 fn process_alive(pid: i32) -> bool {
     std::process::Command::new("kill")
