@@ -13,40 +13,90 @@ use super::super::theme::*;
 use super::Viewport;
 
 pub(in super::super) struct Workflow {
+    graph: Option<WorkflowGraph>,
     projector: Option<GraphProjector>,
     view: GraphView,
     collapsed: bool,
     scroll: Viewport,
     nav: Navigation,
     cached: Option<(GraphView, GraphSnapshot)>,
+    root: Option<(String, String, String)>,
+    frozen: bool,
 }
 
 impl Default for Workflow {
     fn default() -> Self {
         Self {
+            graph: None,
             projector: None,
             view: GraphView::Steps,
             collapsed: false,
             scroll: Viewport::default(),
             nav: Navigation::default(),
             cached: None,
+            root: None,
+            frozen: false,
         }
     }
 }
 
 impl Workflow {
     pub fn reset(&mut self, graph: Option<WorkflowGraph>) {
-        self.projector = graph.map(GraphProjector::new);
+        self.graph = graph;
+        self.projector = self.graph.clone().map(GraphProjector::new);
         self.scroll = Viewport::default();
         self.nav.reset();
         self.cached = None;
+        self.root = None;
+        self.frozen = false;
+    }
+
+    #[cfg(feature = "remote")]
+    pub fn freeze(&mut self) {
+        self.frozen = true;
+    }
+
+    pub fn frozen(&self) -> bool {
+        self.frozen
+    }
+
+    #[cfg(feature = "remote")]
+    pub fn replay(&mut self) {
+        let graph = self.graph.clone();
+        self.reset(graph);
     }
 
     pub fn apply(&mut self, event: &WorkflowEvent) {
+        if event.event == lazyhand_telemetry::EventKind::RunStarted
+            && event.parent_span_id.is_none()
+        {
+            self.root = Some((
+                event.run_id.clone(),
+                event.span_id.clone(),
+                event.trace_id.clone(),
+            ));
+        }
         if let Some(projector) = &mut self.projector {
             projector.apply(event);
             self.cached = None;
         }
+    }
+
+    pub fn finish_root(&mut self, status: &str) {
+        let Some((run_id, span_id, trace_id)) = self.root.clone() else {
+            return;
+        };
+        self.apply(&WorkflowEvent {
+            v: lazyhand_telemetry::EVENT_PROTOCOL_VERSION,
+            seq: 0,
+            ts_ms: 0,
+            trace_id,
+            run_id,
+            span_id,
+            parent_span_id: None,
+            event: lazyhand_telemetry::EventKind::RunFinished,
+            data: serde_json::json!({ "status": status }),
+        });
     }
 
     pub fn snapshot(&mut self) -> Option<GraphSnapshot> {

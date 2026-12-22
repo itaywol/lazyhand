@@ -13,6 +13,8 @@ pub struct Run {
     pub label: String,
     pub summary: String,
     pub error: Option<String>,
+    #[cfg_attr(not(feature = "remote"), allow(dead_code))]
+    pub remote_id: Option<String>,
 }
 
 impl Catalog {
@@ -75,6 +77,7 @@ impl Catalog {
                     .get("error")
                     .and_then(|v| v.as_str())
                     .map(str::to_string),
+                remote_id: None,
             });
             if runs.len() >= limit {
                 break;

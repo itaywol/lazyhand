@@ -74,6 +74,9 @@ lazyhand setup lsp
 # List workspace harness members (name + relative path)
 lazyhand harness list
 lazyhand tui [path]
+lazyhand tui --connect http://127.0.0.1:7420
+lazyhand run --remote http://127.0.0.1:7420 local/demo --input note=hello
+lazyhand remote --url http://127.0.0.1:7420 health
 
 # Target any harness by path, workspace member name, or omit when inside a harness directory
 lazyhand check [target]
@@ -97,7 +100,7 @@ lazyhand providers doctor
 
 ## Build features
 
-`cargo build`, `cargo install`, Nix, and the release binaries use the default features: `lua55`, `tui`, `setup`, `repl`, `daemon`, `telegram`, and `onepassword`. That is the full CLI. A smaller binary can omit optional pieces:
+`cargo build`, `cargo install`, Nix, and the release binaries use the default features: `lua55`, `tui`, `setup`, `repl`, `daemon`, `remote`, `telegram`, and `onepassword`. That is the full CLI. A smaller binary can omit optional pieces:
 
 ```bash
 cargo build -p lazyhand-cli --no-default-features --features lua55
@@ -114,6 +117,7 @@ Use `lua54` instead of `lua55` for the Lua 5.4 runtime. Do not enable both.
 | `setup` | `lazyhand setup` and `lazyhand init`. Compiles `cliclack`. |
 | `repl` | `lazyhand repl`. Compiles `rustyline`. |
 | `daemon` | `lazyhand daemon`. Compiles `lazyhand-daemon`. |
+| `remote` | `lazyhand remote`, `lazyhand run --remote`, and `lazyhand tui --connect`. Compiles `reqwest` and the SSE client. |
 | `telegram` | Telegram approval and input prompts. Compiles `lazyhand-channels`. |
 | `onepassword` | The 1Password `op` secret backend. |
 
@@ -244,11 +248,39 @@ A run record `status` is `running`, `succeeded`, `failed`, `cancelled`, or `inte
 
 On `SIGINT` or `SIGTERM` the daemon stops accepting runs, cancels active runs, resolves pending prompts as `unavailable`, marks runs that are still active as `interrupted`, and waits up to `shutdown_drain`. On the next startup, runs still recorded as `running` are marked `interrupted`. Recovery appends one `run.finished` event with `data.status` set to `interrupted` when that run log does not already contain `run.finished`.
 
+## Remote client
+
+The remote client is part of the default `remote` Cargo feature. It speaks HTTP and server-sent events to a running `lazyhand daemon`. The bearer token is a secret name, not a command-line value. `--token` selects that name. Otherwise the client reads `[daemon.auth.bearer].token_secret` from the discovered `lazyhand.toml`, then `LAZYHAND_DAEMON_TOKEN`. The name is resolved through the environment, the OS keychain, and `credentials.toml`. The token is sent as `Authorization: Bearer` and is never printed.
+
+```bash
+lazyhand tui --connect http://127.0.0.1:7420
+lazyhand tui --connect http://100.64.0.10:7420 --token LAZYHAND_DAEMON_TOKEN
+lazyhand run --remote http://127.0.0.1:7420 local/demo --input note=hello
+lazyhand run --remote http://127.0.0.1:7420 local/demo --detach
+lazyhand remote --url http://127.0.0.1:7420 health
+lazyhand remote --url http://127.0.0.1:7420 harnesses
+lazyhand remote --url http://127.0.0.1:7420 runs
+lazyhand remote --url http://127.0.0.1:7420 logs <run_id>
+lazyhand remote --url http://127.0.0.1:7420 cancel <run_id>
+lazyhand remote --url http://127.0.0.1:7420 approve <request_id> --value yes
+lazyhand remote --url http://127.0.0.1:7420 approve <request_id> --outcome approved --scope once
+lazyhand remote --url http://127.0.0.1:7420 roots
+lazyhand remote --url http://127.0.0.1:7420 roots add extra /srv/harnesses
+lazyhand remote --url http://127.0.0.1:7420 roots remove extra
+lazyhand remote --url http://127.0.0.1:7420 roots reload
+```
+
+`lazyhand tui --connect <url>` loads `GET /v1/harnesses` into the same workspace view. An empty catalog opens with an empty Harnesses pane and an `Empty catalog` overview. Selecting a harness loads `GET /v1/harnesses/{id}/graph`. If that request fails, the view keeps a Start/Finish placeholder and shows a short notice. A catalog entry with `load_error` is shown and cannot be started. Starting a harness calls `POST /v1/runs` and reloads the graph. The input form shows non-sensitive defaults. Sensitive fields are masked; a sensitive field with `has_default` can be left empty so the daemon applies its default. **h** lists that harness's daemon runs and follows the chosen run id without starting a new one. A prompt that was already open appears and can be answered. Leaving a run that was attached this way does not cancel it. Ctrl-C on an attached run stops following, reports that the run is still running, and the footer shows `^C leave`. Workflow events from `GET /v1/runs/{id}/events` feed the existing activity list and graph projector. A `reset` event clears the projector and activity list before replayed events are applied. The projector is also reset when another run starts. Pending `input.ask` and `permissions.request` prompts use the full request on the `interaction` frame and are answered with `POST /v1/approvals/{request_id}`. A resolved prompt shows the answering channel, such as `via telegram` or `via daemon`. If another channel answers or the prompt expires, the remote prompt closes. If the daemon is killed and restarted, the recovered `run.finished` event ends the run as `Interrupted` and shows `data.error` when the event includes it, such as `interrupted by daemon restart`. A failed run shows `data.error` and stops. If the stream ends and `GET /v1/runs/{id}` says the run is over, the client stops instead of reconnecting. A pruned run returns a not-found error instead of reconnecting. Ctrl-C on a run this session started cancels through `POST /v1/runs/{id}/cancel` and returns to the workspace. The header shows `connected` or `reconnecting` while a run is being followed.
+
+`lazyhand run --remote <url> <harness_id>` streams events until the run finishes. A resolved approval or input prints the answering channel when one is recorded, for example `approval.resolved approved via telegram`. A `failed`, `cancelled`, or `interrupted` finish prints `data.error` when one is present and exits nonzero. `--output json` prints NDJSON. `--detach` prints the run id and returns. A dropped event stream reconnects with `Last-Event-ID` and continues without replaying events the client already applied. Keep-alives detect a dead connection. If the stream ends and the run record is already finished, the client stops. A pruned run ends with `run <id> was not found`. If the daemon stays unreachable for about two minutes, `run --remote` exits nonzero and prints the run id plus `lazyhand remote logs <id>` so the stream can be resumed. The interactive TUI keeps retrying until Ctrl-C.
+
+`lazyhand remote` is the line-oriented client for health, the harness catalog, runs, logs, cancel, approvals, and harness-root admin (`list`, `add`, `remove`, `reload`). `remote harnesses` prints an empty list and exits 0 when the daemon catalog is empty. `remote logs` uses the same stream rules, prints the run error when the run failed, and exits nonzero when the run did not finish `succeeded`. The same two-minute outage limit applies to `remote logs`.
+
 `lazyhand harness promote <name>` also promotes `_drafts/` callees named by literal `harness.run` calls in that draft. It checks and tests every draft in the set, asks once, then moves them. A callee that is already a workspace member is left in place.
 
 ## Interactive workspace
 
-Run `lazyhand` or `lazyhand tui [path]` in a terminal when the `tui` feature is compiled in. Lazyhand walks up to the nearest `lazyhand.toml` and selects the enclosing member or draft. A standalone harness opens on its own. A folder with no harness opens with an empty Harnesses pane. On a TTY, `lazyhand run [target]` with no supplied inputs opens the interactive view; if the harness declares inputs, the form is focused. A positional value, `--input`, pipes, `--output json`, `--events jsonl`, `--step`, `--step-lines`, `--hot`, `--trace console`, `--trace stdout-otel`, and `--no-tui` keep the line-oriented CLI. `lazyhand repl` remains a separate dry-run evaluator and needs the `repl` feature.
+Run `lazyhand` or `lazyhand tui [path]` in a terminal when the `tui` feature is compiled in. `lazyhand tui --connect <url>` opens the same view against a daemon; the sidebar lists that daemon's harness catalog. Lazyhand walks up to the nearest `lazyhand.toml` and selects the enclosing member or draft. A standalone harness opens on its own. A folder with no harness opens with an empty Harnesses pane. On a TTY, `lazyhand run [target]` with no supplied inputs opens the interactive view; if the harness declares inputs, the form is focused. A positional value, `--input`, pipes, `--output json`, `--events jsonl`, `--step`, `--step-lines`, `--hot`, `--trace console`, `--trace stdout-otel`, and `--no-tui` keep the line-oriented CLI. `lazyhand repl` remains a separate dry-run evaluator and needs the `repl` feature.
 
 - **Ctrl-P** or **?** opens the command palette while browsing, running or replaying. Type to filter the available actions, then press **Enter** to choose. **Esc** closes the current layer.
 - **↑/↓** selects a harness while browsing. **w** opens the workspace list, including on narrow terminals. **Enter** edits inputs or starts a zero-input run. In a form, **Tab** changes fields; **Enter** on the last field runs. Text fields take shortcut characters literally.
@@ -257,7 +289,7 @@ Run `lazyhand` or `lazyhand tui [path]` in a terminal when the `tui` feature is 
 - Workflow opens as a node canvas when its pane is at least 50 columns wide and 12 rows tall. Smaller panes use a list. **c** switches between canvas and list when both fit. The same graph is available before a run, live and in replay. Edges show possible paths, not a record of every loop iteration.
 - Focus the canvas with **Tab** or maximize it with **z** from the browser. **↑/↓** selects a row and **←/→** selects a sibling. **Enter** inspects the selected node's description, source and run metrics. **+** and **-** switch between compact, normal and expanded nodes. Pan with uppercase **H/J/K/L** (left/down/up/right).
 - **PgUp/PgDn** pages the focused pane (activity by default). In list mode **←/→** scrolls the graph. **End** resumes automatic following after manual navigation. **Ctrl-C** cancels the run; pressing it again or while idle exits.
-- **i** opens the inspector. Use **Tab** or **←/→** to browse Overview, Models, Permissions, Limits and Runs. **h** lists recorded runs for this harness; **Enter** projects one onto the current source without executing it. Replay starts with the graph focused. **Esc** leaves replay.
+- **i** opens the inspector. Use **Tab** or **←/→** to browse Overview, Models, Permissions, Limits and Runs. **h** lists recorded runs for this harness; **Enter** projects one onto the current source without executing it. On a daemon catalog, **h** lists that harness's daemon runs and follows the chosen run id. A prompt that was already open appears and can be answered. Leaving a run that was attached this way does not cancel it. Replay starts with the graph focused. **Esc** leaves replay.
 - **e** opens source or manifest in `$VISUAL` or `$EDITOR` and reloads on return. **x** selects another harness and the input to prefill with this harness's name or path. Review and edit the form before running it.
 - **d** reviews a selected draft and its dependencies against their promotion destinations. **a** requests promotion after review, **n** requests deletion of the selected draft only. Both need a separate **y** confirmation. **r** reloads, **q** quits.
 

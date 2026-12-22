@@ -495,12 +495,13 @@ mod tests {
         assert_eq!(names.contains("init"), cfg!(feature = "setup"));
         assert_eq!(names.contains("repl"), cfg!(feature = "repl"));
         assert_eq!(names.contains("daemon"), cfg!(feature = "daemon"));
+        assert_eq!(names.contains("remote"), cfg!(feature = "remote"));
         assert!(names.contains("init-lsp"));
     }
 
     #[test]
     fn completion_scripts_omit_compiled_out_commands_without_breaking_syntax() {
-        let optional = ["tui", "setup", "init", "repl", "daemon"];
+        let optional = ["tui", "setup", "init", "repl", "daemon", "remote"];
         for shell in [
             ShellKind::Bash,
             ShellKind::Zsh,
@@ -543,6 +544,7 @@ mod tests {
                     "init" => cfg!(feature = "setup"),
                     "repl" => cfg!(feature = "repl"),
                     "daemon" => cfg!(feature = "daemon"),
+                    "remote" => cfg!(feature = "remote"),
                     _ => unreachable!(),
                 };
                 assert_eq!(

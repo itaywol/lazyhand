@@ -492,6 +492,40 @@ fn harness_approval_without_source_stays_unlabeled() {
 }
 
 #[test]
+fn cancelled_or_interrupted_root_finish_settles_running_nodes() {
+    for status in ["cancelled", "interrupted"] {
+        let mut p = GraphProjector::new(graph(vec![
+            json!({"kind":"entry"}),
+            json!({"kind":"step","meta":{"id":"run"}}),
+            json!({"kind":"exit"}),
+        ]));
+        p.apply(&event(RunStarted, "r", "", json!({})));
+        p.apply(&event(StepStarted, "s", "r", json!({"name":"run"})));
+        p.apply(&event(RunFinished, "r", "", json!({"status": status})));
+        let snapshot = p.snapshot(GraphView::Steps);
+        let step = snapshot
+            .nodes
+            .iter()
+            .find(|node| node.node.kind == NodeKind::Step)
+            .unwrap();
+        let exit = snapshot
+            .nodes
+            .iter()
+            .find(|node| node.node.kind == NodeKind::Exit)
+            .unwrap();
+        assert_eq!(step.status, NodeStatus::Error, "{status}: {snapshot:?}");
+        assert_eq!(exit.status, NodeStatus::Error, "{status}: {snapshot:?}");
+        assert!(
+            snapshot
+                .nodes
+                .iter()
+                .all(|node| node.status != NodeStatus::Running),
+            "{status}: {snapshot:?}"
+        );
+    }
+}
+
+#[test]
 fn unknown_wire_names_round_trip_without_mutating_the_graph() {
     let raw = json!("future.feature");
     let kind: EventKind = serde_json::from_value(raw.clone()).unwrap();

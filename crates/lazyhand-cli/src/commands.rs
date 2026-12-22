@@ -13,6 +13,8 @@ pub(crate) mod new;
 pub(crate) mod onboard;
 pub(crate) mod presets;
 pub(crate) mod providers;
+#[cfg(feature = "remote")]
+pub(crate) mod remote;
 #[cfg(feature = "repl")]
 pub(crate) mod repl;
 pub(crate) mod run;
@@ -252,7 +254,8 @@ fn find_enclosing_harness(start: &Path) -> Option<PathBuf> {
         feature = "setup",
         feature = "tui",
         feature = "repl",
-        feature = "daemon"
+        feature = "daemon",
+        feature = "remote"
     ),
     allow(dead_code)
 )]
@@ -273,8 +276,10 @@ pub(crate) async fn dispatch(command: Commands) -> Result<ExitCode> {
         Commands::Check(args) => check::execute(args).await,
         Commands::Graph(args) => graph::execute(args),
         #[cfg(feature = "tui")]
-        Commands::Tui(args) => tui::execute(args),
+        Commands::Tui(args) => tui::execute(args).await,
         Commands::Run(args) => run::execute(args).await,
+        #[cfg(feature = "remote")]
+        Commands::Remote(args) => remote::execute(args).await,
         Commands::Test(args) => test::execute(args).await,
         Commands::Trace(args) => trace::execute(args),
         #[cfg(feature = "repl")]
@@ -510,6 +515,11 @@ mod tests {
             crate::cli::excluded_command_message("daemon").as_deref(),
             (!cfg!(feature = "daemon"))
                 .then_some("daemon is not included in this build (rebuild with --features daemon)")
+        );
+        assert_eq!(
+            crate::cli::excluded_command_message("remote").as_deref(),
+            (!cfg!(feature = "remote"))
+                .then_some("remote is not included in this build (rebuild with --features remote)")
         );
         assert_eq!(crate::cli::excluded_command_message("check"), None);
     }

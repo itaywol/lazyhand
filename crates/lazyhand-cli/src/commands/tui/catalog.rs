@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use camino::Utf8Path;
 use lazyhand_format::{HarnessPackage, Workspace, is_harness_dir};
+use serde_json::Value;
 
 pub(super) mod history;
 pub(super) mod inspect;
@@ -10,10 +11,21 @@ pub(super) mod inspect;
 pub(super) use history::Run;
 pub(super) use inspect::inspect;
 
+#[derive(Clone)]
+pub(super) struct RemoteMeta {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub quarantined: bool,
+    pub load_error: Option<String>,
+    pub inputs: Value,
+}
+
 pub(super) struct Item {
     pub name: String,
     pub dir: PathBuf,
     pub draft: bool,
+    pub remote: Option<RemoteMeta>,
 }
 
 impl Item {
@@ -29,6 +41,7 @@ pub(super) struct Catalog {
     pub root: PathBuf,
     pub items: Vec<Item>,
     pub index: usize,
+    pub remote: bool,
 }
 
 impl Catalog {
@@ -47,12 +60,14 @@ impl Catalog {
                         name: m.name,
                         dir: m.dir,
                         draft: false,
+                        remote: None,
                     }),
             );
             items.extend(ws.draft_names().into_iter().map(|name| Item {
                 dir: ws.draft_dir(&name),
                 name,
                 draft: true,
+                remote: None,
             }));
             ws.root.as_std_path().to_path_buf()
         } else {
@@ -63,6 +78,7 @@ impl Catalog {
                 name: start.display().to_string(),
                 dir: start.clone(),
                 draft: false,
+                remote: None,
             };
             if let Ok(pkg) = item.load() {
                 item.name = pkg.manifest.name;
@@ -80,6 +96,7 @@ impl Catalog {
             root,
             items,
             index,
+            remote: false,
         })
     }
 
@@ -87,6 +104,47 @@ impl Catalog {
         self.items
             .get(self.index)
             .context("No harness loaded · create one with lazyhand new <name>, or open a workspace")
+    }
+
+    pub fn shows_sidebar(&self) -> bool {
+        self.workspace.is_some() || self.remote || self.items.is_empty()
+    }
+
+    #[cfg(feature = "remote")]
+    pub fn remote(metas: Vec<RemoteMeta>) -> Self {
+        let mut catalog = Self {
+            workspace: None,
+            root: PathBuf::new(),
+            items: Vec::new(),
+            index: 0,
+            remote: true,
+        };
+        catalog.replace_remote(metas);
+        catalog
+    }
+
+    #[cfg(feature = "remote")]
+    pub fn replace_remote(&mut self, metas: Vec<RemoteMeta>) {
+        let selected = self
+            .items
+            .get(self.index)
+            .and_then(|item| item.remote.as_ref().map(|meta| meta.id.clone()));
+        self.items = metas
+            .into_iter()
+            .map(|meta| Item {
+                name: meta.id.clone(),
+                dir: PathBuf::new(),
+                draft: false,
+                remote: Some(meta),
+            })
+            .collect();
+        self.index = selected
+            .and_then(|id| {
+                self.items
+                    .iter()
+                    .position(|item| item.remote.as_ref().is_some_and(|meta| meta.id == id))
+            })
+            .unwrap_or(0);
     }
 }
 
