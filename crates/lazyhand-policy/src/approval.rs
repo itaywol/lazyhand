@@ -215,6 +215,10 @@ impl InteractionChannel for AutoChannel {
         &self.id
     }
 
+    fn records_answer(&self) -> bool {
+        false
+    }
+
     async fn request(&self, req: InteractionRequest, _deadline: Duration) -> InteractionResponse {
         match req.payload {
             InteractionPayload::Approval { .. } => ApprovalDecision::once(self.outcome).into(),
@@ -365,7 +369,11 @@ impl InteractionChannel for ScriptedChannel {
                 .unwrap()
                 .pop_front()
                 .unwrap_or((InputStatus::Unavailable, Value::Null));
-            return InteractionResponse::UserInput { status, value };
+            return InteractionResponse::UserInput {
+                status,
+                value,
+                source: None,
+            };
         };
         if let Some(next) = self.queue.lock().unwrap().pop_front() {
             return ApprovalDecision::once(next).into();

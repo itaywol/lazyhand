@@ -112,7 +112,7 @@ async fn ask(lua: &Lua, cx: &CapabilityCx, opts: Options) -> mlua::Result<Table>
         input,
     };
     let req = InteractionRequest::new(&cx.run_id, payload, timeout);
-    let InteractionResponse::UserInput { status, value } =
+    let InteractionResponse::UserInput { status, value, .. } =
         lazyhand_policy::await_prompt(channel.as_ref(), req, timeout, Some(&cx.cancel)).await
     else {
         return Err(mlua::Error::runtime(

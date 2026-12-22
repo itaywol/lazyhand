@@ -521,7 +521,8 @@ pub(crate) async fn authorize_with_events(
             pending,
             outcome.as_str(),
             None,
-            Some(channel),
+            (outcome == &lazyhand_policy::ApprovalOutcome::Denied && !channel.is_empty())
+                .then_some(channel.as_str()),
             elapsed,
             true,
         ),
@@ -582,7 +583,8 @@ pub(crate) async fn elevate_with_events(
             pending,
             outcome.as_str(),
             None,
-            Some(channel),
+            (outcome == &lazyhand_policy::ApprovalOutcome::Denied && !channel.is_empty())
+                .then_some(channel.as_str()),
             elapsed,
             true,
         ),
@@ -649,10 +651,15 @@ fn disarm_approval(
     let Some(mut pending) = pending else {
         return;
     };
-    let channel = channel.unwrap_or(pending.channel.as_str());
+    let answered = matches!(outcome, "approved" | "denied");
+    let source = channel.filter(|id| answered && !id.is_empty());
+    let channel = source.unwrap_or(pending.channel.as_str());
     pending.span.set_attr("approval.channel", json!(channel));
     pending.span.set_attr("approval.outcome", json!(outcome));
     pending.span.set_attr("wait_ms", json!(wait_ms));
+    if let Some(source) = source {
+        pending.span.set_attr("approval.source", json!(source));
+    }
     if let Some(scope) = scope {
         pending.span.set_attr("approval.scope", json!(scope));
     }
@@ -667,6 +674,9 @@ fn disarm_approval(
         "outcome": outcome,
         "wait_ms": wait_ms,
     });
+    if let Some(source) = source {
+        data["source"] = json!(source);
+    }
     if let Some(scope) = scope {
         data["scope"] = json!(scope);
     }

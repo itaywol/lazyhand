@@ -75,12 +75,14 @@ impl Prompt {
                         outcome: ApprovalOutcome::Approved,
                         scope,
                         persist,
+                        source: None,
                     })
                 }
                 Action::Back | Action::Deny => Some(InteractionResponse::Approval {
                     outcome: ApprovalOutcome::Denied,
                     scope: ApprovalScope::Once,
                     persist: None,
+                    source: None,
                 }),
                 _ => None,
             },
@@ -115,6 +117,7 @@ impl Prompt {
                 Some(InteractionResponse::UserInput {
                     status: InputStatus::Answered,
                     value,
+                    source: None,
                 })
             }
         }

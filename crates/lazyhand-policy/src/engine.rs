@@ -427,7 +427,7 @@ impl PolicyEngine {
                     rule: "agent-elevation".into(),
                     channel,
                 },
-                channel_used: Some(ch_id),
+                channel_used: (!ch_id.is_empty()).then_some(ch_id),
                 approval_outcome: Some(decision.outcome),
                 wait_ms,
                 approved_by_channel: true,
@@ -608,11 +608,14 @@ impl PolicyEngine {
         );
         let started = Instant::now();
         let cancel = self.cancel.lock().unwrap().clone();
-        let decision = match crate::await_prompt(ch.as_ref(), req, timeout, Some(&cancel)).await {
+        let response = crate::await_prompt(ch.as_ref(), req, timeout, Some(&cancel)).await;
+        let source = response.source().map(str::to_owned);
+        let decision = match response {
             InteractionResponse::Approval {
                 outcome,
                 scope,
                 persist,
+                ..
             } => ApprovalDecision {
                 outcome,
                 scope,
@@ -620,8 +623,22 @@ impl PolicyEngine {
             },
             _ => ApprovalDecision::once(ApprovalOutcome::Unavailable),
         };
+        let answered = matches!(
+            decision.outcome,
+            ApprovalOutcome::Approved | ApprovalOutcome::Denied
+        );
         (
-            ch.id().to_string(),
+            if answered {
+                source.unwrap_or_else(|| {
+                    if ch.fans_out() || !ch.records_answer() {
+                        String::new()
+                    } else {
+                        ch.id().to_string()
+                    }
+                })
+            } else {
+                String::new()
+            },
             decision,
             started.elapsed().as_millis() as u64,
         )
@@ -693,7 +710,7 @@ impl PolicyEngine {
                     let recorded = self.record_approval(&action, decision, reason, run_id);
                     Ok(AuthRecord {
                         verdict,
-                        channel_used: Some(ch_id),
+                        channel_used: (!ch_id.is_empty()).then_some(ch_id),
                         approval_outcome: Some(decision.outcome),
                         wait_ms,
                         approved_by_channel: true,
@@ -773,7 +790,7 @@ impl PolicyEngine {
                     decision.outcome,
                     AuthRecord {
                         verdict,
-                        channel_used: Some(ch_id),
+                        channel_used: (!ch_id.is_empty()).then_some(ch_id),
                         approval_outcome: Some(decision.outcome),
                         wait_ms,
                         approved_by_channel: recorded.is_some(),

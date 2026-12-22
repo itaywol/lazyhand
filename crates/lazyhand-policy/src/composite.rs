@@ -103,9 +103,21 @@ impl InteractionChannel for CompositeInteractionChannel {
                 Ok(Some(item)) => {
                     finished += 1;
                     if is_decisive(&item.response) {
-                        let end = PromptEnd::Answered(interaction_resolution(&item.response));
+                        let mut response = item.response;
+                        let leg = &legs[item.index];
+                        if response.answered()
+                            && response.source().is_none()
+                            && leg.records_answer()
+                            && !leg.fans_out()
+                        {
+                            response.set_source(leg.id());
+                        }
+                        let end = PromptEnd::Answered {
+                            resolution: interaction_resolution(&response),
+                            source: response.source().map(str::to_owned),
+                        };
                         finish_except(&legs, Some(item.index), &req.request_id, end).await;
-                        return item.response;
+                        return response;
                     }
                     if is_unavailable(&item.response) {
                         unavailable += 1;
@@ -171,7 +183,7 @@ async fn finish_except(
         if Some(index) == except {
             continue;
         }
-        channel.finish(request_id, end).await;
+        channel.finish(request_id, end.clone()).await;
     }
 }
 
@@ -283,7 +295,11 @@ mod tests {
     }
 
     fn input(status: InputStatus, value: Value) -> InteractionResponse {
-        InteractionResponse::UserInput { status, value }
+        InteractionResponse::UserInput {
+            status,
+            value,
+            source: None,
+        }
     }
 
     fn approval_request(deadline: Duration) -> InteractionRequest {
@@ -347,7 +363,10 @@ mod tests {
         assert!(tui.finished.lock().unwrap().is_empty());
         assert_eq!(
             telegram.finished.lock().unwrap().as_slice(),
-            [PromptEnd::Answered("approved for this run")]
+            [PromptEnd::Answered {
+                resolution: "approved for this run",
+                source: Some("tui".into()),
+            }]
         );
     }
 
@@ -374,7 +393,10 @@ mod tests {
         assert!(telegram.finished.lock().unwrap().is_empty());
         assert_eq!(
             tui.finished.lock().unwrap().as_slice(),
-            [PromptEnd::Answered("denied")]
+            [PromptEnd::Answered {
+                resolution: "denied",
+                source: Some("telegram".into()),
+            }]
         );
     }
 
@@ -421,11 +443,17 @@ mod tests {
         );
         assert_eq!(
             tui.finished.lock().unwrap().as_slice(),
-            [PromptEnd::Answered("unavailable")]
+            [PromptEnd::Answered {
+                resolution: "unavailable",
+                source: None,
+            }]
         );
         assert_eq!(
             telegram.finished.lock().unwrap().as_slice(),
-            [PromptEnd::Answered("unavailable")]
+            [PromptEnd::Answered {
+                resolution: "unavailable",
+                source: None,
+            }]
         );
     }
 
@@ -582,12 +610,12 @@ mod tests {
         assert_eq!(terminal.calls.load(Ordering::SeqCst), 0);
         assert_eq!(tui.calls.load(Ordering::SeqCst), 1);
         assert_eq!(telegram.calls.load(Ordering::SeqCst), 1);
-        assert!(
-            telegram
-                .finished
-                .lock()
-                .unwrap()
-                .contains(&PromptEnd::Answered("approved"))
-        );
+        assert!(telegram.finished.lock().unwrap().iter().any(|end| matches!(
+            end,
+            PromptEnd::Answered {
+                resolution: "approved",
+                ..
+            }
+        )));
     }
 }

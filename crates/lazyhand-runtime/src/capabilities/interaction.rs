@@ -43,6 +43,10 @@ impl InteractionChannel for ObservedChannel {
         self.channel.matches_raw_target()
     }
 
+    fn records_answer(&self) -> bool {
+        self.channel.records_answer()
+    }
+
     fn replace_terminal_leg(&self, channel: &std::sync::Arc<dyn InteractionChannel>) -> bool {
         self.channel.replace_terminal_leg(channel)
     }
@@ -124,8 +128,19 @@ impl InteractionChannel for ObservedChannel {
         let mut pending = Pending::start(&self.trace, data, deadline);
         let result = self.channel.request(req, deadline).await;
         let response = match (spec, result) {
-            (Some(input), InteractionResponse::UserInput { status, value }) => {
-                resolve_input(redactor, &input, status, value)
+            (
+                Some(input),
+                InteractionResponse::UserInput {
+                    status,
+                    value,
+                    source,
+                },
+            ) => {
+                let mut resolved = resolve_input(redactor, &input, status, value);
+                if let Some(source) = source {
+                    resolved.set_source(source);
+                }
+                resolved
             }
             (Some(_), _) => InteractionResponse::unanswered(InputStatus::Unavailable),
             (
@@ -134,6 +149,7 @@ impl InteractionChannel for ObservedChannel {
                     outcome,
                     scope,
                     persist,
+                    source,
                 },
             ) => {
                 let save = outcome == ApprovalOutcome::Approved && allow_persist;
@@ -141,6 +157,7 @@ impl InteractionChannel for ObservedChannel {
                     outcome,
                     scope,
                     persist: persist.filter(|_| save),
+                    source,
                 }
             }
             (None, _) => ApprovalDecision::once(ApprovalOutcome::Unavailable).into(),
@@ -194,6 +211,7 @@ fn resolve_input(
     InteractionResponse::UserInput {
         status: InputStatus::Answered,
         value,
+        source: None,
     }
 }
 
@@ -232,6 +250,7 @@ impl<'a> Pending<'a> {
                 outcome,
                 scope,
                 persist,
+                ..
             } => {
                 self.data["outcome"] = json!(outcome);
                 self.data["scope"] = json!(scope.as_str());
@@ -240,6 +259,11 @@ impl<'a> Pending<'a> {
             }
             InteractionResponse::UserInput { status, .. } => self.data["status"] = json!(status),
         }
+        if response.answered()
+            && let Some(source) = response.source()
+        {
+            self.data["source"] = json!(source);
+        }
         self.emit_resolved();
     }
 
@@ -247,6 +271,9 @@ impl<'a> Pending<'a> {
         if let Some(mut span) = self.span.take() {
             self.data["wait_ms"] = json!(self.start.elapsed().as_millis());
             span.set_attr("status", self.data["status"].clone());
+            if let Some(source) = self.data.get("source") {
+                span.set_attr("source", source.clone());
+            }
             if self.data["status"] == "cancelled" {
                 span.set_status(SpanStatus::Cancelled);
             }

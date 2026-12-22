@@ -288,6 +288,10 @@ fn metrics(n: &NodeSnapshot) -> String {
 }
 
 fn label(n: &NodeSnapshot, harness: &str, depth: usize, view: GraphView) -> String {
+    with_source(label_text(n, harness, depth, view), n)
+}
+
+fn label_text(n: &NodeSnapshot, harness: &str, depth: usize, view: GraphView) -> String {
     match (view, n.node.kind) {
         (GraphView::Steps, NodeKind::Entry) => "Start".to_owned(),
         (GraphView::Steps, NodeKind::Exit) if depth > 0 => format!("Return · {harness}"),
@@ -318,7 +322,21 @@ fn label(n: &NodeSnapshot, harness: &str, depth: usize, view: GraphView) -> Stri
     }
 }
 
+fn with_source(mut label: String, n: &NodeSnapshot) -> String {
+    if let Some(source) = n.source.as_deref()
+        && !source.is_empty()
+    {
+        label.push_str(" via ");
+        label.push_str(source);
+    }
+    label
+}
+
 fn card_label(n: &NodeSnapshot, harness: &str, depth: usize, view: GraphView) -> String {
+    with_source(card_label_text(n, harness, depth, view), n)
+}
+
+fn card_label_text(n: &NodeSnapshot, harness: &str, depth: usize, view: GraphView) -> String {
     match n.node.kind {
         NodeKind::Agent => n
             .node

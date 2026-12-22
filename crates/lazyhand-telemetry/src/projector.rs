@@ -260,6 +260,11 @@ impl GraphProjector {
                 .as_u64()
                 .unwrap_or_else(|| event.ts_ms.saturating_sub(span.started));
             state.duration_ms = state.duration_ms.saturating_add(elapsed);
+            if let Some(source) = event.data["source"].as_str()
+                && !source.is_empty()
+            {
+                state.source = Some(source.to_owned());
+            }
             if span.kind == EventKind::ApprovalRequested
                 && frame.pending_call.as_deref() == Some(id.as_str())
                 && status == NodeStatus::Error
@@ -378,6 +383,7 @@ impl GraphProjector {
                     duration_ms,
                     usage: state.usage.value.clone(),
                     active_detail,
+                    source: state.source.clone(),
                     subgraph,
                 }
             })

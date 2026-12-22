@@ -167,10 +167,12 @@ impl InteractionChannel for SaveChannel {
                 outcome: ApprovalOutcome::Approved,
                 scope: ApprovalScope::Run,
                 persist: Some(self.target),
+                source: None,
             },
             InteractionPayload::UserInput { .. } => InteractionResponse::UserInput {
                 status: InputStatus::Answered,
                 value: serde_json::Value::Null,
+                source: None,
             },
         }
     }
@@ -455,6 +457,7 @@ impl InteractionChannel for ReasonLog {
             InteractionPayload::UserInput { .. } => InteractionResponse::UserInput {
                 status: InputStatus::Answered,
                 value: json!("private answer"),
+                source: None,
             },
         }
     }

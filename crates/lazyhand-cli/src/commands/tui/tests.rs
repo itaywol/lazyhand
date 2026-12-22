@@ -564,7 +564,7 @@ fn input_prompts_mask_text_select_choices_and_cancel() {
             "{text}"
         );
         press(&mut app, key);
-        let InteractionResponse::UserInput { status, value } = rx.try_recv().unwrap() else {
+        let InteractionResponse::UserInput { status, value, .. } = rx.try_recv().unwrap() else {
             panic!()
         };
         assert_eq!(

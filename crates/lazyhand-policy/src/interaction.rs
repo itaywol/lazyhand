@@ -15,10 +15,14 @@ pub const INTERACTION_VERSION: u32 = 1;
 pub const PROMPT_CLEANUP_CAP: Duration = Duration::from_secs(2);
 
 /// How a prompt ended. The shared layer decides this once.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PromptEnd {
     /// This channel or another leg answered. The label is [`interaction_resolution`].
-    Answered(&'static str),
+    /// `source` is the answering channel id when a channel answered.
+    Answered {
+        resolution: &'static str,
+        source: Option<String>,
+    },
     Expired,
     Cancelled,
 }
@@ -121,10 +125,16 @@ pub enum InteractionResponse {
         outcome: ApprovalOutcome,
         scope: ApprovalScope,
         persist: Option<PersistTarget>,
+        /// Channel id that answered. Absent when nobody answered.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
     },
     UserInput {
         status: InputStatus,
         value: Value,
+        /// Channel id that answered. Absent when nobody answered.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
     },
 }
 
@@ -133,6 +143,33 @@ impl InteractionResponse {
         Self::UserInput {
             status,
             value: Value::Null,
+            source: None,
+        }
+    }
+
+    /// Channel id that answered, if a channel answered.
+    pub fn source(&self) -> Option<&str> {
+        match self {
+            Self::Approval { source, .. } | Self::UserInput { source, .. } => source.as_deref(),
+        }
+    }
+
+    /// Record the answering channel. A source already set by a nested leg wins.
+    pub fn set_source(&mut self, id: impl Into<String>) {
+        let slot = match self {
+            Self::Approval { source, .. } | Self::UserInput { source, .. } => source,
+        };
+        if slot.is_none() {
+            *slot = Some(id.into());
+        }
+    }
+
+    pub fn answered(&self) -> bool {
+        match self {
+            Self::Approval { outcome, .. } => {
+                matches!(outcome, ApprovalOutcome::Approved | ApprovalOutcome::Denied)
+            }
+            Self::UserInput { status, .. } => matches!(status, InputStatus::Answered),
         }
     }
 
@@ -178,6 +215,7 @@ impl From<ApprovalDecision> for InteractionResponse {
             outcome: decision.outcome,
             scope: decision.scope,
             persist: decision.persist,
+            source: None,
         }
     }
 }
@@ -203,6 +241,11 @@ pub trait InteractionChannel: Send + Sync {
     }
     fn matches_raw_target(&self) -> bool {
         false
+    }
+    /// Whether a decisive response from this channel names it as the answerer.
+    /// Automatic channels return false.
+    fn records_answer(&self) -> bool {
+        true
     }
     /// Swap a nested terminal leg and keep every other leg. Returns false when
     /// this channel has no terminal leg, so the caller replaces it wholesale.
@@ -274,7 +317,14 @@ pub async fn await_prompt(
             },
             PromptEnd::Cancelled,
         ),
-        Some(Ok(response)) => {
+        Some(Ok(mut response)) => {
+            if response.answered()
+                && response.source().is_none()
+                && channel.records_answer()
+                && !channel.fans_out()
+            {
+                response.set_source(channel.id());
+            }
             let end = prompt_end(&response);
             (response, end)
         }
@@ -306,7 +356,10 @@ fn prompt_end(response: &InteractionResponse) -> PromptEnd {
             status: InputStatus::Cancelled,
             ..
         } => PromptEnd::Cancelled,
-        other => PromptEnd::Answered(interaction_resolution(other)),
+        other => PromptEnd::Answered {
+            resolution: interaction_resolution(other),
+            source: other.source().map(str::to_owned),
+        },
     }
 }
 
@@ -453,13 +506,13 @@ mod tests {
                 ..
             }
         ));
-        assert!(
-            remote
-                .ends
-                .lock()
-                .unwrap()
-                .contains(&PromptEnd::Answered("denied"))
-        );
+        assert!(remote.ends.lock().unwrap().iter().any(|end| matches!(
+            end,
+            PromptEnd::Answered {
+                resolution: "denied",
+                ..
+            }
+        )));
     }
 
     #[tokio::test]

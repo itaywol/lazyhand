@@ -286,6 +286,7 @@ impl Inner {
         let response = InteractionResponse::UserInput {
             status: lazyhand_policy::InputStatus::Answered,
             value: Value::String(text.to_string()),
+            source: None,
         };
         self.state
             .lock()
@@ -528,6 +529,7 @@ fn answered(value: Value) -> InteractionResponse {
     InteractionResponse::UserInput {
         status: lazyhand_policy::InputStatus::Answered,
         value,
+        source: None,
     }
 }
 
@@ -725,10 +727,14 @@ impl InteractionChannel for TelegramInteractionChannel {
         match end {
             PromptEnd::Expired => self.inner.expire(request_id).await,
             PromptEnd::Cancelled => self.inner.close(request_id, "Cancelled").await,
-            PromptEnd::Answered(resolution) => {
-                self.inner
-                    .close(request_id, &format!("Resolved: {resolution}"))
-                    .await;
+            PromptEnd::Answered { resolution, source } => {
+                let text = match source.as_deref() {
+                    Some(source) if source != self.id() => {
+                        format!("Resolved: {resolution} via {source}")
+                    }
+                    _ => format!("Resolved: {resolution}"),
+                };
+                self.inner.close(request_id, &text).await;
             }
         }
     }
@@ -1256,7 +1262,10 @@ mod tests {
         channel
             .finish(
                 &request_id,
-                lazyhand_policy::PromptEnd::Answered("approved"),
+                lazyhand_policy::PromptEnd::Answered {
+                    resolution: "approved",
+                    source: None,
+                },
             )
             .await;
         wait_until(|| {
@@ -1309,6 +1318,7 @@ mod tests {
             InteractionResponse::UserInput {
                 status: InputStatus::Answered,
                 value: json!("north"),
+                source: None,
             }
         );
         let edit = api
