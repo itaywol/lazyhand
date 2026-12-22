@@ -172,7 +172,7 @@ let
   remoteService = remoteAuth.config.systemd.services.lazyhand;
   remoteUnit = remoteService.serviceConfig;
   customUnit = customState.config.systemd.services.lazyhand.serviceConfig;
-  readWritePathIgnored = paths: lib.any (path: lib.hasPrefix "-" path) (lib.toList paths);
+  quotedRoot = path: "-\"${path}\"";
 
   nixosProblems = lib.filter (problem: problem != "") [
     (lib.optionalString (!bindOk) "bind classification")
@@ -244,13 +244,14 @@ let
       !(lib.hasPrefix "+" (toString customUnit.ExecStartPre))
     ) "custom stateDir roots are not created before the mount namespace")
     (lib.optionalString (
-      readWritePathIgnored loopbackUnit.ReadWritePaths
-      || readWritePathIgnored remoteUnit.ReadWritePaths
-      || readWritePathIgnored customUnit.ReadWritePaths
-    ) "missing ReadWritePaths entries are ignored")
+      !(lib.elem (quotedRoot "/var/lib/lazyhand/workspace") (lib.toList loopbackUnit.ReadWritePaths))
+    ) "loopback root is not a quoted optional ReadWritePaths entry")
     (lib.optionalString (
-      !(lib.elem "/var/lib/lazyhand/workspace" remoteUnit.ReadWritePaths)
+      !(lib.elem (quotedRoot "/var/lib/lazyhand/workspace") (lib.toList remoteUnit.ReadWritePaths))
     ) "dynamicUser ReadWritePaths=${builtins.toJSON remoteUnit.ReadWritePaths}")
+    (lib.optionalString (
+      !(lib.elem (quotedRoot "/srv/lazyhand/workspace") (lib.toList customUnit.ReadWritePaths))
+    ) "custom stateDir ReadWritePaths=${builtins.toJSON customUnit.ReadWritePaths}")
     (lib.optionalString (
       remoteUnit.StateDirectory != "lazyhand"
     ) "dynamicUser StateDirectory=${toString remoteUnit.StateDirectory}")
@@ -267,7 +268,7 @@ let
       !(lib.elem 7420 remoteAuth.config.networking.firewall.allowedTCPPorts)
     ) "firewall did not open 7420")
     (lib.optionalString (
-      !(lib.elem "/var/lib/lazyhand/workspace" loopbackUnit.ReadWritePaths)
+      !(lib.elem (quotedRoot "/var/lib/lazyhand/workspace") (lib.toList loopbackUnit.ReadWritePaths))
     ) "ReadWritePaths=${builtins.toJSON loopbackUnit.ReadWritePaths}")
     (lib.optionalString (
       !(lib.elem stub.outPath (map (pkg: pkg.outPath) loopbackService.path))
@@ -497,10 +498,11 @@ in
       ''
         set -eu
         grep -q -F '127.0.0.1:7420' "$toml"
-        grep -q -F 'if [ ! -e "$root" ]' "$ensureRoots"
+        grep -q -F '[ ! -e "$root" ]' "$ensureRoots"
         grep -q -F 'chown --reference="$state_dir"' "$ensureRoots"
+        grep -q -F 'is a symlink' "$ensureRoots"
         grep -q -F '/var/lib/lazyhand/workspace' "$ensureRoots"
-        grep -q -F 'if [ ! -e "$root" ]' "$dynamicEnsureRoots"
+        grep -q -F '[ ! -e "$root" ]' "$dynamicEnsureRoots"
         grep -q -F 'chown --reference="$state_dir"' "$dynamicEnsureRoots"
         grep -q -F '/var/lib/lazyhand/workspace' "$dynamicEnsureRoots"
         grep -q -F '[daemon.auth.bearer]' "$toml"

@@ -20,32 +20,79 @@ let
   dedicatedUser = cfg.enable && !cfg.dynamicUser && cfg.user == "lazyhand";
   dedicatedGroup = cfg.enable && !cfg.dynamicUser && cfg.group == "lazyhand";
   rootPaths = map (root: root.path) cfg.roots;
+  systemdQuote = path: "\"" + lib.replaceStrings [ "\\" "\"" ] [ "\\\\" "\\\"" ] path + "\"";
   readWritePaths = lib.unique (
-    cfg.readWritePaths ++ rootPaths ++ lib.optional (!stateDirIsDefault) cfg.stateDir
+    map systemdQuote cfg.readWritePaths
+    ++ map (path: "-${systemdQuote path}") rootPaths
+    ++ lib.optional (!stateDirIsDefault) (systemdQuote cfg.stateDir)
   );
+  pathHasControl = path: lib.any (char: char == "\n" || char == "\r") (lib.stringToCharacters path);
   ensureRootDirectories = pkgs.writeShellScript "lazyhand-ensure-roots" ''
-    set -eu
-    state_dir=${lib.escapeShellArg cfg.stateDir}
-    user=${lib.escapeShellArg cfg.user}
-    group=${lib.escapeShellArg cfg.group}
-    ${lib.concatMapStrings (path: ''
-      root=${lib.escapeShellArg path}
-      if [ ! -e "$root" ]; then
-        ${pkgs.coreutils}/bin/mkdir -p -- "$root"
-        case "$root" in
-          "$state_dir" | "$state_dir"/*)
+        set -eu
+        set -o pipefail
+        state_dir=${lib.escapeShellArg cfg.stateDir}
+        fail() {
+          echo "$1" >&2
+          exit 1
+        }
+        check_parents() {
+          root=$1
+          parent=''${root%/*}
+          while [ -n "$parent" ] && [ "$parent" != "/" ]; do
+            if [ -L "$parent" ]; then
+              if [ "$parent" != "$state_dir" ]; then
+                fail "lazyhand root $root has a symlinked parent $parent"
+              fi
+              target=$(${pkgs.coreutils}/bin/readlink -f -- "$state_dir") || fail "lazyhand state directory $state_dir is a dangling symlink"
+              if [ ! -d "$target" ] || [ -L "$target" ]; then
+                fail "lazyhand state directory $state_dir does not resolve to a directory"
+              fi
+            elif [ -e "$parent" ] && [ ! -d "$parent" ]; then
+              fail "lazyhand root $root parent $parent is not a directory"
+            fi
+            next=''${parent%/*}
+            if [ "$next" = "$parent" ]; then
+              break
+            fi
+            parent=$next
+          done
+        }
+        ensure_parents() {
+          root=$1
+          parent=''${root%/*}
+          missing=""
+          while [ -n "$parent" ] && [ "$parent" != "/" ] && [ ! -e "$parent" ]; do
+            missing="$parent''${missing:+
+    }$missing"
+            next=''${parent%/*}
+            if [ "$next" = "$parent" ]; then
+              break
+            fi
+            parent=$next
+          done
+          if [ -n "$missing" ]; then
+            printf '%s\n' "$missing" | while IFS= read -r dir; do
+              ${pkgs.coreutils}/bin/mkdir -- "$dir"
+            done
+          fi
+        }
+        ${lib.concatMapStrings (path: ''
+          root=${lib.escapeShellArg path}
+          if [ -L "$root" ]; then
+            fail "lazyhand root $root is a symlink"
+          elif [ ! -e "$root" ]; then
+            check_parents "$root"
+            ensure_parents "$root"
+            ${pkgs.coreutils}/bin/mkdir -- "$root"
+            if [ -L "$root" ] || [ ! -d "$root" ]; then
+              fail "lazyhand root $root was not created as a directory"
+            fi
             ${pkgs.coreutils}/bin/chown --reference="$state_dir" -- "$root"
-            ;;
-          *)
-            ${pkgs.coreutils}/bin/chown -- "$user:$group" "$root"
-            ;;
-        esac
-        ${pkgs.coreutils}/bin/chmod 0750 -- "$root"
-      elif [ ! -d "$root" ]; then
-        echo "lazyhand root $root exists and is not a directory" >&2
-        exit 1
-      fi
-    '') rootPaths}
+            ${pkgs.coreutils}/bin/chmod 0750 -- "$root"
+          elif [ ! -d "$root" ]; then
+            fail "lazyhand root $root exists and is not a directory"
+          fi
+        '') rootPaths}
   '';
   generatedSettings = lib.recursiveUpdate cfg.settings {
     daemon = {
@@ -158,10 +205,13 @@ in
       '';
       description = ''
         Harness roots written to `daemon.roots` and added to `ReadWritePaths`.
-        A missing root directory is created before the service mount namespace
-        is set up, owned so the daemon can write to it. A root that already
-        exists keeps its owner and mode. A root path that exists and is not a
-        directory fails the service start.
+        A missing root directory is created before the daemon starts, owned so
+        the daemon can write to it. The root is listed in `ReadWritePaths` with
+        a `-` prefix so a missing directory does not fail mount-namespace setup
+        before that helper runs. The helper fails the unit if the root cannot
+        be created. A root that already exists keeps its owner and mode. A root
+        path that is a symlink, or that exists and is not a directory, fails
+        the service start.
       '';
     };
 
@@ -281,8 +331,14 @@ in
         '';
       }
       {
-        assertion = lib.all (root: lib.hasPrefix "/" root.path && !inNixStore root.path) cfg.roots;
-        message = "services.lazyhand.roots paths must be absolute and outside the Nix store.";
+        assertion = lib.all (
+          root: lib.hasPrefix "/" root.path && !inNixStore root.path && !pathHasControl root.path
+        ) cfg.roots;
+        message = "services.lazyhand.roots paths must be absolute, outside the Nix store, and contain no newline.";
+      }
+      {
+        assertion = lib.all (path: lib.hasPrefix "/" path && !pathHasControl path) cfg.readWritePaths;
+        message = "services.lazyhand.readWritePaths must be absolute and contain no newline.";
       }
     ];
 
