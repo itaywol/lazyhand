@@ -15,6 +15,7 @@ workspace = true
 
 [dependencies]
 camino.workspace = true
+lazyhand-secrets.workspace = true
 indexmap.workspace = true
 schemars.workspace = true
 serde.workspace = true

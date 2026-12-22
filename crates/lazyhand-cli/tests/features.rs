@@ -45,6 +45,11 @@ fn help_lists_core_commands_and_only_compiled_optional_commands() {
     );
     assert_eq!(help_lists(&help, "init"), cfg!(feature = "setup"), "{help}");
     assert_eq!(help_lists(&help, "repl"), cfg!(feature = "repl"), "{help}");
+    assert_eq!(
+        help_lists(&help, "daemon"),
+        cfg!(feature = "daemon"),
+        "{help}"
+    );
 }
 
 #[test]
@@ -54,6 +59,7 @@ fn compiled_out_subcommands_explain_the_rebuild() {
         ("setup", "setup", cfg!(feature = "setup")),
         ("init", "setup", cfg!(feature = "setup")),
         ("repl", "repl", cfg!(feature = "repl")),
+        ("daemon", "daemon", cfg!(feature = "daemon")),
     ] {
         let message =
             format!("{command} is not included in this build (rebuild with --features {feature})");
@@ -111,6 +117,7 @@ fn bash_completions_omit_compiled_out_commands() {
         ("setup", cfg!(feature = "setup")),
         ("init", cfg!(feature = "setup")),
         ("repl", cfg!(feature = "repl")),
+        ("daemon", cfg!(feature = "daemon")),
         ("check", true),
         ("run", true),
     ] {
@@ -127,6 +134,23 @@ fn bash_completions_omit_compiled_out_commands() {
 fn compiled_out_tui_help_uses_the_rebuild_error() {
     let message = "tui is not included in this build (rebuild with --features tui)";
     for args in [["tui", "--help"], ["help", "tui"]] {
+        let output = lazyhand()
+            .args(args)
+            .assert()
+            .failure()
+            .get_output()
+            .stderr
+            .clone();
+        let stderr = String::from_utf8(output).unwrap();
+        assert!(stderr.contains(message), "{args:?}: {stderr}");
+    }
+}
+
+#[cfg(not(feature = "daemon"))]
+#[test]
+fn compiled_out_daemon_help_uses_the_rebuild_error() {
+    let message = "daemon is not included in this build (rebuild with --features daemon)";
+    for args in [["daemon", "--help"], ["help", "daemon"]] {
         let output = lazyhand()
             .args(args)
             .assert()

@@ -10,6 +10,7 @@ members = [
     "crates/lazyhand-runtime",
     "crates/lazyhand-testkit",
     "crates/lazyhand-channels",
+    "crates/lazyhand-daemon",
     "crates/lazyhand-cli",
 ]
 
@@ -34,6 +35,7 @@ lazyhand-mcp = { path = "crates/lazyhand-mcp" }
 lazyhand-runtime = { path = "crates/lazyhand-runtime" }
 lazyhand-testkit = { path = "crates/lazyhand-testkit" }
 lazyhand-channels = { path = "crates/lazyhand-channels" }
+lazyhand-daemon = { path = "crates/lazyhand-daemon" }
 
 mlua = { version = "0.12.3", default-features = false, features = ["vendored", "async", "serde", "send"] }
 tokio = { version = "1.54.1", features = ["full"] }
@@ -54,6 +56,7 @@ dunce = "1.0.5"
 which = "8.0.7"
 globset = "0.4.22"
 sha2 = "0.11.3"
+subtle = "2.6.1"
 zeroize = { version = "1.9.2", features = ["derive"] }
 schemars = { version = "1.2.3", features = ["derive", "preserve_order"] }
 jsonschema = { version = "0.66.0", default-features = false }

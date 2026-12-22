@@ -97,7 +97,7 @@ lazyhand providers doctor
 
 ## Build features
 
-`cargo build`, `cargo install`, Nix, and the release binaries use the default features: `lua55`, `tui`, `setup`, `repl`, `telegram`, and `onepassword`. That is the full CLI. A smaller binary can omit optional pieces:
+`cargo build`, `cargo install`, Nix, and the release binaries use the default features: `lua55`, `tui`, `setup`, `repl`, `daemon`, `telegram`, and `onepassword`. That is the full CLI. A smaller binary can omit optional pieces:
 
 ```bash
 cargo build -p lazyhand-cli --no-default-features --features lua55
@@ -113,6 +113,7 @@ Use `lua54` instead of `lua55` for the Lua 5.4 runtime. Do not enable both.
 | `tui` | `lazyhand tui`, the interactive view of `lazyhand run`, and bare `lazyhand` opening the workspace on a terminal. Compiles `ratatui`, `crossterm`, `similar`, and `shlex`. |
 | `setup` | `lazyhand setup` and `lazyhand init`. Compiles `cliclack`. |
 | `repl` | `lazyhand repl`. Compiles `rustyline`. |
+| `daemon` | `lazyhand daemon`. Compiles `lazyhand-daemon`. |
 | `telegram` | Telegram approval and input prompts. Compiles `lazyhand-channels`. |
 | `onepassword` | The 1Password `op` secret backend. |
 
@@ -185,6 +186,62 @@ promote_to = "harnesses"         # destination for `lazyhand harness promote <na
 ```
 
 When `[workspace].harnesses` is omitted, workspaces default to `harnesses/*`. Promoting a draft outside the configured globs appends its path to `[workspace].harnesses`.
+
+## Daemon
+
+`lazyhand daemon` serves harnesses from `lazyhand.toml` over HTTP. The command is part of the default `daemon` Cargo feature. `--config` selects the file. Without it, the daemon uses the workspace `lazyhand.toml`, then the user config. If neither file exists, the daemon starts with the default settings: loopback bind, the existing auth rules, and the default state dir. The catalog is empty and no roots are watched. `--bind` overrides `[daemon].bind`. An explicit `--config` path that does not exist, or a file that is not valid, is still an error. A non-loopback bind without auth is still refused.
+
+```toml
+[daemon]
+bind = "127.0.0.1:7420"
+state_dir = "/var/lib/lazyhand" # default: $XDG_STATE_HOME/lazyhand
+roots = [
+  { id = "local", path = "." },
+]
+max_concurrent_runs = 4
+shutdown_drain = "30s"
+event_retention_runs = 100
+
+[daemon.auth]
+methods = ["bearer"]
+
+[daemon.auth.bearer]
+token_secret = "LAZYHAND_DAEMON_TOKEN"
+```
+
+`token_secret` is a secret name. The daemon resolves it through the same secret chain as every other secret: the environment, then 1Password when `[secrets]` enables it, then the OS keychain, then `credentials.toml`. `methods` is an ordered list. `bearer` compares the token in constant time and grants every scope. Additional methods plug into the same middleware.
+
+A non-loopback `bind` address is refused unless `[daemon.auth].methods` lists at least one method. When `[approvals].channel` is `terminal` and no remote approval channel is configured, startup prints a warning: prompts wait on `POST /v1/approvals/{request_id}` until they time out. When `[approvals.telegram]` is enabled, the same prompt is also sent to Telegram, and the first answer wins. A resolved prompt records `source` as `daemon` or `telegram`.
+
+When a `lazyhand.toml` is found and `[daemon].roots` is omitted, the directory containing that file is the only root. `roots = []`, a workspace with no harnesses, and a start with no config file all begin with an empty catalog. Startup prints one line that no harnesses are configured and that a root can be added with `POST /v1/registry/roots`. Each root is a workspace directory or a single harness directory. The catalog reloads when a harness is added, edited, or removed. `POST /v1/registry/roots` adds a root and writes it to `state_dir/roots.json` without changing `lazyhand.toml`. A runtime root survives a restart. Canonical harness ids are `<root_id>/<harness_name>`. A bare name resolves when it is unique across roots. Otherwise `POST /v1/runs` returns `409` and lists the matching canonical ids.
+
+Starting a run copies the harness into `state_dir/snapshots/<run_id>` and executes that copy. A later edit does not change the in-flight run. Catalog entries include `trust`: `trusted` or `quarantined`. Each input schema property includes `default` when the manifest sets one, and `sensitive` when the input is sensitive. A sensitive input never includes its default value; `has_default` is set when a default exists. `GET /v1/harnesses/{id}/graph` returns the expanded workflow graph for a trusted harness. The route uses a catch-all because canonical ids contain `/`. An unknown id returns `404`. A harness with a `load_error`, or one that is quarantined, is refused the same way a run is refused.
+
+`GET /v1/health` does not require authentication. Other routes require the scope in parentheses. Send `Authorization: Bearer <token>` when `bearer` is configured.
+
+| Method | Path | Scope |
+| --- | --- | --- |
+| GET | `/v1/harnesses` | `harnesses:read` |
+| GET | `/v1/harnesses/{id}/graph` | `harnesses:read` |
+| POST | `/v1/runs` | `runs:write` |
+| GET | `/v1/runs` | `runs:read` |
+| GET | `/v1/runs/{id}` | `runs:read` |
+| POST | `/v1/runs/{id}/cancel` | `runs:write` |
+| GET | `/v1/runs/{id}/events` | `runs:read` |
+| GET | `/v1/approvals` | `approvals:respond` |
+| POST | `/v1/approvals/{request_id}` | `approvals:respond` |
+| GET | `/v1/registry/roots` | `registry:admin` |
+| POST | `/v1/registry/roots` | `registry:admin` |
+| DELETE | `/v1/registry/roots/{id}` | `registry:admin` |
+| POST | `/v1/registry/reload` | `registry:admin` |
+
+`POST /v1/runs` accepts `{ "harness", "inputs" }`. It returns `429` when `max_concurrent_runs` runs are already running. Run and approval payloads pass through the redactor. A sensitive input is stored as `[sensitive]` in the run record and in `GET /v1/runs` and `GET /v1/runs/{id}`. `GET /v1/runs/{id}/events` is a server-sent event stream of workflow events with `id: <seq>`. Pending approvals are also sent as `event: interaction` with the full interaction request. The stream sends keep-alives and closes after the run has finished and its events have been delivered. `Last-Event-ID` replays missed events. If that id is older than the retained log, the stream sends `event: reset`. Event files are `state_dir/events/<run_id>.jsonl`. They are separate from workspace `runs/<run_id>.jsonl` span traces. Disconnecting a client leaves a pending prompt unanswered.
+
+A run record `status` is `running`, `succeeded`, `failed`, `cancelled`, or `interrupted`. The daemon writes one `run.finished` event for the root run. `data.status` uses those same finished values. A failed run includes `data.error` with the redacted error text, whether the run failed before the runtime started or inside Lua. Local `lazyhand run --events` output is unchanged.
+
+`event_retention_runs` keeps that many finished runs in memory and on disk, including run records and event logs. Active runs are never pruned.
+
+On `SIGINT` or `SIGTERM` the daemon stops accepting runs, cancels active runs, resolves pending prompts as `unavailable`, marks runs that are still active as `interrupted`, and waits up to `shutdown_drain`. On the next startup, runs still recorded as `running` are marked `interrupted`. Recovery appends one `run.finished` event with `data.status` set to `interrupted` when that run log does not already contain `run.finished`.
 
 `lazyhand harness promote <name>` also promotes `_drafts/` callees named by literal `harness.run` calls in that draft. It checks and tests every draft in the set, asks once, then moves them. A callee that is already a workspace member is left in place.
 

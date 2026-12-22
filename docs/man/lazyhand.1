@@ -30,6 +30,24 @@ When that build is used in a folder with no workspace or harness, bare
 prints the next-step help.
 .SH COMMANDS
 .TP
+.B daemon
+Serve harness roots over HTTP.
+.B \-\-config
+selects
+.I lazyhand.toml
+and
+.B \-\-bind
+overrides
+.BR [daemon].bind .
+If no workspace or user config exists, the daemon starts with default settings and an empty catalog.
+Secrets, including the bearer token and an optional Telegram bot token,
+use the same
+.B [secrets]
+chain as other commands.
+When
+.B [approvals.telegram]
+is enabled, daemon prompts are also sent to Telegram.
+.TP
 .B init
 Configure the model provider, API key, and editor hints for this machine.
 .TP
@@ -179,6 +197,7 @@ and release binaries, enable
 .BR tui ,
 .BR setup ,
 .BR repl ,
+.BR daemon ,
 .BR telegram ,
 and
 .BR onepassword .
@@ -198,6 +217,9 @@ and
 .B repl
 includes
 .BR repl .
+.B daemon
+includes
+.BR daemon .
 .B telegram
 includes Telegram approval prompts.
 .B onepassword

@@ -1,5 +1,7 @@
 pub(crate) mod check;
 pub(crate) mod completions;
+#[cfg(feature = "daemon")]
+pub(crate) mod daemon;
 pub(crate) mod grants;
 pub(crate) mod graph;
 pub(crate) mod harness;
@@ -193,7 +195,12 @@ fn find_enclosing_harness(start: &Path) -> Option<PathBuf> {
 }
 
 #[cfg_attr(
-    all(feature = "setup", feature = "tui", feature = "repl"),
+    all(
+        feature = "setup",
+        feature = "tui",
+        feature = "repl",
+        feature = "daemon"
+    ),
     allow(dead_code)
 )]
 pub(crate) fn feature_excluded(command: &str, feature: &str) -> anyhow::Error {
@@ -204,6 +211,8 @@ pub(crate) async fn dispatch(command: Commands) -> Result<ExitCode> {
     match command {
         #[cfg(feature = "setup")]
         Commands::Init(args) => init::execute(args).await,
+        #[cfg(feature = "daemon")]
+        Commands::Daemon(args) => daemon::execute(args).await,
         Commands::New(args) => new::execute(args).await,
         Commands::Completions(args) => completions::execute(args),
         #[cfg(feature = "setup")]
@@ -396,6 +405,11 @@ mod tests {
             crate::cli::excluded_command_message("tui").as_deref(),
             (!cfg!(feature = "tui"))
                 .then_some("tui is not included in this build (rebuild with --features tui)")
+        );
+        assert_eq!(
+            crate::cli::excluded_command_message("daemon").as_deref(),
+            (!cfg!(feature = "daemon"))
+                .then_some("daemon is not included in this build (rebuild with --features daemon)")
         );
         assert_eq!(crate::cli::excluded_command_message("check"), None);
     }

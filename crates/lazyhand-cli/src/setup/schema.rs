@@ -109,6 +109,23 @@ mod tests {
             }
         });
         assert_valid(&validator, &sample);
+        let daemon = json!({
+            "workspace": { "harnesses": ["."], "promote_to": "harnesses" },
+            "approvals": { "channel": "terminal" },
+            "daemon": {
+                "bind": "127.0.0.1:7420",
+                "state_dir": "/var/lib/lazyhand",
+                "roots": [{ "id": "local", "path": "." }],
+                "max_concurrent_runs": 4,
+                "shutdown_drain": "30s",
+                "event_retention_runs": 100,
+                "auth": {
+                    "methods": ["bearer"],
+                    "bearer": { "token_secret": "LAZYHAND_DAEMON_TOKEN" }
+                }
+            }
+        });
+        assert_valid(&validator, &daemon);
 
         let with_refs = json!({
             "secrets": {

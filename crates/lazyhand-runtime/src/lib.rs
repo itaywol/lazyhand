@@ -5,6 +5,7 @@ mod error;
 #[cfg(test)]
 mod graph_align;
 mod observe;
+mod process;
 mod repl;
 mod step;
 mod strict;
@@ -20,7 +21,10 @@ pub use step::{StepAction, StepController};
 pub use strict::{apply_strict_mode, check_lua_syntax, setup_non_strict_package_path};
 pub use stubs::{DryRunStubs, HttpStub, ShellStub};
 pub use test_runner::{LAZYHAND_TEST_LUA, LuaTestCaseResult, LuaTestSuiteResult, run_lua_tests};
-pub use watcher::{DEFAULT_DEBOUNCE_MS, WatcherHandle, is_watched_path, start_debounced_watcher};
+pub use watcher::{
+    DEFAULT_DEBOUNCE_MS, WatcherHandle, is_ignored_watch_path, is_watched_path,
+    start_debounced_watcher,
+};
 
 pub const LAZYHAND_D_LUA: &str = include_str!("../../../lua/lazyhand.d.lua");
 

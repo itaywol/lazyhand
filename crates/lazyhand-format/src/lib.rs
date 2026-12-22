@@ -1,3 +1,4 @@
+mod daemon_config;
 mod error;
 mod graph;
 mod manifest;
@@ -6,11 +7,17 @@ mod overlay;
 mod package;
 mod prompt;
 mod registry;
+mod secret_chain;
 mod secrets_config;
 mod spec;
 mod workspace;
 pub mod yaml;
 
+pub use daemon_config::{
+    DEFAULT_BIND, DEFAULT_EVENT_RETENTION_RUNS, DEFAULT_MAX_CONCURRENT_RUNS, DaemonAuthConfig,
+    DaemonBearerConfig, DaemonConfig, DaemonRootConfig, LoadedDaemonFile,
+    headless_approval_warning, load_daemon_file,
+};
 pub use error::{Diagnostic, DiagnosticLevel, FormatError, SourceLocation};
 pub use graph::{
     EdgeKind, GraphEdge, GraphNode, GraphView, NodeKind, WORKFLOW_GRAPH_VERSION, WorkflowGraph,
@@ -40,6 +47,7 @@ pub use prompt::{
     Question, RenderedPrompt, SanitizedInput, neutralize_data_markers,
 };
 pub use registry::{CapabilityDoc, action_covers, capability_doc, capability_docs};
+pub use secret_chain::{onepassword_provider_config, secret_chain_plan};
 pub use secrets_config::{OnePasswordSecretsConfig, SecretsConfig, secrets_from_toml};
 pub use spec::{
     API_SPEC_VERSION, api_spec_json, api_spec_markdown, api_spec_section, api_spec_value,
