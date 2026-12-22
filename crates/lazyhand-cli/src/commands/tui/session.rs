@@ -123,11 +123,26 @@ impl Live {
         harness: String,
         inputs: IndexMap<String, Value>,
     ) -> Self {
+        Self::drive(client, Some((harness, inputs)), None, true)
+    }
+
+    #[cfg(feature = "remote")]
+    pub fn follow(client: Arc<crate::remote::RemoteClient>, run_id: String) -> Self {
+        Self::drive(client, None, Some(run_id), false)
+    }
+
+    #[cfg(feature = "remote")]
+    fn drive(
+        client: Arc<crate::remote::RemoteClient>,
+        start: Option<(String, IndexMap<String, Value>)>,
+        run_id: Option<String>,
+        owned: bool,
+    ) -> Self {
         let (tx, updates) = mpsc::unbounded_channel();
         let cancel = CancellationToken::new();
         let token = cancel.clone();
         tokio::spawn(async move {
-            drive_remote(client, harness, inputs, token, tx).await;
+            drive_remote(client, start, run_id, owned, token, tx).await;
         });
         Self {
             cancel,
@@ -140,8 +155,9 @@ impl Live {
 #[cfg(feature = "remote")]
 async fn drive_remote(
     client: Arc<crate::remote::RemoteClient>,
-    harness: String,
-    inputs: IndexMap<String, Value>,
+    start: Option<(String, IndexMap<String, Value>)>,
+    existing: Option<String>,
+    owned: bool,
     cancel: CancellationToken,
     tx: mpsc::UnboundedSender<Update>,
 ) {
@@ -149,30 +165,50 @@ async fn drive_remote(
 
     use crate::remote::{DaemonEvent, FollowItem, response_body};
 
-    let record = match client.start(&harness, inputs).await {
-        Ok(record) => record,
-        Err(err) => {
-            let _ = tx.send(Update::Done(Err(err)));
+    let (run_id, harness) = if let Some(run_id) = existing {
+        let harness = client
+            .run(&run_id)
+            .await
+            .ok()
+            .map(|record| record.harness)
+            .unwrap_or_default();
+        (run_id, harness)
+    } else {
+        let Some((harness, inputs)) = start else {
+            let _ = tx.send(Update::Done(Err(anyhow::anyhow!("missing remote run"))));
             return;
-        }
+        };
+        let record = match client.start(&harness, inputs).await {
+            Ok(record) => record,
+            Err(err) => {
+                let _ = tx.send(Update::Done(Err(err)));
+                return;
+            }
+        };
+        (record.id, harness)
     };
-    if let Ok(graph) = client.graph(&harness).await {
+    if !harness.is_empty()
+        && let Ok(graph) = client.graph(&harness).await
+    {
         let _ = tx.send(Update::Graph(graph));
     }
-    let run_id = record.id;
     let mut follow = client.follow(&run_id, cancel.clone());
     let mut prompted = HashSet::new();
     let mut open_prompt: Option<(String, bool)> = None;
     loop {
         if cancel.is_cancelled() {
-            finish_cancel(&client, &run_id).await;
+            if owned {
+                finish_cancel(&client, &run_id).await;
+            }
             let _ = tx.send(Update::Done(Ok((RunStatus::Cancelled, None))));
             return;
         }
         match follow.next().await {
             Ok(None) => {
                 if cancel.is_cancelled() {
-                    finish_cancel(&client, &run_id).await;
+                    if owned {
+                        finish_cancel(&client, &run_id).await;
+                    }
                     let _ = tx.send(Update::Done(Ok((RunStatus::Cancelled, None))));
                     return;
                 }

@@ -444,6 +444,32 @@ impl App {
         Ok(())
     }
 
+    #[cfg(feature = "remote")]
+    pub(super) fn follow_remote(&mut self, run_id: String) -> Result<()> {
+        let meta = self
+            .catalog
+            .selected()?
+            .remote
+            .clone()
+            .context("not a remote harness")?;
+        let client = self
+            .remote
+            .clone()
+            .context("remote daemon is not connected")?;
+        if self.workflow.snapshot().is_none() {
+            self.workflow.reset(Some(remote_graph(&meta.name)));
+        }
+        self.activity = Activity::default();
+        self.view.close_details();
+        self.activity.scroll(false).follow();
+        self.activity.scroll(true).follow();
+        self.notice.clear();
+        self.status = "Running".into();
+        self.link = Link::Connected;
+        self.live = Some(Live::follow(client, run_id));
+        Ok(())
+    }
+
     fn show(&mut self, menu: Menu) {
         self.overlay = Some(Overlay::Picker(Picker::new(menu)));
     }

@@ -1260,3 +1260,114 @@ fn remote_harness_loads_the_daemon_workflow_graph() {
         daemon.shutdown().await.unwrap();
     });
 }
+
+#[cfg(all(feature = "remote", feature = "daemon"))]
+#[test]
+fn remote_history_attaches_without_cancelling_on_leave() {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use crossterm::event::KeyCode;
+    use lazyhand_daemon::DaemonOptions;
+    use lazyhand_secrets::{MapSecretProvider, Secret};
+
+    use super::catalog::RemoteMeta;
+    use super::keymap::{self, Action};
+
+    fn write_harness(dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(
+            dir.join("manifest.yaml"),
+            "schema: lazyhand/1\nname: ask\nversion: 0.1.0\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("harness.lua"),
+            "function harness.main()\n  local reply = input.ask { prompt = \"Approve deploy?\", timeout = \"30s\" }\n  return { status = reply.status, value = reply.value }\nend\n",
+        )
+        .unwrap();
+    }
+
+    async fn wait_for(app: &mut App, pred: impl Fn(&App) -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        while std::time::Instant::now() < deadline {
+            app.tick();
+            if pred(app) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        panic!("timed out waiting for attached run: {}", app.notice);
+    }
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        write_harness(&root.join("ask"));
+        let state = tmp.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let config = tmp.path().join("lazyhand.toml");
+        std::fs::write(
+            &config,
+            format!(
+                "[daemon]\nbind = \"127.0.0.1:0\"\nstate_dir = \"{}\"\nroots = [{{ id = \"local\", path = \"{}\" }}]\n",
+                state.display(),
+                root.display()
+            ),
+        )
+        .unwrap();
+        let daemon = lazyhand_daemon::serve(DaemonOptions {
+            config: Some(config),
+            bind: Some("127.0.0.1:0".into()),
+            secrets: Arc::new(MapSecretProvider::new()),
+            authenticators: Vec::new(),
+        })
+        .await
+        .unwrap();
+        let client = crate::remote::RemoteClient::new(
+            &format!("http://{}", daemon.addr()),
+            Some(Secret::new("unused")),
+        )
+        .unwrap();
+        let started = client.start("local/ask", Default::default()).await.unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        while client.approvals().await.unwrap().is_empty() {
+            if std::time::Instant::now() >= deadline {
+                panic!("prompt did not open");
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        let harnesses = client.harnesses().await.unwrap();
+        let metas: Vec<RemoteMeta> = harnesses
+            .into_iter()
+            .map(|harness| RemoteMeta {
+                id: harness.id,
+                name: harness.name,
+                description: harness.description,
+                quarantined: harness.trust == "quarantined",
+                load_error: harness.load_error,
+                inputs: harness.inputs,
+            })
+            .collect();
+        let mut app = App::remote(Catalog::remote(metas), Arc::new(client.clone()));
+        let key = crossterm::event::KeyEvent::new(
+            KeyCode::Char('h'),
+            crossterm::event::KeyModifiers::NONE,
+        );
+        assert_eq!(keymap::resolve(&app, key), Some(Action::History));
+        press(&mut app, KeyCode::Char('h'));
+        wait_for(&mut app, |app| app.picker().is_some()).await;
+        press(&mut app, KeyCode::Enter);
+        wait_for(&mut app, |app| app.prompt().is_some()).await;
+        assert!(app.live.is_some());
+        drop(app);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let record = client.run(&started.id).await.unwrap();
+        assert_eq!(record.status, "running", "{record:?}");
+        daemon.shutdown().await.unwrap();
+    });
+}

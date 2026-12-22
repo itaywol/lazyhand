@@ -280,7 +280,7 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
     if browse && app.pkg.is_some() {
         keys.push(bind(Char('i'), Inspector, "inspector"));
     }
-    if !live && app.pkg.is_some() {
+    if !live && (app.pkg.is_some() || app.remote_selected()) {
         keys.push(bind(Char('h'), History, "run history"));
     }
     keys.extend(pages);
