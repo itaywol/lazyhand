@@ -45,7 +45,6 @@ let
       ]
     }
   '';
-  schemaAssociations = cfg.ide.vscode.enable || cfg.ide.jsonSchemas.enable;
   hasVscode = options ? programs && options.programs ? vscode;
   # Home Manager 25.11 deprecates programs.vscode.userSettings. Current
   # Home Manager removes it in favor of profiles.default.userSettings.
@@ -83,18 +82,6 @@ in
     };
 
     remote = {
-      url = lib.mkOption {
-        type = lib.types.nullOr lib.types.str;
-        default = null;
-        example = "http://100.64.0.10:7420";
-        description = ''
-          Daemon base URL for the operator's own commands. This is not written
-          to `lazyhand.toml`: the client has no `[remote]` table. Pass it as
-          `lazyhand tui --connect`, `lazyhand run --remote`, or
-          `lazyhand remote --url`.
-        '';
-      };
-
       tokenSecret = lib.mkOption {
         type = lib.types.nullOr lib.types.str;
         default = null;
@@ -115,19 +102,9 @@ in
         `{package}/share/lazyhand/luarc.json`
       '';
 
-      neovim.enable = lib.mkEnableOption ''
-        a Neovim LuaLS helper at `~/.config/lazyhand/neovim.lua`
-        pointing at `{package}/share/lazyhand`
-      '';
-
       vscode.enable = lib.mkEnableOption ''
         JSON Schema associations for `manifest.yaml` and `lazyhand.toml`
         pointing at `{package}/share/lazyhand/schemas`
-      '';
-
-      jsonSchemas.enable = lib.mkEnableOption ''
-        the same schema associations as `ide.vscode.enable`, written to
-        `~/.config/lazyhand/vscode.json`
       '';
     };
   };
@@ -164,23 +141,7 @@ in
       (lib.mkIf cfg.ide.luaLs.enable {
         xdg.configFile."lazyhand/luarc.json".source = luarc;
       })
-      (lib.mkIf cfg.ide.neovim.enable {
-        xdg.configFile."lazyhand/neovim.lua".text = ''
-          -- dofile(vim.fn.expand("~/.config/lazyhand/neovim.lua"))
-          local share = "${share}"
-          local library = "${luaLibrary}"
-          vim.lsp.config("lua_ls", {
-            settings = {
-              Lua = {
-                workspace = {
-                  library = { library },
-                },
-              },
-            },
-          })
-        '';
-      })
-      (lib.mkIf schemaAssociations {
+      (lib.mkIf cfg.ide.vscode.enable {
         xdg.configFile."lazyhand/vscode.json".text = vscodeJson;
       })
       # optionalAttrs drops a key this Home Manager does not declare.

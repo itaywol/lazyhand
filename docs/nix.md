@@ -68,7 +68,7 @@ The unit needs a `lazyhand` package that provides the `daemon` subcommand. It ru
 lazyhand daemon --config /etc/lazyhand/lazyhand.toml
 ```
 
-`/run/secrets/lazyhand.env` is a systemd `EnvironmentFile`. Keep it outside the Nix store, mode `0400`. Pass the path as a string. A Nix path is coerced with `builtins.toString` so Nix does not copy the file into the store. `/nix/store` and any path under `/nix/store/` are refused.
+`/run/secrets/lazyhand.env` is a systemd `EnvironmentFile`. Keep it outside the Nix store, mode `0400`. Pass an absolute string path. `/nix/store` and any path under `/nix/store/` are refused.
 
 ```bash
 # /run/secrets/lazyhand.env
@@ -79,7 +79,7 @@ LAZYHAND_DAEMON_TOKEN=<token>
 
 The default `bind` is `127.0.0.1:7420`. Listening on anything else, including `0.0.0.0` or `100.64.0.10:7420`, requires `settings.daemon.auth.methods` to be a non-empty list. The built-in method is `"bearer"`, which also requires `settings.daemon.auth.bearer.token_secret`. Loopback (`127.0.0.0/8`, `localhost`, `::1`) does not require a method.
 
-By default the unit uses a dedicated `lazyhand` system user and group, `StateDirectory=lazyhand`, `Restart=on-failure`, `NoNewPrivileges=true`, `PrivateTmp=true`, `ProtectSystem=strict`, and `ProtectHome=read-only`. Root paths and `readWritePaths` are writable. Set `dynamicUser = true` to use a systemd dynamic user with the same `user` and `group` names instead of the static account. A `stateDir` other than `/var/lib/lazyhand` needs the static user so the directory has a stable owner.
+By default the unit uses a dedicated `lazyhand` system user and group, `StateDirectory=lazyhand`, `Restart=on-failure`, `NoNewPrivileges=true`, `PrivateTmp=true`, `ProtectSystem=strict`, and `ProtectHome=read-only`. Root paths and `readWritePaths` are writable. A root directory that does not exist is created before systemd builds the service mount namespace, so a missing path such as `/var/lib/lazyhand/workspace` does not fail with status `226/NAMESPACE`. The new directory is owned so the daemon can write to it. With `dynamicUser`, a root inside the state directory is created under `/var/lib/private` through the state-directory symlink, and takes that directory's owner. A root that already exists keeps its owner and mode. Set `dynamicUser = true` to use a systemd dynamic user with the same `user` and `group` names instead of the static account. A `stateDir` other than `/var/lib/lazyhand` needs the static user so the directory has a stable owner, and `StateDirectory=lazyhand` is omitted so systemd does not also create `/var/lib/lazyhand`.
 
 ## Home Manager
 
@@ -91,14 +91,10 @@ By default the unit uses a dedicated `lazyhand` system user and group, `StateDir
 
   programs.lazyhand = {
     enable = true;
-    remote = {
-      url = "http://100.64.0.10:7420";
-      tokenSecret = "LAZYHAND_DAEMON_TOKEN";
-    };
+    remote.tokenSecret = "LAZYHAND_DAEMON_TOKEN";
     settings.defaults.provider = "ollama";
     ide = {
       luaLs.enable = true;
-      neovim.enable = true;
       vscode.enable = true;
     };
   };
@@ -107,7 +103,7 @@ By default the unit uses a dedicated `lazyhand` system user and group, `StateDir
 
 `enable` adds the package to `home.packages` and writes `~/.config/lazyhand/lazyhand.toml`. `remote.tokenSecret` becomes `daemon.auth.bearer.token_secret` and sets `daemon.auth.methods` to `[ "bearer" ]` unless `settings` already sets those keys. It is a secret name such as `LAZYHAND_DAEMON_TOKEN`, or an `op://` reference such as `op://example.1password.com/vault/item/credential`, not the token.
 
-`remote.url` is not written into `lazyhand.toml`. The client has no `[remote]` table. Pass the URL on the command line:
+The client has no `[remote]` table. Pass the daemon URL on the command line:
 
 ```bash
 lazyhand tui --connect http://100.64.0.10:7420 --token LAZYHAND_DAEMON_TOKEN
@@ -124,7 +120,6 @@ Editor files point at the installed package's `share/lazyhand/` tree. That store
 | Option | File | Points at |
 | --- | --- | --- |
 | `ide.luaLs.enable` | `~/.config/lazyhand/luarc.json` | `{package}/share/lazyhand/luarc.json` |
-| `ide.neovim.enable` | `~/.config/lazyhand/neovim.lua` | `{package}/share/lazyhand/lua` |
-| `ide.vscode.enable` or `ide.jsonSchemas.enable` | `~/.config/lazyhand/vscode.json` | `{package}/share/lazyhand/schemas/` |
+| `ide.vscode.enable` | `~/.config/lazyhand/vscode.json` | `{package}/share/lazyhand/schemas/` |
 
-Load the Neovim helper with `dofile(vim.fn.expand("~/.config/lazyhand/neovim.lua"))`. `vscode.json` associates `manifest.yaml` with `manifest.schema.json` and `lazyhand.toml` with `lazyhand.toml.schema.json`, and adds the Lua library. When `programs.vscode.enable` is already set, `ide.vscode.enable` merges those associations into `programs.vscode.profiles.default.userSettings`. On a Home Manager that still only has `programs.vscode.userSettings`, that older option is used instead. `ide.jsonSchemas.enable` writes the same JSON file and leaves VS Code settings alone.
+`vscode.json` associates `manifest.yaml` with `manifest.schema.json` and `lazyhand.toml` with `lazyhand.toml.schema.json`, and adds the Lua library. When `programs.vscode.enable` is already set, `ide.vscode.enable` merges those associations into `programs.vscode.profiles.default.userSettings`. On a Home Manager that still only has `programs.vscode.userSettings`, that older option is used instead.

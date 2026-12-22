@@ -23,6 +23,30 @@ let
   readWritePaths = lib.unique (
     cfg.readWritePaths ++ rootPaths ++ lib.optional (!stateDirIsDefault) cfg.stateDir
   );
+  ensureRootDirectories = pkgs.writeShellScript "lazyhand-ensure-roots" ''
+    set -eu
+    state_dir=${lib.escapeShellArg cfg.stateDir}
+    user=${lib.escapeShellArg cfg.user}
+    group=${lib.escapeShellArg cfg.group}
+    ${lib.concatMapStrings (path: ''
+      root=${lib.escapeShellArg path}
+      if [ ! -e "$root" ]; then
+        ${pkgs.coreutils}/bin/mkdir -p -- "$root"
+        case "$root" in
+          "$state_dir" | "$state_dir"/*)
+            ${pkgs.coreutils}/bin/chown --reference="$state_dir" -- "$root"
+            ;;
+          *)
+            ${pkgs.coreutils}/bin/chown -- "$user:$group" "$root"
+            ;;
+        esac
+        ${pkgs.coreutils}/bin/chmod 0750 -- "$root"
+      elif [ ! -d "$root" ]; then
+        echo "lazyhand root $root exists and is not a directory" >&2
+        exit 1
+      fi
+    '') rootPaths}
+  '';
   generatedSettings = lib.recursiveUpdate cfg.settings {
     daemon = {
       bind = cfg.bind;
@@ -100,7 +124,9 @@ in
       description = ''
         Daemon state directory, written to `daemon.state_dir`.
         The default is systemd `StateDirectory=lazyhand`.
-        Another path requires `dynamicUser = false` so the dedicated user owns it.
+        Another path is created with tmpfiles and requires `dynamicUser = false`
+        so the dedicated user owns it. `StateDirectory=lazyhand` is set only
+        for the default path.
       '';
     };
 
@@ -130,7 +156,13 @@ in
           }
         ]
       '';
-      description = "Harness roots written to `daemon.roots` and added to `ReadWritePaths`.";
+      description = ''
+        Harness roots written to `daemon.roots` and added to `ReadWritePaths`.
+        A missing root directory is created before the service mount namespace
+        is set up, owned so the daemon can write to it. A root that already
+        exists keeps its owner and mode. A root path that exists and is not a
+        directory fails the service start.
+      '';
     };
 
     settings = lib.mkOption {
@@ -161,17 +193,15 @@ in
     };
 
     environmentFile = lib.mkOption {
-      type = lib.types.nullOr (
-        lib.types.coercedTo lib.types.path builtins.toString (lib.types.strMatching "/.*")
-      );
+      type = lib.types.nullOr lib.types.str;
       default = null;
       example = "/run/secrets/lazyhand.env";
       description = ''
         systemd `EnvironmentFile` for runtime secrets such as
         `OP_SERVICE_ACCOUNT_TOKEN`, `TELEGRAM_BOT_TOKEN`, and `LAZYHAND_DAEMON_TOKEN`.
-        Pass a string path outside the Nix store. A Nix path is coerced with
-        `builtins.toString` so the file is not copied into the store; a value
-        under `/nix/store` is refused.
+        Pass an absolute string path outside the Nix store. `/nix/store` and
+        any path under `/nix/store/` are refused so secret values are not copied
+        into the store.
       '';
     };
 
@@ -234,10 +264,12 @@ in
         '';
       }
       {
-        assertion = cfg.environmentFile == null || !inNixStore cfg.environmentFile;
+        assertion =
+          cfg.environmentFile == null
+          || (lib.hasPrefix "/" cfg.environmentFile && !inNixStore cfg.environmentFile);
         message = ''
-          services.lazyhand.environmentFile must not point into the Nix store
-          ("/nix/store" or "/nix/store/..."). Use a runtime path such as
+          services.lazyhand.environmentFile must be an absolute path outside the
+          Nix store ("/nix/store" or "/nix/store/..."). Use a runtime path such as
           /run/secrets/lazyhand.env so secret values are never copied to /nix/store.
         '';
       }
@@ -288,19 +320,22 @@ in
         WorkingDirectory = cfg.stateDir;
         User = cfg.user;
         Group = cfg.group;
-        StateDirectory = "lazyhand";
         Restart = "on-failure";
         NoNewPrivileges = true;
         PrivateTmp = true;
         ProtectSystem = "strict";
         ProtectHome = cfg.protectHome;
       }
+      // lib.optionalAttrs stateDirIsDefault { StateDirectory = "lazyhand"; }
       // lib.optionalAttrs cfg.dynamicUser { DynamicUser = true; }
       // lib.optionalAttrs (cfg.environmentFile != null) {
         EnvironmentFile = cfg.environmentFile;
       }
       // lib.optionalAttrs (readWritePaths != [ ]) {
         ReadWritePaths = readWritePaths;
+      }
+      // lib.optionalAttrs (rootPaths != [ ]) {
+        ExecStartPre = "+${ensureRootDirectories}";
       };
     };
   };
