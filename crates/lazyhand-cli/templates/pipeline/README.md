@@ -1,4 +1,4 @@
-# Pipeline harness
+# Pipeline workflow
 
 Extract structured fields, validate them in Lua, retry on failure, then write the result.
 

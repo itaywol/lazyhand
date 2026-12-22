@@ -61,7 +61,7 @@ pub struct NodeSnapshot {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct GraphSnapshot {
     pub schema: &'static str,
-    pub harness: String,
+    pub workflow: String,
     pub version: String,
     pub nodes: Vec<NodeSnapshot>,
     pub edges: Vec<GraphEdge>,

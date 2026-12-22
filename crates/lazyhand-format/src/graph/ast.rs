@@ -113,7 +113,7 @@ pub(super) fn main_from_node<'a>(node: Node<'a>, src: &str) -> Option<MainFn<'a>
     match node.kind() {
         "function_declaration" => {
             let name = node.child_by_field_name("name")?;
-            if !is_harness_main(name, src) {
+            if !is_workflow_main(name, src) {
                 return None;
             }
             Some(MainFn {
@@ -124,7 +124,7 @@ pub(super) fn main_from_node<'a>(node: Node<'a>, src: &str) -> Option<MainFn<'a>
         "assignment_statement" => {
             let is_main = named_of_kind(node, "variable_list")
                 .and_then(|list| first_named(list))
-                .is_some_and(|var| is_harness_main(var, src));
+                .is_some_and(|var| is_workflow_main(var, src));
             if !is_main {
                 return None;
             }
@@ -141,7 +141,7 @@ pub(super) fn main_from_node<'a>(node: Node<'a>, src: &str) -> Option<MainFn<'a>
     }
 }
 
-pub(super) fn is_harness_main(node: Node<'_>, src: &str) -> bool {
+pub(super) fn is_workflow_main(node: Node<'_>, src: &str) -> bool {
     if node.kind() != "dot_index_expression" {
         return false;
     }
@@ -151,7 +151,7 @@ pub(super) fn is_harness_main(node: Node<'_>, src: &str) -> bool {
     let Some(field) = node.child_by_field_name("field") else {
         return false;
     };
-    table.kind() == "identifier" && text(table, src) == "harness" && text(field, src) == "main"
+    table.kind() == "identifier" && text(table, src) == "workflow" && text(field, src) == "main"
 }
 
 pub(super) fn named_children<'a>(node: Node<'a>) -> Vec<Node<'a>> {

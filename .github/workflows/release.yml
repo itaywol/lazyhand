@@ -367,7 +367,7 @@ jobs:
 
           lines = [
               "class Lazyhand < Formula",
-              '  desc "Agentic workflows with an embedded Lua harness runtime"',
+              '  desc "Agentic workflows with an embedded Lua workflow runtime"',
               '  homepage "https://lazyhand.ai"',
               f'  version "{version}"',
               '  license "Apache-2.0"',

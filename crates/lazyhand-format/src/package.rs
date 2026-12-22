@@ -41,7 +41,7 @@ impl LuaSource {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct HarnessPackage {
+pub struct WorkflowPackage {
     pub root: Utf8PathBuf,
     pub manifest: Manifest,
     /// Overlay files applied to [`Self::manifest`], in lexical order.
@@ -51,7 +51,7 @@ pub struct HarnessPackage {
     pub test_files: Vec<Utf8PathBuf>,
 }
 
-impl HarnessPackage {
+impl WorkflowPackage {
     pub fn load(root: &Utf8Path) -> Result<Self, FormatError> {
         let manifest_path = root.join("manifest.yaml");
         let manifest_text =
@@ -62,11 +62,7 @@ impl HarnessPackage {
         let mut manifest: Manifest = parse_manifest_yaml(&manifest_path, &manifest_text)?;
         let overlay_paths = apply_overrides(&mut manifest, root)?;
 
-        let lua_path = if root.join("harness.lua").exists() {
-            root.join("harness.lua")
-        } else {
-            root.join("workflow.lua")
-        };
+        let lua_path = root.join("workflow.lua");
         let lua_source = LuaSource::load(&lua_path)?;
         let prompts = load_prompts(&root.join("prompts"))?;
         let test_files = load_test_files(&root.join("tests"))?;
@@ -81,7 +77,7 @@ impl HarnessPackage {
         })
     }
 
-    /// Perform static cross-file validation without executing the harness.
+    /// Perform static cross-file validation without executing the workflow.
     pub fn check(&self) -> Vec<Diagnostic> {
         let mut diags = Vec::new();
         self.check_manifest(&mut diags);
@@ -123,9 +119,9 @@ impl HarnessPackage {
         diags
     }
 
-    /// Chunk name for `harness.lua`, relative to the package root when the file lives inside it.
+    /// Chunk name for `workflow.lua`, relative to the package root when the file lives inside it.
     ///
-    /// The runtime loads the harness under this name, and `flow.line` events report it as `file`.
+    /// The runtime loads the workflow under this name, and `flow.line` events report it as `file`.
     pub fn lua_chunk_name(&self) -> String {
         match self.lua_source.path.strip_prefix(&self.root) {
             Ok(rel) => rel.to_string(),
@@ -133,7 +129,7 @@ impl HarnessPackage {
         }
     }
 
-    /// Workspace-relative harness path used in run traces, or `.` outside a workspace.
+    /// Workspace-relative workflow path used in run traces, or `.` outside a workspace.
     pub fn trace_path(&self, workspace: Option<&crate::Workspace>) -> String {
         workspace
             .and_then(|ws| self.root.strip_prefix(&ws.root).ok())
@@ -142,7 +138,7 @@ impl HarnessPackage {
             .unwrap_or_else(|| ".".into())
     }
 
-    /// Return `harness.lua` and every local `.lua` module statically reachable via `require`.
+    /// Return `workflow.lua` and every local `.lua` module statically reachable via `require`.
     pub fn required_lua_files(&self) -> Vec<Utf8PathBuf> {
         let mut visited = HashSet::new();
         let mut files = Vec::new();
@@ -379,8 +375,8 @@ impl HarnessPackage {
                 {
                     diags.push(Diagnostic::error(
                         SourceLocation::with_pos(caller_file.to_path_buf(), line, 1),
-                        "lua.require_outside_harness",
-                        format!("require(`{module_name}`) resolves outside the harness folder"),
+                        "lua.require_outside_workflow",
+                        format!("require(`{module_name}`) resolves outside the workflow folder"),
                     ));
                     return None;
                 }
@@ -391,7 +387,7 @@ impl HarnessPackage {
         diags.push(Diagnostic::error(
             SourceLocation::with_pos(caller_file.to_path_buf(), line, 1),
             "lua.module_not_found",
-            format!("required module `{module_name}` not found inside harness folder"),
+            format!("required module `{module_name}` not found inside workflow folder"),
         ));
         None
     }

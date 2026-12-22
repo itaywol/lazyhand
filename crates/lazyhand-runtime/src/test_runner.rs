@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use indexmap::IndexMap;
-use lazyhand_format::{HarnessPackage, Question, Workspace};
+use lazyhand_format::{Question, WorkflowPackage, Workspace};
 use lazyhand_policy::{ApprovalOutcome, ApprovalScript, InputStatus, ScriptRule, ScriptedChannel};
 use lazyhand_providers::{
     AgentMessage, AgentRole, AgentScriptStep, AgentToolCall, AgentTurn, Answer, MockProvider,
@@ -15,7 +15,7 @@ use mlua::{Function, Lua, LuaSerdeExt, Table, Value as LuaValue};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
-use crate::capabilities::{HarnessStub, TestMockState};
+use crate::capabilities::{TestMockState, WorkflowStub};
 use crate::engine::{RunMode, RunOptions, RunStatus, Runtime};
 use crate::error::RuntimeError;
 use crate::strict::apply_strict_mode;
@@ -51,14 +51,14 @@ impl LuaTestSuiteResult {
     }
 }
 
-struct TestHarnessState {
+struct TestWorkflowState {
     mocks: Arc<TestMockState>,
     judge_mock: Arc<MockProvider>,
     approval_script: Arc<Mutex<ApprovalScript>>,
     last_sandbox_dir: Arc<Mutex<Option<tempfile::TempDir>>>,
 }
 
-impl TestHarnessState {
+impl TestWorkflowState {
     fn new() -> Self {
         Self {
             mocks: Arc::new(TestMockState::default()),
@@ -72,7 +72,7 @@ impl TestHarnessState {
         self.mocks.inputs.lock().unwrap().clear();
         self.mocks.shell_mocks.lock().unwrap().clear();
         self.mocks.http_mocks.lock().unwrap().clear();
-        self.mocks.harness_mocks.lock().unwrap().clear();
+        self.mocks.workflow_mocks.lock().unwrap().clear();
         self.mocks.mcp_tools.lock().unwrap().clear();
         self.mocks.mcp_calls.lock().unwrap().clear();
         *self.mocks.introspect.lock().unwrap() = crate::capabilities::IntrospectMock::default();
@@ -85,9 +85,9 @@ impl TestHarnessState {
     }
 }
 
-/// Execute all `tests/*.test.lua` suites in a harness package with mocked capabilities.
+/// Execute all `tests/*.test.lua` suites in a workflow package with mocked capabilities.
 pub async fn run_lua_tests(
-    pkg: &HarnessPackage,
+    pkg: &WorkflowPackage,
     secrets: Arc<dyn SecretProvider>,
 ) -> Result<LuaTestSuiteResult, RuntimeError> {
     let mut suite = LuaTestSuiteResult::default();
@@ -101,7 +101,7 @@ pub async fn run_lua_tests(
 }
 
 async fn run_single_test_file(
-    pkg: &HarnessPackage,
+    pkg: &WorkflowPackage,
     test_file: &str,
     test_src: &str,
     secrets: Arc<dyn SecretProvider>,
@@ -111,7 +111,7 @@ async fn run_single_test_file(
     crate::capabilities::register_json(&lua)?;
     preload_test_module(&lua)?;
 
-    let state = TestHarnessState::new();
+    let state = TestWorkflowState::new();
     register_mock_bridges(&lua, pkg, &state)?;
     register_fs_bridges(&lua, pkg, &state)?;
     register_run_bridge(&lua, pkg, &state, secrets)?;
@@ -177,8 +177,8 @@ fn preload_test_module(lua: &Lua) -> mlua::Result<()> {
 
 fn register_mock_bridges(
     lua: &Lua,
-    pkg: &HarnessPackage,
-    state: &TestHarnessState,
+    pkg: &WorkflowPackage,
+    state: &TestWorkflowState,
 ) -> mlua::Result<()> {
     let m = Arc::clone(&state.mocks);
     lua.globals().set(
@@ -367,14 +367,14 @@ fn register_mock_bridges(
 
     let m = Arc::clone(&state.mocks);
     lua.globals().set(
-        "__lh_test_mock_harness",
+        "__lh_test_mock_workflow",
         lua.create_function(move |lua, (matcher, result): (Table, Table)| {
             let target: Option<String> = matcher.get("target")?;
             let result: JsonValue = lua.from_value(LuaValue::Table(result))?;
-            m.harness_mocks
+            m.workflow_mocks
                 .lock()
                 .unwrap()
-                .push(HarnessStub { target, result });
+                .push(WorkflowStub { target, result });
             Ok(())
         })?,
     )?;
@@ -457,8 +457,8 @@ fn resolve_sandbox_path(base: &Path, rel: &str) -> PathBuf {
 
 fn register_fs_bridges(
     lua: &Lua,
-    pkg: &HarnessPackage,
-    state: &TestHarnessState,
+    pkg: &WorkflowPackage,
+    state: &TestWorkflowState,
 ) -> mlua::Result<()> {
     let fixtures_root = pkg.root.as_std_path().join("tests").join("fixtures");
     lua.globals().set(
@@ -506,8 +506,8 @@ fn register_fs_bridges(
 
 fn register_run_bridge(
     lua: &Lua,
-    pkg: &HarnessPackage,
-    state: &TestHarnessState,
+    pkg: &WorkflowPackage,
+    state: &TestWorkflowState,
     secrets: Arc<dyn SecretProvider>,
 ) -> mlua::Result<()> {
     let pkg_clone = pkg.clone();
@@ -590,7 +590,7 @@ fn register_run_bridge(
                         run_res
                             .error
                             .clone()
-                            .unwrap_or_else(|| "harness failed".into()),
+                            .unwrap_or_else(|| "workflow failed".into()),
                     )?;
                 }
                 Ok(res_tbl)
@@ -792,15 +792,15 @@ fn parse_outcome(s: &str) -> mlua::Result<ApprovalOutcome> {
     }
 }
 
-/// Isolate `./work` in a temp directory with a clean copy of harness entries so
+/// Isolate `./work` in a temp directory with a clean copy of workflow entries so
 /// relative `./` paths resolve inside the sandbox and never mutate source files.
-fn prepare_test_sandbox(harness_root: &Path) -> std::io::Result<tempfile::TempDir> {
+fn prepare_test_sandbox(workflow_root: &Path) -> std::io::Result<tempfile::TempDir> {
     let tmp = tempfile::tempdir()?;
     std::fs::create_dir_all(tmp.path().join("work"))?;
-    copy_sandbox_dir(harness_root, tmp.path(), true)?;
-    if let Some(workspace) = lazyhand_format::Workspace::discover(harness_root) {
+    copy_sandbox_dir(workflow_root, tmp.path(), true)?;
+    if let Some(workspace) = lazyhand_format::Workspace::discover(workflow_root) {
         let workspace_root = workspace.root.as_std_path();
-        if workspace_root != harness_root {
+        if workspace_root != workflow_root {
             let toml = workspace.toml_path();
             if toml.is_file() {
                 std::fs::copy(&toml, tmp.path().join("lazyhand.toml"))?;

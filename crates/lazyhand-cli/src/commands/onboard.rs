@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use lazyhand_format::{Workspace, is_harness_dir};
+use lazyhand_format::{Workspace, is_workflow_dir};
 use lazyhand_providers::UserConfig;
 
 pub(crate) fn cwd_can_open_workspace() -> bool {
@@ -13,7 +13,7 @@ pub(crate) fn can_open_workspace(path: &Path) -> bool {
     let Ok(start) = path.canonicalize() else {
         return false;
     };
-    Workspace::discover(&start).is_some() || is_harness_dir(&start)
+    Workspace::discover(&start).is_some() || is_workflow_dir(&start)
 }
 
 pub(crate) fn missing_workspace_help(path: &Path) -> String {
@@ -28,7 +28,7 @@ fn missing_workspace_help_for_setup(path: &Path, configured: bool) -> String {
         "  lazyhand init                 First-time provider and API key setup"
     };
     let mut help = format!(
-        "`{display}` has no Lazyhand workspace (`lazyhand.toml`) or harness (`manifest.yaml` and `harness.lua`).\n\
+        "`{display}` has no Lazyhand workspace (`lazyhand.toml`) or workflow (`manifest.yaml` and `workflow.lua`).\n\
          \n\
          Next steps:\n\
          {help_line}\n",
@@ -43,9 +43,9 @@ fn missing_workspace_help_for_setup(path: &Path, configured: bool) -> String {
     );
     help.push_str("  cd <workspace> && lazyhand    Open an existing workspace\n");
     if cfg!(feature = "tui") {
-        help.push_str("  lazyhand tui <path>           Open a workspace or harness by path\n");
+        help.push_str("  lazyhand tui <path>           Open a workspace or workflow by path\n");
     }
-    help.push_str("  lazyhand run <path>           Run a harness by path");
+    help.push_str("  lazyhand run <path>           Run a workflow by path");
     help
 }
 
@@ -78,7 +78,7 @@ mod tests {
             let help = missing_workspace_help_for_setup(Path::new("/tmp/empty"), configured);
             assert!(help.contains("lazyhand.toml"), "{help}");
             assert!(help.contains("manifest.yaml"), "{help}");
-            assert!(help.contains("harness.lua"), "{help}");
+            assert!(help.contains("workflow.lua"), "{help}");
             assert!(help.contains("lazyhand --help"), "{help}");
             assert_eq!(
                 help.contains("lazyhand init"),

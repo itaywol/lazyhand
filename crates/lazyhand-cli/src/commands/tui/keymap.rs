@@ -33,7 +33,7 @@ pub(super) enum Action {
     Line(i16),
     Page(i16),
     Switch(bool),
-    Harnesses,
+    Workflows,
     Reload,
     Inspector,
     Details,
@@ -219,7 +219,7 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
     let mut keys = vec![];
     let live = app.live.is_some();
     let browse = !live && !app.view.replay;
-    let canvas = app.view.focus == Focus::Workflow && app.workflow.canvas();
+    let canvas = app.view.focus == Focus::Graph && app.graph.canvas();
     let catalog = app.catalog();
     let draft = catalog.selected().is_ok_and(|item| item.draft);
     if app.view.zoom {
@@ -234,7 +234,7 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
     if canvas {
         keys.push(bind(Enter, InspectNode, "inspect node"));
     } else if browse
-        && app.view.focus != Focus::Workflow
+        && app.view.focus != Focus::Graph
         && (app.runnable() || catalog.items.is_empty())
     {
         keys.push(bind(
@@ -245,7 +245,7 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
             } else if app.runnable() {
                 "run"
             } else {
-                "no harness loaded"
+                "no workflow loaded"
             },
         ));
     }
@@ -277,11 +277,11 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
         ),
         bind(Char('g'), Graph, "steps / detailed"),
     ]);
-    if app.workflow.fits_canvas() && (!app.view.zoom || app.view.focus == Focus::Workflow) {
+    if app.graph.fits_canvas() && (!app.view.zoom || app.view.focus == Focus::Graph) {
         keys.push(bind(Char('c'), Canvas, "canvas / list"));
     }
     if browse && (app.multiple() || catalog.workspace.is_some()) && app.item_count() > 0 {
-        keys.push(bind(Char('w'), Harnesses, "harnesses"));
+        keys.push(bind(Char('w'), Workflows, "workflows"));
     }
     if browse && app.pkg.is_some() {
         keys.push(bind(Char('i'), Inspector, "inspector"));
@@ -310,8 +310,8 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
         ]);
     } else if app.view.focus == Focus::Browse && browse && app.item_count() > 1 {
         keys.extend([
-            bind(Up, Switch(false), "previous harness"),
-            bind(Down, Switch(true), "next harness"),
+            bind(Up, Switch(false), "previous workflow"),
+            bind(Down, Switch(true), "next workflow"),
         ]);
     } else {
         keys.extend([
@@ -319,7 +319,7 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
             bind(Down, Line(1), "scroll down"),
         ]);
     }
-    if !canvas && (!app.view.zoom || app.view.focus == Focus::Workflow) {
+    if !canvas && (!app.view.zoom || app.view.focus == Focus::Graph) {
         keys.extend([
             bind(Left, GraphLine(-1), "graph up"),
             bind(Right, GraphLine(1), "graph down"),
@@ -331,7 +331,7 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
     }
     if !app.view.zoom {
         keys.extend([
-            bind(Char('['), Resize(-5), "grow workflow"),
+            bind(Char('['), Resize(-5), "grow graph"),
             bind(Char(']'), Resize(5), "grow activity"),
         ]);
     }
@@ -339,7 +339,7 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
         if !app.remote_selected() && !catalog.items.is_empty() {
             keys.push(bind(Char('e'), EditFile, "edit source or manifest"));
             if catalog.items.len() > 1 {
-                keys.push(bind(Char('x'), Target, "run another harness"));
+                keys.push(bind(Char('x'), Target, "run another workflow"));
             }
         }
         if app.remote_selected() {

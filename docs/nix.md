@@ -6,7 +6,7 @@ The repository uses SHA-256 git objects, which the `github:` flake fetcher rejec
 
 Secret values never belong in `settings` or anywhere else that Nix copies into `/nix/store`. `lazyhand.toml` names a secret (`daemon.auth.bearer.token_secret`, or a provider `api_key.secret`) or uses an `op://` reference. The value itself comes from a systemd `EnvironmentFile` or the user environment at runtime.
 
-`pkgs._1password-cli` is unfree. The modules do not add it. Opt in yourself, and set `nixpkgs.config.allowUnfree`, if a harness should call it.
+`pkgs._1password-cli` is unfree. The modules do not add it. Opt in yourself, and set `nixpkgs.config.allowUnfree`, if a workflow should call it.
 
 ## NixOS
 
@@ -107,7 +107,7 @@ The client has no `[remote]` table. Pass the daemon URL on the command line:
 
 ```bash
 lazyhand tui --connect http://100.64.0.10:7420 --token LAZYHAND_DAEMON_TOKEN
-lazyhand run --remote http://100.64.0.10:7420 <harness> --input note=hello
+lazyhand run --remote http://100.64.0.10:7420 <workflow> --input note=hello
 lazyhand remote --url http://100.64.0.10:7420 health
 ```
 

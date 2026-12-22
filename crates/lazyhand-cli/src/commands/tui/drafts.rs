@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use lazyhand_format::Workspace;
 use similar::{Algorithm, TextDiff};
 
-use crate::commands::harness::{self, Draft, Promotion};
+use crate::commands::workflow::{self, Draft, Promotion};
 use crate::setup::sha256_hex;
 
 #[derive(Clone)]
@@ -25,8 +25,8 @@ impl PartialEq for Review {
 impl Eq for Review {}
 
 pub(super) fn review(ws: &Workspace, dir: &Path) -> Result<Review> {
-    let name = harness::draft_name(ws, dir)?;
-    let drafts = harness::promotion_set(ws, name)?;
+    let name = workflow::draft_name(ws, dir)?;
+    let drafts = workflow::promotion_set(ws, name)?;
     let dependencies = drafts
         .iter()
         .filter(|item| item.name != name)
@@ -53,12 +53,12 @@ pub(super) fn review(ws: &Workspace, dir: &Path) -> Result<Review> {
 }
 
 pub(super) fn promote(ws: &Workspace, dir: &Path) -> Result<PathBuf> {
-    let name = harness::draft_name(ws, dir)?;
-    tokio::runtime::Handle::current().block_on(harness::promote(ws, name, Promotion::Confirmed))
+    let name = workflow::draft_name(ws, dir)?;
+    tokio::runtime::Handle::current().block_on(workflow::promote(ws, name, Promotion::Confirmed))
 }
 
 pub(super) fn discard(ws: &Workspace, dir: &Path) -> Result<()> {
-    harness::discard_draft(ws, dir)
+    workflow::discard_draft(ws, dir)
 }
 
 fn collect_files(root: &Path) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
@@ -164,7 +164,7 @@ mod tests {
         let ws = Workspace::at(Utf8Path::from_path(tmp.path()).unwrap());
         fs::write(
             ws.toml_path(),
-            "[workspace]\npromote_to = 'live'\nharnesses = []\n",
+            "[workspace]\npromote_to = 'live'\nworkflows = []\n",
         )
         .unwrap();
         (tmp, ws)
@@ -181,8 +181,8 @@ mod tests {
         )
         .unwrap();
         fs::write(
-            dir.join("harness.lua"),
-            format!("function harness.main()\n  {body}\nend\n"),
+            dir.join("workflow.lua"),
+            format!("function workflow.main()\n  {body}\nend\n"),
         )
         .unwrap();
     }
@@ -194,7 +194,7 @@ mod tests {
         let main = ws.draft_dir("main");
         package(&live, "fs.read", "return {}");
         fs::write(live.join("removed.txt"), "obsolete\n").unwrap();
-        package(&main, "harness.run", "return harness.run(\"child\", {})");
+        package(&main, "workflow.run", "return workflow.run(\"child\", {})");
         package(&ws.draft_dir("child"), "fs.write", "return {}");
         fs::create_dir(main.join("tests")).unwrap();
         fs::write(main.join("tests/new.test.lua"), "new\n").unwrap();
@@ -204,9 +204,9 @@ mod tests {
             "_drafts/child -> live/child",
             "  + fs.write",
             "  - fs.read",
-            "  + harness.run",
-            "--- live/main/harness.lua\n+++ _drafts/main/harness.lua\n@@ -1,3 +1,3 @@",
-            "-  return {}\n+  return harness.run(\"child\", {})",
+            "  + workflow.run",
+            "--- live/main/workflow.lua\n+++ _drafts/main/workflow.lua\n@@ -1,3 +1,3 @@",
+            "-  return {}\n+  return workflow.run(\"child\", {})",
             "--- live/main/removed.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-obsolete",
             "--- /dev/null\n+++ _drafts/main/tests/new.test.lua\n@@ -0,0 +1 @@\n+new",
         ] {
@@ -294,7 +294,7 @@ mod tests {
         let (tmp, ws) = workspace();
         let main = ws.draft_dir("main");
         let child = ws.draft_dir("child");
-        package(&main, "harness.run", "return harness.run(\"child\", {})");
+        package(&main, "workflow.run", "return workflow.run(\"child\", {})");
         package(&child, "fs.read", "return {}");
         fs::create_dir(main.join("tests")).unwrap();
         let test = main.join("tests/main.test.lua");
@@ -303,7 +303,7 @@ mod tests {
             "require('lazyhand.test').test('fail', function() error('no') end)",
         )
         .unwrap();
-        let error = harness::promote(&ws, "main", Promotion::Confirmed)
+        let error = workflow::promote(&ws, "main", Promotion::Confirmed)
             .await
             .unwrap_err();
         assert!(
@@ -318,7 +318,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            harness::promote(&ws, "main", Promotion::Confirmed)
+            workflow::promote(&ws, "main", Promotion::Confirmed)
                 .await
                 .unwrap(),
             tmp.path().join("live/main")

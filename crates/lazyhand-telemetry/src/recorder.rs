@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use crate::events::{EVENT_PROTOCOL_VERSION, EventSink, WorkflowEvent, now_ms, span_to_workflow};
+use crate::events::{EVENT_PROTOCOL_VERSION, EventSink, GraphEvent, now_ms, span_to_graph};
 use crate::{EventKind, TelemetryError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,7 +147,7 @@ impl TraceRecorder {
         }
         let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
         let run_id = self.run_id.lock().unwrap().clone();
-        let built = WorkflowEvent {
+        let built = GraphEvent {
             v: EVENT_PROTOCOL_VERSION,
             seq,
             ts_ms: now_ms(),
@@ -189,8 +189,7 @@ impl TraceRecorder {
             .map(|(k, v)| (k, redact_json_value(&self.redactor, v)))
             .collect();
 
-        if let Some((event, data)) =
-            span_to_workflow(&name, false, SpanStatus::Ok, 0, &redacted_attrs)
+        if let Some((event, data)) = span_to_graph(&name, false, SpanStatus::Ok, 0, &redacted_attrs)
         {
             self.emit_at(event, &span_id, parent_span_id.as_deref(), data);
         }
@@ -366,7 +365,7 @@ impl ActiveSpan {
             attributes: self.attributes.clone(),
             events: self.events.clone(),
         };
-        let workflow = span_to_workflow(
+        let graph = span_to_graph(
             &record.name,
             true,
             record.status,
@@ -374,7 +373,7 @@ impl ActiveSpan {
             &record.attributes,
         );
         self.recorder.spans.lock().unwrap().push(record);
-        if let Some((event, data)) = workflow {
+        if let Some((event, data)) = graph {
             self.recorder
                 .emit_at(event, &self.span_id, self.parent_span_id.as_deref(), data);
         }

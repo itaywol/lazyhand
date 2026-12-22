@@ -261,8 +261,8 @@ pub enum ActionKind {
     SecretUse,
     #[serde(rename = "strict.disable")]
     DisableStrictMode,
-    #[serde(rename = "harness.run")]
-    HarnessRun,
+    #[serde(rename = "workflow.run")]
+    WorkflowRun,
     /// Any `introspect.*` method.
     #[serde(rename = "introspect")]
     Introspect,
@@ -303,7 +303,7 @@ impl std::fmt::Display for ActionKind {
             ActionKind::JudgeCall => "judge.call",
             ActionKind::SecretUse => "secret.use",
             ActionKind::DisableStrictMode => "strict.disable",
-            ActionKind::HarnessRun => "harness.run",
+            ActionKind::WorkflowRun => "workflow.run",
             ActionKind::Introspect => "introspect",
             ActionKind::IntrospectRun => "introspect.run",
             ActionKind::IntrospectSpec => "introspect.spec",
@@ -347,7 +347,7 @@ pub struct WhenSpec {
     pub secret: Option<Vec<String>>,
     #[serde(default)]
     pub custom_name: Option<Vec<String>>,
-    /// Sub-harness path patterns for `harness.run` (for example `./sub/*`).
+    /// Sub-workflow path patterns for `workflow.run` (for example `./sub/*`).
     #[serde(default)]
     pub target: Option<Vec<String>>,
     /// Prompt names for `judge.call`. Absent matches any prompt.

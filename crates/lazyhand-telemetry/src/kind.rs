@@ -82,7 +82,7 @@ pub enum GraphEffect<'a> {
     UsageDelta(NodeRef<'a>),
 }
 
-impl crate::WorkflowEvent {
+impl crate::GraphEvent {
     pub fn graph_effect(&self) -> GraphEffect<'_> {
         use EventKind::*;
         let node = NodeRef {

@@ -2,25 +2,25 @@ use camino::Utf8Path;
 use serde_json::json;
 
 use super::*;
-use crate::HarnessPackage;
+use crate::WorkflowPackage;
 
-fn graph_of(lua: &str) -> WorkflowGraph {
+fn graph_of(lua: &str) -> Graph {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(
         tmp.path().join("manifest.yaml"),
         "schema: lazyhand/1\nname: sample\nversion: 0.1.0\n",
     )
     .unwrap();
-    std::fs::write(tmp.path().join("harness.lua"), lua).unwrap();
-    let pkg = HarnessPackage::load(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
-    let graph = build_workflow_graph(&pkg).unwrap();
-    assert_eq!(graph, build_workflow_graph(&pkg).unwrap());
+    std::fs::write(tmp.path().join("workflow.lua"), lua).unwrap();
+    let pkg = WorkflowPackage::load(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
+    let graph = build_graph(&pkg).unwrap();
+    assert_eq!(graph, build_graph(&pkg).unwrap());
     graph
 }
 
 #[test]
 fn cfg_covers_branches_loops_capabilities_and_stable_ids() {
-    let src = r#"function harness.main()
+    let src = r#"function workflow.main()
   if a then
     shell.run { program = "git" }
   elseif b then
@@ -48,9 +48,9 @@ end
 "#;
     let graph = graph_of(src);
     assert_eq!(graph.v, 1);
-    assert_eq!(graph.harness, "sample");
+    assert_eq!(graph.workflow, "sample");
     assert_eq!(graph.version, "0.1.0");
-    assert!(graph.nodes.iter().all(|node| node.file == "harness.lua"));
+    assert!(graph.nodes.iter().all(|node| node.file == "workflow.lua"));
 
     let summary: Vec<_> = graph
         .nodes
@@ -60,7 +60,7 @@ end
     assert_eq!(
         summary,
         vec![
-            ("n1", NodeKind::Entry, "harness.main"),
+            ("n1", NodeKind::Entry, "workflow.main"),
             ("n2", NodeKind::Branch, "if a"),
             ("n3", NodeKind::Capability, "shell.run git"),
             ("n4", NodeKind::Branch, "elseif b"),
@@ -144,7 +144,7 @@ end
         assert!(node.line_start >= 1 && node.line_end >= node.line_start);
         assert!(node.line_end <= lines.len());
         let needle = match node.kind {
-            NodeKind::Entry => "harness.main",
+            NodeKind::Entry => "workflow.main",
             NodeKind::Exit => "end",
             NodeKind::Branch if node.label.starts_with("elseif") => "elseif",
             NodeKind::Branch => "if",
@@ -157,7 +157,7 @@ end
             NodeKind::Capability => "http.request",
             NodeKind::Judge => "judge",
             NodeKind::Permission => "permissions",
-            NodeKind::Subharness => "harness.run",
+            NodeKind::Subworkflow => "workflow.run",
             NodeKind::Agent => "agent.run",
             NodeKind::Step => "step(",
             NodeKind::Check => "check.record",
@@ -190,7 +190,7 @@ end
 #[test]
 fn step_labels_use_only_adjacent_luadoc_on_the_calling_statement() {
     let graph = graph_of(
-        r#"function harness.main()
+        r#"function workflow.main()
   --- Not a step
   local route = judge { prompt = "route" }
   --- Choose a workflow
@@ -236,7 +236,7 @@ end"#,
 #[test]
 fn steps_reconnect_alternatives_and_cycles_without_duplicate_edges() {
     let graph = graph_of(
-        r#"function harness.main()
+        r#"function workflow.main()
   step("start", function()
     agent.run("work")
     judge { prompt = "rate" }
@@ -244,7 +244,7 @@ fn steps_reconnect_alternatives_and_cycles_without_duplicate_edges() {
   end)
   while waiting do check.record("busy", true) end
   if ready then
-    harness.run("child")
+    workflow.run("child")
   else
     permissions.request { action = "fs.write" }
   end
@@ -258,7 +258,7 @@ end"#,
         [
             NodeKind::Entry,
             NodeKind::Step,
-            NodeKind::Subharness,
+            NodeKind::Subworkflow,
             NodeKind::Step,
             NodeKind::Exit
         ]
@@ -283,7 +283,7 @@ end"#,
 #[test]
 fn step_edges_keep_branches_and_loop_directions_but_not_ambiguous_choices() {
     let steps = graph_of(
-        r#"function harness.main()
+        r#"function workflow.main()
   if ready then step("a", function() end) else step("b", function() end) end
   while again do step("retry", function() end) end
   if done then print("done") end
@@ -308,10 +308,10 @@ end"#,
 #[test]
 fn step_free_graph_falls_back_to_humanized_action_nodes() {
     let graph = graph_of(
-        r#"function harness.main()
+        r#"function workflow.main()
   agent.run("read_issue")
   judge { prompt = "rank-issues" }
-  harness.run("prepare_reply")
+  workflow.run("prepare_reply")
   permissions.request { action = "fs.write" }
   check.record("done", true)
   return fs.read("reply")
@@ -325,7 +325,7 @@ end"#,
             .map(|node| node.label.as_str())
             .collect::<Vec<_>>(),
         [
-            "harness.main",
+            "workflow.main",
             "Read issue",
             "Rank issues",
             "Prepare reply",
@@ -340,10 +340,10 @@ end"#,
 #[test]
 fn nested_step_returns_resume_the_enclosing_block() {
     let graph = graph_of(
-        r#"function harness.main()
+        r#"function workflow.main()
   step("outer", function()
     step("inner", function()
-      return harness.run("child")
+      return workflow.run("child")
     end)
     return judge { prompt = "review" }
   end)
@@ -356,7 +356,7 @@ end"#,
             NodeKind::Entry,
             NodeKind::Step,
             NodeKind::Step,
-            NodeKind::Subharness,
+            NodeKind::Subworkflow,
             NodeKind::Return,
             NodeKind::Judge,
             NodeKind::Return,
@@ -377,7 +377,7 @@ fn expansion_resolves_nested_step_children_and_stops_at_cycles() {
     let root = Utf8Path::from_path(tmp.path()).unwrap();
     std::fs::write(
         root.join("lazyhand.toml"),
-        "[workspace]\nharnesses = ['.', 'harnesses/*']\n",
+        "[workspace]\nworkflows = ['.', 'workflows/*']\n",
     )
     .unwrap();
     for (path, name, body) in [
@@ -386,26 +386,26 @@ fn expansion_resolves_nested_step_children_and_stops_at_cycles() {
             "root",
             r#"
                 step("delegate", function()
-                  return harness.run("child")
+                  return workflow.run("child")
                 end)
-                harness.run(inputs.target)
-                harness.run("missing")
-                harness.run("./_drafts/draft")
+                workflow.run(inputs.target)
+                workflow.run("missing")
+                workflow.run("./_drafts/draft")
             "#,
         ),
         (
-            "harnesses/child",
+            "workflows/child",
             "child",
             r#"
-                step("submit", function() return harness.run("./nested") end)
+                step("submit", function() return workflow.run("./nested") end)
             "#,
         ),
         (
-            "harnesses/child/nested",
+            "workflows/child/nested",
             "nested",
             r#"
                 agent.run("inspect_issue")
-                harness.run("root")
+                workflow.run("root")
             "#,
         ),
         ("_drafts/draft", "draft", "return {}"),
@@ -418,22 +418,22 @@ fn expansion_resolves_nested_step_children_and_stops_at_cycles() {
         )
         .unwrap();
         std::fs::write(
-            dir.join("harness.lua"),
-            format!("function harness.main(inputs)\n{body}\nend"),
+            dir.join("workflow.lua"),
+            format!("function workflow.main(inputs)\n{body}\nend"),
         )
         .unwrap();
     }
-    let pkg = HarnessPackage::load(root).unwrap();
-    let plain = build_workflow_graph(&pkg).unwrap();
+    let pkg = WorkflowPackage::load(root).unwrap();
+    let plain = build_graph(&pkg).unwrap();
     assert!(!serde_json::to_string(&plain).unwrap().contains("subgraph"));
-    let graph = build_expanded_workflow_graph(&pkg)
+    let graph = build_expanded_graph(&pkg)
         .unwrap()
         .filtered(GraphView::Steps);
     let child = graph.nodes[2].subgraph.as_ref().unwrap();
-    assert_eq!(child.harness, "child");
+    assert_eq!(child.workflow, "child");
     assert!(graph.nodes[3..].iter().all(|node| node.subgraph.is_none()));
     let nested = child.nodes[2].subgraph.as_ref().unwrap();
-    assert_eq!(nested.harness, "nested");
+    assert_eq!(nested.workflow, "nested");
     assert_eq!(nested.nodes[1].label, "Inspect issue");
     assert!(nested.nodes[2].subgraph.is_none());
     let mermaid = graph.to_mermaid();
@@ -442,10 +442,10 @@ fn expansion_resolves_nested_step_children_and_stops_at_cycles() {
 }
 
 #[test]
-fn harness_run_is_a_subharness_node() {
+fn workflow_run_is_a_subworkflow_node() {
     let graph = graph_of(
-        r#"function harness.main(inputs)
-  local child = harness.run("./sub/child", { repo = inputs.repo })
+        r#"function workflow.main(inputs)
+  local child = workflow.run("./sub/child", { repo = inputs.repo })
   return child.output
 end
 "#,
@@ -453,16 +453,16 @@ end
     let node = graph
         .nodes
         .iter()
-        .find(|node| node.kind == NodeKind::Subharness)
-        .expect("subharness node");
-    assert_eq!(node.label, "harness.run ./sub/child");
+        .find(|node| node.kind == NodeKind::Subworkflow)
+        .expect("subworkflow node");
+    assert_eq!(node.label, "workflow.run ./sub/child");
     assert_eq!(
         node.meta.get("target").and_then(|v| v.as_str()),
         Some("./sub/child")
     );
     let mermaid = graph.to_mermaid();
     assert!(
-        mermaid.contains("[[\"harness.run ./sub/child\"]]"),
+        mermaid.contains("[[\"workflow.run ./sub/child\"]]"),
         "{mermaid}"
     );
 }
@@ -470,7 +470,7 @@ end
 #[test]
 fn agent_run_carries_prompt_and_static_allow() {
     let graph = graph_of(
-        r#"function harness.main(inputs)
+        r#"function workflow.main(inputs)
   local report = agent.run("investigate", {
     inputs = { task = inputs.task },
     allow = { "fs.read", "shell.run" },
@@ -501,7 +501,7 @@ end
     );
 
     let dynamic = graph_of(
-        r#"function harness.main(inputs)
+        r#"function workflow.main(inputs)
   return agent.run(inputs.prompt, { allow = inputs.allow })
 end
 "#,
@@ -519,7 +519,7 @@ end
 #[test]
 fn input_requests_are_capabilities_without_values_or_defaults() {
     let graph = graph_of(
-        r#"function harness.main(inputs)
+        r#"function workflow.main(inputs)
   local reply = input.ask { prompt = "Your name?", secret = true, default = "hidden" }
   input.ask({ prompt = inputs.question })
 end"#,
@@ -539,7 +539,7 @@ end"#,
 #[test]
 fn mcp_calls_are_capability_nodes() {
     let graph = graph_of(
-        r#"function harness.main()
+        r#"function workflow.main()
   local tools = mcp.list("github")
   local hits = mcp.search("pull")
   return mcp.call("github", "get_pull_request", { id = 1 })
@@ -580,7 +580,7 @@ fn lua55_global_and_named_vararg_still_parse() {
 global function hint()
   return 1
 end
-function harness.main(...args)
+function workflow.main(...args)
   if args.n > limit then
     return { big = true }
   end
@@ -590,5 +590,5 @@ end
     );
     assert!(graph.nodes.iter().any(|node| node.kind == NodeKind::Return));
     assert!(graph.nodes.iter().any(|node| node.kind == NodeKind::Branch));
-    assert_eq!(graph.nodes[0].label, "harness.main");
+    assert_eq!(graph.nodes[0].label, "workflow.main");
 }

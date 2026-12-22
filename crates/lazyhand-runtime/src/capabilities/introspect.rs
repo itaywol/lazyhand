@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
-use lazyhand_format::{HarnessPackage, WorkspaceMember, api_spec_section, build_workflow_graph};
+use lazyhand_format::{WorkflowPackage, WorkspaceMember, api_spec_section, build_graph};
 use lazyhand_policy::Action;
 use lazyhand_telemetry::{EventKind, SpanStatus, redact_json_value};
 use mlua::{Lua, LuaSerdeExt};
@@ -202,21 +202,21 @@ fn live_workspace(cx: &CapabilityCx) -> Result<JsonValue, String> {
         return Err("introspect.workspace requires a workspace (lazyhand.toml)".into());
     };
     let members = workspace.members()?;
-    let mut harnesses = Vec::with_capacity(members.len());
+    let mut workflows = Vec::with_capacity(members.len());
     for member in &members {
-        harnesses.push(harness_summary(member));
+        workflows.push(workflow_summary(member));
     }
     Ok(json!({
         "root": workspace.root.as_str(),
-        "harnesses": harnesses,
+        "workflows": workflows,
     }))
 }
 
-fn harness_summary(member: &WorkspaceMember) -> JsonValue {
+fn workflow_summary(member: &WorkspaceMember) -> JsonValue {
     let Some(utf8) = camino::Utf8Path::from_path(&member.dir) else {
         return json!({ "name": member.name, "path": member.rel_path, "error": "path is not UTF-8" });
     };
-    let pkg = match HarnessPackage::load(utf8) {
+    let pkg = match WorkflowPackage::load(utf8) {
         Ok(pkg) => pkg,
         Err(err) => {
             return json!({ "name": member.name, "path": member.rel_path, "error": err.to_string() });
@@ -230,14 +230,14 @@ fn harness_summary(member: &WorkspaceMember) -> JsonValue {
     })
 }
 
-fn graph_summary(pkg: &HarnessPackage) -> JsonValue {
-    let graph = match build_workflow_graph(pkg) {
+fn graph_summary(pkg: &WorkflowPackage) -> JsonValue {
+    let graph = match build_graph(pkg) {
         Ok(graph) => graph,
         Err(err) => return json!({ "error": err.to_string() }),
     };
     let mut kinds: BTreeMap<String, u32> = BTreeMap::new();
     let mut agents = Vec::new();
-    let mut subharnesses = Vec::new();
+    let mut subworkflows = Vec::new();
     for node in &graph.nodes {
         let kind = serde_json::to_value(node.kind)
             .ok()
@@ -248,7 +248,7 @@ fn graph_summary(pkg: &HarnessPackage) -> JsonValue {
             agents.push(prompt.to_string());
         }
         if let Some(target) = node.meta.get("target").and_then(|value| value.as_str()) {
-            subharnesses.push(target.to_string());
+            subworkflows.push(target.to_string());
         }
     }
     json!({
@@ -256,6 +256,6 @@ fn graph_summary(pkg: &HarnessPackage) -> JsonValue {
         "edges": graph.edges.len(),
         "kinds": kinds,
         "agents": agents,
-        "subharnesses": subharnesses,
+        "subworkflows": subworkflows,
     })
 }

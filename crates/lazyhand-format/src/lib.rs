@@ -20,8 +20,8 @@ pub use daemon_config::{
 };
 pub use error::{Diagnostic, DiagnosticLevel, FormatError, SourceLocation};
 pub use graph::{
-    EdgeKind, GraphEdge, GraphNode, GraphView, NodeKind, WORKFLOW_GRAPH_VERSION, WorkflowGraph,
-    build_expanded_workflow_graph, build_workflow_graph,
+    EdgeKind, GRAPH_VERSION, Graph, GraphEdge, GraphNode, GraphView, NodeKind,
+    build_expanded_graph, build_graph,
 };
 pub use manifest::{
     ActionKind, ApprovalChannelSpec, ApprovalChannelType, ApprovalConfigSpec, ApprovalRuleSpec,
@@ -39,7 +39,7 @@ pub use overlay::{
     persist_grants, proposed_grants_from_jsonl,
 };
 pub use package::{
-    HarnessPackage, LuaSource, ScannedAgentCall, ScannedJudgeCall, is_builtin_module,
+    LuaSource, ScannedAgentCall, ScannedJudgeCall, WorkflowPackage, is_builtin_module,
     scan_agent_calls, scan_judge_calls, scan_require_calls, scan_shell_programs,
 };
 pub use prompt::{
@@ -56,10 +56,10 @@ pub use spec::{
 };
 pub use workspace::{
     ApprovalChannelSetting, ApprovalsConfig, DEFAULT_TELEGRAM_BOT_TOKEN_SECRET, DRAFTS_DIR,
-    GrantDiff, HARNESSES_DIR, RUNS_DIR, TelegramApprovalsConfig, Workspace, WorkspaceConfig,
-    WorkspaceMember, blocks_promoted_source, format_grant, is_harness_dir, is_harness_source_rel,
-    is_logical_harness_name, mentions_drafts, path_is_drafts, resolve_draft_file,
-    validate_harness_name,
+    GrantDiff, RUNS_DIR, TelegramApprovalsConfig, WORKFLOWS_DIR, Workspace, WorkspaceConfig,
+    WorkspaceMember, blocks_promoted_source, format_grant, is_logical_workflow_name,
+    is_workflow_dir, is_workflow_source_rel, mentions_drafts, path_is_drafts, resolve_draft_file,
+    validate_workflow_name,
 };
 
 #[cfg(test)]
@@ -393,11 +393,11 @@ approvals:
         )
         .unwrap();
         std::fs::write(
-            tmp.path().join("harness.lua"),
+            tmp.path().join("workflow.lua"),
             r#"
 local _ = require("../escape")
 local _ = require("nonexistent")
-function harness.main()
+function workflow.main()
   judge { prompt = "missing_prompt", inputs = {} }
   judge { prompt = "p1", inputs = { wrong = "x" } }
   shell.run { program = "rm", args = { "-rf" } }
@@ -406,7 +406,7 @@ end
         )
         .unwrap();
 
-        let pkg = HarnessPackage::load(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
+        let pkg = WorkflowPackage::load(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
         let codes: Vec<String> = pkg.check().into_iter().map(|d| d.code).collect();
         for expected in [
             "manifest.default_provider_not_allowed",
@@ -446,9 +446,9 @@ end
         )
         .unwrap();
         std::fs::write(
-            tmp.path().join("harness.lua"),
+            tmp.path().join("workflow.lua"),
             r#"
-function harness.main()
+function workflow.main()
   -- agent.run("ghost")
   agent.run("missing")
   agent.run("p1")
@@ -464,7 +464,7 @@ end
         )
         .unwrap();
 
-        let pkg = HarnessPackage::load(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
+        let pkg = WorkflowPackage::load(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
         let diags = pkg.check();
         let codes: Vec<&str> = diags.iter().map(|d| d.code.as_str()).collect();
         for expected in [

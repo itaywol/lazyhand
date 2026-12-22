@@ -6,7 +6,7 @@ use lazyhand_secrets::SecretProvider;
 use tokio::sync::mpsc;
 
 use super::{Catalog, Item, RemoteMeta};
-use crate::remote::{RemoteClient, RemoteHarness, resolve_daemon_token};
+use crate::remote::{RemoteClient, RemoteWorkflow, resolve_daemon_token};
 
 type Snapshot = Result<(Arc<RemoteClient>, Vec<RemoteMeta>), &'static str>;
 
@@ -16,21 +16,21 @@ pub(in super::super) struct Daemon {
     updates: mpsc::Receiver<Snapshot>,
 }
 
-impl From<RemoteHarness> for RemoteMeta {
-    fn from(harness: RemoteHarness) -> Self {
+impl From<RemoteWorkflow> for RemoteMeta {
+    fn from(workflow: RemoteWorkflow) -> Self {
         Self {
-            id: harness.id,
-            name: harness.name,
-            description: harness.description,
-            quarantined: harness.trust == "quarantined",
-            load_error: harness.load_error,
-            inputs: harness.inputs,
+            id: workflow.id,
+            name: workflow.name,
+            description: workflow.description,
+            quarantined: workflow.trust == "quarantined",
+            load_error: workflow.load_error,
+            inputs: workflow.inputs,
         }
     }
 }
 
 async fn fetch(client: &Arc<RemoteClient>) -> Snapshot {
-    let harnesses = tokio::time::timeout(Duration::from_secs(5), client.harnesses())
+    let workflows = tokio::time::timeout(Duration::from_secs(5), client.workflows())
         .await
         .map_err(|_| "timeout")?
         .map_err(|err| match err.downcast_ref::<reqwest::Error>() {
@@ -43,7 +43,7 @@ async fn fetch(client: &Arc<RemoteClient>) -> Snapshot {
         })?;
     Ok((
         client.clone(),
-        harnesses.into_iter().map(Into::into).collect(),
+        workflows.into_iter().map(Into::into).collect(),
     ))
 }
 

@@ -110,7 +110,7 @@ fn expand_allow(listed: &[String]) -> Result<AllowSet, String> {
             | "fs.exists"
             | "shell.run"
             | "http.request"
-            | "harness.run"
+            | "workflow.run"
             | "drafts.write"
             | "introspect.run"
             | "introspect.spec"
@@ -129,7 +129,7 @@ fn expand_allow(listed: &[String]) -> Result<AllowSet, String> {
             }
             other => {
                 return Err(format!(
-                    "unknown agent allow `{other}`; expected fs.*, fs.read, fs.write, fs.list, fs.exists, shell.run, http.request, judge, harness.run, drafts.write, introspect.*, introspect.run, introspect.spec, introspect.workspace, mcp.*, mcp.<server>, or mcp.<server>.<tool>"
+                    "unknown agent allow `{other}`; expected fs.*, fs.read, fs.write, fs.list, fs.exists, shell.run, http.request, judge, workflow.run, drafts.write, introspect.*, introspect.run, introspect.spec, introspect.workspace, mcp.*, mcp.<server>, or mcp.<server>.<tool>"
                 ));
             }
         }
@@ -148,7 +148,7 @@ fn grant_tool_name(action: ActionKind) -> Result<String, String> {
         ActionKind::ShellRun => "shell.run",
         ActionKind::HttpRequest => "http.request",
         ActionKind::JudgeCall => "judge",
-        ActionKind::HarnessRun => "harness.run",
+        ActionKind::WorkflowRun => "workflow.run",
         ActionKind::DraftsWrite => "drafts.write",
         ActionKind::IntrospectRun => "introspect.run",
         ActionKind::IntrospectSpec => "introspect.spec",
@@ -239,7 +239,7 @@ fn tool_kind(name: &str) -> Option<ActionKind> {
         "shell.run" => Some(ActionKind::ShellRun),
         "http.request" => Some(ActionKind::HttpRequest),
         "judge" => Some(ActionKind::JudgeCall),
-        "harness.run" => Some(ActionKind::HarnessRun),
+        "workflow.run" => Some(ActionKind::WorkflowRun),
         "drafts.write" => Some(ActionKind::DraftsWrite),
         "introspect.run" => Some(ActionKind::IntrospectRun),
         "introspect.spec" => Some(ActionKind::IntrospectSpec),

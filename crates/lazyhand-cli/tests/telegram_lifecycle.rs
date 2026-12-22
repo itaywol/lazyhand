@@ -63,7 +63,7 @@ fn ok(result: Value) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(json!({"ok": true, "result": result}))
 }
 
-fn write_harness(dir: &Path, api: &str, manifest_extra: &str, lua: &str) {
+fn write_workflow(dir: &Path, api: &str, manifest_extra: &str, lua: &str) {
     std::fs::write(
         dir.join("manifest.yaml"),
         format!(
@@ -71,12 +71,12 @@ fn write_harness(dir: &Path, api: &str, manifest_extra: &str, lua: &str) {
         ),
     )
     .unwrap();
-    std::fs::write(dir.join("harness.lua"), lua).unwrap();
+    std::fs::write(dir.join("workflow.lua"), lua).unwrap();
     std::fs::write(dir.join("note.txt"), "from-disk").unwrap();
     std::fs::write(
         dir.join("lazyhand.toml"),
         format!(
-            "[workspace]\nharnesses = [\".\"]\n\n[approvals]\nchannel = \"terminal\"\n\n[approvals.telegram]\nenabled = true\nbot_token_secret = \"TELEGRAM_BOT_TOKEN\"\nallowed_chat_ids = [100]\napi_base_url = \"{api}\"\npoll_timeout_secs = 0\nrequest_timeout = \"2s\"\n"
+            "[workspace]\nworkflows = [\".\"]\n\n[approvals]\nchannel = \"terminal\"\n\n[approvals.telegram]\nenabled = true\nbot_token_secret = \"TELEGRAM_BOT_TOKEN\"\nallowed_chat_ids = [100]\napi_base_url = \"{api}\"\npoll_timeout_secs = 0\nrequest_timeout = \"2s\"\n"
         ),
     )
     .unwrap();
@@ -135,9 +135,9 @@ fn lazyhand() -> Command {
     Command::new(env!("CARGO_BIN_EXE_lazyhand"))
 }
 
-fn run_harness(harness: &Path, config: &Path) -> std::process::Output {
+fn run_workflow(workflow: &Path, config: &Path) -> std::process::Output {
     lazyhand()
-        .current_dir(harness)
+        .current_dir(workflow)
         .env("LAZYHAND_CONFIG_DIR", config)
         .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
         .env("TELEGRAM_BOT_TOKEN", TOKEN)
@@ -162,17 +162,17 @@ fn input_timeout_expires_the_telegram_prompt() {
     let tmp = tempfile::tempdir().unwrap();
     let config = tmp.path().join("config");
     std::fs::create_dir_all(&config).unwrap();
-    let harness = tmp.path().join("harness");
-    std::fs::create_dir_all(&harness).unwrap();
-    write_harness(
-        &harness,
+    let workflow = tmp.path().join("workflow");
+    std::fs::create_dir_all(&workflow).unwrap();
+    write_workflow(
+        &workflow,
         &server.uri(),
         "",
-        "function harness.main()\n  return input.ask { prompt = \"Ship?\", timeout = \"400ms\" }\nend\n",
+        "function workflow.main()\n  return input.ask { prompt = \"Ship?\", timeout = \"400ms\" }\nend\n",
     );
 
     let started = Instant::now();
-    let output = run_harness(&harness, &config);
+    let output = run_workflow(&workflow, &config);
     let elapsed = started.elapsed();
     assert_no_token(&output);
     wait_for_edit(&api, "Expired");
@@ -189,17 +189,17 @@ fn approval_timeout_expires_the_telegram_prompt() {
     let tmp = tempfile::tempdir().unwrap();
     let config = tmp.path().join("config");
     std::fs::create_dir_all(&config).unwrap();
-    let harness = tmp.path().join("harness");
-    std::fs::create_dir_all(&harness).unwrap();
-    write_harness(
-        &harness,
+    let workflow = tmp.path().join("workflow");
+    std::fs::create_dir_all(&workflow).unwrap();
+    write_workflow(
+        &workflow,
         &server.uri(),
         "approvals:\n  default_channel: terminal\n  channels:\n    terminal:\n      type: terminal\n      timeout: 400ms\n  rules:\n    - action: fs.read\n      effect: ask\n",
-        "function harness.main()\n  return { text = fs.read(\"note.txt\") }\nend\n",
+        "function workflow.main()\n  return { text = fs.read(\"note.txt\") }\nend\n",
     );
 
     let started = Instant::now();
-    let output = run_harness(&harness, &config);
+    let output = run_workflow(&workflow, &config);
     let elapsed = started.elapsed();
     assert_no_token(&output);
     wait_for_edit(&api, "Expired");
@@ -217,17 +217,17 @@ fn stop_signals_cancel_the_telegram_prompt() {
         let tmp = tempfile::tempdir().unwrap();
         let config = tmp.path().join("config");
         std::fs::create_dir_all(&config).unwrap();
-        let harness = tmp.path().join("harness");
-        std::fs::create_dir_all(&harness).unwrap();
-        write_harness(
-            &harness,
+        let workflow = tmp.path().join("workflow");
+        std::fs::create_dir_all(&workflow).unwrap();
+        write_workflow(
+            &workflow,
             &server.uri(),
             "",
-            "function harness.main()\n  return input.ask { prompt = \"Ship?\", timeout = \"30s\" }\nend\n",
+            "function workflow.main()\n  return input.ask { prompt = \"Ship?\", timeout = \"30s\" }\nend\n",
         );
 
         let mut child = lazyhand()
-            .current_dir(&harness)
+            .current_dir(&workflow)
             .env("LAZYHAND_CONFIG_DIR", &config)
             .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
             .env("TELEGRAM_BOT_TOKEN", TOKEN)
@@ -275,17 +275,17 @@ fn unresponsive_telegram_cleanup_is_bounded() {
     let tmp = tempfile::tempdir().unwrap();
     let config = tmp.path().join("config");
     std::fs::create_dir_all(&config).unwrap();
-    let harness = tmp.path().join("harness");
-    std::fs::create_dir_all(&harness).unwrap();
-    write_harness(
-        &harness,
+    let workflow = tmp.path().join("workflow");
+    std::fs::create_dir_all(&workflow).unwrap();
+    write_workflow(
+        &workflow,
         &server.uri(),
         "",
-        "function harness.main()\n  return input.ask { prompt = \"Ship?\", timeout = \"300ms\" }\nend\n",
+        "function workflow.main()\n  return input.ask { prompt = \"Ship?\", timeout = \"300ms\" }\nend\n",
     );
 
     let started = Instant::now();
-    let output = run_harness(&harness, &config);
+    let output = run_workflow(&workflow, &config);
     let elapsed = started.elapsed();
     assert!(
         elapsed < Duration::from_millis(300) + Duration::from_secs(2) + Duration::from_secs(3),

@@ -2,12 +2,12 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use indexmap::IndexMap;
-use lazyhand_format::{HarnessPackage, ParamType};
+use lazyhand_format::{ParamType, WorkflowPackage};
 use serde_json::Value;
 
 pub(crate) fn parse_cli_inputs(
     raw_inputs: &[String],
-    pkg: &HarnessPackage,
+    pkg: &WorkflowPackage,
 ) -> Result<IndexMap<String, Value>> {
     let mut map = IndexMap::new();
     for item in raw_inputs {
@@ -55,7 +55,7 @@ pub(crate) fn parse_cli_inputs(
     Ok(map)
 }
 
-fn coerce_json_input(key: &str, value: Value, pkg: &HarnessPackage) -> Value {
+fn coerce_json_input(key: &str, value: Value, pkg: &WorkflowPackage) -> Value {
     if pkg.manifest.inputs.get(key).map(|s| s.param_type) == Some(ParamType::Path)
         && let Some(raw) = value.as_str()
     {
@@ -103,11 +103,11 @@ inputs:
         )
         .unwrap();
         std::fs::write(
-            tmp.path().join("harness.lua"),
-            "function harness.main() return {} end\n",
+            tmp.path().join("workflow.lua"),
+            "function workflow.main() return {} end\n",
         )
         .unwrap();
-        let pkg = HarnessPackage::load(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
+        let pkg = WorkflowPackage::load(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
 
         let parsed = parse_cli_inputs(
             &[

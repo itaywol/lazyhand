@@ -119,12 +119,12 @@ pub(super) fn describe_call(call: Node<'_>, src: &str) -> Option<CallInfo> {
             }
             (NodeKind::Judge, with_detail("judge", prompt))
         }
-        ("harness", Some("run")) => {
+        ("workflow", Some("run")) => {
             let target = first_string_arg(call, src);
             if let Some(target) = &target {
                 insert_str(&mut meta, "target", target);
             }
-            (NodeKind::Subharness, with_detail("harness.run", target))
+            (NodeKind::Subworkflow, with_detail("workflow.run", target))
         }
         ("agent", Some("run")) => {
             let prompt_id = first_string_arg(call, src);

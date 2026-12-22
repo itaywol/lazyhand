@@ -42,7 +42,7 @@ pub enum GrantPersistMode {
 pub struct ProposedGrant {
     pub grant: GrantSpec,
     pub reason: String,
-    pub harness_dir: String,
+    pub workflow_dir: String,
     pub run_id: String,
 }
 
@@ -174,7 +174,7 @@ pub fn proposed_grants_from_jsonl(text: &str) -> Result<Vec<ProposedGrant>, Form
         let value: serde_json::Value =
             serde_json::from_str(trimmed).map_err(|err| FormatError::Validation {
                 location: SourceLocation::with_pos("events.jsonl", idx + 1, 1),
-                message: format!("invalid workflow event JSON: {err}"),
+                message: format!("invalid graph event JSON: {err}"),
             })?;
         if value.get("event").and_then(|v| v.as_str()) != Some("grant.proposed") {
             continue;
@@ -199,8 +199,8 @@ pub fn proposed_grants_from_jsonl(text: &str) -> Result<Vec<ProposedGrant>, Form
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string(),
-            harness_dir: data
-                .get("harness_dir")
+            workflow_dir: data
+                .get("workflow_dir")
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
                 .unwrap_or(".")
@@ -457,7 +457,7 @@ fn loc(path: &Path) -> SourceLocation {
 mod tests {
     use super::*;
     use crate::manifest::{ActionKind, GrantDuration, GrantSpec, WhenSpec};
-    use crate::package::HarnessPackage;
+    use crate::package::WorkflowPackage;
 
     fn grant(action: ActionKind, path: &str) -> GrantSpec {
         GrantSpec {
@@ -474,7 +474,7 @@ mod tests {
 
     fn write_pkg(dir: &Path, manifest: &str, lua: &str) {
         fs::write(dir.join("manifest.yaml"), manifest).unwrap();
-        fs::write(dir.join("harness.lua"), lua).unwrap();
+        fs::write(dir.join("workflow.lua"), lua).unwrap();
     }
 
     #[test]
@@ -483,7 +483,7 @@ mod tests {
         write_pkg(
             tmp.path(),
             "schema: lazyhand/1\nname: base\nversion: 0.1.0\nlimits:\n  timeout: 60s\n  hosts: [\"a.example\", \"b.example\"]\n",
-            "function harness.main() return {} end\n",
+            "function workflow.main() return {} end\n",
         );
         let over = tmp.path().join("overrides");
         fs::create_dir(&over).unwrap();
@@ -499,7 +499,7 @@ mod tests {
         .unwrap();
 
         let root = Utf8Path::from_path(tmp.path()).unwrap();
-        let pkg = HarnessPackage::load(root).unwrap();
+        let pkg = WorkflowPackage::load(root).unwrap();
         assert_eq!(
             pkg.overlay_paths
                 .iter()
@@ -521,7 +521,7 @@ mod tests {
             "v: 1\ncreated_at: \"2026-12-12T21:00:00Z\"\nlimits:\n  timeout: 90s\n",
         )
         .unwrap();
-        let err = HarnessPackage::load(root).unwrap_err();
+        let err = WorkflowPackage::load(root).unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("cannot widen"), "{msg}");
         assert!(msg.contains("003-widen.yaml"), "{msg}");
@@ -533,7 +533,7 @@ mod tests {
         write_pkg(
             tmp.path(),
             "schema: lazyhand/1\nname: base\nversion: 0.1.0\ngrants:\n  - action: fs.read\n    when:\n      path_within:\n        - \"./src\"\n",
-            "function harness.main() return {} end\n",
+            "function workflow.main() return {} end\n",
         );
         let added = grant(ActionKind::FsWrite, "./reports");
         let overlay = persist_grants(&GrantPersistRequest {
@@ -580,7 +580,7 @@ mod tests {
                 "event": "grant.proposed",
                 "data": {
                     "reason": "from events",
-                    "harness_dir": ".",
+                    "workflow_dir": ".",
                     "grant": added,
                 }
             })

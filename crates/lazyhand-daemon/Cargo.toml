@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "Hot-loaded harness registry and HTTP daemon for lazyhand"
+description = "Hot-loaded workflow registry and HTTP daemon for lazyhand"
 keywords.workspace = true
 categories.workspace = true
 

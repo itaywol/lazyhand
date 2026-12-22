@@ -743,7 +743,7 @@ mod tests {
 
     use crate::test_runner::run_lua_tests;
     use camino::Utf8Path;
-    use lazyhand_format::HarnessPackage;
+    use lazyhand_format::WorkflowPackage;
     use lazyhand_mcp::{McpLock, ServerLock, ToolPin, write_lock};
     use lazyhand_secrets::MapSecretProvider;
 
@@ -763,7 +763,7 @@ mod tests {
             root.join("manifest.yaml"),
             r#"
 schema: lazyhand/1
-name: mcp-harness
+name: mcp-workflow
 version: 0.1.0
 inputs:
   mode: { type: string, required: false }
@@ -801,9 +801,9 @@ Task: {{ task }}
         )
         .unwrap();
         std::fs::write(
-            root.join("harness.lua"),
+            root.join("workflow.lua"),
             r#"
-function harness.main(inputs)
+function workflow.main(inputs)
   if inputs.mode == "agent" then
     return agent.run("investigate", {
       inputs = { task = inputs.task },
@@ -974,7 +974,7 @@ end)
         )
         .unwrap();
 
-        let pkg = HarnessPackage::load(Utf8Path::from_path(root).unwrap()).unwrap();
+        let pkg = WorkflowPackage::load(Utf8Path::from_path(root).unwrap()).unwrap();
         let missing = crate::check_package(&pkg);
         assert!(
             missing
@@ -991,7 +991,7 @@ end)
         assert!(suite.all_passed(), "{suite:?}");
 
         std::fs::remove_file(root.join(lazyhand_mcp::LOCK_FILE)).unwrap();
-        let unlocked = HarnessPackage::load(Utf8Path::from_path(root).unwrap()).unwrap();
+        let unlocked = WorkflowPackage::load(Utf8Path::from_path(root).unwrap()).unwrap();
         let diags = crate::check_package(&unlocked);
         assert!(
             diags.iter().any(|diag| diag.code == "mcp.lock_missing"),

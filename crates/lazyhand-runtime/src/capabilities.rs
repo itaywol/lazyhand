@@ -12,13 +12,13 @@ pub(crate) mod mcp;
 mod permissions;
 mod prompt;
 mod shell;
-pub(crate) mod subharness;
+pub(crate) mod subworkflow;
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use lazyhand_format::{EffectiveConfig, HarnessPackage};
+use lazyhand_format::{EffectiveConfig, WorkflowPackage};
 use lazyhand_policy::{
     Action, AuthRecord, PermissionError, PermissionRequest, PolicyEngine, RecordedGrant,
     RequestOutcome, Verdict,
@@ -69,7 +69,7 @@ pub struct CallCounts {
     pub fs_write: u32,
     pub mcp: u32,
     pub agent: u32,
-    pub harness: u32,
+    pub workflow: u32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -86,7 +86,7 @@ pub struct CallRecord {
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct HarnessStub {
+pub struct WorkflowStub {
     pub target: Option<String>,
     pub result: JsonValue,
 }
@@ -116,7 +116,7 @@ pub struct TestMockState {
     pub(crate) inputs: Mutex<Vec<(lazyhand_policy::InputStatus, JsonValue)>>,
     pub shell_mocks: Mutex<Vec<ShellStub>>,
     pub http_mocks: Mutex<Vec<HttpStub>>,
-    pub harness_mocks: Mutex<Vec<HarnessStub>>,
+    pub workflow_mocks: Mutex<Vec<WorkflowStub>>,
     pub introspect: Mutex<IntrospectMock>,
     pub drafts: Mutex<DraftsMock>,
     pub(crate) mcp_tools: Mutex<Vec<mcp::McpToolFixture>>,
@@ -187,7 +187,7 @@ impl TestMockState {
             .cloned()
     }
 
-    pub fn match_harness(&self, target: &str) -> Option<JsonValue> {
+    pub fn match_workflow(&self, target: &str) -> Option<JsonValue> {
         let norm = |value: &str| {
             value
                 .trim()
@@ -196,7 +196,7 @@ impl TestMockState {
                 .to_string()
         };
         let wanted = norm(target);
-        self.harness_mocks
+        self.workflow_mocks
             .lock()
             .unwrap()
             .iter()
@@ -288,7 +288,7 @@ pub(super) fn extract_kv_with_secrets(opts: &Table, field: &str) -> mlua::Result
 
 pub(crate) struct CapabilityCx {
     pub(crate) run_id: String,
-    pub(crate) pkg: HarnessPackage,
+    pub(crate) pkg: WorkflowPackage,
     pub(crate) effective: Arc<EffectiveConfig>,
     pub(crate) policy: Arc<PolicyEngine>,
     pub(crate) providers: ProviderRegistry,
@@ -305,7 +305,7 @@ pub(crate) struct CapabilityCx {
     pub(crate) sensitive_input_values: HashSet<String>,
     pub(crate) depth: u32,
     pub(crate) max_depth: u32,
-    pub(crate) harness_dir: String,
+    pub(crate) workflow_dir: String,
     pub(crate) approval_channel: Option<Arc<dyn lazyhand_policy::ApprovalChannel>>,
     pub(crate) terminal_channel: Option<Arc<dyn lazyhand_policy::InteractionChannel>>,
     pub(crate) companion_channel: Option<Arc<dyn lazyhand_policy::InteractionChannel>>,

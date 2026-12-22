@@ -6,11 +6,11 @@ use clap::Args;
 use lazyhand_format::generate_manifest_schema;
 use lazyhand_runtime::LAZYHAND_D_LUA;
 
-use crate::commands::resolve_harness_dir;
+use crate::commands::resolve_workflow_dir;
 
 #[derive(Args)]
 pub(crate) struct InitLspArgs {
-    /// Path to the harness folder (defaults to the current directory if it is a harness).
+    /// Path to the workflow folder (defaults to the current directory if it is a workflow).
     pub(crate) dir: Option<PathBuf>,
 }
 
@@ -25,7 +25,7 @@ pub(crate) fn lsp_files() -> Result<Vec<(&'static str, String)>> {
             "checkThirdParty": false
         },
         "diagnostics": {
-            "globals": ["harness", "fs", "shell", "http", "json", "judge", "permissions", "input", "secrets", "log", "check", "step", "sensitive", "agent", "introspect", "drafts", "mcp"]
+            "globals": ["workflow", "fs", "shell", "http", "json", "judge", "permissions", "input", "secrets", "log", "check", "step", "sensitive", "agent", "introspect", "drafts", "mcp"]
         }
     });
     let schema = generate_manifest_schema();
@@ -63,7 +63,7 @@ pub(crate) fn write_lsp_files(dir: &Path) -> Result<Vec<PathBuf>> {
 }
 
 pub(crate) fn execute(args: InitLspArgs) -> Result<ExitCode> {
-    let dir = resolve_harness_dir(args.dir)?;
+    let dir = resolve_workflow_dir(args.dir)?;
     let written = write_lsp_files(&dir)?;
     println!("Wrote:");
     for path in written {

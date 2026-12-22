@@ -18,7 +18,7 @@ const DOCS: &[CapabilityDoc] = &[
     doc(
         "fs.write",
         "fs.write(path, content) -> boolean",
-        "cannot write live harness source, manifest.yaml, overrides/, or _drafts/",
+        "cannot write live workflow source, manifest.yaml, overrides/, or _drafts/",
         Some("fs.write"),
     ),
     doc(
@@ -52,10 +52,10 @@ const DOCS: &[CapabilityDoc] = &[
         Some("judge.call"),
     ),
     doc(
-        "harness.run",
-        "harness.run(target, inputs?, opts?) -> { status, output, run_id, checks, error? }",
-        "logical names resolve under harnesses/; _drafts/ is rejected",
-        Some("harness.run"),
+        "workflow.run",
+        "workflow.run(target, inputs?, opts?) -> { status, output, run_id, checks, error? }",
+        "logical names resolve under workflows/; _drafts/ is rejected",
+        Some("workflow.run"),
     ),
     doc(
         "agent.run",
@@ -96,7 +96,7 @@ const DOCS: &[CapabilityDoc] = &[
     doc(
         "introspect.workspace",
         "introspect.workspace() -> summary",
-        "promoted harnesses and static graph summaries",
+        "promoted workflows and static graph summaries",
         Some("introspect.workspace"),
     ),
     doc(
@@ -108,7 +108,7 @@ const DOCS: &[CapabilityDoc] = &[
     doc(
         "drafts.write",
         "drafts.write(name, path, content) -> boolean",
-        "writes one file under _drafts/<name>/; allowed paths are manifest.yaml, harness.lua, workflow.lua, prompts/*.md, and tests/*.lua",
+        "writes one file under _drafts/<name>/; allowed paths are manifest.yaml, workflow.lua, prompts/*.md, and tests/*.lua",
         Some("drafts.write"),
     ),
     doc(

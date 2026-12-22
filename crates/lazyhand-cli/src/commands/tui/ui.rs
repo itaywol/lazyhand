@@ -12,7 +12,7 @@ use ratatui::widgets::{Paragraph, Wrap};
 
 pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
-    let spin = if app.workflow.frozen() {
+    let spin = if app.graph.frozen() {
         '○'
     } else {
         SPINNER[(app.clock.elapsed().as_millis() / 90) as usize % SPINNER.len()]
@@ -23,7 +23,7 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
         (app.multiple() || app.catalog().shows_sidebar()) && app.doc().is_none(),
         app.live.is_some(),
     );
-    let graph = app.workflow.snapshot();
+    let graph = app.graph.snapshot();
     let inspecting = matches!(app.overlay, Some(super::app::Overlay::Node(_)));
     let sheet = app
         .prompt()
@@ -31,7 +31,7 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
         .or_else(|| app.picker().map(|p| p.sheet(app, width)))
         .or_else(|| {
             inspecting
-                .then(|| graph.as_ref().and_then(|g| app.workflow.sheet(g)))
+                .then(|| graph.as_ref().and_then(|g| app.graph.sheet(g)))
                 .flatten()
         });
     let dock_height = if let Some(sheet) = &sheet {
@@ -79,13 +79,13 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
                 app.clock.elapsed().as_millis(),
             );
         }
-        if regions.workflow.width > 0 {
-            app.workflow.draw(
+        if regions.graph.width > 0 {
+            app.graph.draw(
                 frame,
-                regions.workflow,
+                regions.graph,
                 graph.as_ref(),
                 spin,
-                focus == Focus::Workflow || inspecting,
+                focus == Focus::Graph || inspecting,
             );
         }
     }
@@ -169,7 +169,7 @@ fn header(
     let name = match current {
         Some(item) if app.multiple() => format!("{} / {}", catalog.alias, item.name),
         Some(item) => item.name.clone(),
-        None => "No harness".into(),
+        None => "No workflow".into(),
     };
     let draft = current.is_some_and(|i| i.draft);
     let mut head = vec![

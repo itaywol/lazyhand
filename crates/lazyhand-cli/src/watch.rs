@@ -5,7 +5,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use camino::Utf8Path;
 use chrono::Local;
-use lazyhand_format::HarnessPackage;
+use lazyhand_format::WorkflowPackage;
 use lazyhand_providers::UserConfig;
 use lazyhand_runtime::{DEFAULT_DEBOUNCE_MS, RunResult, start_debounced_watcher};
 use tokio::sync::mpsc;
@@ -13,12 +13,12 @@ use tokio_util::sync::CancellationToken;
 
 use crate::commands::check::{print_check_summary, run_check_once};
 
-pub(crate) fn collect_config_paths(harness_dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn collect_config_paths(workflow_dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Some(user_cfg) = UserConfig::default_config_path() {
         out.push(user_cfg);
     }
-    out.push(harness_dir.join("lazyhand.toml"));
+    out.push(workflow_dir.join("lazyhand.toml"));
     if let Ok(cwd) = std::env::current_dir() {
         let cwd_cfg = cwd.join("lazyhand.toml");
         if !out.contains(&cwd_cfg) {
@@ -80,7 +80,7 @@ pub(crate) async fn run_hot_loop<F, Fut>(
     mut on_event: impl FnMut(&str),
 ) -> Result<()>
 where
-    F: Fn(HarnessPackage, CancellationToken) -> Fut + Send + Sync + 'static,
+    F: Fn(WorkflowPackage, CancellationToken) -> Fut + Send + Sync + 'static,
     Fut: std::future::Future<Output = Result<RunResult>> + Send + 'static,
 {
     let run_once = Arc::new(run_once);
@@ -117,8 +117,8 @@ where
             }
         }
 
-        let utf8 = Utf8Path::from_path(&dir).context("harness path is not UTF-8")?;
-        let pkg = HarnessPackage::load(utf8)?;
+        let utf8 = Utf8Path::from_path(&dir).context("workflow path is not UTF-8")?;
+        let pkg = WorkflowPackage::load(utf8)?;
 
         let run_cancel = CancellationToken::new();
         let child_cancel = run_cancel.clone();
@@ -209,8 +209,8 @@ mod tests {
         )
         .unwrap();
         std::fs::write(
-            tmp.path().join("harness.lua"),
-            "function harness.main() return { v = 1 } end\n",
+            tmp.path().join("workflow.lua"),
+            "function workflow.main() return { v = 1 } end\n",
         )
         .unwrap();
 
@@ -272,22 +272,22 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(80)).await;
         assert_eq!(runs.load(Ordering::SeqCst), 1);
 
-        tx.send(tmp.path().join("harness.lua")).unwrap();
+        tx.send(tmp.path().join("workflow.lua")).unwrap();
         tokio::time::sleep(Duration::from_millis(120)).await;
         assert_eq!(cancelled_count.load(Ordering::SeqCst), 1);
         assert_eq!(runs.load(Ordering::SeqCst), 2);
 
-        std::fs::write(tmp.path().join("harness.lua"), "function broken(\n").unwrap();
-        tx.send(tmp.path().join("harness.lua")).unwrap();
+        std::fs::write(tmp.path().join("workflow.lua"), "function broken(\n").unwrap();
+        tx.send(tmp.path().join("workflow.lua")).unwrap();
         tokio::time::sleep(Duration::from_millis(120)).await;
         assert_eq!(runs.load(Ordering::SeqCst), 2);
 
         std::fs::write(
-            tmp.path().join("harness.lua"),
-            "function harness.main() return { v = 3 } end\n",
+            tmp.path().join("workflow.lua"),
+            "function workflow.main() return { v = 3 } end\n",
         )
         .unwrap();
-        tx.send(tmp.path().join("harness.lua")).unwrap();
+        tx.send(tmp.path().join("workflow.lua")).unwrap();
         tokio::time::sleep(Duration::from_millis(120)).await;
         assert_eq!(runs.load(Ordering::SeqCst), 3);
 

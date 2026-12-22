@@ -66,7 +66,7 @@ pub(crate) fn raises_fault_table(name: &str) -> bool {
             | "http.request"
             | "judge"
             | "agent.run"
-            | "harness.run"
+            | "workflow.run"
     )
 }
 
@@ -171,7 +171,7 @@ pub(crate) fn install_fault_guards(lua: &Lua, cx: &Arc<CapabilityCx>) -> mlua::R
         wrap_table(lua, cx, &sentinel, global, None)?;
     }
     wrap_table(lua, cx, &sentinel, "agent", Some("run"))?;
-    wrap_table(lua, cx, &sentinel, "harness", Some("run"))?;
+    wrap_table(lua, cx, &sentinel, "workflow", Some("run"))?;
     wrap_table(lua, cx, &sentinel, "mcp", Some("call"))?;
     if let Some(judge) = lua.globals().get::<Option<Function>>("judge")? {
         lua.globals().set(

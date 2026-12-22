@@ -123,9 +123,9 @@ pub struct PolicyEngine {
     /// Parent sandbox checked even when an approval would bypass the child enforcer.
     sandbox: Option<Arc<dyn LimitEnforcer>>,
     approval_tag: Mutex<Option<String>>,
-    harness_name: String,
-    harness_dir: String,
-    harness_root: PathBuf,
+    workflow_name: String,
+    workflow_dir: String,
+    workflow_root: PathBuf,
     grant_uses: Mutex<HashMap<String, u32>>,
     approved_once: Mutex<Vec<Action>>,
     approved_for_run: Mutex<Vec<Action>>,
@@ -138,7 +138,7 @@ impl PolicyEngine {
         effective: &EffectiveConfig,
         resolver: PathResolver,
         override_channel: Option<Arc<dyn ApprovalChannel>>,
-        harness_root: &Path,
+        workflow_root: &Path,
     ) -> Result<Self, String> {
         let enforcer = Arc::new(HostEnforcer::new(&effective.limits, &resolver));
         Self::new(
@@ -147,7 +147,7 @@ impl PolicyEngine {
             resolver,
             enforcer,
             override_channel,
-            harness_root,
+            workflow_root,
         )
     }
 
@@ -157,7 +157,7 @@ impl PolicyEngine {
         resolver: PathResolver,
         enforcer: Arc<dyn LimitEnforcer>,
         override_channel: Option<Arc<dyn ApprovalChannel>>,
-        harness_root: &Path,
+        workflow_root: &Path,
     ) -> Result<Self, String> {
         let compiled_grants = grants
             .iter()
@@ -193,7 +193,7 @@ impl PolicyEngine {
             }
         }
 
-        let channels = build_channels(approvals, harness_root)?;
+        let channels = build_channels(approvals, workflow_root)?;
 
         Ok(Self {
             resolver,
@@ -208,9 +208,9 @@ impl PolicyEngine {
             enforcer,
             sandbox: None,
             approval_tag: Mutex::new(None),
-            harness_name: String::new(),
-            harness_dir: ".".into(),
-            harness_root: PathBuf::new(),
+            workflow_name: String::new(),
+            workflow_dir: ".".into(),
+            workflow_root: PathBuf::new(),
             grant_uses: Mutex::new(HashMap::new()),
             approved_once: Mutex::new(Vec::new()),
             approved_for_run: Mutex::new(Vec::new()),
@@ -225,10 +225,10 @@ impl PolicyEngine {
     }
 
     pub fn set_identity(&mut self, name: impl Into<String>, dir: impl Into<String>, root: &Path) {
-        self.harness_name = name.into();
+        self.workflow_name = name.into();
         let dir = dir.into();
-        self.harness_dir = if dir.is_empty() { ".".into() } else { dir };
-        self.harness_root = root.to_path_buf();
+        self.workflow_dir = if dir.is_empty() { ".".into() } else { dir };
+        self.workflow_root = root.to_path_buf();
     }
 
     pub fn set_approval_tag(&self, tag: impl Into<String>) {
@@ -245,7 +245,7 @@ impl PolicyEngine {
         self.sandbox = Some(sandbox);
     }
 
-    /// Prefix approval text with `[tag]` when this engine is a nested harness.
+    /// Prefix approval text with `[tag]` when this engine is a nested workflow.
     pub fn tagged_reason(&self, reason: &str) -> String {
         let Some(tag) = self.approval_tag.lock().unwrap().clone() else {
             return reason.to_string();
@@ -275,10 +275,10 @@ impl PolicyEngine {
             source: GrantRecordSource::Proposal,
             scope: None,
             persist: None,
-            harness: self.harness_name.clone(),
-            harness_dir: self.harness_dir.clone(),
+            workflow: self.workflow_name.clone(),
+            workflow_dir: self.workflow_dir.clone(),
             run_id: run_id.to_string(),
-            harness_root: self.harness_root.clone(),
+            workflow_root: self.workflow_root.clone(),
         };
         self.recorded.lock().unwrap().push(recorded.clone());
         recorded
@@ -673,10 +673,10 @@ impl PolicyEngine {
             source: GrantRecordSource::Approval,
             scope: Some(scope),
             persist: decision.persist,
-            harness: self.harness_name.clone(),
-            harness_dir: self.harness_dir.clone(),
+            workflow: self.workflow_name.clone(),
+            workflow_dir: self.workflow_dir.clone(),
             run_id: run_id.to_string(),
-            harness_root: self.harness_root.clone(),
+            workflow_root: self.workflow_root.clone(),
         };
         self.recorded.lock().unwrap().push(recorded.clone());
         recorded
@@ -832,14 +832,14 @@ impl PolicyEngine {
 
 fn build_channels(
     approvals: &ApprovalConfigSpec,
-    harness_root: &Path,
+    workflow_root: &Path,
 ) -> Result<HashMap<String, ChannelEntry>, String> {
     let mut channels = HashMap::new();
     for (name, spec) in &approvals.channels {
         channels.insert(
             name.clone(),
             ChannelEntry {
-                channel: open_manifest_channel(name, spec, harness_root)?,
+                channel: open_manifest_channel(name, spec, workflow_root)?,
                 timeout: spec.timeout.as_duration(),
             },
         );
@@ -856,7 +856,7 @@ fn build_channels(
 fn open_manifest_channel(
     name: &str,
     spec: &ApprovalChannelSpec,
-    harness_root: &Path,
+    workflow_root: &Path,
 ) -> Result<Arc<dyn ApprovalChannel>, String> {
     let script = spec
         .script
@@ -880,7 +880,7 @@ fn open_manifest_channel(
             let script = script.ok_or_else(|| {
                 format!("approvals channel `{name}` has type scripted but no `script` path")
             })?;
-            let path = harness_script_path(harness_root, script)
+            let path = workflow_script_path(workflow_root, script)
                 .map_err(|err| format!("approvals channel `{name}`: {err}"))?;
             let channel = ScriptedChannel::from_file(&path)
                 .map_err(|err| format!("approvals channel `{name}`: {err}"))?
@@ -899,11 +899,11 @@ fn reject_script_path(name: &str, kind: &str, script: Option<&str>) -> Result<()
     Ok(())
 }
 
-fn harness_script_path(root: &Path, script: &str) -> Result<PathBuf, String> {
+fn workflow_script_path(root: &Path, script: &str) -> Result<PathBuf, String> {
     let rel = Path::new(script);
     if rel.is_absolute() {
         return Err(format!(
-            "script `{script}` must be a path relative to the harness directory"
+            "script `{script}` must be a path relative to the workflow directory"
         ));
     }
     Ok(root.join(rel))

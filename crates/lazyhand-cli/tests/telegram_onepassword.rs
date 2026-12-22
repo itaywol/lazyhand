@@ -152,23 +152,23 @@ fn telegram_bot_token_resolves_through_onepassword_and_reaches_the_bot_api() {
     let op_dir = tmp.path().join("op");
     std::fs::create_dir_all(&op_dir).unwrap();
     let op = install_fake_op(&op_dir);
-    let harness = tmp.path().join("harness");
-    std::fs::create_dir_all(&harness).unwrap();
-    std::fs::write(harness.join("note.txt"), "from-disk").unwrap();
+    let workflow = tmp.path().join("workflow");
+    std::fs::create_dir_all(&workflow).unwrap();
+    std::fs::write(workflow.join("note.txt"), "from-disk").unwrap();
     std::fs::write(
-        harness.join("manifest.yaml"),
+        workflow.join("manifest.yaml"),
         "schema: lazyhand/1\nname: telegram-secret\nversion: 0.1.0\nlimits:\n  folders:\n    read: [\"./\"]\napprovals:\n  rules:\n    - action: fs.read\n      effect: ask\n",
     )
     .unwrap();
     std::fs::write(
-        harness.join("harness.lua"),
-        "function harness.main()\n  return { text = fs.read(\"note.txt\") }\nend\n",
+        workflow.join("workflow.lua"),
+        "function workflow.main()\n  return { text = fs.read(\"note.txt\") }\nend\n",
     )
     .unwrap();
     std::fs::write(
-        harness.join("lazyhand.toml"),
+        workflow.join("lazyhand.toml"),
         format!(
-            "[workspace]\nharnesses = [\".\"]\n\n[approvals]\nchannel = \"terminal\"\n\n[approvals.telegram]\nenabled = true\nbot_token_secret = \"TELEGRAM_BOT_TOKEN\"\nallowed_chat_ids = [100]\napi_base_url = \"{}\"\npoll_timeout_secs = 0\nrequest_timeout = \"2s\"\n\n[secrets.onepassword]\nenabled = true\nvault = \"Example\"\naccount = \"example.1password.com\"\nfield = \"credential\"\nop_bin = \"{}\"\ntimeout = \"5s\"\n\n[secrets.onepassword.refs]\nTELEGRAM_BOT_TOKEN = \"op://Example/Telegram/credential\"\n",
+            "[workspace]\nworkflows = [\".\"]\n\n[approvals]\nchannel = \"terminal\"\n\n[approvals.telegram]\nenabled = true\nbot_token_secret = \"TELEGRAM_BOT_TOKEN\"\nallowed_chat_ids = [100]\napi_base_url = \"{}\"\npoll_timeout_secs = 0\nrequest_timeout = \"2s\"\n\n[secrets.onepassword]\nenabled = true\nvault = \"Example\"\naccount = \"example.1password.com\"\nfield = \"credential\"\nop_bin = \"{}\"\ntimeout = \"5s\"\n\n[secrets.onepassword.refs]\nTELEGRAM_BOT_TOKEN = \"op://Example/Telegram/credential\"\n",
             server.uri(),
             op.display()
         ),
@@ -176,7 +176,7 @@ fn telegram_bot_token_resolves_through_onepassword_and_reaches_the_bot_api() {
     .unwrap();
 
     let output = AssertCommand::new(env!("CARGO_BIN_EXE_lazyhand"))
-        .current_dir(&harness)
+        .current_dir(&workflow)
         .env("LAZYHAND_CONFIG_DIR", &config)
         .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
         .env_remove("TELEGRAM_BOT_TOKEN")

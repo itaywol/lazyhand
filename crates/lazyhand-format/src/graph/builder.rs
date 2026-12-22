@@ -35,7 +35,7 @@ pub(super) struct Builder<'a> {
 impl<'a> Builder<'a> {
     pub(super) fn lower_main(&mut self, main: MainFn<'a>) {
         let (fn_start, fn_end) = line_span(main.span);
-        let entry = self.add(NodeKind::Entry, "harness.main".into(), fn_start, fn_start);
+        let entry = self.add(NodeKind::Entry, "workflow.main".into(), fn_start, fn_start);
         let body = self.lower_optional_block(
             main.body,
             vec![EdgeEnd {
@@ -393,7 +393,7 @@ impl<'a> Builder<'a> {
                 );
                 breaks.extend(inner.breaks);
                 incoming = inner.fall;
-                // A callback return resumes the caller of step, not the harness exit.
+                // A callback return resumes the caller of step, not the workflow exit.
                 incoming.extend(inner.returns);
                 continue;
             }

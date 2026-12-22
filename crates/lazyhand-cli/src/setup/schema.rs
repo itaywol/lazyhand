@@ -111,7 +111,7 @@ mod tests {
         });
         assert_valid(&validator, &sample);
         let daemon = json!({
-            "workspace": { "harnesses": ["."], "promote_to": "harnesses" },
+            "workspace": { "workflows": ["."], "promote_to": "workflows" },
             "approvals": { "channel": "terminal" },
             "daemon": {
                 "bind": "127.0.0.1:7420",

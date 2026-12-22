@@ -12,7 +12,7 @@ use super::Sheet;
 
 pub(in super::super) enum Menu {
     Commands(Vec<Binding>),
-    Harnesses,
+    Workflows,
     Edit,
     Actions(Vec<usize>),
     Inputs { runner: usize, names: Vec<String> },
@@ -53,7 +53,7 @@ impl Picker {
     pub fn navigate(&mut self, action: Action, item_count: usize) {
         let len = match &self.menu {
             Menu::Commands(_) => self.matches().count(),
-            Menu::Harnesses => item_count,
+            Menu::Workflows => item_count,
             Menu::Edit => 2,
             Menu::Actions(items) => items.len(),
             Menu::Inputs { names, .. } => names.len(),
@@ -84,8 +84,8 @@ impl Picker {
                         .collect(),
                 )
             }
-            Menu::Harnesses => (
-                "Harnesses".into(),
+            Menu::Workflows => (
+                "Workflows".into(),
                 app.catalogs
                     .iter()
                     .flat_map(|group| {
@@ -106,10 +106,10 @@ impl Picker {
             ),
             Menu::Edit => (
                 "Edit".into(),
-                vec!["harness.lua".into(), "manifest.yaml".into()],
+                vec!["workflow.lua".into(), "manifest.yaml".into()],
             ),
             Menu::Actions(indices) => (
-                "Run another harness on this target".into(),
+                "Run another workflow on this target".into(),
                 indices
                     .iter()
                     .map(|i| {

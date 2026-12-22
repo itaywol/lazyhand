@@ -1,6 +1,6 @@
 [workspace]
-harnesses = ["harnesses/*"]
-promote_to = "harnesses"
+workflows = ["workflows/*"]
+promote_to = "workflows"
 
 [approvals]
 channel = "terminal"

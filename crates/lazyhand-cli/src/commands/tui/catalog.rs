@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use camino::Utf8Path;
-use lazyhand_format::{HarnessPackage, Workspace, is_harness_dir};
+use lazyhand_format::{WorkflowPackage, Workspace, is_workflow_dir};
 use serde_json::Value;
 
 pub(super) mod history;
@@ -31,9 +31,9 @@ pub(super) struct Item {
 }
 
 impl Item {
-    pub fn load(&self) -> Result<HarnessPackage> {
-        Ok(HarnessPackage::load(
-            Utf8Path::from_path(&self.dir).context("non-UTF-8 harness path")?,
+    pub fn load(&self) -> Result<WorkflowPackage> {
+        Ok(WorkflowPackage::load(
+            Utf8Path::from_path(&self.dir).context("non-UTF-8 workflow path")?,
         )?)
     }
 }
@@ -80,7 +80,7 @@ impl Catalog {
         } else {
             start.clone()
         };
-        if is_harness_dir(&start) && !items.iter().any(|i| i.dir == start) {
+        if is_workflow_dir(&start) && !items.iter().any(|i| i.dir == start) {
             let mut item = Item {
                 name: start.display().to_string(),
                 dir: start.clone(),
@@ -108,9 +108,9 @@ impl Catalog {
     }
 
     pub fn selected(&self) -> Result<&Item> {
-        self.items
-            .get(self.index)
-            .context("No harness loaded · create one with lazyhand new <name>, or open a workspace")
+        self.items.get(self.index).context(
+            "No workflow loaded · create one with lazyhand new <name>, or open a workspace",
+        )
     }
 
     pub fn shows_sidebar(&self) -> bool {
@@ -155,7 +155,7 @@ mod tests {
             Ok(_) => panic!("expected empty catalog"),
             Err(err) => err.to_string(),
         };
-        assert!(missing.contains("No harness loaded"), "{missing}");
+        assert!(missing.contains("No workflow loaded"), "{missing}");
         assert!(missing.contains("lazyhand new <name>"), "{missing}");
         let absent = root.join("missing-path");
         let err = match Catalog::discover(&absent) {
@@ -177,12 +177,12 @@ mod tests {
                 ),
             )
             .unwrap();
-            std::fs::write(dir.join("harness.lua"), "function harness.main() end").unwrap();
+            std::fs::write(dir.join("workflow.lua"), "function workflow.main() end").unwrap();
         }
         assert!(Catalog::discover(root).unwrap().workspace.is_none());
         std::fs::write(
             root.join("lazyhand.toml"),
-            "[workspace]\nharnesses = ['.', 'tools/*']",
+            "[workspace]\nworkflows = ['.', 'tools/*']",
         )
         .unwrap();
         for (dir, draft) in [("tools/demo", false), ("_drafts/demo", true)] {

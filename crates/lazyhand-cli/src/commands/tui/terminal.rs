@@ -99,7 +99,7 @@ fn edit(path: &Path) -> Result<()> {
         .into_iter()
         .filter_map(|k| std::env::var(k).ok())
         .find(|v| !v.trim().is_empty())
-        .context("Set $VISUAL or $EDITOR to edit harness files")?;
+        .context("Set $VISUAL or $EDITOR to edit workflow files")?;
     let parts = shlex::split(&editor).context("invalid $VISUAL/$EDITOR")?;
     let program = parts.first().context("empty editor")?;
     let mut command = Command::new(program);

@@ -5,19 +5,19 @@ use anyhow::Result;
 use camino::Utf8Path;
 use chrono::Local;
 use clap::Args;
-use lazyhand_format::{Diagnostic, DiagnosticLevel, HarnessPackage};
+use lazyhand_format::{Diagnostic, DiagnosticLevel, WorkflowPackage};
 use lazyhand_runtime::check_package;
 
-use crate::commands::resolve_harness_dir;
+use crate::commands::resolve_workflow_dir;
 use crate::runtime_setup::spawn_ctrl_c_token;
 use crate::watch;
 
 #[derive(Args)]
 pub(crate) struct CheckArgs {
-    /// Path to the harness folder (defaults to the current directory if it is a harness).
+    /// Path to the workflow folder (defaults to the current directory if it is a workflow).
     pub(crate) dir: Option<PathBuf>,
 
-    /// Re-run check on every file change for live feedback (never executes the harness).
+    /// Re-run check on every file change for live feedback (never executes the workflow).
     #[arg(long)]
     pub(crate) watch: bool,
 
@@ -50,7 +50,7 @@ pub(crate) fn run_check_once(dir: &Path) -> CheckSummary {
         };
     };
 
-    match HarnessPackage::load(utf8) {
+    match WorkflowPackage::load(utf8) {
         Err(e) => CheckSummary {
             errors: 1,
             warnings: 0,
@@ -108,7 +108,7 @@ pub(crate) fn print_check_summary(dir: &Path, summary: &CheckSummary, show_time:
 }
 
 pub(crate) async fn execute(args: CheckArgs) -> Result<ExitCode> {
-    let dir = resolve_harness_dir(args.dir)?;
+    let dir = resolve_workflow_dir(args.dir)?;
     if args.watch {
         let shutdown = spawn_ctrl_c_token();
         watch::run_check_watch(dir, args.no_clear, shutdown).await?;

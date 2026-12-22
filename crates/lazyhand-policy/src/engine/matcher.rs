@@ -185,7 +185,7 @@ impl CompiledWhen {
             }
             Action::SecretUse { name } => matches_wildcard(&self.secrets, name),
             Action::DisableStrictMode => true,
-            Action::HarnessRun { target } => self.targets.as_ref().is_none_or(|patterns| {
+            Action::WorkflowRun { target } => self.targets.as_ref().is_none_or(|patterns| {
                 patterns
                     .iter()
                     .any(|pattern| target_matches(pattern, target))

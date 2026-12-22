@@ -3,7 +3,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use camino::Utf8Path;
-use lazyhand_format::{DiagnosticLevel, HarnessPackage, resolve_draft_file, validate_harness_name};
+use lazyhand_format::{
+    DiagnosticLevel, WorkflowPackage, resolve_draft_file, validate_workflow_name,
+};
 use lazyhand_policy::Action;
 use lazyhand_secrets::MapSecretProvider;
 use lazyhand_telemetry::{SpanStatus, redact_json_value};
@@ -64,7 +66,7 @@ fn resolve_draft_dir(cx: &CapabilityCx, method: &str, name: &str) -> mlua::Resul
             "drafts.{method} requires a workspace (lazyhand.toml)"
         ))
     })?;
-    validate_harness_name(name).map_err(mlua::Error::RuntimeError)?;
+    validate_workflow_name(name).map_err(mlua::Error::RuntimeError)?;
     let dir = workspace.draft_dir(name);
     if !dir.starts_with(workspace.drafts_dir()) {
         return Err(mlua::Error::RuntimeError(format!(
@@ -143,7 +145,7 @@ async fn check_draft(cx: &CapabilityCx, name: &str) -> mlua::Result<JsonValue> {
             .as_ref()
             .is_some_and(|m| !m.drafts.lock().unwrap().check.is_empty())
     {
-        validate_harness_name(name).map_err(mlua::Error::RuntimeError)?;
+        validate_workflow_name(name).map_err(mlua::Error::RuntimeError)?;
         PathBuf::from(format!("_drafts/{name}"))
     } else {
         resolve_draft_dir(cx, "check", name)?
@@ -204,7 +206,7 @@ fn run_draft_check(name: &str, draft_dir: &std::path::Path) -> JsonValue {
         });
     };
 
-    let pkg = match HarnessPackage::load(utf8) {
+    let pkg = match WorkflowPackage::load(utf8) {
         Ok(pkg) => pkg,
         Err(err) => {
             return json!({
@@ -250,7 +252,7 @@ async fn test_draft(cx: &CapabilityCx, name: &str) -> mlua::Result<JsonValue> {
             .as_ref()
             .is_some_and(|m| !m.drafts.lock().unwrap().test.is_empty())
     {
-        validate_harness_name(name).map_err(mlua::Error::RuntimeError)?;
+        validate_workflow_name(name).map_err(mlua::Error::RuntimeError)?;
         PathBuf::from(format!("_drafts/{name}"))
     } else {
         resolve_draft_dir(cx, "test", name)?
@@ -303,7 +305,7 @@ async fn test_draft(cx: &CapabilityCx, name: &str) -> mlua::Result<JsonValue> {
         }));
     };
 
-    let pkg = match HarnessPackage::load(utf8) {
+    let pkg = match WorkflowPackage::load(utf8) {
         Ok(pkg) => pkg,
         Err(err) => {
             span.set_status(SpanStatus::Error);

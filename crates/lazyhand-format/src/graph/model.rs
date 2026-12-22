@@ -5,39 +5,39 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-pub const WORKFLOW_GRAPH_VERSION: u32 = 1;
+pub const GRAPH_VERSION: u32 = 1;
 
 pub(super) const LABEL_MAX: usize = 80;
 
-/// Static control-flow graph of `harness.main`.
+/// Static control-flow graph of `workflow.main`.
 ///
 /// `file` plus `line_start`/`line_end` use the same path and 1-based lines as `flow.line`
 /// events, so a visualizer can overlay a live stream without rewriting paths.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct WorkflowGraph {
+pub struct Graph {
     pub v: u32,
-    pub harness: String,
+    pub workflow: String,
     pub version: String,
     pub nodes: Vec<GraphNode>,
     pub edges: Vec<GraphEdge>,
 }
 
-/// One node in a [`WorkflowGraph`].
+/// One node in a [`Graph`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GraphNode {
     pub id: String,
     pub kind: NodeKind,
     pub label: String,
-    /// Harness-relative source path. Matches `flow.line` `file`.
+    /// Workflow-relative source path. Matches `flow.line` `file`.
     pub file: String,
     /// First source line, 1-based inclusive. Matches `flow.line` `line`.
     pub line_start: usize,
     /// Last source line, 1-based inclusive.
     pub line_end: usize,
     pub meta: Map<String, Value>,
-    /// Resolved `harness.run` target in an expanded graph.
+    /// Resolved `workflow.run` target in an expanded graph.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub subgraph: Option<Box<WorkflowGraph>>,
+    pub subgraph: Option<Box<Graph>>,
 }
 
 /// How control enters or leaves a node.
@@ -56,8 +56,8 @@ pub enum NodeKind {
     Check,
     Return,
     Exit,
-    /// A `harness.run` call. `meta.target` is the child path.
-    Subharness,
+    /// A `workflow.run` call. `meta.target` is the child path.
+    Subworkflow,
     /// An `agent.run` call. `meta.prompt_id` is the prompt, and `meta.allow` when it is a static list.
     Agent,
 }
@@ -74,7 +74,7 @@ pub enum GraphView {
 impl NodeKind {
     pub fn visible_in(self, view: GraphView) -> bool {
         match self {
-            Self::Entry | Self::Exit | Self::Step | Self::Subharness => true,
+            Self::Entry | Self::Exit | Self::Step | Self::Subworkflow => true,
             Self::Branch
             | Self::Loop
             | Self::Return
@@ -120,7 +120,7 @@ impl EdgeKind {
     }
 }
 
-impl WorkflowGraph {
+impl Graph {
     /// Keep source IDs and reconnect visible nodes across hidden paths.
     pub fn filtered(&self, view: GraphView) -> Self {
         let mut graph = self.clone();
@@ -252,7 +252,7 @@ fn fallback_label(node: &GraphNode) -> Option<String> {
     let key = match node.kind {
         NodeKind::Agent => "prompt_id",
         NodeKind::Judge => "prompt",
-        NodeKind::Subharness => "target",
+        NodeKind::Subworkflow => "target",
         NodeKind::Permission | NodeKind::Capability => "action",
         _ => return None,
     };
@@ -279,7 +279,7 @@ fn mermaid_node(node: &GraphNode, id: &str) -> String {
         NodeKind::Branch => format!("  {id}{{\"{label}\"}}"),
         NodeKind::Loop => format!("  {id}([\"{label}\"])"),
         NodeKind::Exit => format!("  {id}((\"{label}\"))"),
-        NodeKind::Subharness => format!("  {id}[[\"{label}\"]]"),
+        NodeKind::Subworkflow => format!("  {id}[[\"{label}\"]]"),
         NodeKind::Agent => format!("  {id}{{{{\"{label}\"}}}}"),
         _ => format!("  {id}[\"{label}\"]"),
     }

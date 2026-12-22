@@ -1,7 +1,7 @@
 ---@meta
---- Lazyhand LuaLS type definitions for harness authoring.
+--- Lazyhand LuaLS type definitions for workflow authoring.
 
----@class LazyhandHarnessRunOpts
+---@class LazyhandWorkflowRunOpts
 ---@field allow? (string|LazyhandGrant)[]
 ---@field timeout_sec? integer
 
@@ -22,19 +22,19 @@
 ---@field change? string
 ---@field reason? string
 
----@class LazyhandHarnessRunResult
+---@class LazyhandWorkflowRunResult
 ---@field status "ok"|"denied"|"failed"
 ---@field output any
 ---@field run_id string
 ---@field checks { name: string, passed: boolean, details: any }[]
 ---@field error? string
 
----@class LazyhandHarness
+---@class LazyhandWorkflow
 ---@field config fun(overrides: LazyhandConfigOverride)
 ---@field main fun(inputs: table<string, any>): table<string, any>
 --- Child execution failures raise `LazyhandError` (`kind = "child_failed"`). Setup denials return a result.
----@field run fun(target: string, inputs: table<string, any>?, opts: LazyhandHarnessRunOpts?): LazyhandHarnessRunResult
-harness = {}
+---@field run fun(target: string, inputs: table<string, any>?, opts: LazyhandWorkflowRunOpts?): LazyhandWorkflowRunResult
+workflow = {}
 
 ---@class LazyhandFolderLimitsOverride
 ---@field read? string[]
@@ -336,7 +336,7 @@ function step(name, fn) end
 agent = {}
 
 --- Run a tool-calling agent over `prompts/<prompt_id>.md`. Grant the tools, not `agent.run`.
---- `allow` is a narrow subset of the parent policy (`fs.*`, `fs.read`, `fs.write`, `fs.list`, `fs.exists`, `shell.run`, `http.request`, `judge`, `harness.run`, `drafts.write`, `introspect.*`, `introspect.run`, `introspect.spec`, `introspect.workspace`, `mcp.*`, `mcp.<server>`, `mcp.<server>.<tool>`), or grant objects with `when`.
+--- `allow` is a narrow subset of the parent policy (`fs.*`, `fs.read`, `fs.write`, `fs.list`, `fs.exists`, `shell.run`, `http.request`, `judge`, `workflow.run`, `drafts.write`, `introspect.*`, `introspect.run`, `introspect.spec`, `introspect.workspace`, `mcp.*`, `mcp.<server>`, `mcp.<server>.<tool>`), or grant objects with `when`.
 --- `mcp.*` exposes only `mcp.search` and `mcp.call`, not every MCP schema.
 ---@param prompt_id string
 ---@param opts? AgentRunOpts
@@ -356,7 +356,7 @@ function introspect.run() end
 ---@return table
 function introspect.spec(section, name) end
 
---- Promoted harnesses and static graph summaries.
+--- Promoted workflows and static graph summaries.
 ---@return table
 function introspect.workspace() end
 
@@ -450,10 +450,10 @@ function drafts.test(name) end
 ---@field fs_write integer
 ---@field mcp integer
 ---@field agent integer
----@field harness integer
+---@field workflow integer
 
 ---@class LazyhandTestCall
----@field capability "judge"|"agent"|"shell"|"http"|"mcp.call"|"harness.run"|"fs.read"|"fs.write"|"input.ask"
+---@field capability "judge"|"agent"|"shell"|"http"|"mcp.call"|"workflow.run"|"fs.read"|"fs.write"|"input.ask"
 ---@field target? string
 ---@field args? any
 ---@field inputs? any
@@ -488,7 +488,7 @@ function LazyhandTestMock.http(matcher, result) end
 
 ---@param matcher { target?: string }
 ---@param result table
-function LazyhandTestMock.harness(matcher, result) end
+function LazyhandTestMock.workflow(matcher, result) end
 
 --- Errors when `prompt` does not exist.
 ---@param prompt string

@@ -10,7 +10,7 @@ pub use config::{McpConfig, McpServerConfig, SecretOrLiteral};
 pub use drift::{DriftClass, SchemaShape, classify, schema_sha256, schema_shape};
 pub use lock::{
     LOCK_FILE, LOCK_SCHEMA, LockIssue, McpLock, ServerLock, ToolPin, build_lock, read_lock,
-    verify_declared, write_harness_lock, write_lock,
+    verify_declared, write_lock, write_workflow_lock,
 };
 pub use protocol::{JSONRPC, McpToolInfo, PROTOCOL_VERSION, RpcError, ToolResponse};
 pub use session::McpHub;

@@ -9,7 +9,7 @@ use subtle::ConstantTimeEq;
 /// Permission checked by route middleware.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Scope {
-    HarnessesRead,
+    WorkflowsRead,
     RunsRead,
     RunsWrite,
     ApprovalsRespond,
@@ -19,7 +19,7 @@ pub enum Scope {
 impl Scope {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::HarnessesRead => "harnesses:read",
+            Self::WorkflowsRead => "workflows:read",
             Self::RunsRead => "runs:read",
             Self::RunsWrite => "runs:write",
             Self::ApprovalsRespond => "approvals:respond",
@@ -29,7 +29,7 @@ impl Scope {
 
     pub fn all() -> BTreeSet<Self> {
         [
-            Self::HarnessesRead,
+            Self::WorkflowsRead,
             Self::RunsRead,
             Self::RunsWrite,
             Self::ApprovalsRespond,

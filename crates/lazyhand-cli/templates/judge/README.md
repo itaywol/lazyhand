@@ -1,6 +1,6 @@
-# Judge harness
+# Judge workflow
 
-This harness grades `candidate` against `criteria` with a tool-free `agent.run`. It returns a `verdict`, a `score`, and a short `rationale`.
+This workflow grades `candidate` against `criteria` with a tool-free `agent.run`. It returns a `verdict`, a `score`, and a short `rationale`.
 
 ```bash
 lazyhand check && lazyhand test

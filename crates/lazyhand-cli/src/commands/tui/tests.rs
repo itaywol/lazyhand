@@ -21,12 +21,12 @@ fn fixture() -> (TempDir, App) {
     let root = tmp.path();
     std::fs::write(
         root.join("lazyhand.toml"),
-        "[workspace]\nharnesses = ['.', 'harnesses/*']",
+        "[workspace]\nworkflows = ['.', 'workflows/*']",
     )
     .unwrap();
     for (dir, name) in [
         (".", "first"),
-        ("harnesses/second", "second"),
+        ("workflows/second", "second"),
         ("_drafts/demo", "demo"),
     ] {
         let dir = root.join(dir);
@@ -35,8 +35,8 @@ fn fixture() -> (TempDir, App) {
             "schema: lazyhand/1\nname: {name}\nversion: 1.0.0\ninputs:\n  note: {{ type: string }}\n  pin: {{ type: string, sensitive: true }}\n"
         )).unwrap();
         std::fs::write(
-            dir.join("harness.lua"),
-            r#"function harness.main()
+            dir.join("workflow.lua"),
+            r#"function workflow.main()
   --- Collect data
   step("collect", function() return fs.read("data.txt") end)
 end"#,
@@ -84,7 +84,7 @@ fn workspace_views_and_neutral_runner_picker() {
     use KeyCode::*;
     let (_tmp, mut app) = fixture();
     let wide = render(&mut app, 120, 30);
-    for text in ["Harnesses", "◇ demo", "Collect data", "Steps", "Ctrl+P"] {
+    for text in ["Workflows", "◇ demo", "Collect data", "Steps", "Ctrl+P"] {
         assert!(wide.contains(text), "{wide}");
     }
     assert!(!wide.contains('☕') && !wide.contains('≋'), "{wide}");
@@ -99,7 +99,7 @@ fn workspace_views_and_neutral_runner_picker() {
     assert!(render(&mut app, 56, 24).contains("demo  ·  draft"));
     press(&mut app, Esc);
     press(&mut app, Char('x'));
-    assert!(render(&mut app, 80, 20).contains("another harness"));
+    assert!(render(&mut app, 80, 20).contains("another workflow"));
     press(&mut app, Enter);
     press(&mut app, Enter);
     assert_eq!(app.catalog().selected().unwrap().name, "second");
@@ -150,7 +150,7 @@ fn overview_keeps_configuration_in_the_inspector_and_inputs_in_the_form() {
     app.overlay = Some(app::Overlay::Document(panes::Document::inspector(pages)));
     let overview = render(&mut app, 120, 24);
     assert!(overview.contains("Workspace") && !overview.contains("Selected provider:"));
-    assert!(!overview.contains("Harnesses") && !overview.contains("Workflow ·"));
+    assert!(!overview.contains("Workflows") && !overview.contains("Graph ·"));
     press(&mut app, Tab);
     let models = render(&mut app, 52, 20);
     assert!(models.contains("Selected provider: local") && models.contains("Configured providers"));
@@ -168,7 +168,7 @@ fn overview_keeps_configuration_in_the_inspector_and_inputs_in_the_form() {
 #[test]
 fn run_details_reveal_diagnostics_and_full_output_without_hiding_failures() {
     use KeyCode::*;
-    use lazyhand_telemetry::{EventKind::*, WorkflowEvent};
+    use lazyhand_telemetry::{EventKind::*, GraphEvent};
     let (_tmp, mut app) = fixture();
     for (event, data) in [
         (RunStarted, json!({"inputs": {"path":"report.md"}})),
@@ -183,7 +183,7 @@ fn run_details_reveal_diagnostics_and_full_output_without_hiding_failures() {
             json!({"outputs":{"title":"March","rows":[{"id":"row-123"}]}}),
         ),
     ] {
-        app.activity.event(&WorkflowEvent {
+        app.activity.event(&GraphEvent {
             event,
             data,
             v: 1,
@@ -198,14 +198,14 @@ fn run_details_reveal_diagnostics_and_full_output_without_hiding_failures() {
     for replay in [false, true] {
         app.view.replay = replay;
         if replay {
-            app.view.focus = layout::Focus::Workflow;
+            app.view.focus = layout::Focus::Graph;
         }
         let focus = app.view.focus;
         let summary = render(&mut app, 132, 32);
         for visible in ["Report ready", "March", "validation failed", "run details"] {
             assert!(summary.contains(visible), "{summary}");
         }
-        assert_eq!(summary.contains("Harnesses"), !replay);
+        assert_eq!(summary.contains("Workflows"), !replay);
         for hidden in ["diagnostic", "report.md", "row-123"] {
             assert!(!summary.contains(hidden));
         }
@@ -216,7 +216,7 @@ fn run_details_reveal_diagnostics_and_full_output_without_hiding_failures() {
             "diagnostic",
             "report.md",
             "row-123",
-            "Workflow ·",
+            "Graph ·",
         ] {
             assert!(detail.contains(visible), "{detail}");
         }
@@ -239,7 +239,7 @@ fn palette_filters_available_actions_and_editors_own_the_keyboard() {
     let screen = render(&mut app, 100, 26);
     assert!(screen.contains("Commands") && screen.contains("steps / detailed"));
     press(&mut app, Enter);
-    assert!(render(&mut app, 100, 26).contains("Workflow · Detailed"));
+    assert!(render(&mut app, 100, 26).contains("Graph · Detailed"));
     for key in [Char('?'), Char('~'), Down, Enter] {
         press(&mut app, key);
     }
@@ -253,7 +253,7 @@ fn palette_filters_available_actions_and_editors_own_the_keyboard() {
     }
     assert_eq!(app.inputs.editor().unwrap().as_str(), "?qg]界");
     assert!(app.picker().is_none());
-    assert!(render(&mut app, 100, 26).contains("Workflow · Detailed"));
+    assert!(render(&mut app, 100, 26).contains("Graph · Detailed"));
 }
 
 #[test]
@@ -265,9 +265,9 @@ fn split_resizes_in_both_orientations_and_survives_zoom() {
         let (row, line) = text
             .lines()
             .enumerate()
-            .find(|(_, s)| s.contains("Workflow ·"))
+            .find(|(_, s)| s.contains("Graph ·"))
             .unwrap();
-        (row, line.find("Workflow ·").unwrap())
+        (row, line.find("Graph ·").unwrap())
     };
     let wide = split(&mut app, 140);
     let narrow = split(&mut app, 60);
@@ -278,13 +278,13 @@ fn split_resizes_in_both_orientations_and_survives_zoom() {
     assert!(resized.1 > wide.1 && split(&mut app, 60).0 > narrow.0);
     press(&mut app, Char('z'));
     let graph = render(&mut app, 140, 32);
-    assert!(graph.contains("Workflow ·") && !graph.contains("Activity"));
+    assert!(graph.contains("Graph ·") && !graph.contains("Activity"));
     press(&mut app, Tab);
-    assert!(!render(&mut app, 140, 32).contains("Workflow ·"));
+    assert!(!render(&mut app, 140, 32).contains("Graph ·"));
     press(&mut app, Esc);
     assert_eq!(split(&mut app, 140), resized);
     press(&mut app, Char('b'));
-    assert!(!render(&mut app, 140, 32).contains("Harnesses"));
+    assert!(!render(&mut app, 140, 32).contains("Workflows"));
 }
 
 #[test]
@@ -292,8 +292,8 @@ fn canvas_draws_forks_joins_and_back_edges_and_inspects_the_selected_branch() {
     use KeyCode::*;
     let (tmp, mut app) = fixture();
     std::fs::write(
-        tmp.path().join("harness.lua"),
-        r#"function harness.main()
+        tmp.path().join("workflow.lua"),
+        r#"function workflow.main()
   step("choose", function() end)
   if ready then
     step("accept", function() end)
@@ -329,7 +329,7 @@ end"#,
         "▶ ○ Revise",
         "Review",
         "Ask the author",
-        "harness.lua:9",
+        "workflow.lua:9",
         "pending",
     ] {
         assert!(detail.contains(item), "{detail}");
@@ -356,9 +356,9 @@ fn canvas_expands_scoped_child_ids_and_resumes_at_the_parent() {
     use KeyCode::*;
     let (tmp, mut app) = fixture();
     std::fs::write(
-        tmp.path().join("harness.lua"),
-        r#"function harness.main()
-  step("call", function() harness.run("second") end)
+        tmp.path().join("workflow.lua"),
+        r#"function workflow.main()
+  step("call", function() workflow.run("second") end)
   step("resume", function() end)
 end"#,
     )
@@ -400,14 +400,14 @@ end"#,
 #[test]
 fn canvas_tracks_live_waits_until_navigation_then_resumes_on_end() {
     use KeyCode::*;
-    use lazyhand_telemetry::{EventKind::*, WorkflowEvent};
+    use lazyhand_telemetry::{EventKind::*, GraphEvent};
     let (tmp, mut app) = fixture();
     let body = (0..12)
         .map(|n| format!("  step(\"stage_{n}\", function() end)\n"))
         .collect::<String>();
     std::fs::write(
-        tmp.path().join("harness.lua"),
-        format!("function harness.main()\n{body}end"),
+        tmp.path().join("workflow.lua"),
+        format!("function workflow.main()\n{body}end"),
     )
     .unwrap();
     app.reload().unwrap();
@@ -429,7 +429,7 @@ fn canvas_tracks_live_waits_until_navigation_then_resumes_on_end() {
             json!({"kind":"user_input"}),
         ),
     ] {
-        app.workflow.apply(&WorkflowEvent {
+        app.graph.apply(&GraphEvent {
             v: 1,
             seq: 1,
             trace_id: "trace".into(),
@@ -455,15 +455,15 @@ fn canvas_tracks_live_waits_until_navigation_then_resumes_on_end() {
 }
 
 #[test]
-fn focused_graph_pages_through_wrapped_labels_without_switching_harnesses() {
+fn focused_graph_pages_through_wrapped_labels_without_switching_workflows() {
     use KeyCode::*;
     let (tmp, mut app) = fixture();
     let body = (0..12).map(|n| format!(
-        "  --- Long workflow label that needs a second line to show marker{n}\n  step(\"s{n}\", function() end)\n"
+        "  --- Long graph label that needs a second line to show marker{n}\n  step(\"s{n}\", function() end)\n"
     )).collect::<String>();
     std::fs::write(
-        tmp.path().join("harness.lua"),
-        format!("function harness.main()\n{body}end"),
+        tmp.path().join("workflow.lua"),
+        format!("function workflow.main()\n{body}end"),
     )
     .unwrap();
     app.reload().unwrap();
@@ -516,7 +516,7 @@ fn approval_shows_exact_target_and_only_persists_when_offered() {
         press(&mut app, KeyCode::Char('g'));
         assert!(app.picker().is_none());
         let narrow = render(&mut app, 54, 24);
-        assert!(narrow.contains("Workflow · Steps") && narrow.contains("data/example.txt"));
+        assert!(narrow.contains("Graph · Steps") && narrow.contains("data/example.txt"));
         send(
             &mut app,
             KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL),
@@ -582,9 +582,9 @@ fn input_prompts_mask_text_select_choices_and_cancel() {
 }
 
 #[test]
-fn workflow_renders_live_agent_tool_calls_and_folds_them() {
+fn graph_renders_live_agent_tool_calls_and_folds_them() {
     use KeyCode::*;
-    use lazyhand_telemetry::{EventKind::*, WorkflowEvent};
+    use lazyhand_telemetry::{EventKind::*, GraphEvent};
     let (tmp, mut app) = fixture();
     std::fs::create_dir_all(tmp.path().join("prompts")).unwrap();
     std::fs::write(
@@ -593,8 +593,8 @@ fn workflow_renders_live_agent_tool_calls_and_folds_them() {
     )
     .unwrap();
     std::fs::write(
-        tmp.path().join("harness.lua"),
-        r#"function harness.main()
+        tmp.path().join("workflow.lua"),
+        r#"function workflow.main()
   step("work", function()
     agent.run("draft")
   end)
@@ -614,7 +614,7 @@ end"#,
             json!({"action":"fs.read","target":"./note.txt"}),
         ),
     ] {
-        app.workflow.apply(&WorkflowEvent {
+        app.graph.apply(&GraphEvent {
             v: 1,
             seq: 1,
             trace_id: "trace".into(),
@@ -634,7 +634,7 @@ end"#,
             && live.contains("note.txt"),
         "{live}"
     );
-    app.workflow.apply(&WorkflowEvent {
+    app.graph.apply(&GraphEvent {
         v: 1,
         seq: 2,
         trace_id: "trace".into(),
@@ -650,7 +650,7 @@ end"#,
         waiting.contains("write") && waiting.contains("out.txt") && waiting.contains('!'),
         "{waiting}"
     );
-    app.workflow.apply(&WorkflowEvent {
+    app.graph.apply(&GraphEvent {
         v: 1,
         seq: 3,
         trace_id: "trace".into(),
@@ -661,7 +661,7 @@ end"#,
         parent_span_id: Some("agent".into()),
         data: json!({"outcome":"approved","source":"telegram"}),
     });
-    app.workflow.apply(&WorkflowEvent {
+    app.graph.apply(&GraphEvent {
         v: 1,
         seq: 4,
         trace_id: "trace".into(),
@@ -672,7 +672,7 @@ end"#,
         parent_span_id: Some("agent".into()),
         data: json!({"status":"ok","duration_ms":8}),
     });
-    app.workflow.apply(&WorkflowEvent {
+    app.graph.apply(&GraphEvent {
         v: 1,
         seq: 5,
         trace_id: "trace".into(),
@@ -683,7 +683,7 @@ end"#,
         parent_span_id: Some("agent".into()),
         data: json!({"action":"fs.write","target":"./out.txt"}),
     });
-    app.workflow.apply(&WorkflowEvent {
+    app.graph.apply(&GraphEvent {
         v: 1,
         seq: 6,
         trace_id: "trace".into(),
@@ -748,19 +748,19 @@ end"#,
         list.contains("fs.read") && list.contains("fs.write"),
         "{list}"
     );
-    let snapshot = app.workflow.snapshot().expect("snapshot");
+    let snapshot = app.graph.snapshot().expect("snapshot");
     let encoded = serde_json::to_value(&snapshot).unwrap();
     assert!(encoded.to_string().contains("\"subgraph\""), "{encoded}");
 }
 
 #[test]
-fn harness_graph_shows_the_answering_channel_on_the_action() {
+fn graph_shows_the_answering_channel_on_the_action() {
     use KeyCode::*;
-    use lazyhand_telemetry::{EventKind::*, WorkflowEvent};
+    use lazyhand_telemetry::{EventKind::*, GraphEvent};
     let (_tmp, mut app) = fixture();
     press(&mut app, Char('z'));
     let apply = |app: &mut App, event, span: &str, parent: Option<&str>, data| {
-        app.workflow.apply(&WorkflowEvent {
+        app.graph.apply(&GraphEvent {
             v: 1,
             seq: 1,
             trace_id: "trace".into(),
@@ -837,9 +837,9 @@ fn harness_graph_shows_the_answering_channel_on_the_action() {
 
 #[test]
 fn approval_activity_shows_the_answering_channel() {
-    use lazyhand_telemetry::{EventKind::*, WorkflowEvent};
+    use lazyhand_telemetry::{EventKind::*, GraphEvent};
     let (_tmp, mut app) = fixture();
-    let event = |data| WorkflowEvent {
+    let event = |data| GraphEvent {
         event: ApprovalResolved,
         data,
         v: 1,
@@ -871,7 +871,7 @@ fn approval_activity_shows_the_answering_channel() {
 
 #[test]
 fn idle_overview_animates_the_braille_mascot_until_a_run_starts() {
-    use lazyhand_telemetry::{EventKind::*, WorkflowEvent};
+    use lazyhand_telemetry::{EventKind::*, GraphEvent};
     let (_tmp, mut app) = fixture();
     let idle = render(&mut app, 120, 35);
     assert!(
@@ -886,7 +886,7 @@ fn idle_overview_animates_the_braille_mascot_until_a_run_starts() {
         small.contains("Overview") && !small.contains("⢀⣀⣀⣀⡤⣀") && !small.contains("⢀⠾⣄"),
         "{small}"
     );
-    app.activity.event(&WorkflowEvent {
+    app.activity.event(&GraphEvent {
         event: RunStarted,
         data: json!({"inputs": {}}),
         v: 1,
@@ -905,7 +905,7 @@ fn idle_overview_animates_the_braille_mascot_until_a_run_starts() {
 }
 
 #[test]
-fn empty_folder_opens_with_no_harness_and_reload_picks_up_a_new_one() {
+fn empty_folder_opens_with_no_workflow_and_reload_picks_up_a_new_one() {
     use crossterm::event::KeyCode::*;
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -915,8 +915,8 @@ fn empty_folder_opens_with_no_harness_and_reload_picks_up_a_new_one() {
     assert!(app.catalog().items.is_empty());
     assert!(app.pkg.is_none());
     let screen = render(&mut app, 120, 30);
-    assert!(screen.contains("Harnesses"), "{screen}");
-    assert!(screen.contains("No harness loaded"), "{screen}");
+    assert!(screen.contains("Workflows"), "{screen}");
+    assert!(screen.contains("No workflow loaded"), "{screen}");
     assert!(screen.contains("lazyhand new <name>"), "{screen}");
     assert!(!screen.contains("root"), "{screen}");
     for key in [
@@ -937,23 +937,27 @@ fn empty_folder_opens_with_no_harness_and_reload_picks_up_a_new_one() {
     }
     app.dispatch(keymap::Action::Run).unwrap();
     assert!(
-        app.notice.contains("No harness loaded") || app.catalog().items.is_empty(),
+        app.notice.contains("No workflow loaded") || app.catalog().items.is_empty(),
         "{}",
         app.notice
     );
-    let harness = root.join("harnesses/demo");
-    std::fs::create_dir_all(&harness).unwrap();
+    let workflow = root.join("workflows/demo");
+    std::fs::create_dir_all(&workflow).unwrap();
     std::fs::write(
         root.join("lazyhand.toml"),
-        "[workspace]\nharnesses = ['harnesses/*']\n",
+        "[workspace]\nworkflows = ['workflows/*']\n",
     )
     .unwrap();
     std::fs::write(
-        harness.join("manifest.yaml"),
+        workflow.join("manifest.yaml"),
         "schema: lazyhand/1\nname: demo\nversion: 1.0.0\n",
     )
     .unwrap();
-    std::fs::write(harness.join("harness.lua"), "function harness.main() end\n").unwrap();
+    std::fs::write(
+        workflow.join("workflow.lua"),
+        "function workflow.main() end\n",
+    )
+    .unwrap();
     app.reload().unwrap();
     assert_eq!(app.catalog().selected().unwrap().name, "demo");
     assert!(app.pkg.is_some());
@@ -961,7 +965,7 @@ fn empty_folder_opens_with_no_harness_and_reload_picks_up_a_new_one() {
 
 #[cfg(all(feature = "remote", feature = "daemon"))]
 #[test]
-fn enter_and_r_launch_a_remote_harness_without_a_local_package() {
+fn enter_and_r_launch_a_remote_workflow_without_a_local_package() {
     use std::path::Path;
     use std::sync::Arc;
 
@@ -972,7 +976,7 @@ fn enter_and_r_launch_a_remote_harness_without_a_local_package() {
     use super::catalog::RemoteMeta;
     use super::keymap::{self, Action};
 
-    fn write_harness(dir: &Path, name: &str, inputs: &str, lua: &str) {
+    fn write_workflow(dir: &Path, name: &str, inputs: &str, lua: &str) {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(
             dir.join("manifest.yaml"),
@@ -981,7 +985,7 @@ fn enter_and_r_launch_a_remote_harness_without_a_local_package() {
             ),
         )
         .unwrap();
-        std::fs::write(dir.join("harness.lua"), lua).unwrap();
+        std::fs::write(dir.join("workflow.lua"), lua).unwrap();
     }
 
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -991,17 +995,17 @@ fn enter_and_r_launch_a_remote_harness_without_a_local_package() {
     rt.block_on(async {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("root");
-        write_harness(
+        write_workflow(
             &root.join("quick"),
             "quick",
             "",
-            "function harness.main()\n  return { ok = true }\nend\n",
+            "function workflow.main()\n  return { ok = true }\nend\n",
         );
-        write_harness(
+        write_workflow(
             &root.join("ask"),
             "ask",
             "inputs:\n  note:\n    type: string\n    required: false\n",
-            "function harness.main()\n  return { ok = true }\nend\n",
+            "function workflow.main()\n  return { ok = true }\nend\n",
         );
         let state = tmp.path().join("state");
         std::fs::create_dir_all(&state).unwrap();
@@ -1028,16 +1032,16 @@ fn enter_and_r_launch_a_remote_harness_without_a_local_package() {
             Some(Secret::new("unused")),
         )
         .unwrap();
-        let harnesses = client.harnesses().await.unwrap();
-        let metas: Vec<RemoteMeta> = harnesses
+        let workflows = client.workflows().await.unwrap();
+        let metas: Vec<RemoteMeta> = workflows
             .into_iter()
-            .map(|harness| RemoteMeta {
-                id: harness.id,
-                name: harness.name,
-                description: harness.description,
-                quarantined: harness.trust == "quarantined",
-                load_error: harness.load_error,
-                inputs: harness.inputs,
+            .map(|workflow| RemoteMeta {
+                id: workflow.id,
+                name: workflow.name,
+                description: workflow.description,
+                quarantined: workflow.trust == "quarantined",
+                load_error: workflow.load_error,
+                inputs: workflow.inputs,
             })
             .collect();
         let quick = metas
@@ -1056,7 +1060,7 @@ fn enter_and_r_launch_a_remote_harness_without_a_local_package() {
         assert!(launched.pkg.is_none());
         let shown = render(&mut launched, 120, 30);
         assert!(shown.contains("local/quick"), "{shown}");
-        assert!(!shown.contains("No harness loaded"), "{shown}");
+        assert!(!shown.contains("No workflow loaded"), "{shown}");
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         assert_eq!(
             keymap::resolve(&launched, key(KeyCode::Char('r'))),
@@ -1103,7 +1107,7 @@ fn remote_prompt_closes_when_answered_elsewhere_or_expired() {
 
     use super::catalog::RemoteMeta;
 
-    fn write_harness(dir: &Path, name: &str, lua: &str, extra: &str) {
+    fn write_workflow(dir: &Path, name: &str, lua: &str, extra: &str) {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(
             dir.join("manifest.yaml"),
@@ -1112,7 +1116,7 @@ fn remote_prompt_closes_when_answered_elsewhere_or_expired() {
             ),
         )
         .unwrap();
-        std::fs::write(dir.join("harness.lua"), lua).unwrap();
+        std::fs::write(dir.join("workflow.lua"), lua).unwrap();
     }
 
     async fn wait_for(app: &mut App, pred: impl Fn(&App) -> bool) {
@@ -1134,16 +1138,16 @@ fn remote_prompt_closes_when_answered_elsewhere_or_expired() {
     rt.block_on(async {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("root");
-        write_harness(
+        write_workflow(
             &root.join("permit"),
             "permit",
-            "function harness.main()\n  local access = permissions.request { action = \"fs.read\", path = \".\", reason = \"inspect\" }\n  return { status = access.status }\nend\n",
+            "function workflow.main()\n  local access = permissions.request { action = \"fs.read\", path = \".\", reason = \"inspect\" }\n  return { status = access.status }\nend\n",
             "approvals:\n  rules:\n    - action: fs.read\n      effect: ask\n",
         );
-        write_harness(
+        write_workflow(
             &root.join("expire"),
             "expire",
-            "function harness.main()\n  local reply = input.ask { prompt = \"Approve deploy?\", timeout = \"1s\" }\n  return { status = reply.status }\nend\n",
+            "function workflow.main()\n  local reply = input.ask { prompt = \"Approve deploy?\", timeout = \"1s\" }\n  return { status = reply.status }\nend\n",
             "",
         );
         let state = tmp.path().join("state");
@@ -1171,16 +1175,16 @@ fn remote_prompt_closes_when_answered_elsewhere_or_expired() {
             Some(Secret::new("unused")),
         )
         .unwrap();
-        let harnesses = client.harnesses().await.unwrap();
-        let metas: Vec<RemoteMeta> = harnesses
+        let workflows = client.workflows().await.unwrap();
+        let metas: Vec<RemoteMeta> = workflows
             .into_iter()
-            .map(|harness| RemoteMeta {
-                id: harness.id,
-                name: harness.name,
-                description: harness.description,
-                quarantined: harness.trust == "quarantined",
-                load_error: harness.load_error,
-                inputs: harness.inputs,
+            .map(|workflow| RemoteMeta {
+                id: workflow.id,
+                name: workflow.name,
+                description: workflow.description,
+                quarantined: workflow.trust == "quarantined",
+                load_error: workflow.load_error,
+                inputs: workflow.inputs,
             })
             .collect();
 
@@ -1190,7 +1194,7 @@ fn remote_prompt_closes_when_answered_elsewhere_or_expired() {
             .items
             .iter()
             .position(|item| item.name == "local/permit")
-            .expect("permit harness");
+            .expect("permit workflow");
         answered.select(permit);
         press(&mut answered, KeyCode::Char('r'));
         wait_for(&mut answered, |app| app.prompt().is_some()).await;
@@ -1214,7 +1218,7 @@ fn remote_prompt_closes_when_answered_elsewhere_or_expired() {
             .items
             .iter()
             .position(|item| item.name == "local/expire")
-            .expect("expire harness");
+            .expect("expire workflow");
         expired.select(expire);
         press(&mut expired, KeyCode::Char('r'));
         wait_for(&mut expired, |app| app.prompt().is_some()).await;
@@ -1225,7 +1229,7 @@ fn remote_prompt_closes_when_answered_elsewhere_or_expired() {
 
 #[cfg(all(feature = "remote", feature = "daemon"))]
 #[test]
-fn remote_harness_loads_the_daemon_workflow_graph() {
+fn remote_workflow_loads_the_daemon_graph() {
     use std::path::Path;
     use std::sync::Arc;
 
@@ -1234,7 +1238,7 @@ fn remote_harness_loads_the_daemon_workflow_graph() {
 
     use super::catalog::RemoteMeta;
 
-    fn write_harness(dir: &Path) {
+    fn write_workflow(dir: &Path) {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(
             dir.join("manifest.yaml"),
@@ -1242,8 +1246,8 @@ fn remote_harness_loads_the_daemon_workflow_graph() {
         )
         .unwrap();
         std::fs::write(
-            dir.join("harness.lua"),
-            "function harness.main()\n  step(\"collect_data\", function() return true end)\nend\n",
+            dir.join("workflow.lua"),
+            "function workflow.main()\n  step(\"collect_data\", function() return true end)\nend\n",
         )
         .unwrap();
     }
@@ -1267,7 +1271,7 @@ fn remote_harness_loads_the_daemon_workflow_graph() {
     rt.block_on(async {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("root");
-        write_harness(&root.join("graphy"));
+        write_workflow(&root.join("graphy"));
         let state = tmp.path().join("state");
         std::fs::create_dir_all(&state).unwrap();
         let config = tmp.path().join("lazyhand.toml");
@@ -1293,21 +1297,21 @@ fn remote_harness_loads_the_daemon_workflow_graph() {
             Some(Secret::new("unused")),
         )
         .unwrap();
-        let harnesses = client.harnesses().await.unwrap();
-        let metas: Vec<RemoteMeta> = harnesses
+        let workflows = client.workflows().await.unwrap();
+        let metas: Vec<RemoteMeta> = workflows
             .into_iter()
-            .map(|harness| RemoteMeta {
-                id: harness.id,
-                name: harness.name,
-                description: harness.description,
-                quarantined: harness.trust == "quarantined",
-                load_error: harness.load_error,
-                inputs: harness.inputs,
+            .map(|workflow| RemoteMeta {
+                id: workflow.id,
+                name: workflow.name,
+                description: workflow.description,
+                quarantined: workflow.trust == "quarantined",
+                load_error: workflow.load_error,
+                inputs: workflow.inputs,
             })
             .collect();
         let mut app = App::remote(Catalog::remote(metas), Arc::new(client));
         wait_for(&mut app, |app| {
-            app.workflow.snapshot().is_some_and(|snap| {
+            app.graph.snapshot().is_some_and(|snap| {
                 snap.nodes
                     .iter()
                     .any(|node| node.node.label.to_ascii_lowercase().contains("collect"))
@@ -1331,7 +1335,7 @@ fn remote_history_attaches_without_cancelling_on_leave() {
     use super::catalog::RemoteMeta;
     use super::keymap::{self, Action};
 
-    fn write_harness(dir: &Path) {
+    fn write_workflow(dir: &Path) {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(
             dir.join("manifest.yaml"),
@@ -1339,8 +1343,8 @@ fn remote_history_attaches_without_cancelling_on_leave() {
         )
         .unwrap();
         std::fs::write(
-            dir.join("harness.lua"),
-            "function harness.main()\n  local reply = input.ask { prompt = \"Approve deploy?\", timeout = \"30s\" }\n  return { status = reply.status, value = reply.value }\nend\n",
+            dir.join("workflow.lua"),
+            "function workflow.main()\n  local reply = input.ask { prompt = \"Approve deploy?\", timeout = \"30s\" }\n  return { status = reply.status, value = reply.value }\nend\n",
         )
         .unwrap();
     }
@@ -1364,7 +1368,7 @@ fn remote_history_attaches_without_cancelling_on_leave() {
     rt.block_on(async {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("root");
-        write_harness(&root.join("ask"));
+        write_workflow(&root.join("ask"));
         let state = tmp.path().join("state");
         std::fs::create_dir_all(&state).unwrap();
         let config = tmp.path().join("lazyhand.toml");
@@ -1398,16 +1402,16 @@ fn remote_history_attaches_without_cancelling_on_leave() {
             }
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
-        let harnesses = client.harnesses().await.unwrap();
-        let metas: Vec<RemoteMeta> = harnesses
+        let workflows = client.workflows().await.unwrap();
+        let metas: Vec<RemoteMeta> = workflows
             .into_iter()
-            .map(|harness| RemoteMeta {
-                id: harness.id,
-                name: harness.name,
-                description: harness.description,
-                quarantined: harness.trust == "quarantined",
-                load_error: harness.load_error,
-                inputs: harness.inputs,
+            .map(|workflow| RemoteMeta {
+                id: workflow.id,
+                name: workflow.name,
+                description: workflow.description,
+                quarantined: workflow.trust == "quarantined",
+                load_error: workflow.load_error,
+                inputs: workflow.inputs,
             })
             .collect();
         let mut app = App::remote(Catalog::remote(metas), Arc::new(client.clone()));
@@ -1437,8 +1441,8 @@ fn remote_history_attaches_without_cancelling_on_leave() {
         );
         let record = client.run(&started.id).await.unwrap();
         assert_eq!(record.status, "running", "{record:?}");
-        assert!(app.workflow.frozen());
-        let snapshot = app.workflow.snapshot().expect("snapshot");
+        assert!(app.graph.frozen());
+        let snapshot = app.graph.snapshot().expect("snapshot");
         assert!(
             snapshot.nodes.iter().any(|node| {
                 matches!(
@@ -1471,7 +1475,7 @@ fn remote_history_attaches_without_cancelling_on_leave() {
 #[cfg(feature = "remote")]
 #[test]
 fn remote_reset_does_not_reapply_activity() {
-    use lazyhand_telemetry::{EventKind, WorkflowEvent};
+    use lazyhand_telemetry::{EventKind, GraphEvent};
 
     let catalog = Catalog::remote(vec![super::catalog::RemoteMeta {
         id: "local/demo".into(),
@@ -1482,7 +1486,7 @@ fn remote_reset_does_not_reapply_activity() {
         inputs: json!({}),
     }]);
     let mut app = App::new(catalog, None);
-    let event = WorkflowEvent {
+    let event = GraphEvent {
         event: EventKind::OutputMessage,
         data: json!({"message": "once-only"}),
         v: 1,
@@ -1493,10 +1497,10 @@ fn remote_reset_does_not_reapply_activity() {
         trace_id: "trace".into(),
         span_id: "span".into(),
     };
-    app.workflow.apply(&event);
+    app.graph.apply(&event);
     app.activity.event(&event);
     app.apply_remote_reset();
-    app.workflow.apply(&event);
+    app.graph.apply(&event);
     app.activity.event(&event);
     let shown = render(&mut app, 100, 30);
     assert_eq!(shown.matches("once-only").count(), 1, "{shown}");
@@ -1507,20 +1511,20 @@ fn remote_reset_does_not_reapply_activity() {
 fn empty_remote_catalog_opens_with_an_overview_hint() {
     let mut app = App::new(Catalog::remote(Vec::new()), None);
     let shown = render(&mut app, 120, 30);
-    assert!(shown.contains("Harnesses"), "{shown}");
+    assert!(shown.contains("Workflows"), "{shown}");
     assert!(shown.contains("Empty catalog"), "{shown}");
-    assert!(shown.contains("Add a harness to the daemon."), "{shown}");
+    assert!(shown.contains("Add a workflow to the daemon."), "{shown}");
     assert!(!shown.contains("Empty workspace"), "{shown}");
-    assert!(!shown.contains("No harness loaded"), "{shown}");
+    assert!(!shown.contains("No workflow loaded"), "{shown}");
     assert_eq!(app.status, "Empty catalog");
 }
 
 #[test]
-fn cancelled_and_interrupted_runs_settle_the_workflow_graph() {
-    use lazyhand_telemetry::{EventKind, NodeStatus, WorkflowEvent};
+fn cancelled_and_interrupted_runs_settle_the_graph() {
+    use lazyhand_telemetry::{EventKind, GraphEvent, NodeStatus};
 
     fn started(app: &mut App) {
-        app.workflow.apply(&WorkflowEvent {
+        app.graph.apply(&GraphEvent {
             v: 1,
             seq: 1,
             ts_ms: 1,
@@ -1531,7 +1535,7 @@ fn cancelled_and_interrupted_runs_settle_the_workflow_graph() {
             event: EventKind::RunStarted,
             data: json!({}),
         });
-        app.workflow.apply(&WorkflowEvent {
+        app.graph.apply(&GraphEvent {
             v: 1,
             seq: 2,
             ts_ms: 2,
@@ -1545,7 +1549,7 @@ fn cancelled_and_interrupted_runs_settle_the_workflow_graph() {
     }
 
     fn assert_settled(app: &mut App, label: &str) {
-        let snapshot = app.workflow.snapshot().expect("snapshot");
+        let snapshot = app.graph.snapshot().expect("snapshot");
         let step = snapshot
             .nodes
             .iter()
@@ -1571,12 +1575,12 @@ fn cancelled_and_interrupted_runs_settle_the_workflow_graph() {
 
     let (_tmp, mut cancelled) = fixture();
     started(&mut cancelled);
-    cancelled.workflow.finish_root("cancelled");
+    cancelled.graph.finish_root("cancelled");
     assert_settled(&mut cancelled, "cancelled");
 
     let (_tmp, mut interrupted) = fixture();
     started(&mut interrupted);
-    interrupted.workflow.apply(&WorkflowEvent {
+    interrupted.graph.apply(&GraphEvent {
         v: 1,
         seq: 3,
         ts_ms: 3,
@@ -1591,7 +1595,7 @@ fn cancelled_and_interrupted_runs_settle_the_workflow_graph() {
 
     let (_tmp, mut left) = fixture();
     started(&mut left);
-    let snapshot = left.workflow.snapshot().expect("snapshot");
+    let snapshot = left.graph.snapshot().expect("snapshot");
     assert!(
         snapshot
             .nodes
@@ -1604,10 +1608,10 @@ fn cancelled_and_interrupted_runs_settle_the_workflow_graph() {
 #[cfg(feature = "remote")]
 #[test]
 fn freezing_a_left_run_stops_the_graph_spinner() {
-    use lazyhand_telemetry::{EventKind, NodeStatus, WorkflowEvent};
+    use lazyhand_telemetry::{EventKind, GraphEvent, NodeStatus};
 
     let (_tmp, mut app) = fixture();
-    app.workflow.apply(&WorkflowEvent {
+    app.graph.apply(&GraphEvent {
         v: 1,
         seq: 1,
         ts_ms: 1,
@@ -1618,7 +1622,7 @@ fn freezing_a_left_run_stops_the_graph_spinner() {
         event: EventKind::RunStarted,
         data: json!({}),
     });
-    app.workflow.apply(&WorkflowEvent {
+    app.graph.apply(&GraphEvent {
         v: 1,
         seq: 2,
         ts_ms: 2,
@@ -1644,10 +1648,10 @@ fn freezing_a_left_run_stops_the_graph_spinner() {
         ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧'].contains(&mark(&spinning)),
         "{spinning}"
     );
-    app.workflow.freeze();
+    app.graph.freeze();
     let frozen = render(&mut app, 120, 30);
     assert_eq!(mark(&frozen), '○', "{frozen}");
-    let snapshot = app.workflow.snapshot().expect("snapshot");
+    let snapshot = app.graph.snapshot().expect("snapshot");
     assert!(
         snapshot
             .nodes

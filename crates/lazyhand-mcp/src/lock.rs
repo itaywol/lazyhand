@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use indexmap::IndexMap;
-use lazyhand_format::{HarnessPackage, McpAllow};
+use lazyhand_format::{McpAllow, WorkflowPackage};
 use lazyhand_secrets::{Redactor, SecretProvider};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -131,7 +131,7 @@ pub fn verify_declared(
             error: true,
             code: "mcp.lock_missing",
             message:
-                "harness declares mcp tools but mcp.lock.json is missing; run `lazyhand mcp lock`"
+                "workflow declares mcp tools but mcp.lock.json is missing; run `lazyhand mcp lock`"
                     .into(),
         }];
     };
@@ -196,15 +196,15 @@ pub fn verify_declared(
     issues
 }
 
-pub async fn write_harness_lock(
+pub async fn write_workflow_lock(
     dir: &Path,
     secrets: Arc<dyn SecretProvider>,
 ) -> Result<McpLock, String> {
     let utf8 = camino::Utf8Path::from_path(dir)
-        .ok_or_else(|| format!("harness path `{}` is not UTF-8", dir.display()))?;
-    let pkg = HarnessPackage::load(utf8).map_err(|err| err.to_string())?;
+        .ok_or_else(|| format!("workflow path `{}` is not UTF-8", dir.display()))?;
+    let pkg = WorkflowPackage::load(utf8).map_err(|err| err.to_string())?;
     if pkg.manifest.mcp.is_empty() {
-        return Err("harness declares no mcp tools".into());
+        return Err("workflow declares no mcp tools".into());
     }
     let hub = McpHub::load(dir, secrets);
     if let Some(err) = hub.load_error() {

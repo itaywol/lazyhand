@@ -4,7 +4,7 @@
 use std::process::Command;
 
 use assert_cmd::Command as AssertCommand;
-use lazyhand_testkit::TempHarness;
+use lazyhand_testkit::TempWorkflow;
 use predicates::prelude::*;
 use serde_json::{Value, json};
 
@@ -12,9 +12,9 @@ const BIN: &str = env!("CARGO_BIN_EXE_lazyhand");
 
 #[test]
 fn pipes_stay_plain_and_headless_input_falls_back_only_by_request() {
-    let h = TempHarness::builder()
+    let h = TempWorkflow::builder()
         .manifest("schema: lazyhand/1\nname: demo\nversion: 1.0.0\ninputs:\n  task: { type: string }\n")
-        .lua(r#"function harness.main(inputs)
+        .lua(r#"function workflow.main(inputs)
   local a = input.ask { prompt = "First", default = "unused" }
   local b = input.ask { prompt = "Second", type = "confirm", default = false, fallback_default = true }
   return { task = inputs.task, first = a.status, second = b.status, value = b.value }
@@ -55,9 +55,9 @@ end"#).build();
 #[cfg(unix)]
 #[test]
 fn terminal_run_prompts_persists_and_restores_the_screen() {
-    let h = TempHarness::builder()
+    let h = TempWorkflow::builder()
         .manifest("schema: lazyhand/1\nname: demo\nversion: 1.0.0\nlimits:\n  folders:\n    read: ['./']\napprovals:\n  rules:\n    - action: fs.read\n")
-        .lua(r#"function harness.main()
+        .lua(r#"function workflow.main()
   --- Collect answer
   return step("answer", function()
     local answer = input.ask { prompt = "Private answer?", secret = true }
@@ -68,7 +68,7 @@ end"#).build();
     std::fs::write(h.root().join("data.txt"), "finished-reading").unwrap();
     std::fs::write(
         h.root().join("lazyhand.toml"),
-        "[workspace]\nharnesses = ['.']\n[approvals]\nchannel = 'terminal'\n",
+        "[workspace]\nworkflows = ['.']\n[approvals]\nchannel = 'terminal'\n",
     )
     .unwrap();
     let script = r#"

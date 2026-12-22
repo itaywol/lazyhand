@@ -8,8 +8,8 @@ use tokio::sync::mpsc;
 pub const DEFAULT_DEBOUNCE_MS: u64 = 200;
 
 /// Returns `true` if a filesystem change should trigger `check --watch` or `run --hot`.
-pub fn is_watched_path(harness_root: &Path, extra_configs: &[PathBuf], changed: &Path) -> bool {
-    let canon_root = canonicalize_lossy(harness_root);
+pub fn is_watched_path(workflow_root: &Path, extra_configs: &[PathBuf], changed: &Path) -> bool {
+    let canon_root = canonicalize_lossy(workflow_root);
     let norm_changed = canonicalize_lossy(changed);
 
     for cfg in extra_configs {
@@ -34,7 +34,7 @@ pub fn is_watched_path(harness_root: &Path, extra_configs: &[PathBuf], changed: 
         .unwrap_or("");
 
     if first == "manifest.yaml"
-        || first == "harness.lua"
+        || first == "workflow.lua"
         || first == "prompts"
         || first == "tests"
         || first == "overrides"
@@ -81,14 +81,14 @@ pub struct WatcherHandle {
     _debouncer: Debouncer<notify::RecommendedWatcher>,
 }
 
-/// Start a debounced filesystem watcher for `harness_root` and optional config files.
+/// Start a debounced filesystem watcher for `workflow_root` and optional config files.
 pub fn start_debounced_watcher(
-    harness_root: PathBuf,
+    workflow_root: PathBuf,
     extra_configs: Vec<PathBuf>,
     debounce_ms: u64,
 ) -> Result<(WatcherHandle, mpsc::UnboundedReceiver<PathBuf>), String> {
     let (tx, rx) = mpsc::unbounded_channel();
-    let root_clone = harness_root.clone();
+    let root_clone = workflow_root.clone();
     let configs_clone = extra_configs.clone();
 
     let mut debouncer = new_debouncer(
@@ -112,8 +112,8 @@ pub fn start_debounced_watcher(
 
     debouncer
         .watcher()
-        .watch(&harness_root, RecursiveMode::Recursive)
-        .map_err(|e| format!("failed to watch {}: {e}", harness_root.display()))?;
+        .watch(&workflow_root, RecursiveMode::Recursive)
+        .map_err(|e| format!("failed to watch {}: {e}", workflow_root.display()))?;
 
     for cfg in &extra_configs {
         if let Some(parent) = cfg.parent()

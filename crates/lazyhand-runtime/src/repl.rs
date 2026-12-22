@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-use lazyhand_format::{HarnessPackage, Workspace};
+use lazyhand_format::{WorkflowPackage, Workspace};
 use lazyhand_policy::{ApprovalChannel, PathResolver, PolicyEngine};
 use lazyhand_secrets::Redactor;
 use lazyhand_telemetry::{MemoryEventSink, TraceRecorder, TtyProgressSink};
@@ -10,7 +10,7 @@ use mlua::{Lua, LuaSerdeExt, Value as LuaValue};
 use serde_json::Value as JsonValue;
 use tokio_util::sync::CancellationToken;
 
-use crate::capabilities::subharness::install_harness_run;
+use crate::capabilities::subworkflow::install_workflow_run;
 use crate::capabilities::{CapabilityCx, install_fault_guards, register_all_capabilities};
 use crate::engine::{RunMode, Runtime};
 use crate::error::RuntimeError;
@@ -55,10 +55,10 @@ impl ReplSession {
 }
 
 impl Runtime {
-    /// Build a dry-run Lua REPL session loaded with the harness and capabilities.
+    /// Build a dry-run Lua REPL session loaded with the workflow and capabilities.
     pub fn build_repl_session(
         &self,
-        pkg: &HarnessPackage,
+        pkg: &WorkflowPackage,
         provider_override: Option<String>,
         approval_channel: Option<Arc<dyn ApprovalChannel>>,
     ) -> Result<ReplSession, RuntimeError> {
@@ -107,7 +107,7 @@ impl Runtime {
             sensitive_input_values: HashSet::new(),
             depth: 0,
             max_depth: 0,
-            harness_dir: ".".into(),
+            workflow_dir: ".".into(),
             approval_channel,
             terminal_channel: None,
             companion_channel: None,
@@ -130,10 +130,10 @@ impl Runtime {
 
         register_all_capabilities(&lua, Arc::clone(&cx))?;
 
-        let harness_tbl = lua.create_table()?;
-        harness_tbl.set("config", lua.create_function(|_, _: LuaValue| Ok(()))?)?;
-        install_harness_run(&lua, &harness_tbl, Arc::clone(&cx))?;
-        lua.globals().set("harness", harness_tbl)?;
+        let workflow_tbl = lua.create_table()?;
+        workflow_tbl.set("config", lua.create_function(|_, _: LuaValue| Ok(()))?)?;
+        install_workflow_run(&lua, &workflow_tbl, Arc::clone(&cx))?;
+        lua.globals().set("workflow", workflow_tbl)?;
         install_fault_guards(&lua, &cx)?;
 
         lua.load(&pkg.lua_source.text)

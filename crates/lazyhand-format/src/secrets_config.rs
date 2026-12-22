@@ -101,7 +101,7 @@ mod tests {
     #[test]
     fn disabled_by_default_and_enabled_inserts_before_keychain() {
         assert!(
-            secrets_from_toml("[workspace]\nharnesses = [\".\"]\n")
+            secrets_from_toml("[workspace]\nworkflows = [\".\"]\n")
                 .unwrap()
                 .is_none()
         );
@@ -188,7 +188,7 @@ OPENAI_API_KEY = "op://Example/OpenAI/credential"
         let root = camino::Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).unwrap();
         std::fs::write(
             root.join("lazyhand.toml"),
-            "[workspace]\nharnesses = [\".\"]\n\n[secrets.onepassword]\nenabled = true\nvault = \"Example\"\n",
+            "[workspace]\nworkflows = [\".\"]\n\n[secrets.onepassword]\nenabled = true\nvault = \"Example\"\n",
         )
         .unwrap();
         let secrets = crate::Workspace::at(&root).secrets().unwrap().unwrap();

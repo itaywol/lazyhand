@@ -103,8 +103,8 @@ fn standalone(dir: &Path, label: &str) {
     )
     .unwrap();
     fs::write(
-        dir.join("harness.lua"),
-        format!("function harness.main()\n  return {{ source = '{label}' }}\nend\n"),
+        dir.join("workflow.lua"),
+        format!("function workflow.main()\n  return {{ source = '{label}' }}\nend\n"),
     )
     .unwrap();
 }
@@ -176,7 +176,7 @@ fn no_workspaces_or_workflows_have_no_synthetic_entries() {
         let mut app = App::from_catalogs(catalogs, None);
         let screen = render(&mut app, 120, 30);
         assert!(
-            screen.contains("Harnesses") && !screen.contains("root"),
+            screen.contains("Workflows") && !screen.contains("root"),
             "{screen}"
         );
         assert_eq!(app.item_count(), 0);
@@ -185,18 +185,18 @@ fn no_workspaces_or_workflows_have_no_synthetic_entries() {
 
 #[cfg(all(feature = "remote", feature = "daemon"))]
 #[tokio::test]
-async fn daemon_clients_isolate_approvals_and_history_with_the_same_harness_id() {
+async fn daemon_clients_isolate_approvals_and_history_with_the_same_workflow_id() {
     use lazyhand_daemon::{DaemonOptions, RunningDaemon};
     use lazyhand_secrets::MapSecretProvider;
     use std::sync::Arc;
 
     async fn daemon(dir: &Path, token: &str) -> RunningDaemon {
-        let harness = dir.join("harnesses/demo");
-        fs::create_dir_all(&harness).unwrap();
-        fs::write(harness.join("manifest.yaml"), "schema: lazyhand/1\nname: demo\nversion: 1.0.0\napprovals:\n  rules:\n    - action: fs.read\n      effect: ask\n").unwrap();
-        fs::write(harness.join("harness.lua"), "function harness.main()\n  local grant = permissions.request { action = 'fs.read', path = '.', reason = 'inspect' }\n  return { status = grant.status }\nend\n").unwrap();
+        let workflow = dir.join("workflows/demo");
+        fs::create_dir_all(&workflow).unwrap();
+        fs::write(workflow.join("manifest.yaml"), "schema: lazyhand/1\nname: demo\nversion: 1.0.0\napprovals:\n  rules:\n    - action: fs.read\n      effect: ask\n").unwrap();
+        fs::write(workflow.join("workflow.lua"), "function workflow.main()\n  local grant = permissions.request { action = 'fs.read', path = '.', reason = 'inspect' }\n  return { status = grant.status }\nend\n").unwrap();
         let config = dir.join("lazyhand.toml");
-        fs::write(&config, "[daemon]\nstate_dir = 'state'\nroots = [{ id = 'shared', path = 'harnesses' }]\n[daemon.auth]\nmethods = ['bearer']\n[daemon.auth.bearer]\ntoken_secret = 'AUTH'\n").unwrap();
+        fs::write(&config, "[daemon]\nstate_dir = 'state'\nroots = [{ id = 'shared', path = 'workflows' }]\n[daemon.auth]\nmethods = ['bearer']\n[daemon.auth.bearer]\ntoken_secret = 'AUTH'\n").unwrap();
         lazyhand_daemon::serve(DaemonOptions {
             config: Some(config),
             bind: Some("127.0.0.1:0".into()),

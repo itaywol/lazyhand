@@ -147,30 +147,30 @@ impl App {
             Resize(delta) => self.view.resize(delta),
             Sidebar => self.view.toggle_sidebar(self.live.is_some()),
             Details => self.view.toggle_details(),
-            Graph => self.workflow.toggle_view(),
-            Canvas => self.workflow.toggle_canvas(),
+            Graph => self.graph.toggle_view(),
+            Canvas => self.graph.toggle_canvas(),
             InspectNode => {
-                self.workflow.inspect();
+                self.graph.inspect();
                 self.overlay = Some(Overlay::Node(Viewport::default()));
             }
-            Scale(more) => self.workflow.zoom(more),
-            Pan(x, y) => self.workflow.pan(x, y),
-            Fold => self.workflow.toggle_children(),
-            GraphLine(n) if self.workflow.canvas() && self.view.focus != Focus::Workflow => {
-                self.view.focus = Focus::Workflow;
-                self.workflow.select(0, n);
+            Scale(more) => self.graph.zoom(more),
+            Pan(x, y) => self.graph.pan(x, y),
+            Fold => self.graph.toggle_children(),
+            GraphLine(n) if self.graph.canvas() && self.view.focus != Focus::Graph => {
+                self.view.focus = Focus::Graph;
+                self.graph.select(0, n);
             }
-            GraphLine(n) => self.workflow.select(n, 0),
-            Line(n) if self.doc().is_none() && self.view.focus == Focus::Workflow => {
-                self.workflow.select(0, n)
+            GraphLine(n) => self.graph.select(n, 0),
+            Line(n) if self.doc().is_none() && self.view.focus == Focus::Graph => {
+                self.graph.select(0, n)
             }
-            Page(n) if self.doc().is_none() && self.view.focus == Focus::Workflow => {
-                self.workflow.page(n)
+            Page(n) if self.doc().is_none() && self.view.focus == Focus::Graph => {
+                self.graph.page(n)
             }
             Line(n) => self.scroll().lines(n),
             Page(n) => self.scroll().pages(n),
             Follow => {
-                self.workflow.follow();
+                self.graph.follow();
                 self.activity.scroll(self.view.showing_details()).follow();
             }
             _ if self.live.is_some() => {}
@@ -179,16 +179,16 @@ impl App {
                 self.select_flat(next(self.flat_index(), self.item_count(), forward))
             }
             Reload => self.reload()?,
-            Harnesses | Promote | Discard | EditFile | Target | Review | Inspector | History
+            Workflows | Promote | Discard | EditFile | Target | Review | Inspector | History
             | Run
                 if self.catalog().items.is_empty() =>
             {
                 self.notice =
-                    "No harness loaded · create one with lazyhand new <name>, or open a workspace"
+                    "No workflow loaded · create one with lazyhand new <name>, or open a workspace"
                         .into();
             }
-            Harnesses => {
-                let mut picker = super::Picker::new(Menu::Harnesses);
+            Workflows => {
+                let mut picker = super::Picker::new(Menu::Workflows);
                 picker.choice = self.flat_index();
                 self.overlay = Some(Overlay::Picker(picker));
             }
@@ -202,7 +202,7 @@ impl App {
                 let other: Vec<_> = (0..self.catalog().items.len())
                     .filter(|i| *i != self.catalog().index)
                     .collect();
-                ensure!(!other.is_empty(), "No other workspace harnesses");
+                ensure!(!other.is_empty(), "No other workspace workflows");
                 self.show(Menu::Actions(other));
             }
             Review => {
@@ -224,11 +224,11 @@ impl App {
                 #[cfg(feature = "remote")]
                 if let Some(meta) = &self.catalog().selected()?.remote {
                     let client = self.catalog().client()?;
-                    let harness = meta.id.clone();
+                    let workflow = meta.id.clone();
                     let (tx, rx) = tokio::sync::oneshot::channel();
                     self.history_loading = Some(rx);
                     tokio::spawn(async move {
-                        let _ = tx.send(catalog::history::remote(&client, &harness).await);
+                        let _ = tx.send(catalog::history::remote(&client, &workflow).await);
                     });
                     return Ok(Effect::None);
                 }
@@ -264,18 +264,16 @@ impl App {
     fn choose(&mut self, menu: Menu, choice: usize) -> Result<Effect> {
         if self.catalog().items.is_empty() {
             self.notice =
-                "No harness loaded · create one with lazyhand new <name>, or open a workspace"
+                "No workflow loaded · create one with lazyhand new <name>, or open a workspace"
                     .into();
             return Ok(Effect::None);
         }
         let item = self.catalog().selected()?;
         match menu {
-            Menu::Harnesses => self.select_flat(choice),
+            Menu::Workflows => self.select_flat(choice),
             Menu::Edit => {
                 let path = if choice == 1 {
                     item.dir.join("manifest.yaml")
-                } else if item.dir.join("harness.lua").is_file() {
-                    item.dir.join("harness.lua")
                 } else {
                     item.dir.join("workflow.lua")
                 };
@@ -298,7 +296,7 @@ impl App {
                     .collect();
                 ensure!(
                     !names.is_empty(),
-                    "This harness has no input accepting a harness name or path"
+                    "This workflow has no input accepting a workflow name or path"
                 );
                 self.show(Menu::Inputs { runner, names });
             }
@@ -325,13 +323,13 @@ impl App {
                     return self.follow_remote(id).map(|()| Effect::None);
                 }
                 let events = read_events(&run.path)?;
-                self.workflow
+                self.graph
                     .reset(Some(graph::load_graph(&item.load()?, true)?));
                 self.activity = Default::default();
                 self.activity.detail(run.label.clone());
                 self.view.close_details();
                 self.view.replay = true;
-                self.view.focus = Focus::Workflow;
+                self.view.focus = Focus::Graph;
                 for event in &events {
                     self.event(event);
                 }

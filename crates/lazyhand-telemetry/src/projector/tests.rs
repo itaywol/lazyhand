@@ -3,14 +3,14 @@ use serde_json::json;
 use super::*;
 use EventKind::*;
 
-fn graph(nodes: Vec<Value>) -> WorkflowGraph {
+fn graph(nodes: Vec<Value>) -> Graph {
     let nodes: Vec<_> = nodes
         .into_iter()
         .enumerate()
         .map(|(i, mut node)| {
             node["id"] = json!(format!("n{i}"));
             node["label"] = node["kind"].clone();
-            node["file"] = json!("harness.lua");
+            node["file"] = json!("workflow.lua");
             node["line_start"] = json!(i + 1);
             node["line_end"] = json!(if node["kind"] == "step" { 10 } else { i + 1 });
             if node["meta"].is_null() {
@@ -20,13 +20,13 @@ fn graph(nodes: Vec<Value>) -> WorkflowGraph {
         })
         .collect();
     serde_json::from_value(json!({
-        "v": 1, "harness": "demo", "version": "0.1.0", "nodes": nodes, "edges": [],
+        "v": 1, "workflow": "demo", "version": "0.1.0", "nodes": nodes, "edges": [],
     }))
     .unwrap()
 }
 
-fn event(kind: EventKind, id: &str, parent: &str, data: Value) -> WorkflowEvent {
-    WorkflowEvent {
+fn event(kind: EventKind, id: &str, parent: &str, data: Value) -> GraphEvent {
+    GraphEvent {
         v: 1,
         seq: 1,
         ts_ms: 50,
@@ -117,14 +117,14 @@ fn nested_usage_belongs_to_the_caller_even_when_collapsed() {
     for expanded in [true, false] {
         let mut p = GraphProjector::new(graph(vec![
             judge.clone(),
-            json!({"kind":"subharness","meta":{"target":"./c"},"subgraph":expanded.then_some(&child)}),
+            json!({"kind":"subworkflow","meta":{"target":"./c"},"subgraph":expanded.then_some(&child)}),
         ]));
         p.apply(&event(RunStarted, "root", "", json!({})));
         p.apply(&event(
             CapabilityStarted,
             "call",
             "root",
-            json!({"action":"harness.run","target":"./c"}),
+            json!({"action":"workflow.run","target":"./c"}),
         ));
         for mut e in [
             event(RunStarted, "child", "call", json!({})),
@@ -176,7 +176,7 @@ fn step_free_interactions_bind_by_position_and_preserve_approval_ancestry() {
         FlowLine,
         "l",
         "r",
-        json!({"file":"harness.lua","line":2}),
+        json!({"file":"workflow.lua","line":2}),
     ));
     p.apply(&event(
         InteractionRequested,
@@ -350,7 +350,7 @@ fn agent_tool_calls_build_a_live_subgraph_for_replay_and_steps() {
     );
 }
 
-fn harness_approval_graph() -> WorkflowGraph {
+fn workflow_approval_graph() -> Graph {
     graph(vec![
         json!({"kind":"step","meta":{"id":"work"}}),
         json!({"kind":"capability","meta":{"action":"fs.read"}}),
@@ -358,7 +358,7 @@ fn harness_approval_graph() -> WorkflowGraph {
     ])
 }
 
-fn apply_harness_approval(
+fn apply_workflow_approval(
     p: &mut GraphProjector,
     cap: &str,
     approval: &str,
@@ -407,11 +407,11 @@ fn apply_harness_approval(
 }
 
 #[test]
-fn harness_approval_source_follows_the_capability_span() {
-    let mut p = GraphProjector::new(harness_approval_graph());
+fn workflow_approval_source_follows_the_capability_span() {
+    let mut p = GraphProjector::new(workflow_approval_graph());
     p.apply(&event(RunStarted, "r", "", json!({})));
     p.apply(&event(StepStarted, "s", "r", json!({"name":"work"})));
-    apply_harness_approval(&mut p, "c", "p", "fs.read", "approved", Some("telegram"));
+    apply_workflow_approval(&mut p, "c", "p", "fs.read", "approved", Some("telegram"));
     p.apply(&event(StepFinished, "s", "r", json!({})));
     p.apply(&event(RunFinished, "r", "", json!({})));
 
@@ -432,11 +432,11 @@ fn harness_approval_source_follows_the_capability_span() {
 }
 
 #[test]
-fn denied_harness_approval_keeps_the_answering_channel() {
-    let mut p = GraphProjector::new(harness_approval_graph());
+fn denied_workflow_approval_keeps_the_answering_channel() {
+    let mut p = GraphProjector::new(workflow_approval_graph());
     p.apply(&event(RunStarted, "r", "", json!({})));
     p.apply(&event(StepStarted, "s", "r", json!({"name":"work"})));
-    apply_harness_approval(&mut p, "c", "p", "fs.read", "denied", Some("terminal"));
+    apply_workflow_approval(&mut p, "c", "p", "fs.read", "denied", Some("terminal"));
     let detailed = p.snapshot(GraphView::Detailed);
     let read = detailed
         .nodes
@@ -449,11 +449,11 @@ fn denied_harness_approval_keeps_the_answering_channel() {
 
 #[test]
 fn mixed_step_approvals_do_not_credit_one_channel() {
-    let mut p = GraphProjector::new(harness_approval_graph());
+    let mut p = GraphProjector::new(workflow_approval_graph());
     p.apply(&event(RunStarted, "r", "", json!({})));
     p.apply(&event(StepStarted, "s", "r", json!({"name":"work"})));
-    apply_harness_approval(&mut p, "c1", "p1", "fs.read", "approved", Some("telegram"));
-    apply_harness_approval(&mut p, "c2", "p2", "fs.write", "denied", Some("terminal"));
+    apply_workflow_approval(&mut p, "c1", "p1", "fs.read", "approved", Some("telegram"));
+    apply_workflow_approval(&mut p, "c2", "p2", "fs.write", "denied", Some("terminal"));
     let detailed = p.snapshot(GraphView::Detailed);
     let read = detailed
         .nodes
@@ -477,11 +477,11 @@ fn mixed_step_approvals_do_not_credit_one_channel() {
 }
 
 #[test]
-fn harness_approval_without_source_stays_unlabeled() {
-    let mut p = GraphProjector::new(harness_approval_graph());
+fn workflow_approval_without_source_stays_unlabeled() {
+    let mut p = GraphProjector::new(workflow_approval_graph());
     p.apply(&event(RunStarted, "r", "", json!({})));
     p.apply(&event(StepStarted, "s", "r", json!({"name":"work"})));
-    apply_harness_approval(&mut p, "c", "p", "fs.read", "approved", None);
+    apply_workflow_approval(&mut p, "c", "p", "fs.read", "approved", None);
     let read = p
         .snapshot(GraphView::Detailed)
         .nodes

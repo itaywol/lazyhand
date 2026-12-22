@@ -190,7 +190,7 @@ impl Capability for FsCapability {
                         })
                     {
                         return Err(mlua::Error::RuntimeError(
-                            "fs.write cannot modify live harnesses/, manifest.yaml, or overrides/; only the runtime can persist grants"
+                            "fs.write cannot modify live workflows/, manifest.yaml, or overrides/; only the runtime can persist grants"
                                 .into(),
                         ));
                     }

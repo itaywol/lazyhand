@@ -183,7 +183,7 @@ in
           options = {
             id = lib.mkOption {
               type = lib.types.strMatching "[A-Za-z0-9][A-Za-z0-9_-]*";
-              description = "Stable id for this harness root.";
+              description = "Stable id for this workflow root.";
               example = "workspace";
             };
             path = lib.mkOption {
@@ -204,7 +204,7 @@ in
         ]
       '';
       description = ''
-        Harness roots written to `daemon.roots` and added to `ReadWritePaths`.
+        Workflow roots written to `daemon.roots` and added to `ReadWritePaths`.
         A missing root directory is created before the daemon starts, owned so
         the daemon can write to it. The root is listed in `ReadWritePaths` with
         a `-` prefix so a missing directory does not fail mount-namespace setup

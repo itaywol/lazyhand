@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=../../manifest.schema.json
+schema: lazyhand/1
+name: root
+version: 0.1.0
+description: Minimal workflow served by lazyhand daemon.
+
+inputs:
+  task: { type: string, required: true, description: Task text. }
+
+outputs:
+  result: { type: string }
+
+limits:
+  timeout: 1m
+  memory: 256MiB
+  folders:
+    read: ["./"]
+    write: ["./work"]
+  hosts: []
+
+grants: []
+
+providers:
+  default: __PROVIDER__
+  allow: [__PROVIDER__]

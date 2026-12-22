@@ -36,7 +36,7 @@ fn tool_parameters(name: &str) -> Option<JsonValue> {
         "judge" => {
             json!({"type":"object","properties":{"prompt":{"type":"string"},"inputs":{"type":"object"},"provider":{"type":"string"}},"required":["prompt"],"additionalProperties":false})
         }
-        "harness.run" => {
+        "workflow.run" => {
             json!({"type":"object","properties":{"target":{"type":"string"},"inputs":{"type":"object"}},"required":["target"],"additionalProperties":false})
         }
         "drafts.write" => {

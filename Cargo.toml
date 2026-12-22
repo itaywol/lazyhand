@@ -21,7 +21,7 @@ rust-version = "1.91"
 license = "Apache-2.0"
 repository = "https://github.com/itaywol/lazyhand"
 homepage = "https://lazyhand.ai"
-description = "Composable, self-evolving agentic workflows powered by an embedded Lua harness runtime"
+description = "Composable, self-evolving agentic workflows powered by an embedded Lua workflow runtime"
 keywords = ["agent", "workflow", "lua", "llm", "automation"]
 categories = ["command-line-utilities", "development-tools"]
 

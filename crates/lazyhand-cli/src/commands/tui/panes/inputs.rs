@@ -2,7 +2,7 @@ use super::super::{editor::Editor, next, theme::*};
 use crate::inputs::parse_cli_inputs;
 use anyhow::{Context, Result, ensure};
 use indexmap::IndexMap;
-use lazyhand_format::HarnessPackage;
+use lazyhand_format::WorkflowPackage;
 use ratatui::{prelude::*, widgets::Paragraph};
 use serde_json::Value;
 
@@ -22,7 +22,7 @@ pub(in super::super) struct Inputs {
 }
 
 impl Inputs {
-    pub fn new(pkg: &HarnessPackage) -> Self {
+    pub fn new(pkg: &WorkflowPackage) -> Self {
         let mut inputs = Self {
             fields: IndexMap::new(),
             meta: IndexMap::new(),
@@ -176,7 +176,7 @@ impl Inputs {
         Ok(())
     }
 
-    pub fn parse(&self, pkg: &HarnessPackage) -> Result<IndexMap<String, Value>> {
+    pub fn parse(&self, pkg: &WorkflowPackage) -> Result<IndexMap<String, Value>> {
         let mut raw = vec![];
         for (name, spec) in &pkg.manifest.inputs {
             let value = self

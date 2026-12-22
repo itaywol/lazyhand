@@ -9,8 +9,8 @@ mod replay;
 use thiserror::Error;
 
 pub use events::{
-    EVENT_PROTOCOL_VERSION, EventSink, EventsTarget, JsonlEventSink, MemoryEventSink,
-    TtyProgressSink, WorkflowEvent,
+    EVENT_PROTOCOL_VERSION, EventSink, EventsTarget, GraphEvent, JsonlEventSink, MemoryEventSink,
+    TtyProgressSink,
 };
 pub use format::{format_shell_args_display, format_trace_summary_line, format_trace_tree};
 pub use kind::{EventKind, GraphEffect, NodeRef};
@@ -56,7 +56,7 @@ mod tests {
         let run_span = rec.start_span(
             "lazyhand.run",
             BTreeMap::from([
-                ("harness.name".into(), Value::String("demo".into())),
+                ("workflow.name".into(), Value::String("demo".into())),
                 ("run.mode".into(), Value::String("normal".into())),
                 ("strict_mode".into(), Value::Bool(true)),
             ]),
@@ -141,7 +141,7 @@ mod tests {
     }
 
     #[test]
-    fn workflow_events_are_versioned_nested_and_redacted() {
+    fn graph_events_are_versioned_nested_and_redacted() {
         let redactor = Redactor::new();
         redactor.register_secret(&Secret::new("my-api-secret"));
         let rec = TraceRecorder::new(redactor);
@@ -156,8 +156,8 @@ mod tests {
         let run = rec.start_span(
             "lazyhand.run",
             BTreeMap::from([
-                ("harness.name".into(), Value::String("demo".into())),
-                ("harness.version".into(), Value::String("0.1.0".into())),
+                ("workflow.name".into(), Value::String("demo".into())),
+                ("workflow.version".into(), Value::String("0.1.0".into())),
                 ("run.mode".into(), Value::String("normal".into())),
                 ("strict_mode".into(), Value::Bool(true)),
                 (
@@ -235,7 +235,7 @@ mod tests {
             assert!(!line.contains("my-api-secret"));
         }
 
-        let started = WorkflowEvent {
+        let started = GraphEvent {
             v: 1,
             seq: 1,
             ts_ms: 1,
@@ -290,12 +290,12 @@ mod tests {
     }
 
     #[test]
-    fn replayed_harness_approval_projects_source_onto_the_capability() {
+    fn replayed_workflow_approval_projects_source_onto_the_capability() {
         let rec = TraceRecorder::new(Redactor::new());
         rec.set_run_id("run-1");
         let run = rec.start_span(
             "lazyhand.run",
-            BTreeMap::from([("harness.name".into(), Value::String("demo".into()))]),
+            BTreeMap::from([("workflow.name".into(), Value::String("demo".into()))]),
         );
         let step = rec.start_span(
             "lazyhand.step",
@@ -343,11 +343,11 @@ mod tests {
 
         let graph = serde_json::from_value(serde_json::json!({
             "v": 1,
-            "harness": "demo",
+            "workflow": "demo",
             "version": "0.1.0",
             "nodes": [
-                {"id":"n0","kind":"step","label":"work","file":"harness.lua","line_start":1,"line_end":10,"meta":{"id":"work"}},
-                {"id":"n1","kind":"capability","label":"fs.read","file":"harness.lua","line_start":2,"line_end":2,"meta":{"action":"fs.read"}}
+                {"id":"n0","kind":"step","label":"work","file":"workflow.lua","line_start":1,"line_end":10,"meta":{"id":"work"}},
+                {"id":"n1","kind":"capability","label":"fs.read","file":"workflow.lua","line_start":2,"line_end":2,"meta":{"action":"fs.read"}}
             ],
             "edges": []
         }))

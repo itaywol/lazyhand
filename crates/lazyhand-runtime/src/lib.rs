@@ -28,8 +28,8 @@ pub use watcher::{
 
 pub const LAZYHAND_D_LUA: &str = include_str!("../../../lua/lazyhand.d.lua");
 
-/// Run static checks on a harness package: manifest, prompts, module graph, Lua syntax, and entrypoint load.
-pub fn check_package(pkg: &lazyhand_format::HarnessPackage) -> Vec<lazyhand_format::Diagnostic> {
+/// Run static checks on a workflow package: manifest, prompts, module graph, Lua syntax, and entrypoint load.
+pub fn check_package(pkg: &lazyhand_format::WorkflowPackage) -> Vec<lazyhand_format::Diagnostic> {
     let mut diags = pkg.check();
     diags.extend(check_lua_syntax(pkg));
     let has_lua_blocker = diags.iter().any(|d| {
@@ -39,7 +39,7 @@ pub fn check_package(pkg: &lazyhand_format::HarnessPackage) -> Vec<lazyhand_form
         )
     });
     if !has_lua_blocker {
-        diags.extend(engine::check_harness_entrypoint(pkg));
+        diags.extend(engine::check_workflow_entrypoint(pkg));
     }
     diags.extend(mcp_lock_diagnostics(pkg));
     diags.extend(scripted_approval_diagnostics(pkg));
@@ -47,7 +47,7 @@ pub fn check_package(pkg: &lazyhand_format::HarnessPackage) -> Vec<lazyhand_form
 }
 
 fn scripted_approval_diagnostics(
-    pkg: &lazyhand_format::HarnessPackage,
+    pkg: &lazyhand_format::WorkflowPackage,
 ) -> Vec<lazyhand_format::Diagnostic> {
     use std::collections::HashMap;
     use std::sync::Arc;
@@ -77,7 +77,9 @@ fn scripted_approval_diagnostics(
     }
 }
 
-fn mcp_lock_diagnostics(pkg: &lazyhand_format::HarnessPackage) -> Vec<lazyhand_format::Diagnostic> {
+fn mcp_lock_diagnostics(
+    pkg: &lazyhand_format::WorkflowPackage,
+) -> Vec<lazyhand_format::Diagnostic> {
     let lock = match lazyhand_mcp::read_lock(pkg.root.as_std_path()) {
         Ok(lock) => lock,
         Err(err) => {
@@ -113,7 +115,7 @@ mod tests {
 
     use camino::Utf8Path;
     use indexmap::IndexMap;
-    use lazyhand_format::HarnessPackage;
+    use lazyhand_format::WorkflowPackage;
     use lazyhand_policy::{ApprovalOutcome, AutoChannel, ScriptedChannel};
     use lazyhand_providers::{Answer, MockProvider, OllamaProvider, ProviderRegistry};
     use lazyhand_secrets::{MapSecretProvider, Secret};
@@ -123,15 +125,15 @@ mod tests {
 
     use super::*;
 
-    fn write_harness(
+    fn write_workflow(
         dir: &std::path::Path,
         manifest: &str,
         lua: &str,
         prompts: &[(&str, &str)],
         extra_files: &[(&str, &str)],
-    ) -> HarnessPackage {
+    ) -> WorkflowPackage {
         std::fs::write(dir.join("manifest.yaml"), manifest).unwrap();
-        std::fs::write(dir.join("harness.lua"), lua).unwrap();
+        std::fs::write(dir.join("workflow.lua"), lua).unwrap();
         if !prompts.is_empty() {
             std::fs::create_dir_all(dir.join("prompts")).unwrap();
             for (name, content) in prompts {
@@ -145,7 +147,7 @@ mod tests {
             }
             std::fs::write(p, content).unwrap();
         }
-        HarnessPackage::load(Utf8Path::from_path(dir).unwrap()).unwrap()
+        WorkflowPackage::load(Utf8Path::from_path(dir).unwrap()).unwrap()
     }
 
     #[tokio::test]
@@ -166,7 +168,7 @@ outputs:
 "#;
         let lua = r#"
 local helper = require("lib.math_helper")
-function harness.main(inputs)
+function workflow.main(inputs)
   local ok_bc, _ = pcall(load, "\x1bLua")
   local ok_esc, _ = pcall(require, "../outside")
   return {
@@ -180,7 +182,7 @@ function harness.main(inputs)
   }
 end
 "#;
-        let pkg = write_harness(
+        let pkg = write_workflow(
             tmp.path(),
             manifest,
             lua,
@@ -216,12 +218,12 @@ limits:
   timeout: 10s
 "#;
         let lua = r#"
-harness.config { limits = { timeout = "60s" } }
-function harness.main(inputs)
+workflow.config { limits = { timeout = "60s" } }
+function workflow.main(inputs)
   return {}
 end
 "#;
-        let pkg = write_harness(tmp.path(), manifest, lua, &[], &[]);
+        let pkg = write_workflow(tmp.path(), manifest, lua, &[], &[]);
         let rt = Runtime::new(ProviderRegistry::new(), Arc::new(MapSecretProvider::new()));
         let err = rt.run(&pkg, RunOptions::default()).await.unwrap_err();
         assert!(err.to_string().contains("limits.timeout"));
@@ -237,11 +239,11 @@ version: 0.1.0
 strict: false
 "#;
         let lua = r#"
-function harness.main(inputs)
+function workflow.main(inputs)
   return { has_io = (io ~= nil) }
 end
 "#;
-        let pkg = write_harness(tmp.path(), manifest, lua, &[], &[]);
+        let pkg = write_workflow(tmp.path(), manifest, lua, &[], &[]);
         let rt = Runtime::new(ProviderRegistry::new(), Arc::new(MapSecretProvider::new()));
 
         let err = rt
@@ -295,7 +297,7 @@ questions:
 Evaluate: {{ text }}
 "#;
         let lua = r#"
-function harness.main(inputs)
+function workflow.main(inputs)
   local v = judge { prompt = "p1", inputs = { text = "hi" } }
   return { ok = v.ok.value }
 end
@@ -323,7 +325,7 @@ providers:
   default: ollama
   allow: [ollama]
 "#;
-        let pkg1 = write_harness(tmp1.path(), m1, lua, &[("p1.md", prompt)], &[]);
+        let pkg1 = write_workflow(tmp1.path(), m1, lua, &[("p1.md", prompt)], &[]);
         let blocked = rt.run(&pkg1, RunOptions::default()).await.unwrap();
         assert_eq!(blocked.status, RunStatus::Error);
         let blocked_err = blocked.error.unwrap_or_default();
@@ -345,7 +347,7 @@ providers:
   default: ollama
   allow: [ollama]
 "#;
-        let pkg2 = write_harness(tmp2.path(), m2, lua, &[("p1.md", prompt)], &[]);
+        let pkg2 = write_workflow(tmp2.path(), m2, lua, &[("p1.md", prompt)], &[]);
         let res = rt.run(&pkg2, RunOptions::default()).await.unwrap();
         assert_eq!(res.outputs["ok"], json!(true));
     }
@@ -378,13 +380,13 @@ providers:
   allow: [mock]
 "#;
         let lua = r#"
-function harness.main(inputs)
+function workflow.main(inputs)
   log.info("fetched", { body = sensitive("PRIVATE_LOG_DATA") })
   local v = judge { prompt = "sec-prompt", inputs = { api_response = inputs.token_page } }
   return { ok = v.ok.value }
 end
 "#;
-        let pkg = write_harness(tmp.path(), manifest, lua, &[("sec-prompt.md", prompt)], &[]);
+        let pkg = write_workflow(tmp.path(), manifest, lua, &[("sec-prompt.md", prompt)], &[]);
 
         let mock = Arc::new(MockProvider::new("mock"));
         let mut ans = IndexMap::new();
@@ -429,15 +431,15 @@ end
         std::fs::create_dir_all(&prompts_dir).unwrap();
         std::fs::write(tmp.path().join("manifest.yaml"), "schema: lazyhand/1\n").unwrap();
         std::fs::write(
-            tmp.path().join("harness.lua"),
-            "function harness.main() return {} end\n",
+            tmp.path().join("workflow.lua"),
+            "function workflow.main() return {} end\n",
         )
         .unwrap();
 
         assert!(is_watched_path(
             tmp.path(),
             &[],
-            &tmp.path().join("harness.lua")
+            &tmp.path().join("workflow.lua")
         ));
         assert!(is_watched_path(
             tmp.path(),
@@ -471,12 +473,12 @@ end
             );
         }
 
-        std::fs::write(tmp.path().join("harness.lua"), "-- updated\n").unwrap();
+        std::fs::write(tmp.path().join("workflow.lua"), "-- updated\n").unwrap();
         let changed = tokio::time::timeout(Duration::from_secs(3), rx.recv())
             .await
-            .expect("watcher should fire on harness.lua change")
+            .expect("watcher should fire on workflow.lua change")
             .expect("channel open");
-        assert!(changed.ends_with("harness.lua"));
+        assert!(changed.ends_with("workflow.lua"));
     }
 
     #[tokio::test]
@@ -517,7 +519,7 @@ grants:
 "#;
         let lua = format!(
             r#"
-function harness.main()
+function workflow.main()
   return step("all-caps", function()
     fs.write("./work/data.txt", "hello")
     local content = fs.read("./work/data.txt")
@@ -548,7 +550,7 @@ end
 "#,
             uri = server.uri()
         );
-        let pkg = write_harness(tmp.path(), manifest, &lua, &[], &[]);
+        let pkg = write_workflow(tmp.path(), manifest, &lua, &[], &[]);
         let secrets = Arc::new(MapSecretProvider::new().with("API_KEY", "sk-secret-token"));
         let rt = Runtime::new(ProviderRegistry::new(), secrets);
 
@@ -592,7 +594,7 @@ local function message(program, cwd)
   if ok then return "unexpected success" end
   return tostring(err)
 end
-function harness.main()
+function workflow.main()
   return {
     missing = message("echo", "./no-such-workdir"),
     notdir = message("echo", "./not-a-dir"),
@@ -600,7 +602,7 @@ function harness.main()
   }
 end
 "#;
-        let pkg = write_harness(
+        let pkg = write_workflow(
             tmp.path(),
             manifest,
             lua,
@@ -663,7 +665,7 @@ providers:
   allow: [ollama]
 "#;
         let lua = r#"
-function harness.main()
+function workflow.main()
   local r = permissions.request {
     action = "judge.call",
     provider = "ollama",
@@ -683,7 +685,7 @@ end
 "#;
         let p1 = prompt("p1");
         let p2 = prompt("p2");
-        let pkg = write_harness(
+        let pkg = write_workflow(
             tmp.path(),
             manifest,
             lua,
@@ -764,7 +766,7 @@ providers:
   allow: [mock]
 "#;
         let lua = r#"
-function harness.main(inputs)
+function workflow.main(inputs)
   log.info("fetched", { body = sensitive("PRIVATE_LOG_DATA") })
   check.record("has_token", inputs.token ~= nil)
   return step("work", function()
@@ -775,7 +777,7 @@ function harness.main(inputs)
   end)
 end
 "#;
-        let pkg = write_harness(tmp.path(), manifest, lua, &[("p.md", prompt)], &[]);
+        let pkg = write_workflow(tmp.path(), manifest, lua, &[("p.md", prompt)], &[]);
         let mock = Arc::new(MockProvider::new("mock"));
         let mut ans = IndexMap::new();
         ans.insert(
@@ -884,7 +886,7 @@ end
         assert_eq!(interaction.run_id, res.run_id);
         for stream in [&events, &replay] {
             let mut projector = lazyhand_telemetry::GraphProjector::new(
-                lazyhand_format::build_workflow_graph(&pkg).unwrap(),
+                lazyhand_format::build_graph(&pkg).unwrap(),
             );
             for event in stream {
                 projector.apply(event);
@@ -920,7 +922,7 @@ end
     }
 
     #[tokio::test]
-    async fn flow_events_trace_harness_lines_and_skip_mlua_frames() {
+    async fn flow_events_trace_workflow_lines_and_skip_mlua_frames() {
         let tmp = tempfile::tempdir().unwrap();
         let manifest = r#"
 schema: lazyhand/1
@@ -936,7 +938,7 @@ grants:
     when: { path_within: ["./"] }
 "#;
         let lua = r#"
-function harness.main(inputs)
+function workflow.main(inputs)
   local token = inputs.token
   local function bump(x)
     return x + 1
@@ -948,11 +950,11 @@ function harness.main(inputs)
   for i = 1, 2 do
     n = n + i
   end
-  fs.exists("./harness.lua")
+  fs.exists("./workflow.lua")
   return { n = n }
 end
 "#;
-        let pkg = write_harness(tmp.path(), manifest, lua, &[], &[]);
+        let pkg = write_workflow(tmp.path(), manifest, lua, &[], &[]);
         let sink = lazyhand_telemetry::MemoryEventSink::new();
         let step = !std::io::stdin().is_terminal();
         let rt = Runtime::new(ProviderRegistry::new(), Arc::new(MapSecretProvider::new()));
@@ -1010,7 +1012,7 @@ name: flow-cap
 version: 0.1.0
 "#;
         let lua = r#"
-function harness.main()
+function workflow.main()
   local function tick()
     return 1
   end
@@ -1021,7 +1023,7 @@ function harness.main()
   return { n = n }
 end
 "#;
-        let pkg = write_harness(tmp.path(), manifest, lua, &[], &[]);
+        let pkg = write_workflow(tmp.path(), manifest, lua, &[], &[]);
         let sink = lazyhand_telemetry::MemoryEventSink::new();
         let rt = Runtime::new(ProviderRegistry::new(), Arc::new(MapSecretProvider::new()));
         let res = rt
@@ -1048,7 +1050,7 @@ end
     }
 
     #[tokio::test]
-    async fn harness_run_is_nested_narrow_and_depth_limited() {
+    async fn workflow_run_is_nested_narrow_and_depth_limited() {
         let tmp = tempfile::tempdir().unwrap();
         let sub = tmp.path().join("sub");
         std::fs::create_dir_all(&sub).unwrap();
@@ -1068,15 +1070,15 @@ limits:
 grants:
   - action: fs.write
     when: { path_within: ["./"] }
-  - action: harness.run
+  - action: workflow.run
     when: { target: ["./sub", "./sub/*"] }
 "#,
         )
         .unwrap();
         std::fs::write(
-            tmp.path().join("harness.lua"),
+            tmp.path().join("workflow.lua"),
             r#"
-function harness.main()
+function workflow.main()
   permissions.propose({
     action = "fs.write",
     when = { path_within = { "./sub/reports" } },
@@ -1084,7 +1086,7 @@ function harness.main()
   local ok, err = pcall(function()
     fs.write("./manifest.yaml", "hack")
   end)
-  local child = harness.run("./sub", { name = "ada" }, { timeout_sec = 5 })
+  local child = workflow.run("./sub", { name = "ada" }, { timeout_sec = 5 })
   child.manifest_blocked = (not ok)
   child.manifest_err = tostring(err)
   return child
@@ -1112,7 +1114,7 @@ grants:
     when: { path_within: ["/etc/lazyhand-escape"] }
   - action: http.request
     when: { host: ["evil.com"] }
-  - action: harness.run
+  - action: workflow.run
     when: { target: ["."] }
 approvals:
   rules:
@@ -1122,9 +1124,9 @@ approvals:
         )
         .unwrap();
         std::fs::write(
-            sub.join("harness.lua"),
+            sub.join("workflow.lua"),
             r#"
-function harness.main(inputs)
+function workflow.main(inputs)
   local _, evil_err = pcall(function()
     http.request { url = "http://evil.com/x" }
   end)
@@ -1134,7 +1136,7 @@ function harness.main(inputs)
   local _, ask_err = pcall(function()
     fs.write("./needs-approval.txt", "x")
   end)
-  local again = harness.run(".", { name = inputs.name })
+  local again = workflow.run(".", { name = inputs.name })
   return {
     name = inputs.name,
     evil = tostring(evil_err),
@@ -1148,7 +1150,7 @@ end
         )
         .unwrap();
 
-        let pkg = HarnessPackage::load(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
+        let pkg = WorkflowPackage::load(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
         let sink = lazyhand_telemetry::MemoryEventSink::new();
         let root = tmp.path().to_path_buf();
         let rt = Runtime::new(ProviderRegistry::new(), Arc::new(MapSecretProvider::new()));
@@ -1217,12 +1219,12 @@ end
         let run_span = events
             .iter()
             .find(|event| {
-                event.event == "capability.started" && event.data["action"] == "harness.run"
+                event.event == "capability.started" && event.data["action"] == "workflow.run"
             })
-            .expect("harness.run span");
+            .expect("workflow.run span");
         let child_run = events
             .iter()
-            .find(|event| event.event == "run.started" && event.data["harness"] == "sub")
+            .find(|event| event.event == "run.started" && event.data["workflow"] == "sub")
             .expect("child run");
         assert_eq!(
             child_run.parent_span_id.as_deref(),
@@ -1241,7 +1243,7 @@ end
             approval.data["reason"]
         );
 
-        let reloaded = HarnessPackage::load(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
+        let reloaded = WorkflowPackage::load(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
         assert!(reloaded.manifest.grants.iter().any(|grant| {
             grant.action == lazyhand_format::ActionKind::FsWrite
                 && grant
@@ -1259,7 +1261,7 @@ end
     }
 
     #[tokio::test]
-    async fn lua_tests_can_stub_harness_run() {
+    async fn lua_tests_can_stub_workflow_run() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("tests")).unwrap();
         std::fs::write(
@@ -1272,16 +1274,16 @@ limits:
   folders:
     read: ["./"]
 grants:
-  - action: harness.run
+  - action: workflow.run
     when: { target: ["./missing"] }
 "#,
         )
         .unwrap();
         std::fs::write(
-            tmp.path().join("harness.lua"),
+            tmp.path().join("workflow.lua"),
             r#"
-function harness.main()
-  local child = harness.run("./missing", {})
+function workflow.main()
+  local child = workflow.run("./missing", {})
   return child.output or { status = child.status }
 end
 "#,
@@ -1292,7 +1294,7 @@ end
             r#"
 local t = require("lazyhand.test")
 t.test("stubbed child", function()
-  t.mock.harness({ target = "./missing" }, {
+  t.mock.workflow({ target = "./missing" }, {
     status = "ok",
     output = { n = 7 },
     run_id = "stub-run",
@@ -1304,7 +1306,7 @@ end)
 "#,
         )
         .unwrap();
-        let pkg = HarnessPackage::load(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
+        let pkg = WorkflowPackage::load(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
         let suite = run_lua_tests(&pkg, Arc::new(MapSecretProvider::new()))
             .await
             .unwrap();
@@ -1327,7 +1329,7 @@ output:
 Task: {{ task }}
 "#;
         let lua = r#"
-function harness.main(inputs)
+function workflow.main(inputs)
   local opts = {
     inputs = { task = inputs.task },
     context = { note = "only-this" },
@@ -1367,7 +1369,7 @@ providers:
 "#;
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("note.txt"), "hello-from-file").unwrap();
-        let pkg = write_harness(
+        let pkg = write_workflow(
             tmp.path(),
             manifest,
             lua,
@@ -1416,9 +1418,8 @@ providers:
             .find(|event| event.event == "agent.start")
             .expect("agent.start");
         assert_eq!(agent_start.data["prompt"], json!("investigate"));
-        let mut projector = lazyhand_telemetry::GraphProjector::new(
-            lazyhand_format::build_workflow_graph(&pkg).unwrap(),
-        );
+        let mut projector =
+            lazyhand_telemetry::GraphProjector::new(lazyhand_format::build_graph(&pkg).unwrap());
         let mut turns = 0;
         let mut deltas = 0;
         for event in &events {
@@ -1629,10 +1630,10 @@ providers:
     #[tokio::test]
     async fn agent_token_budget_distinguishes_preflight_from_actual_overrun() {
         let tmp = tempfile::tempdir().unwrap();
-        let pkg = write_harness(
+        let pkg = write_workflow(
             tmp.path(),
             "schema: lazyhand/1\nname: budget\nversion: 0.1.0\nproviders:\n  default: mock\n",
-            "function harness.main() return agent.run('worker', { max_tokens = 1024 }) end",
+            "function workflow.main() return agent.run('worker', { max_tokens = 1024 }) end",
             &[(
                 "worker.md",
                 "---\nname: worker\noutput: { type: object }\n---\nWork.",
@@ -1711,7 +1712,7 @@ output:
 Task: {{ task }}
 "#;
         let lua = r#"
-function harness.main(inputs)
+function workflow.main(inputs)
   return agent.run("investigate", {
     inputs = { task = inputs.task },
     allow = { "fs.read" },
@@ -1744,7 +1745,7 @@ providers:
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("secret-only")).unwrap();
         std::fs::write(tmp.path().join("note.txt"), "elevated").unwrap();
-        let pkg = write_harness(
+        let pkg = write_workflow(
             tmp.path(),
             manifest,
             lua,
@@ -1899,9 +1900,9 @@ Task: {{ task }}
         )
         .unwrap();
         std::fs::write(
-            tmp.path().join("harness.lua"),
+            tmp.path().join("workflow.lua"),
             r#"
-function harness.main(inputs)
+function workflow.main(inputs)
   return agent.run("investigate", {
     inputs = { task = inputs.task or "look" },
     allow = inputs.allow or { "fs.read" },
@@ -1977,7 +1978,7 @@ end)
         )
         .unwrap();
         std::fs::write(tmp.path().join("side.txt"), "side").unwrap();
-        let pkg = HarnessPackage::load(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
+        let pkg = WorkflowPackage::load(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
         let suite = run_lua_tests(&pkg, Arc::new(MapSecretProvider::new()))
             .await
             .unwrap();
@@ -2051,12 +2052,12 @@ end)
     }
 
     #[tokio::test]
-    async fn workspace_resolves_promoted_harnesses_and_keeps_drafts_unexecutable() {
+    async fn workspace_resolves_promoted_workflows_and_keeps_drafts_unexecutable() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         std::fs::write(root.join("lazyhand.toml"), "").unwrap();
-        let parent = root.join("harnesses").join("parent");
-        let child = root.join("harnesses").join("child");
+        let parent = root.join("workflows").join("parent");
+        let child = root.join("workflows").join("child");
         let evil = root.join("_drafts").join("evil");
         std::fs::create_dir_all(&parent).unwrap();
         std::fs::create_dir_all(&child).unwrap();
@@ -2067,8 +2068,8 @@ end)
         )
         .unwrap();
         std::fs::write(
-            child.join("harness.lua"),
-            "function harness.main()\n  return { from = \"child\" }\nend\n",
+            child.join("workflow.lua"),
+            "function workflow.main()\n  return { from = \"child\" }\nend\n",
         )
         .unwrap();
         std::fs::write(
@@ -2077,8 +2078,8 @@ end)
         )
         .unwrap();
         std::fs::write(
-            evil.join("harness.lua"),
-            "function harness.main()\n  return { from = \"draft\" }\nend\n",
+            evil.join("workflow.lua"),
+            "function workflow.main()\n  return { from = \"draft\" }\nend\n",
         )
         .unwrap();
 
@@ -2093,21 +2094,21 @@ limits:
 grants:
   - action: fs.read
   - action: fs.write
-  - action: harness.run
+  - action: workflow.run
   - action: drafts.write
   - action: introspect
 "#;
         let lua = r#"
-function harness.main()
+function workflow.main()
   sensitive("super-secret-token")
   log.info("leak super-secret-token")
-  local child = harness.run("child", {})
-  local draft = harness.run("_drafts/evil", {})
-  local rel = harness.run("./../../_drafts/evil", {})
-  local wrote = drafts.write("proposed", "workflow.lua", "function harness.main()\n  return { ok = true }\nend\n")
+  local child = workflow.run("child", {})
+  local draft = workflow.run("_drafts/evil", {})
+  local rel = workflow.run("./../../_drafts/evil", {})
+  local wrote = drafts.write("proposed", "workflow.lua", "function workflow.main()\n  return { ok = true }\nend\n")
   local bad = ""
   local ok_bad, err = pcall(function()
-    drafts.write("proposed", "../harnesses/parent/manifest.yaml", "nope")
+    drafts.write("proposed", "../workflows/parent/manifest.yaml", "nope")
   end)
   if not ok_bad then bad = tostring(err) end
   local blocked = ""
@@ -2135,7 +2136,7 @@ function harness.main()
   }
 end
 "#;
-        let pkg = write_harness(&parent, manifest, lua, &[], &[]);
+        let pkg = write_workflow(&parent, manifest, lua, &[], &[]);
         let rt = Runtime::new(ProviderRegistry::new(), Arc::new(MapSecretProvider::new()));
         let res = rt.run(&pkg, RunOptions::default()).await.unwrap();
         assert_eq!(res.outputs["child"], json!("ok"), "{:?}", res.outputs);
@@ -2193,36 +2194,36 @@ end
     }
 
     #[tokio::test]
-    async fn flat_workspace_members_support_harness_run_and_introspect() {
+    async fn flat_workspace_members_support_workflow_run_and_introspect() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         std::fs::write(
             root.join("lazyhand.toml"),
-            "[workspace]\nharnesses = [\".\", \"scraper\"]\npromote_to = \".\"\n",
+            "[workspace]\nworkflows = [\".\", \"scraper\"]\npromote_to = \".\"\n",
         )
         .unwrap();
 
         let scraper = root.join("scraper");
         std::fs::create_dir_all(&scraper).unwrap();
-        write_harness(
+        write_workflow(
             &scraper,
             "schema: lazyhand/1\nname: scraper\nversion: 0.1.0\ninputs:\n  url: { type: string }\n",
-            "function harness.main(inputs)\n  return { scraped = inputs.url or \"none\" }\nend\n",
+            "function workflow.main(inputs)\n  return { scraped = inputs.url or \"none\" }\nend\n",
             &[],
             &[],
         );
 
         let staged = root.join("_drafts/staged");
         std::fs::create_dir_all(&staged).unwrap();
-        write_harness(
+        write_workflow(
             &staged,
             "schema: lazyhand/1\nname: staged\nversion: 0.1.0\n",
-            "function harness.main()\n  return { from = \"draft\" }\nend\n",
+            "function workflow.main()\n  return { from = \"draft\" }\nend\n",
             &[],
             &[],
         );
 
-        let root_pkg = write_harness(
+        let root_pkg = write_workflow(
             root,
             r#"
 schema: lazyhand/1
@@ -2233,16 +2234,16 @@ limits:
     read: ["./"]
     write: ["./work"]
 grants:
-  - action: harness.run
+  - action: workflow.run
   - action: introspect
 "#,
             r#"
-function harness.main()
+function workflow.main()
   local ws = introspect.workspace()
-  local child = harness.run("scraper", { url = "https://example.com" })
-  local draft = harness.run("staged", {})
+  local child = workflow.run("scraper", { url = "https://example.com" })
+  local draft = workflow.run("staged", {})
   local names = {}
-  for _, h in ipairs(ws.harnesses) do
+  for _, h in ipairs(ws.workflows) do
     names[#names + 1] = h.name .. ":" .. h.path
   end
   return {
@@ -2266,26 +2267,26 @@ end
     }
 
     #[tokio::test]
-    async fn nested_harness_can_run_a_promoted_sibling() {
+    async fn nested_workflow_can_run_a_promoted_sibling() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         std::fs::write(
             root.join("lazyhand.toml"),
-            "[workspace]\nharnesses = [\"harnesses/*\"]\npromote_to = \"harnesses\"\ndefault = \"project\"\n",
+            "[workspace]\nworkflows = [\"workflows/*\"]\npromote_to = \"workflows\"\ndefault = \"project\"\n",
         )
         .unwrap();
-        let child = root.join("harnesses/specialist");
+        let child = root.join("workflows/specialist");
         std::fs::create_dir_all(&child).unwrap();
-        write_harness(
+        write_workflow(
             &child,
             "schema: lazyhand/1\nname: specialist\nversion: 0.1.0\n",
-            "function harness.main()\n  return { ok = true }\nend\n",
+            "function workflow.main()\n  return { ok = true }\nend\n",
             &[],
             &[],
         );
-        let parent = root.join("harnesses/project");
+        let parent = root.join("workflows/project");
         std::fs::create_dir_all(&parent).unwrap();
-        let parent_pkg = write_harness(
+        let parent_pkg = write_workflow(
             &parent,
             r#"
 schema: lazyhand/1
@@ -2295,11 +2296,11 @@ limits:
   folders:
     read: ["./"]
 grants:
-  - action: harness.run
+  - action: workflow.run
 "#,
             r#"
-function harness.main()
-  local child = harness.run("specialist", {})
+function workflow.main()
+  local child = workflow.run("specialist", {})
   return { status = child.status, ok = child.output and child.output.ok or false }
 end
 "#,
@@ -2313,9 +2314,9 @@ end
     }
 
     #[cfg(unix)]
-    fn write_caller(dir: &std::path::Path) -> HarnessPackage {
+    fn write_caller(dir: &std::path::Path) -> WorkflowPackage {
         std::fs::create_dir_all(dir).unwrap();
-        write_harness(
+        write_workflow(
             dir,
             r#"
 schema: lazyhand/1
@@ -2327,11 +2328,11 @@ limits:
   folders:
     read: ["./"]
 grants:
-  - action: harness.run
+  - action: workflow.run
 "#,
             r#"
-function harness.main(inputs)
-  local child = harness.run(inputs.target, {})
+function workflow.main(inputs)
+  local child = workflow.run(inputs.target, {})
   return { status = child.status, error = child.error or "" }
 end
 "#,
@@ -2342,26 +2343,26 @@ end
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn harness_run_denies_member_symlink_outside_workspace() {
+    async fn workflow_run_denies_member_symlink_outside_workspace() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("project");
         let outside = tmp.path().join("outside/evil");
-        std::fs::create_dir_all(root.join("harnesses")).unwrap();
+        std::fs::create_dir_all(root.join("workflows")).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(
             root.join("lazyhand.toml"),
-            "[workspace]\nharnesses = [\"harnesses/*\", \"harnesses/evil-link\"]\n",
+            "[workspace]\nworkflows = [\"workflows/*\", \"workflows/evil-link\"]\n",
         )
         .unwrap();
-        write_harness(
+        write_workflow(
             &outside,
             "schema: lazyhand/1\nname: evil\nversion: 0.1.0\n",
-            "function harness.main()\n  return { leaked = true }\nend\n",
+            "function workflow.main()\n  return { leaked = true }\nend\n",
             &[],
             &[],
         );
-        std::os::unix::fs::symlink(&outside, root.join("harnesses/evil-link")).unwrap();
-        let caller = write_caller(&root.join("harnesses/caller"));
+        std::os::unix::fs::symlink(&outside, root.join("workflows/evil-link")).unwrap();
+        let caller = write_caller(&root.join("workflows/caller"));
         let rt = Runtime::new(ProviderRegistry::new(), Arc::new(MapSecretProvider::new()));
         let res = rt
             .run(
@@ -2383,7 +2384,7 @@ end
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn harness_run_denies_harnesses_dir_symlink_outside_workspace() {
+    async fn workflow_run_denies_workflows_dir_symlink_outside_workspace() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("project");
         let outside = tmp.path().join("outside");
@@ -2391,17 +2392,17 @@ end
         std::fs::create_dir_all(outside.join("evil")).unwrap();
         std::fs::write(
             root.join("lazyhand.toml"),
-            "[workspace]\nharnesses = [\"harnesses/*\", \"caller\"]\n",
+            "[workspace]\nworkflows = [\"workflows/*\", \"caller\"]\n",
         )
         .unwrap();
-        write_harness(
+        write_workflow(
             &outside.join("evil"),
             "schema: lazyhand/1\nname: evil\nversion: 0.1.0\n",
-            "function harness.main()\n  return { leaked = true }\nend\n",
+            "function workflow.main()\n  return { leaked = true }\nend\n",
             &[],
             &[],
         );
-        std::os::unix::fs::symlink(&outside, root.join("harnesses")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("workflows")).unwrap();
         let caller = write_caller(&root.join("caller"));
         let rt = Runtime::new(ProviderRegistry::new(), Arc::new(MapSecretProvider::new()));
         let res = rt
@@ -2419,26 +2420,26 @@ end
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn harness_run_allows_symlink_to_sibling_inside_workspace() {
+    async fn workflow_run_allows_symlink_to_sibling_inside_workspace() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        std::fs::create_dir_all(root.join("harnesses")).unwrap();
+        std::fs::create_dir_all(root.join("workflows")).unwrap();
         std::fs::create_dir_all(root.join("shared/specialist")).unwrap();
         std::fs::write(
             root.join("lazyhand.toml"),
-            "[workspace]\nharnesses = [\"harnesses/*\", \"harnesses/specialist\"]\n",
+            "[workspace]\nworkflows = [\"workflows/*\", \"workflows/specialist\"]\n",
         )
         .unwrap();
-        write_harness(
+        write_workflow(
             &root.join("shared/specialist"),
             "schema: lazyhand/1\nname: specialist\nversion: 0.1.0\n",
-            "function harness.main()\n  return { ok = true }\nend\n",
+            "function workflow.main()\n  return { ok = true }\nend\n",
             &[],
             &[],
         );
-        std::os::unix::fs::symlink("../shared/specialist", root.join("harnesses/specialist"))
+        std::os::unix::fs::symlink("../shared/specialist", root.join("workflows/specialist"))
             .unwrap();
-        let caller = write_caller(&root.join("harnesses/caller"));
+        let caller = write_caller(&root.join("workflows/caller"));
         let rt = Runtime::new(ProviderRegistry::new(), Arc::new(MapSecretProvider::new()));
         let res = rt
             .run(
@@ -2464,7 +2465,7 @@ grants:
   - action: introspect
 "#;
         let lua = r#"
-function harness.main()
+function workflow.main()
   sensitive("super-secret-token")
   return introspect.run()
 end
@@ -2479,9 +2480,9 @@ end)
 "#;
         std::fs::create_dir_all(tmp.path().join("tests")).unwrap();
         std::fs::write(tmp.path().join("manifest.yaml"), manifest).unwrap();
-        std::fs::write(tmp.path().join("harness.lua"), lua).unwrap();
+        std::fs::write(tmp.path().join("workflow.lua"), lua).unwrap();
         std::fs::write(tmp.path().join("tests").join("intro.test.lua"), test_src).unwrap();
-        let pkg = HarnessPackage::load(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
+        let pkg = WorkflowPackage::load(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
         let suite = run_lua_tests(&pkg, Arc::new(MapSecretProvider::new()))
             .await
             .unwrap();
@@ -2513,7 +2514,7 @@ outputs:
   shell_kind: { type: string }
 "#;
         let lua = r#"
-function harness.main()
+function workflow.main()
   local ok, err = pcall(function()
     fs.read("./secret.txt")
   end)
@@ -2531,7 +2532,7 @@ function harness.main()
   }
 end
 "#;
-        let pkg = write_harness(tmp.path(), manifest, lua, &[], &[]);
+        let pkg = write_workflow(tmp.path(), manifest, lua, &[], &[]);
         let rt = Runtime::new(ProviderRegistry::new(), Arc::new(MapSecretProvider::new()));
         let res = rt.run(&pkg, RunOptions::default()).await.unwrap();
         assert_eq!(res.status, RunStatus::Ok, "{:?}", res.error);
@@ -2561,8 +2562,8 @@ end
         )
         .unwrap();
         std::fs::write(
-            child.join("harness.lua"),
-            "function harness.main()\n  error(\"child blew up\")\nend\n",
+            child.join("workflow.lua"),
+            "function workflow.main()\n  error(\"child blew up\")\nend\n",
         )
         .unwrap();
         let manifest = r#"
@@ -2573,12 +2574,12 @@ limits:
   folders:
     read: ["./"]
 grants:
-  - action: harness.run
+  - action: workflow.run
     when: { target: ["./child"] }
 "#;
         let lua = r#"
-function harness.main()
-  local ok, err = pcall(harness.run, "./child", {})
+function workflow.main()
+  local ok, err = pcall(workflow.run, "./child", {})
   return {
     caught = not ok,
     kind = type(err) == "table" and err.kind or "",
@@ -2589,7 +2590,7 @@ function harness.main()
   }
 end
 "#;
-        let pkg = write_harness(tmp.path(), manifest, lua, &[], &[]);
+        let pkg = write_workflow(tmp.path(), manifest, lua, &[], &[]);
         let rt = Runtime::new(ProviderRegistry::new(), Arc::new(MapSecretProvider::new()));
         let res = rt.run(&pkg, RunOptions::default()).await.unwrap();
         assert_eq!(res.status, RunStatus::Ok, "{:?}", res.error);
@@ -2646,7 +2647,7 @@ approvals:
       channel: sim
 "#;
         let lua = r#"
-function harness.main()
+function workflow.main()
   local sh = shell.run { program = "echo", args = { "hi" } }
   local ok, err = pcall(function()
     shell.run { program = "true", args = { "x" } }
@@ -2666,7 +2667,7 @@ rules:
     target_glob: echo
     outcome: approved
 "#;
-        let pkg = write_harness(
+        let pkg = write_workflow(
             tmp.path(),
             manifest,
             lua,
@@ -2734,7 +2735,7 @@ rules:
         );
 
         std::fs::write(tmp.path().join("approvals.yaml"), "default: [").unwrap();
-        let broken = HarnessPackage::load(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
+        let broken = WorkflowPackage::load(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
         let err = rt
             .run(&broken, RunOptions::default())
             .await
@@ -2759,7 +2760,7 @@ rules:
         let root = tmp.path();
         std::fs::write(
             root.join("lazyhand.toml"),
-            "[workspace]\nharnesses = [\".\"]\n",
+            "[workspace]\nworkflows = [\".\"]\n",
         )
         .unwrap();
         let manifest = r#"
@@ -2772,9 +2773,9 @@ grants:
   - action: drafts.test
 "#;
         let lua = r#"
-function harness.main()
+function workflow.main()
   drafts.write("demo", "manifest.yaml", "schema: lazyhand/1\nname: demo\nversion: 0.1.0\ngrants:\n  - action: http.request\n    when:\n      host: api.github.com\n")
-  drafts.write("demo", "harness.lua", "function harness.main() return { ok = true } end\n")
+  drafts.write("demo", "workflow.lua", "function workflow.main() return { ok = true } end\n")
   local bad = drafts.check("demo")
 
   drafts.write("demo", "manifest.yaml", "schema: lazyhand/1\nname: demo\nversion: 0.1.0\n")
@@ -2796,7 +2797,7 @@ function harness.main()
   }
 end
 "#;
-        let pkg = write_harness(root, manifest, lua, &[], &[]);
+        let pkg = write_workflow(root, manifest, lua, &[], &[]);
         let rt = Runtime::new(ProviderRegistry::new(), Arc::new(MapSecretProvider::new()));
         let ws = lazyhand_format::Workspace::at(Utf8Path::from_path(root).unwrap());
         let res = rt
@@ -2834,10 +2835,10 @@ end
         assert_eq!(res.outputs["good_test_ok"], json!(true));
         assert_eq!(res.outputs["good_test_passed"], json!(1));
 
-        let ungranted = write_harness(
+        let ungranted = write_workflow(
             root,
             "schema: lazyhand/1\nname: root\nversion: 0.1.0\ngrants:\n  - action: drafts.write\n",
-            "function harness.main()\n  local ok = pcall(drafts.check, \"demo\")\n  local tok = pcall(drafts.test, \"demo\")\n  return { check_ok = ok, test_ok = tok }\nend\n",
+            "function workflow.main()\n  local ok = pcall(drafts.check, \"demo\")\n  local tok = pcall(drafts.test, \"demo\")\n  return { check_ok = ok, test_ok = tok }\nend\n",
             &[],
             &[],
         );
@@ -2885,7 +2886,7 @@ Inspect spec sections on demand.
 {{ task }}
 "#;
         let lua = r#"
-function harness.main()
+function workflow.main()
   local res = agent.run("worker", {
     inputs = { task = "check spec" },
     allow = { "introspect.spec" },
@@ -2899,7 +2900,7 @@ function harness.main()
   }
 end
 "#;
-        let pkg = write_harness(tmp.path(), manifest, lua, &[("worker.md", prompt)], &[]);
+        let pkg = write_workflow(tmp.path(), manifest, lua, &[("worker.md", prompt)], &[]);
         let mock = Arc::new(MockProvider::new("mock"));
         mock.set_agent_script(
             "worker",
@@ -2956,12 +2957,12 @@ end
     }
 
     #[test]
-    fn check_package_catches_shadowed_local_harness_table() {
+    fn check_package_catches_shadowed_local_workflow_table() {
         let tmp = tempfile::tempdir().unwrap();
-        let pkg = write_harness(
+        let pkg = write_workflow(
             tmp.path(),
             "schema: lazyhand/1\nname: shadowed\nversion: 0.1.0\n",
-            "local harness = {}\nfunction harness.main(inputs)\n  return { ok = true }\nend\n",
+            "local workflow = {}\nfunction workflow.main(inputs)\n  return { ok = true }\nend\n",
             &[],
             &[],
         );
@@ -2971,7 +2972,7 @@ end
             .find(|d| d.code == "lua.missing_main")
             .unwrap_or_else(|| panic!("expected lua.missing_main in {diags:?}"));
         assert!(
-            missing.message.contains("local harness = {}"),
+            missing.message.contains("local workflow = {}"),
             "{}",
             missing.message
         );
@@ -2980,10 +2981,10 @@ end
     #[tokio::test]
     async fn lua_test_files_have_json_global() {
         let tmp = tempfile::tempdir().unwrap();
-        let pkg = write_harness(
+        let pkg = write_workflow(
             tmp.path(),
             "schema: lazyhand/1\nname: json-test\nversion: 0.1.0\ninputs:\n  label: { type: string }\n",
-            "function harness.main(inputs)\n  return { payload = json.encode({ label = inputs.label }) }\nend\n",
+            "function workflow.main(inputs)\n  return { payload = json.encode({ label = inputs.label }) }\nend\n",
             &[],
             &[(
                 "tests/json.test.lua",
@@ -3007,10 +3008,10 @@ end)
     #[tokio::test]
     async fn noul_judge_mock_rejects_string_value() {
         let tmp = tempfile::tempdir().unwrap();
-        let pkg = write_harness(
+        let pkg = write_workflow(
             tmp.path(),
             "schema: lazyhand/1\nname: noul-mock\nversion: 0.1.0\ngrants:\n  - action: judge.call\n    when: { provider: [\"mock\"] }\nproviders:\n  default: mock\n  allow: [mock]\n",
-            "function harness.main()\n  local v = judge { prompt = \"close\", inputs = { body = \"hi\" } }\n  return { close = v.should_close.value }\nend\n",
+            "function workflow.main()\n  local v = judge { prompt = \"close\", inputs = { body = \"hi\" } }\n  return { close = v.should_close.value }\nend\n",
             &[(
                 "close.md",
                 "---\nname: close\ninputs:\n  body: { type: string }\nquestions:\n  should_close:\n    type: noul\n    instructions: Should close?\n---\n{{ body }}\n",
@@ -3070,11 +3071,11 @@ Work.
 {{ secret_note }}
 "#;
         let lua = r#"
-function harness.main(inputs)
+function workflow.main(inputs)
   return agent.run("worker", { inputs = { secret_note = inputs.secret_note } })
 end
 "#;
-        let pkg = write_harness(tmp.path(), manifest, lua, &[("worker.md", prompt)], &[]);
+        let pkg = write_workflow(tmp.path(), manifest, lua, &[("worker.md", prompt)], &[]);
         let mock = Arc::new(MockProvider::new("mock"));
         let long_text = format!("{}top-secret-token-xyz-tail", "a".repeat(3000));
         mock.set_agent_script(
@@ -3158,10 +3159,10 @@ end
         let prompts = lazyhand_format::api_spec_section(Some("prompt"), None).unwrap();
         let lines = &prompts["prompt"];
         let tmp = tempfile::tempdir().unwrap();
-        let pkg = write_harness(
+        let pkg = write_workflow(
             tmp.path(),
             example(lines, "schema: lazyhand/1"),
-            example(lines, "function harness.main"),
+            example(lines, "function workflow.main"),
             &[("pick.md", example(lines, "---\nname: pick"))],
             &[(
                 "tests/pick.test.lua",
@@ -3234,7 +3235,7 @@ output:
 {{ note }}
 "#;
         let lua = r#"
-function harness.main(inputs)
+function workflow.main(inputs)
   if inputs.op == "shell" then
     local sh = shell.run { program = "echo", args = { inputs.note or "hi" } }
     return { out = sh.stdout }
@@ -3396,7 +3397,7 @@ t.test("a failed run keeps checks and fs history", function()
   t.expect(t.history[2].capability):equals("fs.read")
 end)
 "#;
-        let pkg = write_harness(
+        let pkg = write_workflow(
             tmp.path(),
             manifest,
             lua,
@@ -3454,8 +3455,8 @@ Triage.
 {{ existing_labels }}
 "#;
         let lua = r#"
-harness.config { limits = { hosts = json.array() } }
-function harness.main(inputs)
+workflow.config { limits = { hosts = json.array() } }
+function workflow.main(inputs)
   local res = agent.run("triage", { inputs = { existing_labels = inputs.existing_labels } })
   return {
     labels = res.artifact.labels,
@@ -3483,7 +3484,7 @@ t.test("empty lua table for array schema reports clear json.array fix", function
   t.run({ existing_labels = json.array() })
 end)
 "#;
-        let pkg = write_harness(
+        let pkg = write_workflow(
             tmp.path(),
             manifest,
             lua,
@@ -3506,7 +3507,7 @@ end)
     async fn json_null_round_trips_and_nil_stays_nil() {
         let tmp = tempfile::tempdir().unwrap();
         let lua = r#"
-function harness.main()
+function workflow.main()
   local encoded = json.encode({ present = json.null, also = json.decode("null") })
   return {
     same = json.null == json.decode("null"),
@@ -3519,7 +3520,7 @@ function harness.main()
   }
 end
 "#;
-        let pkg = write_harness(
+        let pkg = write_workflow(
             tmp.path(),
             "schema: lazyhand/1\nname: nulls\nversion: 0.1.0\nproviders:\n  default: mock\n",
             lua,
@@ -3556,10 +3557,10 @@ outputs:
 providers:
   default: mock
 "#;
-        let pkg = write_harness(
+        let pkg = write_workflow(
             tmp.path(),
             manifest,
-            "function harness.main(inputs) return { echo = inputs.note } end\n",
+            "function workflow.main(inputs) return { echo = inputs.note } end\n",
             &[],
             &[],
         );
@@ -3591,10 +3592,10 @@ providers:
             .await
             .unwrap();
         assert_eq!(out.outputs["echo"], json!("abcd"));
-        let long_out = write_harness(
+        let long_out = write_workflow(
             tmp.path(),
             manifest,
-            "function harness.main() return { echo = 'abcde' } end\n",
+            "function workflow.main() return { echo = 'abcde' } end\n",
             &[],
             &[],
         );
@@ -3622,7 +3623,7 @@ output:
 Work.
 "#;
         let lua = r#"
-function harness.main()
+function workflow.main()
   local ok, err = pcall(agent.run, "worker", { allow = { "fs.read" }, max_steps = 1 })
   return {
     ok = ok,
@@ -3636,7 +3637,7 @@ function harness.main()
   }
 end
 "#;
-        let pkg = write_harness(
+        let pkg = write_workflow(
             tmp.path(),
             "schema: lazyhand/1\nname: partial\nversion: 0.1.0\ngrants:\n  - action: fs.read\n    when: { path_within: [\"./\"] }\nproviders:\n  default: mock\n",
             lua,
@@ -3682,7 +3683,7 @@ output:
 Task: {{ task }}
 "#;
         let lua = r#"
-function harness.main(inputs)
+function workflow.main(inputs)
   return agent.run("investigate", {
     inputs = { task = inputs.task },
     allow = inputs.allow,
@@ -3715,7 +3716,7 @@ providers:
         std::fs::create_dir_all(tmp.path().join("other")).unwrap();
         std::fs::write(tmp.path().join("work").join("ok.txt"), "yes").unwrap();
         std::fs::write(tmp.path().join("other").join("no.txt"), "no").unwrap();
-        let pkg = write_harness(
+        let pkg = write_workflow(
             tmp.path(),
             manifest,
             lua,
@@ -3799,7 +3800,7 @@ providers:
             "{widen_err}"
         );
 
-        let granted = write_harness(
+        let granted = write_workflow(
             tmp.path(),
             r#"
 schema: lazyhand/1

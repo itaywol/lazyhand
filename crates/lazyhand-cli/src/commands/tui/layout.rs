@@ -8,7 +8,7 @@ pub(super) enum Focus {
     #[default]
     Browse,
     Activity,
-    Workflow,
+    Graph,
 }
 
 #[derive(Default)]
@@ -51,17 +51,17 @@ impl View {
     pub fn cycle(&mut self, forward: bool, running: bool) {
         use Focus::*;
         self.focus = match (self.focus, forward) {
-            (Browse, true) | (Workflow, false) => Activity,
-            (Browse, false) | (Activity, true) => Workflow,
+            (Browse, true) | (Graph, false) => Activity,
+            (Browse, false) | (Activity, true) => Graph,
             _ if !self.zoom && !running && !self.replay => Browse,
             (_, true) => Activity,
-            (_, false) => Workflow,
+            (_, false) => Graph,
         };
     }
 
     pub fn toggle_zoom(&mut self) {
         if self.focus == Focus::Browse {
-            self.focus = Focus::Workflow;
+            self.focus = Focus::Graph;
         }
         self.zoom = !self.zoom;
     }
@@ -114,7 +114,7 @@ pub(super) struct Regions {
     pub sidebar: Option<Rect>,
     pub main: Rect,
     pub activity: Rect,
-    pub workflow: Rect,
+    pub graph: Rect,
     pub dock: Rect,
     pub hints: Rect,
 }
@@ -137,13 +137,13 @@ impl Regions {
         };
         let height = dock_height.min((body.height / 2).max(5)).min(body.height);
         let [main, dock] = Layout::vertical([Min(0), Length(height)]).areas(content);
-        let [activity, workflow] = view.split(main);
+        let [activity, graph] = view.split(main);
         Self {
             header,
             sidebar,
             main,
             activity,
-            workflow,
+            graph,
             dock,
             hints,
         }

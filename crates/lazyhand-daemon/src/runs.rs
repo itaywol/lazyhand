@@ -6,11 +6,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use indexmap::IndexMap;
-use lazyhand_format::{HarnessPackage, Workspace};
+use lazyhand_format::{WorkflowPackage, Workspace};
 use lazyhand_policy::{ApprovalChannel, InteractionChannel};
 use lazyhand_runtime::{RunOptions, RunStatus, Runtime};
 use lazyhand_secrets::Redactor;
-use lazyhand_telemetry::{EventSink, TelemetryError, WorkflowEvent, redact_json_value};
+use lazyhand_telemetry::{EventSink, GraphEvent, TelemetryError, redact_json_value};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -19,8 +19,8 @@ use uuid::Uuid;
 
 use crate::approvals::ApprovalHub;
 use crate::events::EventLog;
-use crate::registry::{HarnessRegistry, ResolveError, TrustState};
-use crate::snapshot::snapshot_harness;
+use crate::registry::{ResolveError, TrustState, WorkflowRegistry};
+use crate::snapshot::snapshot_workflow;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -35,7 +35,7 @@ pub enum RunPhase {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunRecord {
     pub id: String,
-    pub harness: String,
+    pub workflow: String,
     pub status: RunPhase,
     pub inputs: Value,
     pub outputs: Option<Value>,
@@ -74,7 +74,7 @@ struct RunInner {
     max_concurrent: u32,
     retention: u32,
     drain: Duration,
-    registry: HarnessRegistry,
+    registry: WorkflowRegistry,
     events: Arc<EventLog>,
     approvals: Arc<ApprovalHub>,
     terminal_channel: Arc<dyn InteractionChannel>,
@@ -96,7 +96,7 @@ pub struct RunDeps {
     pub max_concurrent: u32,
     pub retention: u32,
     pub drain: Duration,
-    pub registry: HarnessRegistry,
+    pub registry: WorkflowRegistry,
     pub events: Arc<EventLog>,
     pub approvals: Arc<ApprovalHub>,
     pub terminal_channel: Arc<dyn InteractionChannel>,
@@ -152,7 +152,7 @@ impl RunService {
         service
     }
 
-    pub fn registry(&self) -> &HarnessRegistry {
+    pub fn registry(&self) -> &WorkflowRegistry {
         &self.inner.registry
     }
 
@@ -181,10 +181,10 @@ impl RunService {
 
     pub async fn start(
         &self,
-        harness: &str,
+        workflow: &str,
         inputs: IndexMap<String, Value>,
     ) -> Result<RunRecord, StartError> {
-        let entry = match self.inner.registry.resolve(harness) {
+        let entry = match self.inner.registry.resolve(workflow) {
             Ok(entry) => entry,
             Err(ResolveError::NotFound) => return Err(StartError::NotFound),
             Err(ResolveError::Ambiguous(matches)) => return Err(StartError::Ambiguous(matches)),
@@ -200,7 +200,7 @@ impl RunService {
         );
         self.admit(RunRecord {
             id: id.clone(),
-            harness: entry.id.clone(),
+            workflow: entry.id.clone(),
             status: RunPhase::Running,
             inputs: stored_inputs,
             outputs: None,
@@ -211,7 +211,7 @@ impl RunService {
         })?;
 
         let snapshot_dir = self.snapshot_dir(&id);
-        let hash = match snapshot_harness(&entry.dir, &snapshot_dir) {
+        let hash = match snapshot_workflow(&entry.dir, &snapshot_dir) {
             Ok(hash) => hash,
             Err(err) => {
                 self.fail_now(&id, &err);
@@ -226,7 +226,7 @@ impl RunService {
                 return Err(StartError::Internal(message));
             }
         };
-        let pkg = match HarnessPackage::load(&utf8) {
+        let pkg = match WorkflowPackage::load(&utf8) {
             Ok(pkg) => pkg,
             Err(err) => {
                 let message = err.to_string();
@@ -586,12 +586,12 @@ impl RunService {
             .unwrap_or_else(|| record.id.clone());
         let mut data = json!({
             "status": phase_name(record.status),
-            "harness": record.harness,
+            "workflow": record.workflow,
         });
         if let Some(error) = &record.error {
             data["error"] = json!(self.inner.redactor.redact(error));
         }
-        let event = lazyhand_telemetry::WorkflowEvent {
+        let event = lazyhand_telemetry::GraphEvent {
             v: lazyhand_telemetry::EVENT_PROTOCOL_VERSION,
             seq,
             ts_ms: now_ms(),
@@ -623,7 +623,7 @@ struct DaemonEventSink {
 }
 
 impl EventSink for DaemonEventSink {
-    fn emit(&self, event: &WorkflowEvent) -> Result<(), TelemetryError> {
+    fn emit(&self, event: &GraphEvent) -> Result<(), TelemetryError> {
         if event.event == lazyhand_telemetry::EventKind::RunFinished && event.run_id == self.run_id
         {
             return Ok(());

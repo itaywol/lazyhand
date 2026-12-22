@@ -166,7 +166,7 @@ fn action_for(
                 .to_string();
             Ok(Action::JudgeCall { provider, prompt })
         }
-        "harness.run" => Ok(Action::HarnessRun {
+        "workflow.run" => Ok(Action::WorkflowRun {
             target: required_string(args, "target")?,
         }),
         "drafts.write" => {
@@ -269,15 +269,15 @@ async fn invoke_lua(
                 .await
                 .map_err(|err| cx.trace.redactor().redact(&err.to_string()))?
         }
-        "harness.run" => {
+        "workflow.run" => {
             let target = required_string(args, "target")?;
             let inputs = args.get("inputs").cloned().unwrap_or(json!({}));
             let inputs = lua.to_value(&inputs).map_err(|err| err.to_string())?;
-            let harness: Table = lua
+            let workflow: Table = lua
                 .globals()
-                .get("harness")
+                .get("workflow")
                 .map_err(|err| err.to_string())?;
-            let func: Function = harness.get("run").map_err(|err| err.to_string())?;
+            let func: Function = workflow.get("run").map_err(|err| err.to_string())?;
             func.call_async::<LuaValue>((target, inputs, LuaValue::Nil))
                 .await
                 .map_err(|err| cx.trace.redactor().redact(&err.to_string()))?

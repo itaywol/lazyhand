@@ -25,12 +25,12 @@ pub struct RecordedGrant {
     pub scope: Option<ApprovalScope>,
     #[serde(skip)]
     pub persist: Option<crate::PersistTarget>,
-    pub harness: String,
-    pub harness_dir: String,
+    pub workflow: String,
+    pub workflow_dir: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub run_id: String,
     #[serde(skip, default)]
-    pub harness_root: std::path::PathBuf,
+    pub workflow_root: std::path::PathBuf,
 }
 
 /// Turn a runtime action into a portable grant relative to `base`.
@@ -64,7 +64,7 @@ pub fn action_to_grant(action: &Action, scope: ApprovalScope, base: &Path) -> Gr
             secret: Some(vec![name.clone()]),
             ..Default::default()
         },
-        Action::HarnessRun { target } => WhenSpec {
+        Action::WorkflowRun { target } => WhenSpec {
             target: Some(vec![target.clone()]),
             ..Default::default()
         },

@@ -404,7 +404,7 @@ mod tests {
             .request(
                 PermissionRequest {
                     action: judge_action("ollama", ""),
-                    reason: "always, even though the harness asked once".into(),
+                    reason: "always, even though the workflow asked once".into(),
                     details: Value::Null,
                     scope: ApprovalScope::Once,
                 },

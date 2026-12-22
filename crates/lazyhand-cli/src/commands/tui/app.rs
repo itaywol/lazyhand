@@ -5,16 +5,16 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, ensure};
 use lazyhand_format::{
-    EdgeKind, GraphEdge, GraphNode, HarnessPackage, NodeKind, WORKFLOW_GRAPH_VERSION, WorkflowGraph,
+    EdgeKind, GRAPH_VERSION, Graph, GraphEdge, GraphNode, NodeKind, WorkflowPackage,
 };
-use lazyhand_telemetry::{EventKind, WorkflowEvent};
+use lazyhand_telemetry::{EventKind, GraphEvent};
 use tokio::sync::{mpsc::error::TryRecvError, oneshot};
 
 use super::{
     catalog::{Catalog, Run},
     layout::View,
     modals::{Menu, Picker, Prompt},
-    panes::{Activity, Document, Inputs, Workflow},
+    panes::{Activity, Document, GraphPane, Inputs},
     session::{Link, Live, Update},
 };
 use crate::commands::{graph, run::RunArgs};
@@ -42,15 +42,15 @@ pub(super) struct App {
     pub catalogs: Vec<Catalog>,
     pub current: usize,
     pub args: RunArgs,
-    pub pkg: Option<HarnessPackage>,
-    pub workflow: Workflow,
+    pub pkg: Option<WorkflowPackage>,
+    pub graph: GraphPane,
     pub activity: Activity,
     pub inputs: Inputs,
     pub view: View,
     pub overlay: Option<Overlay>,
     pub loading: Option<oneshot::Receiver<Result<Loaded>>>,
     #[cfg(feature = "remote")]
-    graph_loading: Option<oneshot::Receiver<Result<WorkflowGraph>>>,
+    graph_loading: Option<oneshot::Receiver<Result<Graph>>>,
     pub history_loading: Option<oneshot::Receiver<Result<Vec<Run>>>>,
     pub live: Option<Live>,
     pub link: Link,
@@ -89,7 +89,7 @@ impl App {
                 ..Default::default()
             }),
             pkg: None,
-            workflow: Workflow::default(),
+            graph: GraphPane::default(),
             activity: Activity::default(),
             inputs: Inputs::default(),
             view: View::default(),
@@ -171,7 +171,7 @@ impl App {
         self.view.reset();
         self.status = "Ready".into();
         self.pkg = None;
-        self.workflow.reset(None);
+        self.graph.reset(None);
         if self.catalog().items.is_empty() {
             if self.catalog().is_remote() {
                 self.status = "Empty catalog".into();
@@ -185,7 +185,7 @@ impl App {
             .and_then(|item| item.remote.clone())
         {
             self.inputs = Inputs::from_schema(&meta.inputs);
-            self.workflow.reset(Some(remote_graph(&meta.name)));
+            self.graph.reset(Some(remote_graph(&meta.name)));
             if meta.quarantined {
                 self.status = "Quarantined".into();
             }
@@ -204,7 +204,7 @@ impl App {
             Ok(pkg) => {
                 self.inputs = Inputs::new(&pkg);
                 match graph::load_graph(&pkg, true) {
-                    Ok(graph) => self.workflow.reset(Some(graph)),
+                    Ok(graph) => self.graph.reset(Some(graph)),
                     Err(err) => self.notice = err.to_string(),
                 }
                 self.pkg = Some(pkg);
@@ -277,8 +277,8 @@ impl App {
         {
             self.graph_loading = None;
             match result {
-                Ok(graph) => self.workflow.reset(Some(graph)),
-                Err(err) => self.notice = format!("workflow graph unavailable: {err:#}"),
+                Ok(graph) => self.graph.reset(Some(graph)),
+                Err(err) => self.notice = format!("graph unavailable: {err:#}"),
             }
         }
         if let Some(rx) = &mut self.history_loading
@@ -334,7 +334,7 @@ impl App {
                 #[cfg(feature = "remote")]
                 Ok(Update::Notice(text)) => self.notice = text,
                 #[cfg(feature = "remote")]
-                Ok(Update::Graph(graph)) => self.workflow.reset(Some(graph)),
+                Ok(Update::Graph(graph)) => self.graph.reset(Some(graph)),
                 #[cfg(feature = "remote")]
                 Ok(Update::Reset) => self.apply_remote_reset(),
                 Ok(Update::Prompt(request, reply)) => {
@@ -361,7 +361,7 @@ impl App {
                         self.overlay = None;
                     }
                     self.link = Link::Connected;
-                    self.workflow.freeze();
+                    self.graph.freeze();
                     self.status = "Left run".into();
                     self.notice = if still_running {
                         format!("Stopped following {run_id}; the run is still running")
@@ -387,10 +387,10 @@ impl App {
                             };
                             match done.status {
                                 lazyhand_runtime::RunStatus::Cancelled => {
-                                    self.workflow.finish_root("cancelled");
+                                    self.graph.finish_root("cancelled");
                                 }
                                 lazyhand_runtime::RunStatus::Error => {
-                                    self.workflow.finish_root(if done.interrupted {
+                                    self.graph.finish_root(if done.interrupted {
                                         "interrupted"
                                     } else {
                                         "failed"
@@ -440,8 +440,8 @@ impl App {
         }
     }
 
-    fn event(&mut self, event: &WorkflowEvent) {
-        self.workflow.apply(event);
+    fn event(&mut self, event: &GraphEvent) {
+        self.graph.apply(event);
         if event.event == EventKind::RunFinished && event.parent_span_id.is_none() {
             self.status = event.data["status"].as_str().unwrap_or("Finished").into();
         }
@@ -450,7 +450,7 @@ impl App {
 
     #[cfg(feature = "remote")]
     pub(super) fn apply_remote_reset(&mut self) {
-        self.workflow.replay();
+        self.graph.replay();
         self.activity = Activity::default();
     }
 
@@ -479,7 +479,7 @@ impl App {
             "Inputs changed · Esc then r to reload"
         );
         let inputs = self.inputs.parse(&pkg)?;
-        self.workflow.reset(Some(graph::load_graph(&pkg, true)?));
+        self.graph.reset(Some(graph::load_graph(&pkg, true)?));
         self.view.close_details();
         self.activity.scroll(false).follow();
         self.activity.scroll(true).follow();
@@ -501,15 +501,15 @@ impl App {
             .selected()?
             .remote
             .clone()
-            .context("not a remote harness")?;
-        ensure!(!meta.quarantined, "harness `{}` is quarantined", meta.id);
+            .context("not a remote workflow")?;
+        ensure!(!meta.quarantined, "workflow `{}` is quarantined", meta.id);
         if let Some(error) = meta.load_error.as_deref() {
-            anyhow::bail!("harness `{}` failed to load: {error}", meta.id);
+            anyhow::bail!("workflow `{}` failed to load: {error}", meta.id);
         }
         let inputs = self.inputs.values()?;
         let client = self.catalog().client()?;
         self.graph_loading = None;
-        self.workflow.replay();
+        self.graph.replay();
         self.activity = Activity::default();
         self.view.close_details();
         self.activity.scroll(false).follow();
@@ -526,7 +526,7 @@ impl App {
     pub(super) fn follow_remote(&mut self, run_id: String) -> Result<()> {
         let client = self.catalog().client()?;
         self.graph_loading = None;
-        self.workflow.replay();
+        self.graph.replay();
         self.activity = Activity::default();
         self.view.close_details();
         self.activity.scroll(false).follow();
@@ -593,7 +593,7 @@ impl App {
             }
             return Some((
                 "Empty catalog".into(),
-                Some("Add a harness to the daemon.".into()),
+                Some("Add a workflow to the daemon.".into()),
             ));
         }
         let meta = self.catalog().selected().ok()?.remote.as_ref()?;
@@ -608,20 +608,20 @@ impl App {
     }
 }
 
-fn remote_graph(name: &str) -> WorkflowGraph {
+fn remote_graph(name: &str) -> Graph {
     let node = |id: &str, kind: NodeKind, label: &str| GraphNode {
         id: id.into(),
         kind,
         label: label.into(),
-        file: "harness.lua".into(),
+        file: "workflow.lua".into(),
         line_start: 1,
         line_end: 1,
         meta: serde_json::Map::new(),
         subgraph: None,
     };
-    WorkflowGraph {
-        v: WORKFLOW_GRAPH_VERSION,
-        harness: name.into(),
+    Graph {
+        v: GRAPH_VERSION,
+        workflow: name.into(),
         version: "remote".into(),
         nodes: vec![
             node("entry", NodeKind::Entry, "start"),

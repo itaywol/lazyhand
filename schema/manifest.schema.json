@@ -323,7 +323,7 @@
             "judge.call",
             "secret.use",
             "strict.disable",
-            "harness.run",
+            "workflow.run",
             "introspect.run",
             "introspect.spec",
             "introspect.workspace",
@@ -423,7 +423,7 @@
           "default": null
         },
         "target": {
-          "description": "Sub-harness path patterns for `harness.run` (for example `./sub/*`).",
+          "description": "Sub-workflow path patterns for `workflow.run` (for example `./sub/*`).",
           "type": [
             "array",
             "null"

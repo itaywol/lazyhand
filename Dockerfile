@@ -21,7 +21,7 @@ WORKDIR /workspace
 USER lazyhand
 
 LABEL org.opencontainers.image.title="lazyhand" \
-    org.opencontainers.image.description="Composable, self-evolving agentic workflows powered by an embedded Lua harness runtime" \
+    org.opencontainers.image.description="Composable, self-evolving agentic workflows powered by an embedded Lua workflow runtime" \
     org.opencontainers.image.url="https://lazyhand.ai" \
     org.opencontainers.image.source="https://github.com/itaywol/lazyhand" \
     org.opencontainers.image.licenses="Apache-2.0"

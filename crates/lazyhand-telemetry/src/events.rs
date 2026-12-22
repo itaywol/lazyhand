@@ -11,15 +11,15 @@ use crate::format::format_shell_args_display;
 use crate::recorder::SpanStatus;
 use crate::{EventKind, TelemetryError};
 
-/// Protocol version written on every workflow event.
+/// Protocol version written on every graph event.
 pub const EVENT_PROTOCOL_VERSION: u32 = 1;
 
-/// One versioned NDJSON workflow event.
+/// One versioned NDJSON graph event.
 ///
 /// External visualizers can follow a live stream or replay a saved file.
 /// Every string inside `data` is scrubbed by the run redactor before it reaches a sink.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct WorkflowEvent {
+pub struct GraphEvent {
     pub v: u32,
     pub seq: u64,
     pub ts_ms: u64,
@@ -31,9 +31,9 @@ pub struct WorkflowEvent {
     pub data: Value,
 }
 
-/// Receives workflow events as they happen.
+/// Receives graph events as they happen.
 pub trait EventSink: Send + Sync {
-    fn emit(&self, event: &WorkflowEvent) -> Result<(), TelemetryError>;
+    fn emit(&self, event: &GraphEvent) -> Result<(), TelemetryError>;
 }
 
 /// Where `--events` writes the NDJSON stream.
@@ -94,7 +94,7 @@ impl JsonlEventSink {
 }
 
 impl EventSink for JsonlEventSink {
-    fn emit(&self, event: &WorkflowEvent) -> Result<(), TelemetryError> {
+    fn emit(&self, event: &GraphEvent) -> Result<(), TelemetryError> {
         let line = serde_json::to_string(event)?;
         let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
         writeln!(out, "{line}")?;
@@ -106,7 +106,7 @@ impl EventSink for JsonlEventSink {
 /// In-memory sink for tests and embedders that want to inspect the stream.
 #[derive(Clone, Default)]
 pub struct MemoryEventSink {
-    events: Arc<Mutex<Vec<WorkflowEvent>>>,
+    events: Arc<Mutex<Vec<GraphEvent>>>,
 }
 
 impl MemoryEventSink {
@@ -114,7 +114,7 @@ impl MemoryEventSink {
         Self::default()
     }
 
-    pub fn snapshot(&self) -> Vec<WorkflowEvent> {
+    pub fn snapshot(&self) -> Vec<GraphEvent> {
         self.events
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -123,7 +123,7 @@ impl MemoryEventSink {
 }
 
 impl EventSink for MemoryEventSink {
-    fn emit(&self, event: &WorkflowEvent) -> Result<(), TelemetryError> {
+    fn emit(&self, event: &GraphEvent) -> Result<(), TelemetryError> {
         self.events
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -136,7 +136,7 @@ impl EventSink for MemoryEventSink {
 pub struct TtyProgressSink;
 
 impl EventSink for TtyProgressSink {
-    fn emit(&self, event: &WorkflowEvent) -> Result<(), TelemetryError> {
+    fn emit(&self, event: &GraphEvent) -> Result<(), TelemetryError> {
         if !std::io::stderr().is_terminal() {
             return Ok(());
         }
@@ -154,7 +154,7 @@ pub(crate) fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-pub(crate) fn span_to_workflow(
+pub(crate) fn span_to_graph(
     name: &str,
     finished: bool,
     status: SpanStatus,
@@ -190,8 +190,8 @@ fn shape_span_data(
     let mut data = Map::new();
     match name {
         "lazyhand.run" => {
-            copy_attr(&mut data, attrs, "harness.name", "harness");
-            copy_attr(&mut data, attrs, "harness.version", "version");
+            copy_attr(&mut data, attrs, "workflow.name", "workflow");
+            copy_attr(&mut data, attrs, "workflow.version", "version");
             copy_attr(&mut data, attrs, "run.mode", "mode");
             copy_attr(&mut data, attrs, "strict_mode", "strict");
             copy_attr(&mut data, attrs, "inputs", "inputs");
@@ -280,7 +280,7 @@ fn copy_attr(data: &mut Map<String, Value>, attrs: &BTreeMap<String, Value>, fro
     }
 }
 
-pub(crate) fn progress_line(event: &WorkflowEvent) -> Option<String> {
+pub(crate) fn progress_line(event: &GraphEvent) -> Option<String> {
     let data = event.data.as_object()?;
     match event.event {
         EventKind::CapabilityStarted | EventKind::CapabilityFinished => {

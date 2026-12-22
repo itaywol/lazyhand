@@ -23,7 +23,7 @@ impl Capability for PermissionsCapability {
                     let scope = parse_scope(opts.get::<Option<String>>("scope")?)?;
                     let reason: String = opts
                         .get::<Option<String>>("reason")?
-                        .unwrap_or_else(|| format!("harness requested {action_str}"));
+                        .unwrap_or_else(|| format!("workflow requested {action_str}"));
                     let offer_persist = opts.get::<Option<bool>>("offer_persist")?.unwrap_or(false);
                     let details: JsonValue = match opts.get::<LuaValue>("details")? {
                         LuaValue::Nil => JsonValue::Null,
@@ -180,9 +180,9 @@ fn parse_requested_action(
             let name: String = opts.get("name")?;
             Action::SecretUse { name }
         }
-        "harness.run" => {
+        "workflow.run" => {
             let target: String = opts.get("target")?;
-            Action::HarnessRun { target }
+            Action::WorkflowRun { target }
         }
         "introspect"
         | "introspect.run"
@@ -227,7 +227,7 @@ fn parse_requested_action(
                     "{action_str} requires a workspace (lazyhand.toml)"
                 ))
             })?;
-            lazyhand_format::validate_harness_name(&name).map_err(mlua::Error::RuntimeError)?;
+            lazyhand_format::validate_workflow_name(&name).map_err(mlua::Error::RuntimeError)?;
             let path = workspace.draft_dir(&name);
             if action_str == "drafts.check" {
                 Action::DraftsCheck { name, path }

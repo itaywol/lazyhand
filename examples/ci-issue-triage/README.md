@@ -1,9 +1,9 @@
 # ci-issue-triage
 
-GitHub issue triage workspace. The harness lives under `harnesses/ci-issue-triage/`. Evolved with the Lazyhand self-evolving-workflow harness and promoted from `_drafts/ci-issue-triage`.
+GitHub issue triage workspace. The workflow lives under `workflows/ci-issue-triage/`. Evolved with the Lazyhand self-evolving-workflow workflow and promoted from `_drafts/ci-issue-triage`.
 
 CI supplies untrusted issue text, repository label names, and open issues (`{number, title}`).
-The harness declares `grants: []` — no shell, filesystem, HTTP, MCP, or judge capabilities
+The workflow declares `grants: []` — no shell, filesystem, HTTP, MCP, or judge capabilities
 beyond the single `agent.run` model call. It returns
 `{ close, close_reason, duplicate_of, labels, comment }`, and Lua enforces:
 
@@ -18,9 +18,9 @@ cargo run -p lazyhand-cli -- check examples/ci-issue-triage
 cargo run -p lazyhand-cli -- test examples/ci-issue-triage
 
 # Live run (needs OPENROUTER_API_KEY; `lazyhand init --provider openrouter` writes the user config)
-cargo run -p lazyhand-cli -- run examples/ci-issue-triage/harnesses/ci-issue-triage --approve deny --input '{
+cargo run -p lazyhand-cli -- run examples/ci-issue-triage/workflows/ci-issue-triage --approve deny --input '{
   "issue_content": "Crash on startup…",
-  "labels": ["bug", "harness", "documentation", "duplicate", "invalid", "needs-info"],
+  "labels": ["bug", "workflow", "documentation", "duplicate", "invalid", "needs-info"],
   "open_issues": [{"number": 12, "title": "Startup crash on macOS"}]
 }'
 ```
@@ -32,7 +32,7 @@ work across two jobs with workflow-level `permissions: {}`:
 
 1. `recommend` (`contents: read`, `issues: read`, holds `OPENROUTER_API_KEY`): installs
    the newest published `lazyhand` binary with `./scripts/install.sh` (`GITHUB_TOKEN` is
-   `github.token`; `LAZYHAND_VERSION` is unset), runs this harness with `--trace`, prints
+   `github.token`; `LAZYHAND_VERSION` is unset), runs this workflow with `--trace`, prints
    stdout/stderr and a trace/token summary to the job log, validates the output JSON, and
    uploads it as an artifact. The run uses `--output json`, so the published binary must
    provide that flag.

@@ -10,9 +10,9 @@
       "additionalProperties": false,
       "description": "Workspace membership and promotion target.",
       "properties": {
-        "harnesses": {
+        "workflows": {
           "type": "array",
-          "description": "Harness paths or single-segment * globs, relative to this file.",
+          "description": "Workflow paths or single-segment * globs, relative to this file.",
           "items": {
             "type": "string",
             "minLength": 1
@@ -21,12 +21,12 @@
         "promote_to": {
           "type": "string",
           "minLength": 1,
-          "description": "Directory for lazyhand harness promote."
+          "description": "Directory for lazyhand workflow promote."
         },
         "default": {
           "type": "string",
           "minLength": 1,
-          "description": "Harness name used when a command is run from the project folder and no harness is named."
+          "description": "Workflow name used when a command is run from the project folder and no workflow is named."
         }
       }
     },
@@ -193,7 +193,7 @@
         },
         "roots": {
           "type": "array",
-          "description": "Harness roots. Each entry is a workspace or harness directory. Runtime roots are stored separately and do not change this file.",
+          "description": "Workflow roots. Each entry is a workspace or workflow directory. Runtime roots are stored separately and do not change this file.",
           "items": {
             "$ref": "#/$defs/daemonRoot"
           }
@@ -317,12 +317,12 @@
         "id": {
           "type": "string",
           "minLength": 1,
-          "description": "Stable root id used in canonical harness ids."
+          "description": "Stable root id used in canonical workflow ids."
         },
         "path": {
           "type": "string",
           "minLength": 1,
-          "description": "Workspace or harness directory, relative to this file or absolute."
+          "description": "Workspace or workflow directory, relative to this file or absolute."
         }
       }
     },
