@@ -33,6 +33,44 @@
           "type": "string",
           "minLength": 1,
           "description": "terminal, deny, or a path to an approval script."
+        },
+        "telegram": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Also deliver approval and input prompts to a Telegram bot. Disabled unless enabled is true.",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "description": "Fan prompts out to Telegram alongside the terminal channel."
+            },
+            "bot_token_secret": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Secret name resolved by lazyhand, not the bot token. Defaults to TELEGRAM_BOT_TOKEN."
+            },
+            "allowed_chat_ids": {
+              "type": "array",
+              "description": "Chat ids allowed to answer. Callbacks from any other chat are rejected.",
+              "items": {
+                "type": "integer"
+              }
+            },
+            "api_base_url": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Optional Telegram Bot API base URL. Defaults to https://api.telegram.org."
+            },
+            "poll_timeout_secs": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 50,
+              "description": "Long-poll timeout passed to getUpdates."
+            },
+            "request_timeout": {
+              "type": ["string", "integer"],
+              "description": "HTTP timeout for each Bot API call. A duration string such as 30s, or integer seconds."
+            }
+          }
         }
       }
     },
@@ -60,6 +98,76 @@
       "description": "MCP servers keyed by name.",
       "additionalProperties": {
         "$ref": "#/$defs/mcpServer"
+      }
+    },
+    "secrets": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Secret resolution order and backends. Unknown top-level keys are rejected.",
+      "properties": {
+        "order": {
+          "type": "array",
+          "description": "Backend order. Defaults to env, keychain, file. When 1Password is enabled and order is omitted, 1password is inserted between env and keychain.",
+          "items": {
+            "type": "string",
+            "enum": ["env", "1password", "keychain", "file"]
+          }
+        },
+        "onepassword": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "1Password CLI (`op read`). Disabled unless enabled is true or order lists 1password.",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": false,
+              "description": "Insert 1password between env and keychain when order is omitted."
+            },
+            "vault": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Vault used by the op://<vault>/<name>/<field> template."
+            },
+            "account": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Desktop account forwarded as op --account. The service-account token stays in the environment."
+            },
+            "field": {
+              "type": "string",
+              "minLength": 1,
+              "default": "credential",
+              "description": "Field name for the vault template."
+            },
+            "op_bin": {
+              "type": "string",
+              "minLength": 1,
+              "description": "op binary name or path. Defaults to op on PATH."
+            },
+            "timeout": {
+              "description": "How long to wait for op before killing it. Default 10s.",
+              "oneOf": [
+                { "type": "string", "minLength": 1 },
+                { "type": "integer", "minimum": 0 }
+              ]
+            },
+            "cache_ttl": {
+              "description": "In-memory cache lifetime for resolved values. Default 5m.",
+              "oneOf": [
+                { "type": "string", "minLength": 1 },
+                { "type": "integer", "minimum": 0 }
+              ]
+            },
+            "refs": {
+              "type": "object",
+              "description": "Secret name to op:// reference. Values are references, not secret contents.",
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
       }
     }
   },

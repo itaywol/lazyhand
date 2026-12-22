@@ -69,11 +69,13 @@ impl ApprovalScope {
 }
 
 /// A channel's answer. `scope` applies when `outcome` is approved.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovalDecision {
     pub outcome: ApprovalOutcome,
     pub scope: ApprovalScope,
     pub persist: Option<PersistTarget>,
+    /// Channel that answered. Absent for automatic or unanswered decisions.
+    pub source: Option<String>,
 }
 
 impl ApprovalDecision {
@@ -82,6 +84,7 @@ impl ApprovalDecision {
             outcome,
             scope: ApprovalScope::Once,
             persist: None,
+            source: None,
         }
     }
 
@@ -90,6 +93,7 @@ impl ApprovalDecision {
             outcome: ApprovalOutcome::Approved,
             scope,
             persist: None,
+            source: None,
         }
     }
 }
@@ -131,6 +135,37 @@ impl Default for TerminalChannel {
     }
 }
 
+/// Terminal leg used when no terminal is attached. Keeps the leg replaceable
+/// without answering the interaction, so another leg can still respond.
+#[derive(Debug, Clone)]
+pub struct UnavailableTerminalChannel {
+    id: String,
+}
+
+impl UnavailableTerminalChannel {
+    pub fn new(id: impl Into<String>) -> Self {
+        Self { id: id.into() }
+    }
+}
+
+#[async_trait]
+impl InteractionChannel for UnavailableTerminalChannel {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn is_terminal(&self) -> bool {
+        true
+    }
+
+    async fn request(&self, req: InteractionRequest, _deadline: Duration) -> InteractionResponse {
+        let approval = matches!(req.payload, InteractionPayload::Approval { .. });
+        InteractionResponse::closed(approval, false)
+    }
+
+    async fn finish(&self, _request_id: &str, _end: crate::PromptEnd) {}
+}
+
 #[async_trait]
 impl InteractionChannel for TerminalChannel {
     fn id(&self) -> &str {
@@ -141,9 +176,15 @@ impl InteractionChannel for TerminalChannel {
         true
     }
 
+    fn records_answer(&self) -> bool {
+        true
+    }
+
     async fn request(&self, req: InteractionRequest, deadline: Duration) -> InteractionResponse {
         crate::terminal::request(req.payload, deadline).await
     }
+
+    async fn finish(&self, _request_id: &str, _end: crate::PromptEnd) {}
 }
 
 /// Automatic channel: always returns a fixed decision (`--approve deny` or `--approve allow`).
@@ -182,6 +223,10 @@ impl InteractionChannel for AutoChannel {
         &self.id
     }
 
+    fn records_answer(&self) -> bool {
+        false
+    }
+
     async fn request(&self, req: InteractionRequest, _deadline: Duration) -> InteractionResponse {
         match req.payload {
             InteractionPayload::Approval { .. } => ApprovalDecision::once(self.outcome).into(),
@@ -190,6 +235,8 @@ impl InteractionChannel for AutoChannel {
             }
         }
     }
+
+    async fn finish(&self, _request_id: &str, _end: crate::PromptEnd) {}
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -330,7 +377,11 @@ impl InteractionChannel for ScriptedChannel {
                 .unwrap()
                 .pop_front()
                 .unwrap_or((InputStatus::Unavailable, Value::Null));
-            return InteractionResponse::UserInput { status, value };
+            return InteractionResponse::UserInput {
+                status,
+                value,
+                source: None,
+            };
         };
         if let Some(next) = self.queue.lock().unwrap().pop_front() {
             return ApprovalDecision::once(next).into();
@@ -344,4 +395,6 @@ impl InteractionChannel for ScriptedChannel {
         }
         ApprovalDecision::once(self.default).into()
     }
+
+    async fn finish(&self, _request_id: &str, _end: crate::PromptEnd) {}
 }

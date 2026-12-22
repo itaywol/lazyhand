@@ -52,6 +52,8 @@ pub struct NodeSnapshot {
     pub duration_ms: u64,
     pub usage: GraphUsage,
     pub active_detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subgraph: Option<Box<GraphSnapshot>>,
 }
@@ -97,4 +99,5 @@ pub(super) struct State {
     pub(super) started_at_ms: Option<u64>,
     pub(super) duration_ms: u64,
     pub(super) usage: UsageTotal,
+    pub(super) source: Option<String>,
 }

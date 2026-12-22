@@ -1272,7 +1272,8 @@ fn positional_task_and_config_approval_channel() {
         "{denied_err}"
     );
     assert!(denied_err.contains("approval denied"), "{denied_err}");
-    assert!(denied_err.contains("auto-deny"), "{denied_err}");
+    assert!(!denied_err.contains("via channel"), "{denied_err}");
+    assert!(!denied_err.contains("auto-deny"), "{denied_err}");
     assert!(!denied_err.contains("[lazyhand approval]"), "{denied_err}");
 
     let cli_deny = AssertCommand::new(lazyhand_bin())

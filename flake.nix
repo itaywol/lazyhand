@@ -62,7 +62,12 @@
 
               src = lib.cleanSource ./.;
 
-              cargoLock.lockFile = ./Cargo.lock;
+              cargoLock = {
+                lockFile = ./Cargo.lock;
+                outputHashes = {
+                  "teloxide-core-0.13.0" = "sha256-gb96ovQJHA7DSuaTUnzcKb/HxJNpAHauxf60TfB8eFw=";
+                };
+              };
 
               cargoBuildFlags = [
                 "--package"

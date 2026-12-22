@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use camino::Utf8Path;
 use clap::{Args, ValueEnum};
 use indexmap::IndexMap;
-use lazyhand_format::{ApprovalChannelSetting, HarnessPackage, Workspace};
+use lazyhand_format::{ApprovalsConfig, HarnessPackage, Workspace};
 use lazyhand_runtime::{
     DEFAULT_DEBOUNCE_MS, DryRunStubs, GrantPersistCallback, RunMode, RunOptions, RunResult,
     RunStatus, Runtime, start_debounced_watcher,
@@ -23,7 +23,8 @@ use tokio_util::sync::CancellationToken;
 use crate::commands::{grants, require_sole_input, resolve_run_invocation};
 use crate::inputs::parse_cli_inputs;
 use crate::runtime_setup::{
-    build_provider_registry, host_secrets, resolve_run_approval_channel, spawn_ctrl_c_token,
+    build_provider_registry, host_secrets, resolve_run_approval_channel, signal_exit_code,
+    spawn_ctrl_c_token,
 };
 use crate::trace_io::{default_last_trace_path, write_spans_jsonl};
 use crate::watch;
@@ -64,7 +65,7 @@ pub(crate) struct RunArgs {
     /// When omitted, `[approvals].channel` in `lazyhand.toml` is used (`terminal`, `deny`, or a
     /// script path). With neither, manifest channels apply. `terminal` prompts only when stdin
     /// and stdout are TTYs; otherwise those approvals are denied. A missing or invalid script
-    /// is an error.
+    /// is an error. `[approvals.telegram]` also prompts in Telegram when it is enabled.
     #[arg(long)]
     pub(crate) approve: Option<String>,
 
@@ -207,6 +208,8 @@ pub(crate) async fn execute(args: RunArgs) -> Result<ExitCode> {
     .await?;
     if res.status == RunStatus::Ok {
         Ok(ExitCode::SUCCESS)
+    } else if let Some(code) = signal_exit_code() {
+        Ok(ExitCode::from(code))
     } else {
         Ok(ExitCode::FAILURE)
     }
@@ -323,12 +326,15 @@ async fn run_package(
     events: &EventRunConfig,
 ) -> Result<(RunResult, bool)> {
     let dir = pkg.root.as_std_path();
-    let (configured, script_base) = configured_approval_channel(dir)?;
+    let (approvals, script_base) = configured_approvals(dir)?;
+    let tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let telegram = approvals.telegram.enabled && args.approve.is_none();
     let resolved = resolve_run_approval_channel(
         args.approve.as_deref(),
-        configured.as_ref(),
-        std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
+        approvals.channel.as_ref(),
+        tty,
         &script_base,
+        telegram,
     )?;
     if let Some(note) = resolved.note {
         eprintln!("{note}");
@@ -337,12 +343,22 @@ async fn run_package(
         && resolved
             .channel
             .as_ref()
-            .is_some_and(|channel| interactive_grant_prompt(channel.id(), events));
+            .is_some_and(|channel| interactive_grant_prompt(channel, events));
     let stubs = match &args.stubs {
         Some(p) => DryRunStubs::load(p).map_err(|e| anyhow::anyhow!(e))?,
         None => DryRunStubs::default(),
     };
-    let secrets = host_secrets();
+    let secrets = host_secrets()?;
+    let companion = if telegram
+        && resolved
+            .channel
+            .as_ref()
+            .is_none_or(|channel| channel.is_terminal())
+    {
+        super::telegram::companion(&approvals.telegram, secrets.as_ref()).await?
+    } else {
+        None
+    };
     let providers = build_provider_registry(
         dir,
         pkg,
@@ -377,6 +393,7 @@ async fn run_package(
                 cancel,
                 approval_channel: resolved.channel,
                 terminal_channel: events.tui.clone(),
+                companion_channel: companion,
                 test_mocks: None,
                 work_base_override: None,
                 event_sinks: events.sinks.clone(),
@@ -399,19 +416,22 @@ async fn run_package(
     Ok((result, prompt_grants))
 }
 
-fn interactive_grant_prompt(channel_id: &str, events: &EventRunConfig) -> bool {
+fn interactive_grant_prompt(
+    channel: &Arc<dyn lazyhand_policy::InteractionChannel>,
+    events: &EventRunConfig,
+) -> bool {
     if events.jsonl_stdout || !std::io::stdin().is_terminal() {
         return false;
     }
-    channel_id == "terminal"
+    channel.is_terminal()
 }
 
-fn configured_approval_channel(dir: &Path) -> Result<(Option<ApprovalChannelSetting>, PathBuf)> {
+fn configured_approvals(dir: &Path) -> Result<(ApprovalsConfig, PathBuf)> {
     let Some(workspace) = Workspace::discover(dir) else {
-        return Ok((None, dir.to_path_buf()));
+        return Ok((ApprovalsConfig::default(), dir.to_path_buf()));
     };
-    let channel = workspace.approvals().map_err(anyhow::Error::msg)?.channel;
-    Ok((channel, workspace.root.as_std_path().to_path_buf()))
+    let approvals = workspace.approvals().map_err(anyhow::Error::msg)?;
+    Ok((approvals, workspace.root.as_std_path().to_path_buf()))
 }
 
 fn assemble_inputs(

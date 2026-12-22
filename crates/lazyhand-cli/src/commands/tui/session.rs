@@ -22,6 +22,7 @@ pub(super) enum Update {
         Box<InteractionRequest>,
         oneshot::Sender<InteractionResponse>,
     ),
+    Cancel(String),
     Done(Result<(RunStatus, Option<String>)>),
 }
 
@@ -38,6 +39,18 @@ impl EventSink for Channel {
 impl InteractionChannel for Channel {
     fn id(&self) -> &str {
         "tui"
+    }
+
+    fn is_terminal(&self) -> bool {
+        true
+    }
+
+    fn records_answer(&self) -> bool {
+        true
+    }
+
+    async fn finish(&self, request_id: &str, _end: lazyhand_policy::PromptEnd) {
+        let _ = self.0.send(Update::Cancel(request_id.to_string()));
     }
 
     async fn request(&self, req: InteractionRequest, deadline: Duration) -> InteractionResponse {
