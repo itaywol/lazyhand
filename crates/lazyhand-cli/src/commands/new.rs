@@ -26,36 +26,36 @@ const SELF_EVOLVING_WORKFLOW_FILES: &[(&str, &str)] = &[
         include_str!("../../templates/self-evolving-workflow/README.md"),
     ),
     (
-        "manifest.yaml",
-        include_str!("../../templates/self-evolving-workflow/manifest.yaml"),
+        "harnesses/root/manifest.yaml",
+        include_str!("../../templates/self-evolving-workflow/harnesses/root/manifest.yaml"),
     ),
     (
-        "harness.lua",
-        include_str!("../../templates/self-evolving-workflow/harness.lua"),
+        "harnesses/root/harness.lua",
+        include_str!("../../templates/self-evolving-workflow/harnesses/root/harness.lua"),
     ),
     (
-        "prompts/route.md",
-        include_str!("../../templates/self-evolving-workflow/prompts/route.md"),
+        "harnesses/root/prompts/route.md",
+        include_str!("../../templates/self-evolving-workflow/harnesses/root/prompts/route.md"),
     ),
     (
-        "prompts/explore.md",
-        include_str!("../../templates/self-evolving-workflow/prompts/explore.md"),
+        "harnesses/root/prompts/explore.md",
+        include_str!("../../templates/self-evolving-workflow/harnesses/root/prompts/explore.md"),
     ),
     (
-        "prompts/criteria.md",
-        include_str!("../../templates/self-evolving-workflow/prompts/criteria.md"),
+        "harnesses/root/prompts/criteria.md",
+        include_str!("../../templates/self-evolving-workflow/harnesses/root/prompts/criteria.md"),
     ),
     (
-        "prompts/evolve.md",
-        include_str!("../../templates/self-evolving-workflow/prompts/evolve.md"),
+        "harnesses/root/prompts/evolve.md",
+        include_str!("../../templates/self-evolving-workflow/harnesses/root/prompts/evolve.md"),
     ),
     (
-        "prompts/acceptance.md",
-        include_str!("../../templates/self-evolving-workflow/prompts/acceptance.md"),
+        "harnesses/root/prompts/acceptance.md",
+        include_str!("../../templates/self-evolving-workflow/harnesses/root/prompts/acceptance.md"),
     ),
     (
-        "tests/root.test.lua",
-        include_str!("../../templates/self-evolving-workflow/tests/root.test.lua"),
+        "harnesses/root/tests/root.test.lua",
+        include_str!("../../templates/self-evolving-workflow/harnesses/root/tests/root.test.lua"),
     ),
 ];
 
@@ -69,16 +69,16 @@ const BARE_FILES: &[(&str, &str)] = &[
         include_str!("../../templates/bare/.gitignore"),
     ),
     (
-        "manifest.yaml",
-        include_str!("../../templates/bare/manifest.yaml"),
+        "harnesses/root/manifest.yaml",
+        include_str!("../../templates/bare/harnesses/root/manifest.yaml"),
     ),
     (
-        "harness.lua",
-        include_str!("../../templates/bare/harness.lua"),
+        "harnesses/root/harness.lua",
+        include_str!("../../templates/bare/harnesses/root/harness.lua"),
     ),
     (
-        "tests/root.test.lua",
-        include_str!("../../templates/bare/tests/root.test.lua"),
+        "harnesses/root/tests/root.test.lua",
+        include_str!("../../templates/bare/harnesses/root/tests/root.test.lua"),
     ),
 ];
 
@@ -96,16 +96,16 @@ const DAEMON_FILES: &[(&str, &str)] = &[
         include_str!("../../templates/daemon/README.md"),
     ),
     (
-        "manifest.yaml",
-        include_str!("../../templates/daemon/manifest.yaml"),
+        "harnesses/root/manifest.yaml",
+        include_str!("../../templates/daemon/harnesses/root/manifest.yaml"),
     ),
     (
-        "harness.lua",
-        include_str!("../../templates/daemon/harness.lua"),
+        "harnesses/root/harness.lua",
+        include_str!("../../templates/daemon/harnesses/root/harness.lua"),
     ),
     (
-        "tests/root.test.lua",
-        include_str!("../../templates/daemon/tests/root.test.lua"),
+        "harnesses/root/tests/root.test.lua",
+        include_str!("../../templates/daemon/harnesses/root/tests/root.test.lua"),
     ),
 ];
 
@@ -120,20 +120,20 @@ const AGENT_FILES: &[(&str, &str)] = &[
     ),
     ("README.md", include_str!("../../templates/agent/README.md")),
     (
-        "manifest.yaml",
-        include_str!("../../templates/agent/manifest.yaml"),
+        "harnesses/root/manifest.yaml",
+        include_str!("../../templates/agent/harnesses/root/manifest.yaml"),
     ),
     (
-        "harness.lua",
-        include_str!("../../templates/agent/harness.lua"),
+        "harnesses/root/harness.lua",
+        include_str!("../../templates/agent/harnesses/root/harness.lua"),
     ),
     (
-        "prompts/task.md",
-        include_str!("../../templates/agent/prompts/task.md"),
+        "harnesses/root/prompts/task.md",
+        include_str!("../../templates/agent/harnesses/root/prompts/task.md"),
     ),
     (
-        "tests/root.test.lua",
-        include_str!("../../templates/agent/tests/root.test.lua"),
+        "harnesses/root/tests/root.test.lua",
+        include_str!("../../templates/agent/harnesses/root/tests/root.test.lua"),
     ),
 ];
 
@@ -148,20 +148,20 @@ const JUDGE_FILES: &[(&str, &str)] = &[
     ),
     ("README.md", include_str!("../../templates/judge/README.md")),
     (
-        "manifest.yaml",
-        include_str!("../../templates/judge/manifest.yaml"),
+        "harnesses/root/manifest.yaml",
+        include_str!("../../templates/judge/harnesses/root/manifest.yaml"),
     ),
     (
-        "harness.lua",
-        include_str!("../../templates/judge/harness.lua"),
+        "harnesses/root/harness.lua",
+        include_str!("../../templates/judge/harnesses/root/harness.lua"),
     ),
     (
-        "prompts/judge.md",
-        include_str!("../../templates/judge/prompts/judge.md"),
+        "harnesses/root/prompts/judge.md",
+        include_str!("../../templates/judge/harnesses/root/prompts/judge.md"),
     ),
     (
-        "tests/root.test.lua",
-        include_str!("../../templates/judge/tests/root.test.lua"),
+        "harnesses/root/tests/root.test.lua",
+        include_str!("../../templates/judge/harnesses/root/tests/root.test.lua"),
     ),
 ];
 
@@ -179,28 +179,28 @@ const ROUTER_FILES: &[(&str, &str)] = &[
         include_str!("../../templates/router/README.md"),
     ),
     (
-        "manifest.yaml",
-        include_str!("../../templates/router/manifest.yaml"),
+        "harnesses/root/manifest.yaml",
+        include_str!("../../templates/router/harnesses/root/manifest.yaml"),
     ),
     (
-        "harness.lua",
-        include_str!("../../templates/router/harness.lua"),
+        "harnesses/root/harness.lua",
+        include_str!("../../templates/router/harnesses/root/harness.lua"),
     ),
     (
-        "prompts/extract.md",
-        include_str!("../../templates/router/prompts/extract.md"),
+        "harnesses/root/prompts/extract.md",
+        include_str!("../../templates/router/harnesses/root/prompts/extract.md"),
     ),
     (
-        "prompts/route.md",
-        include_str!("../../templates/router/prompts/route.md"),
+        "harnesses/root/prompts/route.md",
+        include_str!("../../templates/router/harnesses/root/prompts/route.md"),
     ),
     (
-        "prompts/summarize.md",
-        include_str!("../../templates/router/prompts/summarize.md"),
+        "harnesses/root/prompts/summarize.md",
+        include_str!("../../templates/router/harnesses/root/prompts/summarize.md"),
     ),
     (
-        "tests/root.test.lua",
-        include_str!("../../templates/router/tests/root.test.lua"),
+        "harnesses/root/tests/root.test.lua",
+        include_str!("../../templates/router/harnesses/root/tests/root.test.lua"),
     ),
 ];
 
@@ -218,20 +218,20 @@ const PIPELINE_FILES: &[(&str, &str)] = &[
         include_str!("../../templates/pipeline/README.md"),
     ),
     (
-        "manifest.yaml",
-        include_str!("../../templates/pipeline/manifest.yaml"),
+        "harnesses/root/manifest.yaml",
+        include_str!("../../templates/pipeline/harnesses/root/manifest.yaml"),
     ),
     (
-        "harness.lua",
-        include_str!("../../templates/pipeline/harness.lua"),
+        "harnesses/root/harness.lua",
+        include_str!("../../templates/pipeline/harnesses/root/harness.lua"),
     ),
     (
-        "prompts/extract.md",
-        include_str!("../../templates/pipeline/prompts/extract.md"),
+        "harnesses/root/prompts/extract.md",
+        include_str!("../../templates/pipeline/harnesses/root/prompts/extract.md"),
     ),
     (
-        "tests/root.test.lua",
-        include_str!("../../templates/pipeline/tests/root.test.lua"),
+        "harnesses/root/tests/root.test.lua",
+        include_str!("../../templates/pipeline/harnesses/root/tests/root.test.lua"),
     ),
 ];
 
@@ -249,20 +249,20 @@ const APPROVAL_GATE_FILES: &[(&str, &str)] = &[
         include_str!("../../templates/approval-gate/README.md"),
     ),
     (
-        "manifest.yaml",
-        include_str!("../../templates/approval-gate/manifest.yaml"),
+        "harnesses/root/manifest.yaml",
+        include_str!("../../templates/approval-gate/harnesses/root/manifest.yaml"),
     ),
     (
-        "harness.lua",
-        include_str!("../../templates/approval-gate/harness.lua"),
+        "harnesses/root/harness.lua",
+        include_str!("../../templates/approval-gate/harnesses/root/harness.lua"),
     ),
     (
-        "prompts/draft.md",
-        include_str!("../../templates/approval-gate/prompts/draft.md"),
+        "harnesses/root/prompts/draft.md",
+        include_str!("../../templates/approval-gate/harnesses/root/prompts/draft.md"),
     ),
     (
-        "tests/root.test.lua",
-        include_str!("../../templates/approval-gate/tests/root.test.lua"),
+        "harnesses/root/tests/root.test.lua",
+        include_str!("../../templates/approval-gate/harnesses/root/tests/root.test.lua"),
     ),
 ];
 
@@ -280,32 +280,32 @@ const MAP_REDUCE_FILES: &[(&str, &str)] = &[
         include_str!("../../templates/map-reduce/README.md"),
     ),
     (
-        "manifest.yaml",
-        include_str!("../../templates/map-reduce/manifest.yaml"),
+        "harnesses/root/manifest.yaml",
+        include_str!("../../templates/map-reduce/harnesses/root/manifest.yaml"),
     ),
     (
-        "harness.lua",
-        include_str!("../../templates/map-reduce/harness.lua"),
+        "harnesses/root/harness.lua",
+        include_str!("../../templates/map-reduce/harnesses/root/harness.lua"),
     ),
     (
-        "data/alpha.txt",
-        include_str!("../../templates/map-reduce/data/alpha.txt"),
+        "harnesses/root/data/alpha.txt",
+        include_str!("../../templates/map-reduce/harnesses/root/data/alpha.txt"),
     ),
     (
-        "data/beta.txt",
-        include_str!("../../templates/map-reduce/data/beta.txt"),
+        "harnesses/root/data/beta.txt",
+        include_str!("../../templates/map-reduce/harnesses/root/data/beta.txt"),
     ),
     (
-        "prompts/summarize.md",
-        include_str!("../../templates/map-reduce/prompts/summarize.md"),
+        "harnesses/root/prompts/summarize.md",
+        include_str!("../../templates/map-reduce/harnesses/root/prompts/summarize.md"),
     ),
     (
-        "prompts/synthesize.md",
-        include_str!("../../templates/map-reduce/prompts/synthesize.md"),
+        "harnesses/root/prompts/synthesize.md",
+        include_str!("../../templates/map-reduce/harnesses/root/prompts/synthesize.md"),
     ),
     (
-        "tests/root.test.lua",
-        include_str!("../../templates/map-reduce/tests/root.test.lua"),
+        "harnesses/root/tests/root.test.lua",
+        include_str!("../../templates/map-reduce/harnesses/root/tests/root.test.lua"),
     ),
 ];
 
@@ -323,28 +323,28 @@ const DIFF_WATCH_FILES: &[(&str, &str)] = &[
         include_str!("../../templates/diff-watch/README.md"),
     ),
     (
-        "manifest.yaml",
-        include_str!("../../templates/diff-watch/manifest.yaml"),
+        "harnesses/root/manifest.yaml",
+        include_str!("../../templates/diff-watch/harnesses/root/manifest.yaml"),
     ),
     (
-        "harness.lua",
-        include_str!("../../templates/diff-watch/harness.lua"),
+        "harnesses/root/harness.lua",
+        include_str!("../../templates/diff-watch/harnesses/root/harness.lua"),
     ),
     (
-        "prompts/summarize.md",
-        include_str!("../../templates/diff-watch/prompts/summarize.md"),
+        "harnesses/root/prompts/summarize.md",
+        include_str!("../../templates/diff-watch/harnesses/root/prompts/summarize.md"),
     ),
     (
-        "snapshot.txt",
-        include_str!("../../templates/diff-watch/snapshot.txt"),
+        "harnesses/root/snapshot.txt",
+        include_str!("../../templates/diff-watch/harnesses/root/snapshot.txt"),
     ),
     (
-        "state.txt",
-        include_str!("../../templates/diff-watch/state.txt"),
+        "harnesses/root/state.txt",
+        include_str!("../../templates/diff-watch/harnesses/root/state.txt"),
     ),
     (
-        "tests/root.test.lua",
-        include_str!("../../templates/diff-watch/tests/root.test.lua"),
+        "harnesses/root/tests/root.test.lua",
+        include_str!("../../templates/diff-watch/harnesses/root/tests/root.test.lua"),
     ),
 ];
 
@@ -362,24 +362,24 @@ const CRITIC_LOOP_FILES: &[(&str, &str)] = &[
         include_str!("../../templates/critic-loop/README.md"),
     ),
     (
-        "manifest.yaml",
-        include_str!("../../templates/critic-loop/manifest.yaml"),
+        "harnesses/root/manifest.yaml",
+        include_str!("../../templates/critic-loop/harnesses/root/manifest.yaml"),
     ),
     (
-        "harness.lua",
-        include_str!("../../templates/critic-loop/harness.lua"),
+        "harnesses/root/harness.lua",
+        include_str!("../../templates/critic-loop/harnesses/root/harness.lua"),
     ),
     (
-        "prompts/critique.md",
-        include_str!("../../templates/critic-loop/prompts/critique.md"),
+        "harnesses/root/prompts/critique.md",
+        include_str!("../../templates/critic-loop/harnesses/root/prompts/critique.md"),
     ),
     (
-        "prompts/draft.md",
-        include_str!("../../templates/critic-loop/prompts/draft.md"),
+        "harnesses/root/prompts/draft.md",
+        include_str!("../../templates/critic-loop/harnesses/root/prompts/draft.md"),
     ),
     (
-        "tests/root.test.lua",
-        include_str!("../../templates/critic-loop/tests/root.test.lua"),
+        "harnesses/root/tests/root.test.lua",
+        include_str!("../../templates/critic-loop/harnesses/root/tests/root.test.lua"),
     ),
 ];
 
@@ -397,28 +397,28 @@ const PLAN_EXECUTE_VERIFY_FILES: &[(&str, &str)] = &[
         include_str!("../../templates/plan-execute-verify/README.md"),
     ),
     (
-        "manifest.yaml",
-        include_str!("../../templates/plan-execute-verify/manifest.yaml"),
+        "harnesses/root/manifest.yaml",
+        include_str!("../../templates/plan-execute-verify/harnesses/root/manifest.yaml"),
     ),
     (
-        "harness.lua",
-        include_str!("../../templates/plan-execute-verify/harness.lua"),
+        "harnesses/root/harness.lua",
+        include_str!("../../templates/plan-execute-verify/harnesses/root/harness.lua"),
     ),
     (
-        "prompts/execute.md",
-        include_str!("../../templates/plan-execute-verify/prompts/execute.md"),
+        "harnesses/root/prompts/execute.md",
+        include_str!("../../templates/plan-execute-verify/harnesses/root/prompts/execute.md"),
     ),
     (
-        "prompts/plan.md",
-        include_str!("../../templates/plan-execute-verify/prompts/plan.md"),
+        "harnesses/root/prompts/plan.md",
+        include_str!("../../templates/plan-execute-verify/harnesses/root/prompts/plan.md"),
     ),
     (
-        "prompts/verify.md",
-        include_str!("../../templates/plan-execute-verify/prompts/verify.md"),
+        "harnesses/root/prompts/verify.md",
+        include_str!("../../templates/plan-execute-verify/harnesses/root/prompts/verify.md"),
     ),
     (
-        "tests/root.test.lua",
-        include_str!("../../templates/plan-execute-verify/tests/root.test.lua"),
+        "harnesses/root/tests/root.test.lua",
+        include_str!("../../templates/plan-execute-verify/harnesses/root/tests/root.test.lua"),
     ),
 ];
 
@@ -436,24 +436,24 @@ const BEST_OF_N_FILES: &[(&str, &str)] = &[
         include_str!("../../templates/best-of-n/README.md"),
     ),
     (
-        "manifest.yaml",
-        include_str!("../../templates/best-of-n/manifest.yaml"),
+        "harnesses/root/manifest.yaml",
+        include_str!("../../templates/best-of-n/harnesses/root/manifest.yaml"),
     ),
     (
-        "harness.lua",
-        include_str!("../../templates/best-of-n/harness.lua"),
+        "harnesses/root/harness.lua",
+        include_str!("../../templates/best-of-n/harnesses/root/harness.lua"),
     ),
     (
-        "prompts/candidate.md",
-        include_str!("../../templates/best-of-n/prompts/candidate.md"),
+        "harnesses/root/prompts/candidate.md",
+        include_str!("../../templates/best-of-n/harnesses/root/prompts/candidate.md"),
     ),
     (
-        "prompts/pick.md",
-        include_str!("../../templates/best-of-n/prompts/pick.md"),
+        "harnesses/root/prompts/pick.md",
+        include_str!("../../templates/best-of-n/harnesses/root/prompts/pick.md"),
     ),
     (
-        "tests/root.test.lua",
-        include_str!("../../templates/best-of-n/tests/root.test.lua"),
+        "harnesses/root/tests/root.test.lua",
+        include_str!("../../templates/best-of-n/harnesses/root/tests/root.test.lua"),
     ),
 ];
 
@@ -471,24 +471,24 @@ const COUNCIL_FILES: &[(&str, &str)] = &[
         include_str!("../../templates/council/README.md"),
     ),
     (
-        "manifest.yaml",
-        include_str!("../../templates/council/manifest.yaml"),
+        "harnesses/root/manifest.yaml",
+        include_str!("../../templates/council/harnesses/root/manifest.yaml"),
     ),
     (
-        "harness.lua",
-        include_str!("../../templates/council/harness.lua"),
+        "harnesses/root/harness.lua",
+        include_str!("../../templates/council/harnesses/root/harness.lua"),
     ),
     (
-        "prompts/member.md",
-        include_str!("../../templates/council/prompts/member.md"),
+        "harnesses/root/prompts/member.md",
+        include_str!("../../templates/council/harnesses/root/prompts/member.md"),
     ),
     (
-        "prompts/synthesize.md",
-        include_str!("../../templates/council/prompts/synthesize.md"),
+        "harnesses/root/prompts/synthesize.md",
+        include_str!("../../templates/council/harnesses/root/prompts/synthesize.md"),
     ),
     (
-        "tests/root.test.lua",
-        include_str!("../../templates/council/tests/root.test.lua"),
+        "harnesses/root/tests/root.test.lua",
+        include_str!("../../templates/council/harnesses/root/tests/root.test.lua"),
     ),
 ];
 
@@ -506,24 +506,24 @@ const GUARDRAIL_FILES: &[(&str, &str)] = &[
         include_str!("../../templates/guardrail/README.md"),
     ),
     (
-        "manifest.yaml",
-        include_str!("../../templates/guardrail/manifest.yaml"),
+        "harnesses/root/manifest.yaml",
+        include_str!("../../templates/guardrail/harnesses/root/manifest.yaml"),
     ),
     (
-        "harness.lua",
-        include_str!("../../templates/guardrail/harness.lua"),
+        "harnesses/root/harness.lua",
+        include_str!("../../templates/guardrail/harnesses/root/harness.lua"),
     ),
     (
-        "prompts/policy.md",
-        include_str!("../../templates/guardrail/prompts/policy.md"),
+        "harnesses/root/prompts/policy.md",
+        include_str!("../../templates/guardrail/harnesses/root/prompts/policy.md"),
     ),
     (
-        "prompts/propose.md",
-        include_str!("../../templates/guardrail/prompts/propose.md"),
+        "harnesses/root/prompts/propose.md",
+        include_str!("../../templates/guardrail/harnesses/root/prompts/propose.md"),
     ),
     (
-        "tests/root.test.lua",
-        include_str!("../../templates/guardrail/tests/root.test.lua"),
+        "harnesses/root/tests/root.test.lua",
+        include_str!("../../templates/guardrail/harnesses/root/tests/root.test.lua"),
     ),
 ];
 
@@ -608,7 +608,7 @@ pub(crate) async fn execute(args: NewArgs) -> Result<ExitCode> {
             content = crate::setup::schema::ensure_schema_header(&content, !args.no_lsp);
         }
         content = apply_harness_name(rel, content, &harness_name);
-        planned.push((scaffold_rel(rel, &harness_rel), content));
+        planned.push((scaffold_rel(rel, &harness_name), content));
     }
     if !args.no_lsp {
         for (name, content) in init_lsp::lsp_files()? {
@@ -850,7 +850,7 @@ fn render_file(template: ProjectTemplate, rel: &str, raw: &str, scaffold: &Scaff
 
 fn render_simple(rel: &str, raw: &str, scaffold: &Scaffold) -> String {
     match rel {
-        "manifest.yaml" => raw.replace("__PROVIDER__", &scaffold.alias),
+        rel if rel.ends_with("manifest.yaml") => raw.replace("__PROVIDER__", &scaffold.alias),
         "lazyhand.toml" if scaffold.include_provider_block => {
             format!("{raw}\n{}", provider_block(scaffold))
         }
@@ -865,8 +865,8 @@ fn render_self_evolving_workflow(rel: &str, raw: &str, scaffold: &Scaffold) -> S
             replace_provider_block(raw, &provider_block(scaffold))
         }
         "lazyhand.toml" if !scaffold.include_provider_block => strip_provider_block(raw),
-        "manifest.yaml" => apply_manifest(raw, scaffold, api),
-        "harness.lua" if api => raw
+        rel if rel.ends_with("manifest.yaml") => apply_manifest(raw, scaffold, api),
+        rel if rel.ends_with("harness.lua") && api => raw
             .replace(
                 "local EVOLVE_MAX_TOKENS = 20480",
                 "local EVOLVE_MAX_TOKENS = 65536",
@@ -987,21 +987,17 @@ fn ready_command(dir: &Path, template: ProjectTemplate) -> String {
     }
 }
 
-fn scaffold_rel(rel: &str, harness_rel: &Path) -> PathBuf {
-    match rel {
-        "lazyhand.toml" | ".gitignore" | "README.md" => PathBuf::from(rel),
-        _ => harness_rel.join(rel),
+fn scaffold_rel(rel: &str, name: &str) -> PathBuf {
+    const PREFIX: &str = "harnesses/root/";
+    if let Some(rest) = rel.strip_prefix(PREFIX) {
+        PathBuf::from(HARNESSES_DIR).join(name).join(rest)
+    } else {
+        PathBuf::from(rel)
     }
 }
 
 fn apply_harness_name(rel: &str, content: String, name: &str) -> String {
     let mut content = content.replace("name: root", &format!("name: {name}"));
-    if rel == "manifest.yaml" {
-        content = content.replace(
-            "$schema=./manifest.schema.json",
-            "$schema=../../manifest.schema.json",
-        );
-    }
     if rel == "lazyhand.toml" && !content.contains("\ndefault = ") {
         content = content.replacen(
             "promote_to = \"harnesses\"",
@@ -1009,13 +1005,13 @@ fn apply_harness_name(rel: &str, content: String, name: &str) -> String {
             1,
         );
     }
-    if rel == "harness.lua" {
+    if rel.ends_with("harness.lua") {
         content = content.replace("item.name ~= \"root\"", &format!("item.name ~= \"{name}\""));
     }
     if rel.ends_with(".test.lua") {
         content = content.replace("name = \"root\"", &format!("name = \"{name}\""));
         content = content.replace(
-            "path = \".\"",
+            &format!("path = \"{HARNESSES_DIR}/root\""),
             &format!("path = \"{HARNESSES_DIR}/{name}\""),
         );
     }
@@ -1109,18 +1105,21 @@ mod tests {
             .1;
         let manifest_raw = SELF_EVOLVING_WORKFLOW_FILES
             .iter()
-            .find(|(rel, _)| *rel == "manifest.yaml")
+            .find(|(rel, _)| *rel == "harnesses/root/manifest.yaml")
             .unwrap()
             .1;
         let harness_raw = SELF_EVOLVING_WORKFLOW_FILES
             .iter()
-            .find(|(rel, _)| *rel == "harness.lua")
+            .find(|(rel, _)| *rel == "harnesses/root/harness.lua")
             .unwrap()
             .1;
 
         let ollama = scaffold("ollama", ProviderKind::Ollama, true);
-        let manifest = render_self_evolving_workflow("manifest.yaml", manifest_raw, &ollama);
-        assert!(manifest.starts_with("# yaml-language-server: $schema=./manifest.schema.json\n"));
+        let manifest =
+            render_self_evolving_workflow("harnesses/root/manifest.yaml", manifest_raw, &ollama);
+        assert!(
+            manifest.starts_with("# yaml-language-server: $schema=../../manifest.schema.json\n")
+        );
         assert!(manifest.contains("default: ollama"));
         let parsed: lazyhand_format::Manifest =
             lazyhand_format::yaml::parse_yaml(camino::Utf8Path::new("manifest.yaml"), &manifest, 0)
@@ -1134,7 +1133,7 @@ mod tests {
         assert!(rendered_toml.contains("OPENAI_API_KEY"));
         assert!(!rendered_toml.contains("[providers.ollama]"));
         let rendered_manifest =
-            render_self_evolving_workflow("manifest.yaml", manifest_raw, &openai);
+            render_self_evolving_workflow("harnesses/root/manifest.yaml", manifest_raw, &openai);
         assert!(rendered_manifest.contains("default: openai"));
         assert!(rendered_manifest.contains("allow: [openai]"));
         let parsed: lazyhand_format::Manifest = lazyhand_format::yaml::parse_yaml(
@@ -1145,7 +1144,8 @@ mod tests {
         .unwrap();
         assert_eq!(parsed.limits.max_agent_steps, 16);
         assert_eq!(parsed.limits.max_agent_tokens, 131_072);
-        let harness = render_self_evolving_workflow("harness.lua", harness_raw, &openai);
+        let harness =
+            render_self_evolving_workflow("harnesses/root/harness.lua", harness_raw, &openai);
         assert!(harness.contains("EVOLVE_MAX_TOKENS = 65536"));
         assert!(harness.contains("REPAIR_MAX_TOKENS = 49152"));
 
