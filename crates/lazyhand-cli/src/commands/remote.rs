@@ -258,6 +258,7 @@ pub(crate) async fn execute_run(args: RunArgs) -> Result<ExitCode> {
     let run_id = record.id.clone();
     let mut follow = client.follow(&run_id, cancel.clone());
     let mut status = None;
+    let mut error = None;
     while let Some(item) = follow.next().await? {
         if cancel.is_cancelled() {
             break;
@@ -268,6 +269,7 @@ pub(crate) async fn execute_run(args: RunArgs) -> Result<ExitCode> {
             FollowItem::Event(event) => {
                 if event.is_root_finished() {
                     status = event.finish_status().map(str::to_string);
+                    error = finish_error(&event);
                 }
                 print_event(&args, &event)?;
                 if event.is_root_finished() {
@@ -280,17 +282,8 @@ pub(crate) async fn execute_run(args: RunArgs) -> Result<ExitCode> {
         let _ = client.cancel(&run_id).await;
         return Ok(ExitCode::FAILURE);
     }
-    match status.as_deref() {
-        Some("ok") | Some("succeeded") => Ok(ExitCode::SUCCESS),
-        Some(other) => {
-            eprintln!("run {other}");
-            Ok(ExitCode::FAILURE)
-        }
-        None => {
-            eprintln!("run ended without a finished status");
-            Ok(ExitCode::FAILURE)
-        }
-    }
+    let (status, error) = fill_from_record(&client, &run_id, status, error).await;
+    finish_exit(status.as_deref(), error.as_deref())
 }
 
 pub(crate) async fn connect(url: &str, token: Option<&str>) -> Result<RemoteClient> {
@@ -303,6 +296,7 @@ async fn logs(client: &RemoteClient, run_id: &str) -> Result<ExitCode> {
     let cancel = spawn_ctrl_c_token();
     let mut follow = client.follow(run_id, cancel.clone());
     let mut status = None;
+    let mut error = None;
     while let Some(item) = follow.next().await? {
         if cancel.is_cancelled() {
             break;
@@ -313,6 +307,7 @@ async fn logs(client: &RemoteClient, run_id: &str) -> Result<ExitCode> {
             FollowItem::Event(event) => {
                 if event.is_root_finished() {
                     status = event.finish_status().map(str::to_string);
+                    error = finish_error(&event);
                 }
                 println!("{}", serde_json::to_string(&event_value(&event)?)?);
                 if event.is_root_finished() {
@@ -321,13 +316,61 @@ async fn logs(client: &RemoteClient, run_id: &str) -> Result<ExitCode> {
             }
         }
     }
-    match status.as_deref() {
+    if cancel.is_cancelled() && status.is_none() {
+        return Ok(ExitCode::FAILURE);
+    }
+    let (status, error) = fill_from_record(client, run_id, status, error).await;
+    finish_exit(status.as_deref(), error.as_deref())
+}
+
+fn finish_error(event: &DaemonEvent) -> Option<String> {
+    match event {
+        DaemonEvent::Workflow { event, .. }
+            if event.event == EventKind::RunFinished && event.parent_span_id.is_none() =>
+        {
+            event
+                .data
+                .get("error")
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+                .map(str::to_string)
+        }
+        _ => None,
+    }
+}
+
+async fn fill_from_record(
+    client: &RemoteClient,
+    run_id: &str,
+    status: Option<String>,
+    error: Option<String>,
+) -> (Option<String>, Option<String>) {
+    let needs_record = status
+        .as_deref()
+        .is_none_or(|status| !matches!(status, "ok" | "succeeded"))
+        && error.is_none();
+    if !needs_record {
+        return (status, error);
+    }
+    match client.run(run_id).await {
+        Ok(record) if record.status != "running" => {
+            (status.or(Some(record.status)), error.or(record.error))
+        }
+        _ => (status, error),
+    }
+}
+
+fn finish_exit(status: Option<&str>, error: Option<&str>) -> Result<ExitCode> {
+    match status {
         Some("ok") | Some("succeeded") => Ok(ExitCode::SUCCESS),
         Some(other) => {
-            eprintln!("run {other}");
+            if let Some(error) = error.filter(|text| !text.is_empty()) {
+                eprintln!("{error}");
+            } else {
+                eprintln!("run {other}");
+            }
             Ok(ExitCode::FAILURE)
         }
-        None if cancel.is_cancelled() => Ok(ExitCode::FAILURE),
         None => {
             eprintln!("run ended without a finished status");
             Ok(ExitCode::FAILURE)

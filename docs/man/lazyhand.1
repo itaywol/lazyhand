@@ -84,7 +84,7 @@ Run a harness package.
 runs
 .I harness_id
 on a daemon.
-An interrupted run exits nonzero.
+A failed, error, or interrupted run prints the error and exits nonzero.
 .B \-\-detach
 prints the run id without streaming.
 .B \-\-token \fIsecret\fR
@@ -101,6 +101,8 @@ Call a running daemon:
 and
 .B roots
 (list, add, remove, reload).
+.B logs
+stops when the run has finished.
 .B \-\-url
 is the daemon base URL.
 .TP

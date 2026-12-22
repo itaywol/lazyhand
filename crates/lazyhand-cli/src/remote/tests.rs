@@ -85,19 +85,36 @@ async fn event_follow_reconnects_with_last_event_id() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        for _ in 0..2 {
-            let (mut socket, _) = listener.accept().await.unwrap();
+        let mut streams = 0;
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
             let headers = read_headers(&mut socket).await;
-            let body = if headers.to_ascii_lowercase().contains("last-event-id: 1") {
-                workflow_frame(2, "run.finished", Some("ok"))
+            let (content_type, body) = if headers.contains("GET /v1/runs/run")
+                && !headers.contains("/events")
+            {
+                (
+                        "application/json",
+                        r#"{"id":"run","harness":"local/demo","status":"running","inputs":{},"outputs":null,"error":null,"started_at_ms":1,"finished_at_ms":null,"snapshot_hash":""}"#.to_string(),
+                    )
             } else {
-                workflow_frame(1, "run.started", None)
+                streams += 1;
+                let body = if headers.to_ascii_lowercase().contains("last-event-id: 1") {
+                    workflow_frame(2, "run.finished", Some("ok"))
+                } else {
+                    workflow_frame(1, "run.started", None)
+                };
+                ("text/event-stream", body)
             };
             let response = format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                "HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
             );
             let _ = socket.write_all(response.as_bytes()).await;
+            if streams >= 2 {
+                return;
+            }
         }
     });
 
@@ -117,6 +134,50 @@ async fn event_follow_reconnects_with_last_event_id() {
     assert_eq!(
         events.last().and_then(DaemonEvent::finish_status),
         Some("ok")
+    );
+}
+
+#[tokio::test]
+async fn event_follow_stops_when_the_run_record_is_finished() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let headers = read_headers(&mut socket).await;
+            let (content_type, body) = if headers.contains("GET /v1/runs/run")
+                && !headers.contains("/events")
+            {
+                (
+                        "application/json",
+                        r#"{"id":"run","harness":"local/demo","status":"failed","inputs":{},"outputs":null,"error":"missing required input `note`","started_at_ms":1,"finished_at_ms":2,"snapshot_hash":""}"#.to_string(),
+                    )
+            } else {
+                ("text/event-stream", workflow_frame(1, "run.started", None))
+            };
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        }
+    });
+
+    let client = RemoteClient::new(&format!("http://{addr}"), None).unwrap();
+    let mut follow = client.follow("run", tokio_util::sync::CancellationToken::new());
+    let ended = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if follow.next().await.unwrap().is_none() {
+                return;
+            }
+        }
+    })
+    .await;
+    assert!(
+        ended.is_ok(),
+        "follow kept reconnecting after the run was already finished"
     );
 }
 
@@ -539,5 +600,36 @@ token_secret = "LAZYHAND_DAEMON_TOKEN"
         let err = follow.next().await.unwrap_err().to_string();
         assert!(err.contains("was not found"), "{err}");
         daemon.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn follow_stops_on_an_already_finished_run() {
+        let server = Server::start().await;
+        let client = &server.client;
+        let started = client.start("quick", Default::default()).await.unwrap();
+        assert!(
+            wait_for(|| async { client.run(&started.id).await.unwrap().status == "succeeded" })
+                .await
+        );
+        let mut follow = client.follow(&started.id, tokio_util::sync::CancellationToken::new());
+        let ended = tokio::time::timeout(Duration::from_secs(3), async {
+            let mut status = None;
+            loop {
+                match follow.next().await.unwrap() {
+                    None => return status,
+                    Some(FollowItem::Event(event)) if event.is_root_finished() => {
+                        status = event.finish_status().map(str::to_string);
+                    }
+                    Some(_) => {}
+                }
+            }
+        })
+        .await
+        .expect("follow hung on an already finished run");
+        assert!(
+            matches!(ended.as_deref(), Some("ok") | Some("succeeded")),
+            "{ended:?}"
+        );
+        server.shutdown().await;
     }
 }

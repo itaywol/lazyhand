@@ -167,6 +167,12 @@ impl EventFollow {
                 None => {
                     if self.idle_remaining().is_zero() {
                         self.drop_stream();
+                        if self.terminal {
+                            return Ok(None);
+                        }
+                        if self.run_is_over().await? {
+                            return Ok(None);
+                        }
                         self.wait = true;
                         return Ok(Some(FollowItem::Reconnecting));
                     }
@@ -179,6 +185,9 @@ impl EventFollow {
                 Some(Some(Err(_))) | Some(None) => {
                     self.drop_stream();
                     if self.terminal {
+                        return Ok(None);
+                    }
+                    if self.run_is_over().await? {
                         return Ok(None);
                     }
                     self.wait = true;
@@ -194,6 +203,24 @@ impl EventFollow {
         }
         if event.is_root_finished() {
             self.terminal = true;
+        }
+    }
+
+    async fn run_is_over(&mut self) -> Result<bool> {
+        match self.client.run(&self.run_id).await {
+            Ok(record) if record.status != "running" => {
+                self.terminal = true;
+                Ok(true)
+            }
+            Ok(_) => Ok(false),
+            Err(err) => {
+                let text = err.to_string();
+                if text.contains("404") || text.contains("was not found") {
+                    Err(err)
+                } else {
+                    Ok(false)
+                }
+            }
         }
     }
 
