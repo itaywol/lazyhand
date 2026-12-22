@@ -206,9 +206,11 @@ Starting a run copies the harness into `state_dir/snapshots/<run_id>` and execut
 | DELETE | `/v1/registry/roots/{id}` | `registry:admin` |
 | POST | `/v1/registry/reload` | `registry:admin` |
 
-`POST /v1/runs` accepts `{ "harness", "inputs" }`. It returns `429` when `max_concurrent_runs` runs are already running. Run and approval payloads pass through the redactor. `GET /v1/runs/{id}/events` is a server-sent event stream of workflow events with `id: <seq>`. Pending approvals are also sent as `event: interaction`. `Last-Event-ID` replays missed events. If that id is older than the retained log, the stream sends `event: reset`. Event files are `state_dir/events/<run_id>.jsonl`. They are separate from workspace `runs/<run_id>.jsonl` span traces. Disconnecting a client leaves a pending prompt unanswered.
+`POST /v1/runs` accepts `{ "harness", "inputs" }`. It returns `429` when `max_concurrent_runs` runs are already running. Run and approval payloads pass through the redactor. `GET /v1/runs/{id}/events` is a server-sent event stream of workflow events with `id: <seq>`. Pending approvals are also sent as `event: interaction` with the full interaction request. The stream sends keep-alives and closes after the run has finished and its events have been delivered. `Last-Event-ID` replays missed events. If that id is older than the retained log, the stream sends `event: reset`. Event files are `state_dir/events/<run_id>.jsonl`. They are separate from workspace `runs/<run_id>.jsonl` span traces. Disconnecting a client leaves a pending prompt unanswered.
 
-On `SIGINT` or `SIGTERM` the daemon stops accepting runs, cancels active runs, resolves pending prompts as `unavailable`, marks runs that are still active as `interrupted`, and waits up to `shutdown_drain`. On the next startup, runs still recorded as `running` are marked `interrupted`.
+`event_retention_runs` keeps that many finished runs in memory and on disk, including run records and event logs. Active runs are never pruned.
+
+On `SIGINT` or `SIGTERM` the daemon stops accepting runs, cancels active runs, resolves pending prompts as `unavailable`, marks runs that are still active as `interrupted`, and waits up to `shutdown_drain`. On the next startup, runs still recorded as `running` are marked `interrupted`. Recovery appends one `run.finished` event with `data.status` set to `interrupted` when that run log does not already contain `run.finished`.
 
 `lazyhand harness promote <name>` also promotes `_drafts/` callees named by literal `harness.run` calls in that draft. It checks and tests every draft in the set, asks once, then moves them. A callee that is already a workspace member is left in place.
 
