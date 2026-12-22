@@ -14,7 +14,7 @@ use std::process::ExitCode;
 use anyhow::Result;
 
 pub use brand::maybe_print_help_mascot;
-pub use cli::{Cli, excluded_command_message};
+pub use cli::{Cli, excluded_command_message, grouped_help, top_level_help_requested};
 
 pub fn cwd_can_open_workspace() -> bool {
     commands::onboard::cwd_can_open_workspace()

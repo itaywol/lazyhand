@@ -16,7 +16,8 @@ use lazyhand_secrets::EnvSecretProvider;
 use serde_json::json;
 
 use crate::commands::check::{print_check_summary, run_check_once};
-use crate::commands::resolve_workflow_dir;
+use crate::commands::drafts;
+use crate::commands::resolve_check_target;
 
 #[derive(Args)]
 pub(crate) struct WorkflowArgs {
@@ -48,13 +49,24 @@ enum WorkflowCommand {
         #[arg(long)]
         workspace: Option<PathBuf>,
     },
-    /// Check, test, show the permissions diff, and promote a draft into the workspace.
+    /// Print the unified file diff and permissions diff for a draft.
+    Diff {
+        /// Draft name under `_drafts/`.
+        name: String,
+        /// Workspace root. Defaults to walking up from the current directory to `lazyhand.toml`.
+        #[arg(long)]
+        workspace: Option<PathBuf>,
+    },
+    /// Check, test, show the file and permissions diff, and promote a draft into the workspace.
     Promote {
         /// Draft name under `_drafts/`.
         name: String,
         /// Skip the confirmation prompt.
         #[arg(long)]
         yes: bool,
+        /// Skip the file and permissions review.
+        #[arg(long)]
+        no_diff: bool,
         /// Workspace root. Defaults to walking up from the current directory to `lazyhand.toml`.
         #[arg(long)]
         workspace: Option<PathBuf>,
@@ -77,13 +89,19 @@ pub(crate) async fn execute(args: WorkflowArgs) -> Result<ExitCode> {
             }
         }
         WorkflowCommand::List { format, workspace } => list_members(format, workspace),
+        WorkflowCommand::Diff { name, workspace } => {
+            let workspace = open_workspace(workspace)?;
+            print!("{}", drafts::review_named(&workspace, &name)?.text);
+            Ok(ExitCode::SUCCESS)
+        }
         WorkflowCommand::Promote {
             name,
             yes,
+            no_diff,
             workspace,
         } => {
             let workspace = open_workspace(workspace)?;
-            promote(&workspace, &name, Promotion::Cli { yes }).await?;
+            promote(&workspace, &name, Promotion::Cli { yes, no_diff }).await?;
             Ok(ExitCode::SUCCESS)
         }
     }
@@ -113,35 +131,6 @@ fn list_members(format: ListFormat, explicit: Option<PathBuf>) -> Result<ExitCod
         }
     }
     Ok(ExitCode::SUCCESS)
-}
-
-fn resolve_check_target(target: Option<PathBuf>) -> Result<PathBuf> {
-    let Some(raw) = target else {
-        return resolve_workflow_dir(None);
-    };
-    if raw.exists() {
-        return Ok(raw);
-    }
-    let start = std::env::current_dir()?;
-    if let Some(workspace) = Workspace::discover(&start) {
-        workspace.members().map_err(anyhow::Error::msg)?;
-        if let Some(utf8) = Utf8Path::from_path(&raw) {
-            let joined = workspace.root.join(utf8);
-            if joined.exists() {
-                return Ok(joined.into_std_path_buf());
-            }
-        }
-        let raw_str = raw.to_string_lossy();
-        let draft_name = raw_str
-            .trim()
-            .trim_start_matches("./")
-            .trim_start_matches("_drafts/");
-        let draft = workspace.draft_dir(draft_name);
-        if draft.is_dir() {
-            return Ok(draft);
-        }
-    }
-    resolve_workflow_dir(Some(raw))
 }
 
 pub(super) fn draft_name<'a>(workspace: &Workspace, dir: &'a Path) -> Result<&'a str> {
@@ -179,6 +168,7 @@ pub(super) struct Draft {
 pub(super) enum Promotion {
     Cli {
         yes: bool,
+        no_diff: bool,
     },
     #[cfg_attr(not(feature = "tui"), allow(dead_code))]
     Confirmed,
@@ -190,9 +180,9 @@ pub(super) async fn promote(workspace: &Workspace, name: &str, mode: Promotion) 
     for item in &ready {
         check_draft(item, report).await?;
     }
-    if let Promotion::Cli { yes } = mode {
-        for item in &ready {
-            println!("{}", item.permissions());
+    if let Promotion::Cli { yes, no_diff } = mode {
+        if !no_diff {
+            print!("{}", drafts::review_named(workspace, name)?.text);
         }
         confirm_set(&ready, yes)?;
     }

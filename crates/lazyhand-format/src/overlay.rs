@@ -149,14 +149,23 @@ pub fn apply_overrides(
     Ok(paths)
 }
 
-/// Write `req` and return the file that changed.
-pub fn persist_grants(req: &GrantPersistRequest) -> Result<Utf8PathBuf, FormatError> {
+/// Return the file `persist_grants` would write, without creating or changing it.
+pub fn persist_grants_destination(req: &GrantPersistRequest) -> Result<Utf8PathBuf, FormatError> {
     if req.grants.is_empty() {
         return Err(FormatError::Validation {
             location: loc(&req.root.join("manifest.yaml")),
             message: "no grants to persist".into(),
         });
     }
+    match req.mode {
+        GrantPersistMode::Overrides => override_destination(req),
+        GrantPersistMode::Manifest => manifest_destination(req),
+    }
+}
+
+/// Write `req` and return the file that changed.
+pub fn persist_grants(req: &GrantPersistRequest) -> Result<Utf8PathBuf, FormatError> {
+    persist_grants_destination(req)?;
     match req.mode {
         GrantPersistMode::Overrides => write_override_file(req),
         GrantPersistMode::Manifest => append_manifest_file(req),
@@ -215,16 +224,40 @@ pub fn proposed_grants_from_jsonl(text: &str) -> Result<Vec<ProposedGrant>, Form
     Ok(out)
 }
 
+fn override_destination(req: &GrantPersistRequest) -> Result<Utf8PathBuf, FormatError> {
+    let dir = req.root.join("overrides");
+    let seq = next_override_seq(&dir);
+    let slug = slug_for(req.reason.as_deref(), &req.grants);
+    let name = format!("{seq:03}-{slug}.yaml");
+    Utf8PathBuf::from_path_buf(dir.join(&name)).map_err(|_| FormatError::Validation {
+        location: SourceLocation::file("overrides"),
+        message: format!("override path `{name}` is not UTF-8"),
+    })
+}
+
+fn manifest_destination(req: &GrantPersistRequest) -> Result<Utf8PathBuf, FormatError> {
+    let path = req.root.join("manifest.yaml");
+    let utf8 = Utf8PathBuf::from_path_buf(path).map_err(|_| FormatError::Validation {
+        location: SourceLocation::file("manifest.yaml"),
+        message: "manifest.yaml path is not UTF-8".into(),
+    })?;
+    if !utf8.is_file() {
+        return Err(FormatError::Io {
+            location: SourceLocation::file(utf8.clone()),
+            source: std::io::Error::new(std::io::ErrorKind::NotFound, "manifest.yaml not found"),
+        });
+    }
+    Ok(utf8)
+}
+
 fn write_override_file(req: &GrantPersistRequest) -> Result<Utf8PathBuf, FormatError> {
+    let path = override_destination(req)?;
     let dir = req.root.join("overrides");
     fs::create_dir_all(&dir).map_err(|source| FormatError::Io {
         location: loc(&dir),
         source,
     })?;
-    let seq = next_override_seq(&dir);
-    let slug = slug_for(req.reason.as_deref(), &req.grants);
-    let name = format!("{seq:03}-{slug}.yaml");
-    let path = dir.join(&name);
+    let path = path.into_std_path_buf();
     let body = render_overlay(req);
     fs::write(&path, &body).map_err(|source| FormatError::Io {
         location: loc(&path),
@@ -232,7 +265,7 @@ fn write_override_file(req: &GrantPersistRequest) -> Result<Utf8PathBuf, FormatE
     })?;
     let utf8 = Utf8PathBuf::from_path_buf(path.clone()).map_err(|_| FormatError::Validation {
         location: SourceLocation::file("overrides"),
-        message: format!("override path `{name}` is not UTF-8"),
+        message: format!("override path `{}` is not UTF-8", path.display()),
     })?;
     let parsed: ManifestOverlay = parse_yaml(&utf8, &body, 0)?;
     parsed.validate(&utf8)?;
@@ -240,18 +273,15 @@ fn write_override_file(req: &GrantPersistRequest) -> Result<Utf8PathBuf, FormatE
 }
 
 fn append_manifest_file(req: &GrantPersistRequest) -> Result<Utf8PathBuf, FormatError> {
-    let path = req.root.join("manifest.yaml");
-    let utf8 = Utf8PathBuf::from_path_buf(path.clone()).map_err(|_| FormatError::Validation {
-        location: SourceLocation::file("manifest.yaml"),
-        message: "manifest.yaml path is not UTF-8".into(),
-    })?;
-    let original = fs::read_to_string(&path).map_err(|source| FormatError::Io {
+    let utf8 = manifest_destination(req)?;
+    let path = utf8.as_std_path();
+    let original = fs::read_to_string(path).map_err(|source| FormatError::Io {
         location: SourceLocation::file(utf8.clone()),
         source,
     })?;
     let updated = append_grant_yaml(&original, &req.grants)?;
     let _: Manifest = parse_yaml(&utf8, &updated, 0)?;
-    fs::write(&path, updated).map_err(|source| FormatError::Io {
+    fs::write(path, updated).map_err(|source| FormatError::Io {
         location: SourceLocation::file(utf8.clone()),
         source,
     })?;
@@ -554,6 +584,17 @@ mod tests {
         })
         .unwrap();
         assert!(second.file_name().unwrap().starts_with("002-"));
+
+        let preview = persist_grants_destination(&GrantPersistRequest {
+            root: tmp.path().to_path_buf(),
+            mode: GrantPersistMode::Overrides,
+            grants: vec![added.clone()],
+            source_run_id: None,
+            reason: Some("preview".into()),
+        })
+        .unwrap();
+        assert!(preview.file_name().unwrap().starts_with("003-preview"));
+        assert!(!preview.exists());
 
         persist_grants(&GrantPersistRequest {
             root: tmp.path().to_path_buf(),

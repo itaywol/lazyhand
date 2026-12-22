@@ -73,12 +73,15 @@ lazyhand setup lsp
 
 # List workspace workflow members (name + relative path)
 lazyhand workflow list
+lazyhand workflow diff <name>
+lazyhand workflow promote <name>
+lazyhand grants apply [dir] --from-events <jsonl> --dry-run
 lazyhand tui [[ALIAS=]PATH]... [--connect [ALIAS=]URL]... [--token [ALIAS=]SECRET]...
 lazyhand tui --connect http://127.0.0.1:7420
 lazyhand run --remote http://127.0.0.1:7420 local/demo --input note=hello
 lazyhand remote --url http://127.0.0.1:7420 health
 
-# Target any workflow by path, workspace member name, or omit when inside a workflow directory
+# Target any workflow by path, workspace member name, draft name, or omit when inside a workflow directory
 lazyhand check [target]
 lazyhand test [target]
 lazyhand run [target] [value]
@@ -87,7 +90,7 @@ lazyhand run [target] --no-tui
 lazyhand graph [target]
 lazyhand graph [target] --view steps --expand --from-trace last
 lazyhand repl [target]
-lazyhand init-lsp [target]
+lazyhand setup lsp [target]
 
 # Inspect the most recent recorded trace, or one summary line
 lazyhand trace last
@@ -113,7 +116,7 @@ Use `lua54` instead of `lua55` for the Lua 5.4 runtime. Do not enable both.
 
 | Feature | What it includes |
 | --- | --- |
-| `tui` | `lazyhand tui`, the interactive view of `lazyhand run`, and bare `lazyhand` opening the workspace on a terminal. Compiles `ratatui`, `crossterm`, `similar`, and `shlex`. |
+| `tui` | `lazyhand tui`, the interactive view of `lazyhand run`, and bare `lazyhand` opening the workspace on a terminal. Compiles `ratatui`, `crossterm`, and `shlex`. |
 | `setup` | `lazyhand setup` and `lazyhand init`. Compiles `cliclack`. |
 | `repl` | `lazyhand repl`. Compiles `rustyline`. |
 | `daemon` | `lazyhand daemon`. Compiles `lazyhand-daemon`. |
@@ -121,7 +124,7 @@ Use `lua54` instead of `lua55` for the Lua 5.4 runtime. Do not enable both.
 | `telegram` | Telegram approval and input prompts. Compiles `lazyhand-channels`. |
 | `onepassword` | The 1Password `op` secret backend. |
 
-`check`, `test`, `run`, `graph`, `trace`, `providers`, `completions`, `new`, `init-lsp`, `workflow`, `grants`, `mcp`, `spec`, and `schema` stay in every build. `init-lsp` does not use `cliclack`; `lazyhand setup lsp` is the same writer behind the `setup` feature. `lazyhand new` still scaffolds a project without `cliclack`. The template picker and the `.vscode` prompt need `setup`.
+`check`, `test`, `run`, `graph`, `trace`, `providers`, `completions`, `new`, `init-lsp`, `workflow`, `grants`, `mcp`, `spec`, and `schema` stay in every build. `lazyhand setup lsp` writes the same files as `init-lsp`. Default builds hide `init-lsp` from top-level help; a build without `setup` still lists it. `init-lsp` does not use `cliclack`. `lazyhand new` still scaffolds a project without `cliclack`. The template picker and the `.vscode` prompt need `setup`.
 
 Compiled-out commands stay hidden from `--help` and from `lazyhand completions`. Invoking one exits with an error such as `init is not included in this build (rebuild with --features setup)`. `lazyhand help` for a command this build left out uses that same error. `--no-tui` remains available so scripts keep working when `tui` is omitted. Passing `--tui` to a build without that feature exits with the same kind of error, and `lazyhand run` on a terminal uses the line-oriented runner.
 
@@ -276,7 +279,7 @@ lazyhand remote --url http://127.0.0.1:7420 roots reload
 
 `lazyhand remote` is the line-oriented client for health, the workflow catalog, runs, logs, cancel, approvals, and workflow-root admin (`list`, `add`, `remove`, `reload`). `remote workflows` prints an empty list and exits 0 when the daemon catalog is empty. `remote logs` uses the same stream rules, prints the run error when the run failed, and exits nonzero when the run did not finish `succeeded`. The same two-minute outage limit applies to `remote logs`.
 
-`lazyhand workflow promote <name>` also promotes `_drafts/` callees named by literal `workflow.run` calls in that draft. It checks and tests every draft in the set, asks once, then moves them. A callee that is already a workspace member is left in place.
+`lazyhand workflow diff <name>` prints the same draft review as the TUI: draft dependencies, the permissions diff, and a unified file diff against the promote destination. `lazyhand workflow promote <name>` shows that review before the confirmation prompt. `--no-diff` skips the review for scripts. Promote also promotes `_drafts/` callees named by literal `workflow.run` calls in that draft. It checks and tests every draft in the set, asks once, then moves them. A callee that is already a workspace member is left in place. `lazyhand check` and `lazyhand workflow check` accept a path, workspace member name, `_drafts/<name>`, or draft name.
 
 ## Interactive workspace
 

@@ -31,12 +31,34 @@ fn help_lists_core_commands_and_only_compiled_optional_commands() {
         "test",
         "providers",
         "completions",
-        "init-lsp",
         "graph",
         "workflow",
+        "grants",
+        "spec",
+        "schema",
+        "mcp",
     ] {
         assert!(help_lists(&help, name), "missing `{name}` in:\n{help}");
     }
+    for heading in [
+        "Getting started:",
+        "Build and run:",
+        "Inspect:",
+        "Drafts / permissions:",
+        "Integrations:",
+    ] {
+        assert!(help.contains(heading), "missing `{heading}` in:\n{help}");
+    }
+    assert_eq!(
+        help.contains("Remote:"),
+        cfg!(feature = "daemon") || cfg!(feature = "remote"),
+        "{help}"
+    );
+    assert_eq!(
+        help_lists(&help, "init-lsp"),
+        !cfg!(feature = "setup"),
+        "{help}"
+    );
     assert_eq!(help_lists(&help, "tui"), cfg!(feature = "tui"), "{help}");
     assert_eq!(
         help_lists(&help, "setup"),

@@ -26,7 +26,7 @@ pub(crate) enum SetupCommand {
     Status,
     /// Opt in to editor extensions and schema associations.
     Editors(EditorsArgs),
-    /// Write LuaLS typings and schema files. Alias of `init-lsp`.
+    /// Write LuaLS typings and schema files.
     Lsp(InitLspArgs),
 }
 

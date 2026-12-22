@@ -3,7 +3,9 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
-use lazyhand_cli::{Cli, dispatch, maybe_print_help_mascot};
+use lazyhand_cli::{
+    Cli, dispatch, grouped_help, maybe_print_help_mascot, top_level_help_requested,
+};
 
 #[cfg(not(feature = "tui"))]
 use lazyhand_cli::{cwd_can_open_workspace, missing_workspace_help_for_cwd};
@@ -38,6 +40,11 @@ where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
+    let args: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
+    if top_level_help_requested(&args) {
+        print!("{}", grouped_help());
+        std::process::exit(0);
+    }
     match Cli::try_parse_from(args) {
         Ok(cli) => cli,
         Err(err) => {

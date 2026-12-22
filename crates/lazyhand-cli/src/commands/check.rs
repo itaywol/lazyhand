@@ -8,13 +8,13 @@ use clap::Args;
 use lazyhand_format::{Diagnostic, DiagnosticLevel, WorkflowPackage};
 use lazyhand_runtime::check_package;
 
-use crate::commands::resolve_workflow_dir;
+use crate::commands::resolve_check_target;
 use crate::runtime_setup::spawn_ctrl_c_token;
 use crate::watch;
 
 #[derive(Args)]
 pub(crate) struct CheckArgs {
-    /// Path to the workflow folder (defaults to the current directory if it is a workflow).
+    /// Path, member name, `_drafts/<name>`, or draft name (defaults to the enclosing workflow).
     pub(crate) dir: Option<PathBuf>,
 
     /// Re-run check on every file change for live feedback (never executes the workflow).
@@ -108,7 +108,10 @@ pub(crate) fn print_check_summary(dir: &Path, summary: &CheckSummary, show_time:
 }
 
 pub(crate) async fn execute(args: CheckArgs) -> Result<ExitCode> {
-    let dir = resolve_workflow_dir(args.dir)?;
+    let dir = resolve_check_target(args.dir)?;
+    if let Some(workspace) = lazyhand_format::Workspace::discover(&dir) {
+        workspace.members().map_err(anyhow::Error::msg)?;
+    }
     if args.watch {
         let shutdown = spawn_ctrl_c_token();
         watch::run_check_watch(dir, args.no_clear, shutdown).await?;

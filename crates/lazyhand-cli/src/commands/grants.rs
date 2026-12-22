@@ -36,6 +36,10 @@ pub(crate) struct ApplyArgs {
     /// Write the next overrides file, or append manifest.yaml.
     #[arg(long, value_enum, default_value_t = ApplyMode::Overrides)]
     pub(crate) mode: ApplyMode,
+
+    /// Print the grants and target path without writing.
+    #[arg(long)]
+    pub(crate) dry_run: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
@@ -92,24 +96,33 @@ fn apply(args: ApplyArgs) -> Result<std::process::ExitCode> {
                 run_id = Some(run);
             }
         }
-        let path = lazyhand_format::persist_grants(&GrantPersistRequest {
+        let request = GrantPersistRequest {
             root,
             mode: args.mode.persist(),
             grants,
             source_run_id: run_id,
             reason: (!reasons.is_empty()).then(|| reasons.join("; ")),
-        })?;
+        };
+        let path = if args.dry_run {
+            lazyhand_format::persist_grants_destination(&request)?
+        } else {
+            lazyhand_format::persist_grants(&request)?
+        };
         let shown = path
             .strip_prefix(Utf8Path::from_path(&base_dir).unwrap_or(Utf8Path::new(".")))
             .unwrap_or(&path);
-        println!(
-            "persisted grants to {} ({})",
-            shown,
-            match args.mode {
-                ApplyMode::Overrides => "overrides",
-                ApplyMode::Manifest => "manifest",
+        let mode = match args.mode {
+            ApplyMode::Overrides => "overrides",
+            ApplyMode::Manifest => "manifest",
+        };
+        if args.dry_run {
+            println!("would persist grants to {shown} ({mode})");
+            for grant in &request.grants {
+                println!("  {}", lazyhand_format::format_grant(grant));
             }
-        );
+        } else {
+            println!("persisted grants to {shown} ({mode})");
+        }
     }
     Ok(std::process::ExitCode::SUCCESS)
 }

@@ -36,7 +36,7 @@ pub use merge::{
 };
 pub use overlay::{
     GrantPersistMode, GrantPersistRequest, ManifestOverlay, ProposedGrant, apply_overlay,
-    persist_grants, proposed_grants_from_jsonl,
+    persist_grants, persist_grants_destination, proposed_grants_from_jsonl,
 };
 pub use package::{
     LuaSource, ScannedAgentCall, ScannedJudgeCall, WorkflowPackage, is_builtin_module,

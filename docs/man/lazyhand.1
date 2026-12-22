@@ -76,6 +76,10 @@ Print or install shell completions.
 .TP
 .B setup
 Install editor support, or report what is already set up.
+.B setup lsp
+writes LuaLS typings, manifest schema, and
+.I lazyhand.toml
+schema into a workflow directory.
 .TP
 .B check
 Validate
@@ -159,6 +163,9 @@ when that binary is installed.
 Write LuaLS typings, manifest schema, and
 .I lazyhand.toml
 schema into a workflow directory.
+Default builds hide this command from top-level help;
+.B setup lsp
+is the same writer.
 .TP
 .B schema
 Print the JSON Schema for
@@ -166,12 +173,20 @@ Print the JSON Schema for
 .TP
 .B grants
 Promote grants recorded during a run.
+.B grants apply \-\-dry\-run
+prints the grants and target path without writing.
 .TP
 .B spec
 Print the version-locked manifest, overlay, prompt, and Lua API spec.
 .TP
 .B workflow
-List, check, and promote workspace workflows.
+List, check, diff, and promote workspace workflows.
+.B workflow diff
+prints the draft file and permissions review.
+.B workflow promote
+shows that review before confirmation;
+.B \-\-no\-diff
+skips it.
 .TP
 .B mcp
 Pin or inspect MCP tool contracts.
