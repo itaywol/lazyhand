@@ -9,6 +9,7 @@ use serde_json::Value;
 struct FieldMeta {
     required: bool,
     sensitive: bool,
+    has_default: bool,
     hint: String,
 }
 
@@ -40,6 +41,7 @@ impl Inputs {
                 FieldMeta {
                     required: spec.required,
                     sensitive: spec.sensitive,
+                    has_default: spec.default.is_some(),
                     hint,
                 },
             );
@@ -67,18 +69,43 @@ impl Inputs {
         names.sort();
         for name in names {
             let property = &properties[&name];
-            let hint = property
-                .get("description")
-                .and_then(Value::as_str)
-                .or_else(|| property.get("type").and_then(Value::as_str))
-                .unwrap_or("")
-                .to_string();
+            let sensitive = property
+                .get("sensitive")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let has_default = property
+                .get("has_default")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                || (!sensitive && property.get("default").is_some());
+            let hint = if sensitive {
+                if has_default {
+                    "default set".into()
+                } else {
+                    property
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .or_else(|| property.get("type").and_then(Value::as_str))
+                        .unwrap_or("")
+                        .to_string()
+                }
+            } else if let Some(default) = property.get("default") {
+                format!("default: {default}")
+            } else {
+                property
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .or_else(|| property.get("type").and_then(Value::as_str))
+                    .unwrap_or("")
+                    .to_string()
+            };
             form.fields.insert(name.clone(), Editor::default());
             form.meta.insert(
                 name.clone(),
                 FieldMeta {
                     required: required.iter().any(|item| item == &name),
-                    sensitive: false,
+                    sensitive,
+                    has_default,
                     hint,
                 },
             );
@@ -90,9 +117,14 @@ impl Inputs {
     pub fn values(&self) -> Result<IndexMap<String, Value>> {
         let mut out = IndexMap::new();
         for (name, editor) in &self.fields {
-            let required = self.meta.get(name).is_some_and(|meta| meta.required);
+            let meta = self.meta.get(name);
+            let required = meta.is_some_and(|meta| meta.required);
+            let has_default = meta.is_some_and(|meta| meta.has_default);
             let text = editor.as_str();
             if text.is_empty() {
+                if has_default || !required {
+                    continue;
+                }
                 ensure!(!required, "{name} is required");
                 continue;
             }
@@ -204,5 +236,48 @@ impl Inputs {
             Paragraph::new(rows).scroll((offset as u16, 0)).block(block),
             area,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Inputs;
+    use serde_json::json;
+
+    #[test]
+    fn remote_schema_shows_defaults_and_masks_sensitive_fields() {
+        let form = Inputs::from_schema(&json!({
+            "type": "object",
+            "properties": {
+                "note": { "type": "string", "default": "visible-default" },
+                "pin": { "type": "string", "sensitive": true, "has_default": true }
+            },
+            "required": ["pin"]
+        }));
+        let note = form.meta.get("note").unwrap();
+        assert!(note.hint.contains("visible-default"), "{}", note.hint);
+        assert!(!note.sensitive);
+        let pin = form.meta.get("pin").unwrap();
+        assert!(pin.sensitive);
+        assert!(
+            !pin.hint.contains("hidden") && !pin.hint.contains("secret"),
+            "{}",
+            pin.hint
+        );
+        assert!(pin.hint.contains("default"), "{}", pin.hint);
+    }
+
+    #[cfg(feature = "remote")]
+    #[test]
+    fn empty_sensitive_default_is_omitted_so_the_daemon_can_apply_it() {
+        let form = Inputs::from_schema(&json!({
+            "type": "object",
+            "properties": {
+                "pin": { "type": "string", "sensitive": true, "has_default": true }
+            },
+            "required": ["pin"]
+        }));
+        let values = form.values().unwrap();
+        assert!(values.is_empty(), "{values:?}");
     }
 }
