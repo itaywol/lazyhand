@@ -74,6 +74,7 @@ An empty catalog opens with an empty Harnesses pane.
 .B h
 follows an existing daemon run.
 Leaving an attached run does not cancel it.
+Ctrl-C on an attached run stops following.
 .B \-\-token \fIsecret\fR
 selects the bearer-token secret name.
 .TP
@@ -90,6 +91,9 @@ runs
 .I harness_id
 on a daemon.
 A failed, cancelled, or interrupted run prints the error and exits nonzero.
+If the daemon stays unreachable, the client exits and prints
+.B lazyhand remote logs
+for that run.
 .B \-\-detach
 prints the run id without streaming.
 .B \-\-token \fIsecret\fR
@@ -107,7 +111,7 @@ and
 .B roots
 (list, add, remove, reload).
 .B logs
-stops when the run has finished.
+stops when the run has finished, or after a prolonged daemon outage.
 .B \-\-url
 is the daemon base URL.
 .TP

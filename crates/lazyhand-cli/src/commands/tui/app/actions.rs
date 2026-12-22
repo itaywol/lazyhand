@@ -33,7 +33,11 @@ impl App {
             {
                 live.cancel.cancel();
                 self.overlay = None;
-                self.status = "Cancelling".into();
+                self.status = if live.owned {
+                    "Cancelling".into()
+                } else {
+                    "Leaving".into()
+                };
                 return Ok(Effect::None);
             }
             return Ok(Effect::Quit);

@@ -123,10 +123,9 @@ impl Inputs {
             let has_default = meta.is_some_and(|meta| meta.has_default);
             let text = editor.as_str();
             if text.is_empty() {
-                if has_default || !required {
-                    continue;
+                if required && !has_default {
+                    anyhow::bail!("{name} is required");
                 }
-                ensure!(!required, "{name} is required");
                 continue;
             }
             out.insert(name.clone(), crate::remote::parse_input_value(text));

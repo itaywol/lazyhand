@@ -18,6 +18,7 @@ const INITIAL_BACKOFF: Duration = Duration::from_millis(200);
 const MAX_BACKOFF: Duration = Duration::from_secs(2);
 /// Daemon keep-alives are 15s. Three missed intervals means the connection is dead.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
+pub(crate) const CLI_OUTAGE_LIMIT: Duration = Duration::from_secs(120);
 
 /// Parsed daemon stream event.
 ///
@@ -86,6 +87,8 @@ pub(crate) struct EventFollow {
     backoff: Duration,
     wait: bool,
     terminal: bool,
+    outage_limit: Option<Duration>,
+    outage_since: Option<std::time::Instant>,
 }
 
 impl EventFollow {
@@ -106,7 +109,31 @@ impl EventFollow {
             backoff: INITIAL_BACKOFF,
             wait: false,
             terminal: false,
+            outage_limit: None,
+            outage_since: None,
         }
+    }
+
+    pub(crate) fn with_outage_limit(mut self, limit: Duration) -> Self {
+        self.outage_limit = Some(limit);
+        self
+    }
+
+    fn mark_outage(&mut self) -> Result<()> {
+        let Some(limit) = self.outage_limit else {
+            return Ok(());
+        };
+        let started = *self
+            .outage_since
+            .get_or_insert_with(std::time::Instant::now);
+        if started.elapsed() >= limit {
+            anyhow::bail!(
+                "daemon unreachable for run `{}`; reconnect with `lazyhand remote logs {}`",
+                self.run_id,
+                self.run_id
+            );
+        }
+        Ok(())
     }
 
     pub(crate) async fn next(&mut self) -> Result<Option<FollowItem>> {
@@ -142,11 +169,13 @@ impl EventFollow {
                         };
                         self.stream = Some(Box::pin(bytes.eventsource()));
                         self.backoff = INITIAL_BACKOFF;
+                        self.outage_since = None;
                         return Ok(Some(FollowItem::Connected));
                     }
                     Err(StreamError {
                         retryable: true, ..
                     }) => {
+                        self.mark_outage()?;
                         self.wait = true;
                         return Ok(Some(FollowItem::Reconnecting));
                     }
@@ -173,6 +202,7 @@ impl EventFollow {
                         if self.run_is_over().await? {
                             return Ok(None);
                         }
+                        self.mark_outage()?;
                         self.wait = true;
                         return Ok(Some(FollowItem::Reconnecting));
                     }
@@ -190,6 +220,7 @@ impl EventFollow {
                     if self.run_is_over().await? {
                         return Ok(None);
                     }
+                    self.mark_outage()?;
                     self.wait = true;
                     return Ok(Some(FollowItem::Reconnecting));
                 }

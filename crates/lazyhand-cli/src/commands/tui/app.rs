@@ -35,6 +35,7 @@ pub(super) enum Loaded {
     Graph {
         id: String,
         graph: WorkflowGraph,
+        notice: Option<String>,
     },
 }
 
@@ -228,7 +229,7 @@ impl App {
                 Err(oneshot::error::TryRecvError::Empty) => {}
                 result => {
                     self.graph_loading = None;
-                    if let Ok(Ok(Loaded::Graph { id, graph })) = result
+                    if let Ok(Ok(Loaded::Graph { id, graph, notice })) = result
                         && self.live.is_none()
                         && self
                             .catalog
@@ -238,6 +239,9 @@ impl App {
                             .is_some_and(|meta| meta.id == id)
                     {
                         self.workflow.reset(Some(graph));
+                        if let Some(notice) = notice {
+                            self.notice = notice;
+                        }
                     }
                 }
             }
@@ -257,7 +261,7 @@ impl App {
                             self.select(index);
                         }
                         #[cfg(feature = "remote")]
-                        Ok(Loaded::Graph { id, graph }) => {
+                        Ok(Loaded::Graph { id, graph, notice }) => {
                             if self.live.is_none()
                                 && self
                                     .catalog
@@ -267,6 +271,9 @@ impl App {
                                     .is_some_and(|meta| meta.id == id)
                             {
                                 self.workflow.reset(Some(graph));
+                                if let Some(notice) = notice {
+                                    self.notice = notice;
+                                }
                             }
                         }
                         Ok(Loaded::Promoted(dir)) => match Catalog::discover(&dir) {
@@ -316,18 +323,46 @@ impl App {
                         self.overlay = None;
                     }
                 }
-                Ok(Update::Done(result)) => {
+                #[cfg(feature = "remote")]
+                Ok(Update::Left {
+                    run_id,
+                    still_running,
+                }) => {
                     self.live = None;
                     if matches!(self.overlay, Some(Overlay::Prompt(_))) {
                         self.overlay = None;
                     }
+                    self.link = Link::Connected;
+                    self.status = "Left run".into();
+                    self.notice = if still_running {
+                        format!("Stopped following {run_id}; the run is still running")
+                    } else {
+                        format!("Stopped following {run_id}")
+                    };
+                }
+                Ok(Update::Done(result)) => {
+                    let cancelled =
+                        matches!(&result, Ok((lazyhand_runtime::RunStatus::Cancelled, _)));
+                    self.live = None;
+                    if matches!(self.overlay, Some(Overlay::Prompt(_))) {
+                        self.overlay = None;
+                    }
+                    #[cfg(feature = "remote")]
+                    if self.remote.is_some() {
+                        self.link = Link::Connected;
+                    }
                     match result {
                         Ok((status, error)) => {
-                            self.status = if error.as_deref() == Some("interrupted") {
+                            self.status = if error.as_deref().is_some_and(|text| {
+                                text.to_ascii_lowercase().contains("interrupted")
+                            }) {
                                 "Interrupted".into()
                             } else {
                                 format!("{status:?}")
                             };
+                            if cancelled {
+                                self.workflow.finish_root("cancelled");
+                            }
                             if let Some(error) = error {
                                 self.activity.error(error);
                             }
@@ -344,6 +379,10 @@ impl App {
                     self.live = None;
                     if matches!(self.overlay, Some(Overlay::Prompt(_))) {
                         self.overlay = None;
+                    }
+                    #[cfg(feature = "remote")]
+                    if self.remote.is_some() {
+                        self.link = Link::Connected;
                     }
                     self.status = "Interrupted".into();
                 }
@@ -391,10 +430,15 @@ impl App {
         self.graph_loading = Some(rx);
         tokio::spawn(async move {
             let loaded = match client.graph(&id).await {
-                Ok(graph) => Ok(Loaded::Graph { id, graph }),
-                Err(_) => Ok(Loaded::Graph {
+                Ok(graph) => Ok(Loaded::Graph {
+                    id,
+                    graph,
+                    notice: None,
+                }),
+                Err(err) => Ok(Loaded::Graph {
                     id,
                     graph: fallback.unwrap_or_else(|| remote_graph("remote")),
+                    notice: Some(format!("workflow graph unavailable: {err:#}")),
                 }),
             };
             let _ = tx.send(loaded);

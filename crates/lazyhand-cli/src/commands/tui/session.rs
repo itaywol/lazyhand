@@ -52,6 +52,11 @@ pub(super) enum Update {
         oneshot::Sender<InteractionResponse>,
     ),
     Cancel(String),
+    #[cfg(feature = "remote")]
+    Left {
+        run_id: String,
+        still_running: bool,
+    },
     Done(Result<(RunStatus, Option<String>)>),
 }
 
@@ -98,6 +103,7 @@ pub(super) struct Live {
     pub cancel: CancellationToken,
     pub started: Instant,
     pub updates: mpsc::UnboundedReceiver<Update>,
+    pub owned: bool,
 }
 
 impl Live {
@@ -116,6 +122,7 @@ impl Live {
             cancel,
             started: Instant::now(),
             updates,
+            owned: true,
         }
     }
 
@@ -150,6 +157,7 @@ impl Live {
             cancel,
             started: Instant::now(),
             updates,
+            owned,
         }
     }
 }
@@ -189,29 +197,30 @@ async fn drive_remote(
         };
         (record.id, harness)
     };
-    if !harness.is_empty()
-        && let Ok(graph) = client.graph(&harness).await
-    {
-        let _ = tx.send(Update::Graph(graph));
+    if !harness.is_empty() {
+        match client.graph(&harness).await {
+            Ok(graph) => {
+                let _ = tx.send(Update::Graph(graph));
+            }
+            Err(err) => {
+                let _ = tx.send(Update::Notice(format!(
+                    "workflow graph unavailable: {err:#}"
+                )));
+            }
+        }
     }
     let mut follow = client.follow(&run_id, cancel.clone());
     let mut prompted = HashSet::new();
     let mut open_prompt: Option<(String, bool)> = None;
     loop {
         if cancel.is_cancelled() {
-            if owned {
-                finish_cancel(&client, &run_id).await;
-            }
-            let _ = tx.send(Update::Done(Ok((RunStatus::Cancelled, None))));
+            finish_follow(&client, &run_id, owned, &tx).await;
             return;
         }
         match follow.next().await {
             Ok(None) => {
                 if cancel.is_cancelled() {
-                    if owned {
-                        finish_cancel(&client, &run_id).await;
-                    }
-                    let _ = tx.send(Update::Done(Ok((RunStatus::Cancelled, None))));
+                    finish_follow(&client, &run_id, owned, &tx).await;
                     return;
                 }
                 let _ = tx.send(Update::Done(finish_from_record(&client, &run_id).await));
@@ -304,6 +313,29 @@ fn resolved_prompt_id(event: &WorkflowEvent, open: Option<&(String, bool)>) -> O
         EventKind::RunFinished if event.parent_span_id.is_none() => Some(request_id.clone()),
         _ => None,
     }
+}
+
+#[cfg(feature = "remote")]
+async fn finish_follow(
+    client: &crate::remote::RemoteClient,
+    run_id: &str,
+    owned: bool,
+    tx: &mpsc::UnboundedSender<Update>,
+) {
+    if owned {
+        finish_cancel(client, run_id).await;
+        let _ = tx.send(Update::Done(Ok((RunStatus::Cancelled, None))));
+        return;
+    }
+    let still_running = client
+        .run(run_id)
+        .await
+        .map(|record| record.status == "running")
+        .unwrap_or(true);
+    let _ = tx.send(Update::Left {
+        run_id: run_id.to_string(),
+        still_running,
+    });
 }
 
 #[cfg(feature = "remote")]

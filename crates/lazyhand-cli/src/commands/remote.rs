@@ -256,7 +256,7 @@ pub(crate) async fn execute_run(args: RunArgs) -> Result<ExitCode> {
     }
     let cancel = spawn_ctrl_c_token();
     let run_id = record.id.clone();
-    let mut follow = client.follow(&run_id, cancel.clone());
+    let mut follow = client.follow_cli(&run_id, cancel.clone());
     let mut status = None;
     let mut error = None;
     while let Some(item) = follow.next().await? {
@@ -294,7 +294,7 @@ pub(crate) async fn connect(url: &str, token: Option<&str>) -> Result<RemoteClie
 
 async fn logs(client: &RemoteClient, run_id: &str) -> Result<ExitCode> {
     let cancel = spawn_ctrl_c_token();
-    let mut follow = client.follow(run_id, cancel.clone());
+    let mut follow = client.follow_cli(run_id, cancel.clone());
     let mut status = None;
     let mut error = None;
     while let Some(item) = follow.next().await? {

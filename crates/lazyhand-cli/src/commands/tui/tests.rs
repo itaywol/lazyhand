@@ -1364,8 +1364,20 @@ fn remote_history_attaches_without_cancelling_on_leave() {
         press(&mut app, KeyCode::Enter);
         wait_for(&mut app, |app| app.prompt().is_some()).await;
         assert!(app.live.is_some());
-        drop(app);
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        let footer = render(&mut app, 120, 30);
+        assert!(footer.contains("^C leave"), "{footer}");
+        assert!(!footer.contains("^C cancel"), "{footer}");
+        send(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('c'), crossterm::event::KeyModifiers::CONTROL),
+        );
+        wait_for(&mut app, |app| app.live.is_none()).await;
+        assert_eq!(app.status, "Left run");
+        assert!(
+            app.notice.contains("Stopped following") && app.notice.contains("still running"),
+            "{}",
+            app.notice
+        );
         let record = client.run(&started.id).await.unwrap();
         assert_eq!(record.status, "running", "{record:?}");
         daemon.shutdown().await.unwrap();

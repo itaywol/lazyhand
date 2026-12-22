@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use indexmap::IndexMap;
+#[cfg(all(test, feature = "daemon"))]
 use lazyhand_policy::InteractionRequest;
 use lazyhand_secrets::Secret;
 use reqwest::header::{ACCEPT, AUTHORIZATION};
@@ -16,7 +17,7 @@ use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-pub(crate) use sse::{DaemonEvent, EventFollow, FollowItem};
+pub(crate) use sse::{CLI_OUTAGE_LIMIT, DaemonEvent, EventFollow, FollowItem};
 pub(crate) use token::resolve_daemon_token;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -56,6 +57,7 @@ impl RemoteClient {
         self.listed("/v1/harnesses", "harnesses").await
     }
 
+    #[cfg(any(feature = "tui", all(test, feature = "daemon")))]
     pub(crate) async fn graph(&self, id: &str) -> Result<lazyhand_format::WorkflowGraph> {
         let mut segments = vec!["v1", "harnesses"];
         let parts: Vec<&str> = id.split('/').filter(|part| !part.is_empty()).collect();
@@ -92,7 +94,7 @@ impl RemoteClient {
             .await
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(all(test, feature = "daemon"))]
     pub(crate) async fn approvals(&self) -> Result<Vec<InteractionRequest>> {
         self.listed("/v1/approvals", "approvals").await
     }
@@ -146,6 +148,11 @@ impl RemoteClient {
     /// Live event stream. Reconnects with `Last-Event-ID` after a dropped connection.
     pub(crate) fn follow(&self, run_id: &str, cancel: CancellationToken) -> EventFollow {
         self.follow_from(run_id, None, cancel)
+    }
+
+    pub(crate) fn follow_cli(&self, run_id: &str, cancel: CancellationToken) -> EventFollow {
+        self.follow(run_id, cancel)
+            .with_outage_limit(CLI_OUTAGE_LIMIT)
     }
 
     pub(crate) fn follow_from(
@@ -256,6 +263,7 @@ impl RemoteClient {
     }
 }
 
+#[cfg(any(feature = "tui", all(test, feature = "daemon")))]
 pub(crate) fn response_body(response: &lazyhand_policy::InteractionResponse) -> Value {
     match response {
         lazyhand_policy::InteractionResponse::Approval {

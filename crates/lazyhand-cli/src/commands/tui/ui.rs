@@ -109,8 +109,12 @@ fn hints(app: &App, width: u16, prompt_scrollable: bool) -> Paragraph<'static> {
     }
     let prompt = app.prompt().is_some();
     let mut line = Line::default();
-    if app.live.is_some() && !prompt {
-        line.spans.push(" ^C cancel  ".fg(ATTENTION));
+    if let Some(live) = &app.live {
+        line.spans.push(if live.owned {
+            " ^C cancel  ".fg(ATTENTION)
+        } else {
+            " ^C leave  ".fg(ATTENTION)
+        });
     }
     for binding in keymap::hints(app) {
         if (prompt || matches!(app.overlay, Some(super::app::Overlay::Node(_))))

@@ -181,6 +181,44 @@ async fn event_follow_stops_when_the_run_record_is_finished() {
     );
 }
 
+#[tokio::test]
+async fn cli_follow_stops_after_a_bounded_outage() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let Ok((mut socket, _)) = listener.accept().await else {
+            return;
+        };
+        let _ = read_headers(&mut socket).await;
+        let body = workflow_frame(1, "run.started", None);
+        let response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = socket.write_all(response.as_bytes()).await;
+        drop(listener);
+    });
+
+    let client = RemoteClient::new(&format!("http://{addr}"), None).unwrap();
+    let mut follow = client
+        .follow("run-outage", tokio_util::sync::CancellationToken::new())
+        .with_outage_limit(Duration::from_millis(250));
+    let started = tokio::time::Instant::now();
+    let err = loop {
+        match follow.next().await {
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("bounded follow ended without an outage error"),
+            Err(err) => break err,
+        }
+        if started.elapsed() > Duration::from_secs(3) {
+            panic!("bounded follow kept retrying");
+        }
+    };
+    let text = format!("{err:#}");
+    assert!(text.contains("run-outage"), "{text}");
+    assert!(text.contains("lazyhand remote logs run-outage"), "{text}");
+}
+
 fn workflow_frame(seq: u64, event: &str, status: Option<&str>) -> String {
     let data = match status {
         Some(status) => format!(r#"{{"status":"{status}"}}"#),
