@@ -73,7 +73,7 @@ lazyhand setup lsp
 
 # List workspace harness members (name + relative path)
 lazyhand harness list
-lazyhand tui [path]
+lazyhand tui [[ALIAS=]PATH]... [--connect [ALIAS=]URL]... [--token [ALIAS=]SECRET]...
 lazyhand tui --connect http://127.0.0.1:7420
 lazyhand run --remote http://127.0.0.1:7420 local/demo --input note=hello
 lazyhand remote --url http://127.0.0.1:7420 health
@@ -279,6 +279,16 @@ lazyhand remote --url http://127.0.0.1:7420 roots reload
 `lazyhand harness promote <name>` also promotes `_drafts/` callees named by literal `harness.run` calls in that draft. It checks and tests every draft in the set, asks once, then moves them. A callee that is already a workspace member is left in place.
 
 ## Interactive workspace
+
+In the TUI, a workspace is a local directory (including a `lazyhand.toml` project) or a remote daemon. This does not change the `[workspace]` settings in `lazyhand.toml`. Open several together for this session:
+
+```bash
+lazyhand tui app=./my-app tools=./tools --connect server=http://100.64.0.10:7420 --token server=lazyhand_token
+```
+
+Aliases use letters, digits, `-` and `_`. An existing literal path wins over splitting at the first `=`. Otherwise an unnamed workspace uses the directory name or `host:port`. Repeated defaults get numeric suffixes; explicit aliases must be unique. With several workspaces, the Harnesses pane groups workflows by alias and marks them `local` or `remote`. The header identifies the selected workspace even during a run. Local editing and draft actions apply only within the selected local workspace. An offline daemon shows a short reason and retries independently.
+
+Each `--token ALIAS=SECRET` names a secret for one remote workspace. With exactly one daemon, plain `--token SECRET` and the usual token lookup still work. With multiple daemons, there is **no** automatic token lookup: a daemon without its own `--token` is contacted without credentials.
 
 Run `lazyhand` or `lazyhand tui [path]` in a terminal when the `tui` feature is compiled in. `lazyhand tui --connect <url>` opens the same view against a daemon; the sidebar lists that daemon's harness catalog. Lazyhand walks up to the nearest `lazyhand.toml` and selects the enclosing member or draft. A standalone harness opens on its own. A folder with no harness opens with an empty Harnesses pane. On a TTY, `lazyhand run [target]` with no supplied inputs opens the interactive view; if the harness declares inputs, the form is focused. A positional value, `--input`, pipes, `--output json`, `--events jsonl`, `--step`, `--step-lines`, `--hot`, `--trace console`, `--trace stdout-otel`, and `--no-tui` keep the line-oriented CLI. `lazyhand repl` remains a separate dry-run evaluator and needs the `repl` feature.
 

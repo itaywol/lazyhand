@@ -29,14 +29,6 @@ pub(super) enum Loaded {
     Document(Document),
     Runs(Vec<Run>),
     Promoted(PathBuf),
-    #[cfg(feature = "remote")]
-    Remote(Vec<super::catalog::RemoteMeta>),
-    #[cfg(feature = "remote")]
-    Graph {
-        id: String,
-        graph: WorkflowGraph,
-        notice: Option<String>,
-    },
 }
 
 pub(super) enum Overlay {
@@ -47,7 +39,8 @@ pub(super) enum Overlay {
 }
 
 pub(super) struct App {
-    pub catalog: Catalog,
+    pub catalogs: Vec<Catalog>,
+    pub current: usize,
     pub args: RunArgs,
     pub pkg: Option<HarnessPackage>,
     pub workflow: Workflow,
@@ -57,11 +50,10 @@ pub(super) struct App {
     pub overlay: Option<Overlay>,
     pub loading: Option<oneshot::Receiver<Result<Loaded>>>,
     #[cfg(feature = "remote")]
-    graph_loading: Option<oneshot::Receiver<Result<Loaded>>>,
+    graph_loading: Option<oneshot::Receiver<Result<WorkflowGraph>>>,
+    pub history_loading: Option<oneshot::Receiver<Result<Vec<Run>>>>,
     pub live: Option<Live>,
     pub link: Link,
-    #[cfg(feature = "remote")]
-    pub remote: Option<std::sync::Arc<crate::remote::RemoteClient>>,
     pub status: String,
     pub notice: String,
     pub clock: Instant,
@@ -69,9 +61,28 @@ pub(super) struct App {
 
 impl App {
     pub(super) fn new(catalog: Catalog, args: Option<RunArgs>) -> Self {
+        Self::from_catalogs(vec![catalog], args)
+    }
+
+    pub(super) fn from_catalogs(mut catalogs: Vec<Catalog>, args: Option<RunArgs>) -> Self {
+        if catalogs.is_empty() {
+            catalogs.push(Catalog::default());
+        }
+        if catalogs.len() > 1 {
+            for catalog in &mut catalogs {
+                if !catalog.is_remote() && catalog.workspace.is_none() {
+                    catalog.standalone_trace =
+                        Some(catalog.root.join(".lazyhand/tui-last-trace.jsonl"));
+                }
+            }
+        }
         let focus = args.is_some();
         let mut app = Self {
-            catalog,
+            current: catalogs
+                .iter()
+                .position(|c| !c.items.is_empty())
+                .unwrap_or(0),
+            catalogs,
             args: args.unwrap_or_else(|| RunArgs {
                 trace: "none".into(),
                 events: "none".into(),
@@ -86,35 +97,71 @@ impl App {
             loading: None,
             #[cfg(feature = "remote")]
             graph_loading: None,
+            history_loading: None,
             live: None,
             link: Link::Local,
-            #[cfg(feature = "remote")]
-            remote: None,
             status: String::new(),
             notice: String::new(),
             clock: Instant::now(),
         };
-        app.select(app.catalog.index);
+        app.select(app.catalog().index);
         if focus && app.inputs.has_fields() {
             app.inputs.focus();
         }
         app
     }
 
-    #[cfg(feature = "remote")]
+    #[cfg(all(test, feature = "remote", feature = "daemon"))]
     pub(super) fn remote(
-        catalog: Catalog,
+        mut catalog: Catalog,
         client: std::sync::Arc<crate::remote::RemoteClient>,
     ) -> Self {
-        let mut app = Self::new(catalog, None);
-        app.remote = Some(client);
-        app.link = Link::Connected;
-        app.select(app.catalog.index);
-        app
+        catalog.remote.as_mut().unwrap().client = Some(client);
+        Self::new(catalog, None)
+    }
+
+    pub(super) fn catalog(&self) -> &Catalog {
+        &self.catalogs[self.current]
+    }
+
+    pub(super) fn multiple(&self) -> bool {
+        self.catalogs.len() > 1
+    }
+
+    pub(super) fn item_count(&self) -> usize {
+        self.catalogs.iter().map(|c| c.items.len()).sum()
+    }
+
+    fn flat_index(&self) -> usize {
+        self.catalogs[..self.current]
+            .iter()
+            .map(|c| c.items.len())
+            .sum::<usize>()
+            + self.catalog().index
+    }
+
+    fn select_flat(&mut self, mut index: usize) {
+        for (workspace, catalog) in self.catalogs.iter().enumerate() {
+            if index < catalog.items.len() {
+                self.current = workspace;
+                self.select(index);
+                return;
+            }
+            index -= catalog.items.len();
+        }
     }
 
     pub(super) fn select(&mut self, index: usize) {
-        self.catalog.index = index;
+        self.catalogs[self.current].index = index;
+        self.link = Link::Local;
+        #[cfg(feature = "remote")]
+        {
+            self.graph_loading = None;
+            self.history_loading = None;
+            if self.catalog().is_remote() {
+                self.link = Link::Connected;
+            }
+        }
         self.inputs = Inputs::default();
         if matches!(self.overlay, Some(Overlay::Document(_))) {
             self.overlay = None;
@@ -125,14 +172,14 @@ impl App {
         self.status = "Ready".into();
         self.pkg = None;
         self.workflow.reset(None);
-        if self.catalog.items.is_empty() {
-            if self.catalog.remote {
+        if self.catalog().items.is_empty() {
+            if self.catalog().is_remote() {
                 self.status = "Empty catalog".into();
             }
             return;
         }
         if let Some(meta) = self
-            .catalog
+            .catalog()
             .items
             .get(index)
             .and_then(|item| item.remote.clone())
@@ -153,7 +200,7 @@ impl App {
             self.load_remote_graph(meta.id);
             return;
         }
-        match self.catalog.selected().and_then(|item| item.load()) {
+        match self.catalog().selected().and_then(|item| item.load()) {
             Ok(pkg) => {
                 self.inputs = Inputs::new(&pkg);
                 match graph::load_graph(&pkg, true) {
@@ -167,41 +214,36 @@ impl App {
     }
 
     pub(super) fn reload(&mut self) -> Result<()> {
-        #[cfg(feature = "remote")]
-        if let Some(client) = self.remote.clone() {
-            if self.live.is_some() {
-                self.notice = "Wait for the run to finish before reloading".into();
-                return Ok(());
+        ensure!(
+            self.live.is_none(),
+            "Wait for the run to finish before reloading"
+        );
+        for (i, catalog) in self.catalogs.iter_mut().enumerate() {
+            if catalog.is_remote()
+                || (i != self.current && !catalog.items.is_empty())
+                || catalog.root.as_os_str().is_empty()
+            {
+                continue;
             }
-            self.load_async(async move {
-                let harnesses = client.harnesses().await?;
-                Ok(Loaded::Remote(
-                    harnesses
-                        .into_iter()
-                        .map(|harness| super::catalog::RemoteMeta {
-                            id: harness.id,
-                            name: harness.name,
-                            description: harness.description,
-                            quarantined: harness.trust == "quarantined",
-                            load_error: harness.load_error,
-                            inputs: harness.inputs,
-                        })
-                        .collect(),
-                ))
-            });
-            return Ok(());
+            let start = catalog
+                .selected()
+                .ok()
+                .filter(|item| item.dir.exists())
+                .map_or(&catalog.root, |item| &item.dir)
+                .clone();
+            catalog.rediscover(&start)?;
         }
-        let start = self
-            .catalog
-            .selected()
-            .map_or(&self.catalog.root, |i| &i.dir);
-        self.catalog = Catalog::discover(if start.exists() {
-            start
-        } else {
-            &self.catalog.root
-        })?;
-        self.select(self.catalog.index);
+        self.select_available();
         Ok(())
+    }
+
+    fn select_available(&mut self) {
+        if self.catalog().items.is_empty()
+            && let Some(i) = self.catalogs.iter().position(|c| !c.items.is_empty())
+        {
+            self.current = i;
+        }
+        self.select(self.catalog().index);
     }
 
     fn load(&mut self, f: impl FnOnce() -> Result<Loaded> + Send + 'static) {
@@ -213,41 +255,46 @@ impl App {
     }
 
     #[cfg(feature = "remote")]
-    fn load_async(
-        &mut self,
-        fut: impl std::future::Future<Output = Result<Loaded>> + Send + 'static,
-    ) {
-        let (tx, rx) = oneshot::channel();
-        self.loading = Some(rx);
-        tokio::spawn(async move {
-            let _ = tx.send(fut.await);
-        });
+    fn poll_remotes(&mut self) {
+        let picker = self.picker().is_some();
+        let browsing = self.live.is_none()
+            && self.overlay.is_none()
+            && !self.inputs.editing()
+            && self.history_loading.is_none()
+            && self.loading.is_none();
+        let mut changed = false;
+        for (i, catalog) in self.catalogs.iter_mut().enumerate() {
+            if catalog.poll_remote(!picker && (i != self.current || browsing)) && i == self.current
+            {
+                changed = true;
+            }
+        }
+        if browsing && (changed || (self.catalog().items.is_empty() && self.item_count() > 0)) {
+            self.select_available();
+        }
+        if let Some(rx) = &mut self.graph_loading
+            && let Ok(result) = rx.try_recv()
+        {
+            self.graph_loading = None;
+            match result {
+                Ok(graph) => self.workflow.reset(Some(graph)),
+                Err(err) => self.notice = format!("workflow graph unavailable: {err:#}"),
+            }
+        }
+        if let Some(rx) = &mut self.history_loading
+            && let Ok(result) = rx.try_recv()
+        {
+            self.history_loading = None;
+            match result {
+                Ok(runs) => self.show(Menu::Runs(runs)),
+                Err(err) => self.notice = format!("{err:#}"),
+            }
+        }
     }
 
     pub(super) fn tick(&mut self) {
         #[cfg(feature = "remote")]
-        if let Some(rx) = &mut self.graph_loading {
-            match rx.try_recv() {
-                Err(oneshot::error::TryRecvError::Empty) => {}
-                result => {
-                    self.graph_loading = None;
-                    if let Ok(Ok(Loaded::Graph { id, graph, notice })) = result
-                        && self.live.is_none()
-                        && self
-                            .catalog
-                            .selected()
-                            .ok()
-                            .and_then(|item| item.remote.as_ref())
-                            .is_some_and(|meta| meta.id == id)
-                    {
-                        self.workflow.reset(Some(graph));
-                        if let Some(notice) = notice {
-                            self.notice = notice;
-                        }
-                    }
-                }
-            }
-        }
+        self.poll_remotes();
         if let Some(rx) = &mut self.loading {
             match rx.try_recv() {
                 Err(oneshot::error::TryRecvError::Empty) => return,
@@ -256,36 +303,15 @@ impl App {
                     match result.context("workspace job interrupted").and_then(|r| r) {
                         Ok(Loaded::Document(doc)) => self.overlay = Some(Overlay::Document(doc)),
                         Ok(Loaded::Runs(runs)) => self.show(Menu::Runs(runs)),
-                        #[cfg(feature = "remote")]
-                        Ok(Loaded::Remote(metas)) => {
-                            self.catalog.replace_remote(metas);
-                            let index = self.catalog.index;
-                            self.select(index);
-                        }
-                        #[cfg(feature = "remote")]
-                        Ok(Loaded::Graph { id, graph, notice }) => {
-                            if self.live.is_none()
-                                && self
-                                    .catalog
-                                    .selected()
-                                    .ok()
-                                    .and_then(|item| item.remote.as_ref())
-                                    .is_some_and(|meta| meta.id == id)
-                            {
-                                self.workflow.reset(Some(graph));
-                                if let Some(notice) = notice {
-                                    self.notice = notice;
+                        Ok(Loaded::Promoted(dir)) => {
+                            match self.catalogs[self.current].rediscover(&dir) {
+                                Ok(()) => {
+                                    self.select(self.catalog().index);
+                                    self.notice = "Draft promoted".into();
                                 }
+                                Err(e) => self.notice = e.to_string(),
                             }
                         }
-                        Ok(Loaded::Promoted(dir)) => match Catalog::discover(&dir) {
-                            Ok(c) => {
-                                self.catalog = c;
-                                self.select(self.catalog.index);
-                                self.notice = "Draft promoted".into();
-                            }
-                            Err(e) => self.notice = e.to_string(),
-                        },
                         Err(e) => self.notice = format!("{e:#}"),
                     }
                 }
@@ -349,7 +375,7 @@ impl App {
                         self.overlay = None;
                     }
                     #[cfg(feature = "remote")]
-                    if self.remote.is_some() {
+                    if self.remote_selected() {
                         self.link = Link::Connected;
                     }
                     match result {
@@ -390,7 +416,7 @@ impl App {
                         self.overlay = None;
                     }
                     #[cfg(feature = "remote")]
-                    if self.remote.is_some() {
+                    if self.remote_selected() {
                         self.link = Link::Connected;
                     }
                     self.status = "Interrupted".into();
@@ -400,13 +426,17 @@ impl App {
     }
 
     fn refresh_members(&mut self) {
-        if let Ok(item) = self.catalog.selected()
-            && let Ok(catalog) = Catalog::discover(&item.dir)
-            && catalog
+        let catalog = &mut self.catalogs[self.current];
+        if let Ok(item) = catalog.selected()
+            && item.remote.is_none()
+            && let Ok(mut refreshed) = Catalog::discover(&item.dir)
+            && refreshed
                 .selected()
                 .is_ok_and(|updated| updated.dir == item.dir)
         {
-            self.catalog = catalog;
+            refreshed.alias = std::mem::take(&mut catalog.alias);
+            refreshed.standalone_trace = catalog.standalone_trace.take();
+            *catalog = refreshed;
         }
     }
 
@@ -426,40 +456,22 @@ impl App {
 
     #[cfg(feature = "remote")]
     fn load_remote_graph(&mut self, id: String) {
-        let Some(client) = self.remote.clone() else {
+        let Ok(client) = self.catalog().client() else {
             return;
         };
-        let fallback = self
-            .catalog
-            .selected()
-            .ok()
-            .and_then(|item| item.remote.as_ref())
-            .map(|meta| remote_graph(&meta.name));
         let (tx, rx) = oneshot::channel();
         self.graph_loading = Some(rx);
         tokio::spawn(async move {
-            let loaded = match client.graph(&id).await {
-                Ok(graph) => Ok(Loaded::Graph {
-                    id,
-                    graph,
-                    notice: None,
-                }),
-                Err(err) => Ok(Loaded::Graph {
-                    id,
-                    graph: fallback.unwrap_or_else(|| remote_graph("remote")),
-                    notice: Some(format!("workflow graph unavailable: {err:#}")),
-                }),
-            };
-            let _ = tx.send(loaded);
+            let _ = tx.send(client.graph(&id).await);
         });
     }
 
     fn start(&mut self) -> Result<()> {
         #[cfg(feature = "remote")]
-        if self.remote.is_some() {
+        if self.remote_selected() {
             return self.start_remote();
         }
-        let pkg = self.catalog.selected()?.load()?;
+        let pkg = self.catalog().selected()?.load()?;
         ensure!(
             self.pkg
                 .as_ref()
@@ -474,14 +486,18 @@ impl App {
         self.notice.clear();
         self.inputs = Inputs::new(&pkg);
         self.status = "Running".into();
-        self.live = Some(Live::start(self.args.clone(), pkg, inputs));
+        let mut args = self.args.clone();
+        if let Some(path) = &self.catalog().standalone_trace {
+            args.trace = format!("file:{}", path.display());
+        }
+        self.live = Some(Live::start(args, pkg, inputs));
         Ok(())
     }
 
     #[cfg(feature = "remote")]
     fn start_remote(&mut self) -> Result<()> {
         let meta = self
-            .catalog
+            .catalog()
             .selected()?
             .remote
             .clone()
@@ -491,13 +507,9 @@ impl App {
             anyhow::bail!("harness `{}` failed to load: {error}", meta.id);
         }
         let inputs = self.inputs.values()?;
-        let client = self
-            .remote
-            .clone()
-            .context("remote daemon is not connected")?;
-        if self.workflow.snapshot().is_none() {
-            self.workflow.reset(Some(remote_graph(&meta.name)));
-        }
+        let client = self.catalog().client()?;
+        self.graph_loading = None;
+        self.workflow.replay();
         self.activity = Activity::default();
         self.view.close_details();
         self.activity.scroll(false).follow();
@@ -512,19 +524,9 @@ impl App {
 
     #[cfg(feature = "remote")]
     pub(super) fn follow_remote(&mut self, run_id: String) -> Result<()> {
-        let meta = self
-            .catalog
-            .selected()?
-            .remote
-            .clone()
-            .context("not a remote harness")?;
-        let client = self
-            .remote
-            .clone()
-            .context("remote daemon is not connected")?;
-        if self.workflow.snapshot().is_none() {
-            self.workflow.reset(Some(remote_graph(&meta.name)));
-        }
+        let client = self.catalog().client()?;
+        self.graph_loading = None;
+        self.workflow.replay();
         self.activity = Activity::default();
         self.view.close_details();
         self.activity.scroll(false).follow();
@@ -573,7 +575,7 @@ impl App {
     }
 
     pub(super) fn remote_selected(&self) -> bool {
-        self.catalog
+        self.catalog()
             .selected()
             .is_ok_and(|item| item.remote.is_some())
     }
@@ -582,13 +584,19 @@ impl App {
         if let Some(pkg) = &self.pkg {
             return Some((pkg.manifest.name.clone(), pkg.manifest.description.clone()));
         }
-        if self.catalog.remote && self.catalog.items.is_empty() {
+        if self.catalog().is_remote() && self.catalog().items.is_empty() {
+            if let Some(reason) = self.catalog().offline() {
+                return Some((
+                    format!("{} offline", self.catalog().alias),
+                    Some(reason.into()),
+                ));
+            }
             return Some((
                 "Empty catalog".into(),
-                Some("Add a harness root, then reload.".into()),
+                Some("Add a harness to the daemon.".into()),
             ));
         }
-        let meta = self.catalog.selected().ok()?.remote.as_ref()?;
+        let meta = self.catalog().selected().ok()?.remote.as_ref()?;
         Some((meta.id.clone(), meta.description.clone()))
     }
 

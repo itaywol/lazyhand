@@ -44,6 +44,7 @@ impl RemoteClient {
         let base = normalize_base(base)?;
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(5))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .context("failed to build daemon HTTP client")?;
         Ok(Self { http, base, token })
@@ -361,7 +362,7 @@ pub(crate) struct RemoteRoot {
     pub trust: String,
 }
 
-fn normalize_base(base: &str) -> Result<Url> {
+pub(crate) fn normalize_base(base: &str) -> Result<Url> {
     let url = Url::parse(base.trim()).map_err(|_| anyhow::anyhow!("daemon url is invalid"))?;
     if url.scheme() != "http" && url.scheme() != "https" {
         bail!("daemon url must start with http:// or https://");
@@ -374,9 +375,12 @@ fn normalize_base(base: &str) -> Result<Url> {
 
 async fn expect_success(response: reqwest::Response) -> Result<String> {
     let status = response.status();
+    let error = response.error_for_status_ref().err();
     let text = response.text().await.unwrap_or_default();
     if status.is_success() {
         Ok(text)
+    } else if let Some(error) = error {
+        Err(error).context(format!("daemon returned {status}: {text}"))
     } else {
         bail!("daemon returned {status}: {text}")
     }

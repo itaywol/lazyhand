@@ -45,6 +45,10 @@ impl App {
         if self.loading.is_some() {
             return Ok(Effect::None);
         }
+        #[cfg(feature = "remote")]
+        {
+            self.history_loading = None;
+        }
         self.notice.clear();
         match self.overlay.take() {
             Some(Overlay::Prompt(mut prompt)) => {
@@ -77,7 +81,7 @@ impl App {
                 }
                 Accept => return self.choose(picker.menu, picker.choice),
                 _ => {
-                    picker.navigate(action, &self.catalog);
+                    picker.navigate(action, self.item_count());
                     self.overlay = Some(Overlay::Picker(picker));
                     return Ok(Effect::None);
                 }
@@ -113,7 +117,7 @@ impl App {
 
     fn navigate(&mut self, action: Action) -> Result<Effect> {
         use Action::*;
-        if self.catalog.items.iter().any(|item| item.remote.is_some())
+        if self.remote_selected()
             && matches!(
                 action,
                 Inspector | EditFile | Review | Promote | Discard | Target
@@ -131,7 +135,7 @@ impl App {
             }
             Back if self.view.zoom => self.view.zoom = false,
             Back if self.view.showing_details() => self.view.close_details(),
-            Back if self.view.replay => self.select(self.catalog.index),
+            Back if self.view.replay => self.select(self.catalog().index),
             Back => self.view.focus = Focus::Browse,
             Commands => {
                 let mut commands = keymap::bindings(self);
@@ -172,40 +176,43 @@ impl App {
             _ if self.live.is_some() => {}
             Quit => return Ok(Effect::Quit),
             Switch(forward) => {
-                self.select(next(self.catalog.index, self.catalog.items.len(), forward))
+                self.select_flat(next(self.flat_index(), self.item_count(), forward))
             }
             Reload => self.reload()?,
             Harnesses | Promote | Discard | EditFile | Target | Review | Inspector | History
             | Run
-                if self.catalog.items.is_empty() =>
+                if self.catalog().items.is_empty() =>
             {
                 self.notice =
                     "No harness loaded · create one with lazyhand new <name>, or open a workspace"
                         .into();
             }
             Harnesses => {
-                self.catalog.selected()?;
                 let mut picker = super::Picker::new(Menu::Harnesses);
-                picker.choice = self.catalog.index;
+                picker.choice = self.flat_index();
                 self.overlay = Some(Overlay::Picker(picker));
             }
-            Promote | Discard if self.catalog.selected()?.draft => {
+            Promote | Discard if self.catalog().selected()?.draft => {
                 self.show(Menu::Confirm {
                     promote: action == Promote,
                 });
             }
             EditFile => self.show(Menu::Edit),
             Target => {
-                let other: Vec<_> = (0..self.catalog.items.len())
-                    .filter(|i| *i != self.catalog.index)
+                let other: Vec<_> = (0..self.catalog().items.len())
+                    .filter(|i| *i != self.catalog().index)
                     .collect();
                 ensure!(!other.is_empty(), "No other workspace harnesses");
                 self.show(Menu::Actions(other));
             }
             Review => {
-                let item = self.catalog.selected()?;
+                let item = self.catalog().selected()?;
                 ensure!(item.draft, "Select a draft to review");
-                let ws = self.catalog.workspace.clone().context("not a workspace")?;
+                let ws = self
+                    .catalog()
+                    .workspace
+                    .clone()
+                    .context("not a workspace")?;
                 let dir = item.dir.clone();
                 self.load(move || {
                     Ok(Loaded::Document(Document::draft(drafts::review(
@@ -215,38 +222,23 @@ impl App {
             }
             Inspector | History => {
                 #[cfg(feature = "remote")]
-                if action == History
-                    && let Some(client) = self.remote.clone()
-                {
-                    let harness = self
-                        .catalog
-                        .selected()?
-                        .remote
-                        .as_ref()
-                        .context("not a remote harness")?
-                        .id
-                        .clone();
-                    self.load_async(async move {
-                        let mut runs = Vec::new();
-                        for record in client.runs().await? {
-                            if record.harness != harness {
-                                continue;
-                            }
-                            runs.push(catalog::Run {
-                                path: Default::default(),
-                                label: format!("{}  {}", record.status, record.id),
-                                summary: record.id.clone(),
-                                error: record.error,
-                                remote_id: Some(record.id),
-                            });
-                        }
-                        ensure!(!runs.is_empty(), "No daemon runs for {harness}");
-                        Ok(Loaded::Runs(runs))
+                if let Some(meta) = &self.catalog().selected()?.remote {
+                    let client = self.catalog().client()?;
+                    let harness = meta.id.clone();
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    self.history_loading = Some(rx);
+                    tokio::spawn(async move {
+                        let _ = tx.send(catalog::history::remote(&client, &harness).await);
                     });
                     return Ok(Effect::None);
                 }
-                let pkg = self.catalog.selected()?.load()?;
-                let catalog = Catalog::discover(pkg.root.as_std_path())?;
+                let pkg = self.catalog().selected()?.load()?;
+                let catalog = Catalog {
+                    root: self.catalog().root.clone(),
+                    workspace: self.catalog().workspace.clone(),
+                    standalone_trace: self.catalog().standalone_trace.clone(),
+                    ..Catalog::default()
+                };
                 let provider = self.args.provider.clone();
                 self.load(move || {
                     if action == Inspector {
@@ -270,15 +262,15 @@ impl App {
     }
 
     fn choose(&mut self, menu: Menu, choice: usize) -> Result<Effect> {
-        if self.catalog.items.is_empty() {
+        if self.catalog().items.is_empty() {
             self.notice =
                 "No harness loaded · create one with lazyhand new <name>, or open a workspace"
                     .into();
             return Ok(Effect::None);
         }
-        let item = self.catalog.selected()?;
+        let item = self.catalog().selected()?;
         match menu {
-            Menu::Harnesses => self.select(choice),
+            Menu::Harnesses => self.select_flat(choice),
             Menu::Edit => {
                 let path = if choice == 1 {
                     item.dir.join("manifest.yaml")
@@ -291,7 +283,7 @@ impl App {
             }
             Menu::Actions(items) => {
                 let runner = items[choice];
-                let pkg = self.catalog.items[runner].load()?;
+                let pkg = self.catalog().items[runner].load()?;
                 let names: Vec<_> = pkg
                     .manifest
                     .inputs
@@ -312,7 +304,7 @@ impl App {
             }
             Menu::Inputs { runner, names } => {
                 let name = &names[choice];
-                let pkg = self.catalog.items[runner].load()?;
+                let pkg = self.catalog().items[runner].load()?;
                 let Some(spec) = pkg.manifest.inputs.get(name) else {
                     bail!("Inputs changed · reload")
                 };
@@ -349,7 +341,11 @@ impl App {
                 self.activity.detail(run.summary.clone());
             }
             Menu::Confirm { promote } => {
-                let ws = self.catalog.workspace.clone().context("not a workspace")?;
+                let ws = self
+                    .catalog()
+                    .workspace
+                    .clone()
+                    .context("not a workspace")?;
                 let dir = item.dir.clone();
                 if promote {
                     let reviewed = self

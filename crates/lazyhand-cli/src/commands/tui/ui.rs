@@ -20,7 +20,7 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     let mut footer = hints(app, area.width, false);
     let width = app.view.content_width(
         area.width,
-        app.catalog.shows_sidebar() && app.doc().is_none(),
+        (app.multiple() || app.catalog().shows_sidebar()) && app.doc().is_none(),
         app.live.is_some(),
     );
     let graph = app.workflow.snapshot();
@@ -28,7 +28,7 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     let sheet = app
         .prompt()
         .map(|p| p.sheet(width))
-        .or_else(|| app.picker().map(|p| p.sheet(&app.catalog, width)))
+        .or_else(|| app.picker().map(|p| p.sheet(app, width)))
         .or_else(|| {
             inspecting
                 .then(|| graph.as_ref().and_then(|g| app.workflow.sheet(g)))
@@ -50,7 +50,7 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     );
     header(frame, app, &regions, graph.as_ref(), spin);
     if let Some(sidebar) = regions.sidebar {
-        panes::sidebar(frame, sidebar, &app.catalog);
+        panes::sidebar(frame, sidebar, app);
     }
     let focus = if sheet.is_some() || app.inputs.editing() {
         Focus::Browse
@@ -61,7 +61,13 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
         doc.draw(frame, regions.main);
     } else {
         if regions.activity.width > 0 {
-            let overview = app.overview_label();
+            let mut overview = app.overview_label();
+            if app.multiple()
+                && app.catalog().selected().is_ok()
+                && let Some((name, _)) = &mut overview
+            {
+                *name = format!("{} / {name}", app.catalog().alias);
+            }
             app.activity.draw(
                 frame,
                 regions.activity,
@@ -158,8 +164,13 @@ fn header(
     spin: char,
 ) {
     let header = regions.header;
-    let current = app.catalog.selected().ok();
-    let name = current.map_or("No harness", |item| &item.name);
+    let catalog = app.catalog();
+    let current = catalog.selected().ok();
+    let name = match current {
+        Some(item) if app.multiple() => format!("{} / {}", catalog.alias, item.name),
+        Some(item) => item.name.clone(),
+        None => "No harness".into(),
+    };
     let draft = current.is_some_and(|i| i.draft);
     let mut head = vec![
         " lazyhand ".bold().fg(ON_ACCENT).bg(ACCENT),
@@ -176,12 +187,18 @@ fn header(
     }
     match app.link {
         #[cfg(feature = "remote")]
+        Link::Connected if catalog.offline().is_some() => {
+            head.push(format!("  offline: {}", catalog.offline().unwrap()).fg(ATTENTION));
+        }
+        #[cfg(feature = "remote")]
+        Link::Connected if catalog.client().is_err() => head.push("  connecting".fg(MUTED)),
+        #[cfg(feature = "remote")]
         Link::Connected => head.push("  connected".fg(ACCENT)),
         #[cfg(feature = "remote")]
         Link::Reconnecting => head.push("  reconnecting".fg(ATTENTION)),
         Link::Local => {}
     }
-    let status = if app.loading.is_some() {
+    let status = if app.loading.is_some() || app.history_loading.is_some() {
         format!("{spin} Loading")
     } else if let Some(live) = &app.live {
         let state = if app.link.reconnecting() {

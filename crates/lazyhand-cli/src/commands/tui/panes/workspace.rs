@@ -1,32 +1,46 @@
 use ratatui::{prelude::*, widgets::Paragraph};
 
-use super::super::{catalog::Catalog, theme::*};
+use super::super::{App, theme::*};
 
-pub(in super::super) fn draw(frame: &mut Frame, area: Rect, catalog: &Catalog) {
+pub(in super::super) fn draw(frame: &mut Frame, area: Rect, app: &App) {
     let mut lines = vec![];
     let max = area.height.saturating_sub(2) as usize;
-    let start = (catalog.index + 1).saturating_sub(max);
-    for (i, item) in catalog.items.iter().enumerate().skip(start) {
-        let label = if let Some(meta) = &item.remote {
-            if meta.quarantined {
-                format!("! {}", meta.id)
+    let mut focus = 0;
+    for (workspace, catalog) in app.catalogs.iter().enumerate() {
+        if app.multiple() {
+            let kind = if catalog.is_remote() {
+                "remote"
             } else {
-                meta.id.clone()
-            }
-        } else if item.draft {
-            format!("◇ {}", item.name)
-        } else {
-            item.name.clone()
-        };
-        let quarantined = item.remote.as_ref().is_some_and(|meta| meta.quarantined);
-        let mut line = selected(label, i == catalog.index);
-        if item.draft || quarantined {
-            line = line.fg(ATTENTION);
+                "local"
+            };
+            lines.push(Line::from(format!("{kind} {}", catalog.alias)).bold());
         }
-        lines.push(line);
+        if let Some(reason) = catalog.offline() {
+            lines.push(Line::from(format!("offline: {reason}")).fg(ATTENTION));
+        }
+        for (i, item) in catalog.items.iter().enumerate() {
+            let active = workspace == app.current && i == catalog.index;
+            if active {
+                focus = lines.len();
+            }
+            let quarantined = item.remote.as_ref().is_some_and(|meta| meta.quarantined);
+            let label = if quarantined {
+                format!("! {}", item.name)
+            } else if item.draft {
+                format!("◇ {}", item.name)
+            } else {
+                item.name.clone()
+            };
+            let mut line = selected(label, active);
+            if item.draft || quarantined {
+                line = line.fg(ATTENTION);
+            }
+            lines.push(line);
+        }
     }
+    let start = (focus + 1).saturating_sub(max);
     frame.render_widget(
-        Paragraph::new(lines).block(panel("Harnesses", BORDER)),
+        Paragraph::new(lines.split_off(start.min(lines.len()))).block(panel("Harnesses", BORDER)),
         area,
     );
 }

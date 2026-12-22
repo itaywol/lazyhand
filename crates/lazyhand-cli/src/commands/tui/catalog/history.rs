@@ -17,6 +17,25 @@ pub struct Run {
     pub remote_id: Option<String>,
 }
 
+#[cfg(feature = "remote")]
+pub async fn remote(client: &crate::remote::RemoteClient, harness: &str) -> Result<Vec<Run>> {
+    let runs: Vec<_> = client
+        .runs()
+        .await?
+        .into_iter()
+        .filter(|record| record.harness == harness)
+        .map(|record| Run {
+            path: Default::default(),
+            label: format!("{}  {}", record.status, record.id),
+            summary: record.id.clone(),
+            error: record.error,
+            remote_id: Some(record.id),
+        })
+        .collect();
+    anyhow::ensure!(!runs.is_empty(), "No daemon runs for {harness}");
+    Ok(runs)
+}
+
 impl Catalog {
     pub fn history(&self, pkg: &HarnessPackage, limit: usize) -> Result<Vec<Run>> {
         let expected = pkg.trace_path(self.workspace.as_ref());
@@ -38,7 +57,11 @@ impl Catalog {
                 });
             }
         } else {
-            paths.push(default_last_trace_path());
+            paths.push(
+                self.standalone_trace
+                    .clone()
+                    .unwrap_or_else(default_last_trace_path),
+            );
         }
         let mut runs = vec![];
         for path in paths {

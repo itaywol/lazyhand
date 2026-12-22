@@ -1,7 +1,8 @@
 use ratatui::prelude::*;
 
 use super::super::{
-    catalog::{Catalog, Run},
+    App,
+    catalog::Run,
     editor::Editor,
     keymap::{Action, Binding},
     next,
@@ -49,10 +50,10 @@ impl Picker {
         self.matches().nth(self.choice).map(|b| b.action)
     }
 
-    pub fn navigate(&mut self, action: Action, catalog: &Catalog) {
+    pub fn navigate(&mut self, action: Action, item_count: usize) {
         let len = match &self.menu {
             Menu::Commands(_) => self.matches().count(),
-            Menu::Harnesses => catalog.items.len(),
+            Menu::Harnesses => item_count,
             Menu::Edit => 2,
             Menu::Actions(items) => items.len(),
             Menu::Inputs { names, .. } => names.len(),
@@ -71,7 +72,8 @@ impl Picker {
         }
     }
 
-    pub fn sheet(&self, catalog: &Catalog, width: u16) -> Sheet {
+    pub fn sheet(&self, app: &App, width: u16) -> Sheet {
+        let catalog = app.catalog();
         let (title, items): (String, Vec<String>) = match &self.menu {
             Menu::Commands(_) => {
                 let query = self.query.display(false, true, width.saturating_sub(18));
@@ -84,15 +86,21 @@ impl Picker {
             }
             Menu::Harnesses => (
                 "Harnesses".into(),
-                catalog
-                    .items
+                app.catalogs
                     .iter()
-                    .map(|item| {
-                        if item.draft {
-                            format!("◇ {}  ·  draft", item.name)
-                        } else {
-                            item.name.clone()
-                        }
+                    .flat_map(|group| {
+                        group.items.iter().map(move |item| {
+                            let label = if item.draft {
+                                format!("◇ {}  ·  draft", item.name)
+                            } else {
+                                item.name.clone()
+                            };
+                            if app.multiple() {
+                                format!("{} / {label}", group.alias)
+                            } else {
+                                label
+                            }
+                        })
                     })
                     .collect(),
             ),
