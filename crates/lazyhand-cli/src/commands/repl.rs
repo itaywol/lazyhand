@@ -36,7 +36,7 @@ pub(crate) async fn execute(args: ReplArgs) -> Result<ExitCode> {
     let utf8 = Utf8Path::from_path(&dir).context("harness path is not UTF-8")?;
     let pkg = HarnessPackage::load(utf8)?;
     let approval_channel = parse_approval_channel(&args.approve)?;
-    let secrets = host_secrets();
+    let secrets = host_secrets()?;
     let providers = build_provider_registry(
         &dir,
         &pkg,

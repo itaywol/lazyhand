@@ -9,6 +9,8 @@ use lazyhand_policy::{
     InteractionChannel, InteractionPayload, InteractionRequest, InteractionResponse,
 };
 use lazyhand_runtime::RunStatus;
+#[cfg(feature = "remote")]
+use lazyhand_telemetry::EventKind;
 use lazyhand_telemetry::{EventSink, TelemetryError, WorkflowEvent};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
@@ -45,6 +47,7 @@ pub(super) enum Update {
         Box<InteractionRequest>,
         oneshot::Sender<InteractionResponse>,
     ),
+    Cancel(String),
     Done(Result<(RunStatus, Option<String>)>),
 }
 
@@ -61,6 +64,18 @@ impl EventSink for Channel {
 impl InteractionChannel for Channel {
     fn id(&self) -> &str {
         "tui"
+    }
+
+    fn is_terminal(&self) -> bool {
+        true
+    }
+
+    fn records_answer(&self) -> bool {
+        true
+    }
+
+    async fn finish(&self, request_id: &str, _end: lazyhand_policy::PromptEnd) {
+        let _ = self.0.send(Update::Cancel(request_id.to_string()));
     }
 
     async fn request(&self, req: InteractionRequest, deadline: Duration) -> InteractionResponse {
@@ -142,6 +157,7 @@ async fn drive_remote(
     let run_id = record.id;
     let mut follow = client.follow(&run_id, cancel.clone());
     let mut prompted = HashSet::new();
+    let mut open_prompt: Option<(String, bool)> = None;
     loop {
         if cancel.is_cancelled() {
             let _ = client.cancel(&run_id).await;
@@ -164,6 +180,10 @@ async fn drive_remote(
             }
             Ok(Some(FollowItem::Event(event))) => match *event {
                 DaemonEvent::Workflow { event, .. } => {
+                    if let Some(request_id) = resolved_prompt_id(&event, open_prompt.as_ref()) {
+                        open_prompt = None;
+                        let _ = tx.send(Update::Cancel(request_id));
+                    }
                     let finished = event.event == lazyhand_telemetry::EventKind::RunFinished
                         && event.parent_span_id.is_none();
                     let status = event
@@ -213,6 +233,9 @@ async fn drive_remote(
                         )));
                         continue;
                     };
+                    let is_approval =
+                        matches!(request.payload, InteractionPayload::Approval { .. });
+                    open_prompt = Some((request_id.clone(), is_approval));
                     let (reply_tx, reply_rx) = oneshot::channel();
                     if tx
                         .send(Update::Prompt(Box::new(request), reply_tx))
@@ -239,6 +262,21 @@ async fn drive_remote(
                 return;
             }
         }
+    }
+}
+
+#[cfg(feature = "remote")]
+fn resolved_prompt_id(event: &WorkflowEvent, open: Option<&(String, bool)>) -> Option<String> {
+    let (request_id, is_approval) = open?;
+    match event.event {
+        EventKind::InteractionResolved
+            if event.data.get("request_id").and_then(Value::as_str) == Some(request_id) =>
+        {
+            Some(request_id.clone())
+        }
+        EventKind::ApprovalResolved if *is_approval => Some(request_id.clone()),
+        EventKind::RunFinished if event.parent_span_id.is_none() => Some(request_id.clone()),
+        _ => None,
     }
 }
 

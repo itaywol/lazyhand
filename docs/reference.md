@@ -87,6 +87,24 @@ A `grok_cli` provider runs `agent.run` through the official Grok CLI and the exi
 
 Secrets are resolved from the environment, then the OS keychain, then `credentials.toml` in that same directory. The file is owner-only (`0600` on Unix). `init` tries the keychain first and falls back to the file when no secret service is running. `LAZYHAND_DISABLE_KEYCHAIN=1` skips the keychain. `init --show` prints which backend holds each key and never prints secret values. Pass a key with `--key-stdin` or an environment variable. Arguments are rejected.
 
+`[secrets]` in the user config or a workspace `lazyhand.toml` can add 1Password to that order. The backend stays off unless `[secrets.onepassword] enabled = true` or `order` lists `1password`. When it is enabled and `order` is omitted, resolution is the environment, 1Password, the OS keychain, then the credentials file.
+
+```toml
+[secrets.onepassword]
+enabled = true
+vault = "Example"
+account = "example.1password.com"
+field = "credential"
+op_bin = "op"
+timeout = "10s"
+cache_ttl = "5m"
+
+[secrets.onepassword.refs]
+OPENAI_API_KEY = "op://Example/OpenAI/credential"
+```
+
+A name in `refs` is read with `op read` of that `op://` URI. Each `refs` value has to be an `op://` URI. Other names use `op://<vault>/<name>/<field>` when `vault` is set (`field` defaults to `credential`). Resolved values stay in process memory for `cache_ttl` (default `5m`) and are zeroized when the cache entry expires. `timeout` (default `10s`) stops an `op` process that is waiting for an interactive sign-in. The `op` CLI reads `OP_SERVICE_ACCOUNT_TOKEN` from the environment for a headless service account; lazyhand does not put secret values on the command line. `account` is forwarded as `op --account` for a desktop session. If `op` is missing, not signed in, or times out, resolution continues with the next backend. `lazyhand providers doctor` reports whether the `op` binary is available, whether a service-account token is set or `op whoami` succeeds, and how many refs are configured. It does not print secret values or `op` stderr.
+
 `init` copies `manifest.schema.json`, `lazyhand.toml.schema.json`, and `lazyhand.d.lua` next to the user config. Before it exits it runs the same authenticated check as `lazyhand providers doctor`. On a TTY, after that check, it prints what it detected and asks two questions that default to no: install shell completions for the current shell, and set up detected editors. `--non-interactive`, `--key-stdin`, and a non-TTY run skip those questions. A failure in that optional step does not change the exit code.
 
 `lazyhand new` writes a project. The default project routes a task, explores it, and can draft reusable harnesses under `_drafts/`. `--provider` selects the alias written to `providers.default` and `providers.allow`. Without that flag, `new` reads `[defaults].provider` and falls back to `ollama`. When that alias is already in the user config, the project `lazyhand.toml` omits a duplicate `[providers.<alias>]` block. Generated `manifest.yaml` files start with `# yaml-language-server: $schema=./manifest.schema.json`. Generated `lazyhand.toml` files start with `#:schema ./lazyhand.toml.schema.json` when the project schema is written, or with the user-config schema path when `--no-lsp` skips it. Unless `--no-lsp` is set, `new` also writes `lazyhand.d.lua`, `.luarc.json`, `manifest.schema.json`, and `lazyhand.toml.schema.json`. `new` then runs offline `check` and `test`. It writes `[approvals] channel = "terminal"`. On a TTY it then asks whether to add `.vscode` workspace settings and extension recommendations. That question defaults to no and is skipped with `--non-interactive` or without a TTY.
@@ -138,9 +156,9 @@ methods = ["bearer"]
 token_secret = "LAZYHAND_DAEMON_TOKEN"
 ```
 
-`token_secret` is a secret name. The daemon resolves it through the environment, the OS keychain, then `credentials.toml`. `methods` is an ordered list. `bearer` compares the token in constant time and grants every scope. Additional methods plug into the same middleware.
+`token_secret` is a secret name. The daemon resolves it through the same secret chain as every other secret: the environment, then 1Password when `[secrets]` enables it, then the OS keychain, then `credentials.toml`. `methods` is an ordered list. `bearer` compares the token in constant time and grants every scope. Additional methods plug into the same middleware.
 
-A non-loopback `bind` address is refused unless `[daemon.auth].methods` lists at least one method. When `[approvals].channel` is `terminal` and no remote approval channel is configured, startup prints a warning: prompts wait on `POST /v1/approvals/{request_id}` until they time out.
+A non-loopback `bind` address is refused unless `[daemon.auth].methods` lists at least one method. When `[approvals].channel` is `terminal` and no remote approval channel is configured, startup prints a warning: prompts wait on `POST /v1/approvals/{request_id}` until they time out. When `[approvals.telegram]` is enabled, the same prompt is also sent to Telegram, and the first answer wins. A resolved prompt records `source` as `daemon` or `telegram`.
 
 Each root is a workspace directory or a single harness directory. The catalog reloads when a harness is added, edited, or removed. `POST /v1/registry/roots` adds a root and writes it to `state_dir/roots.json` without changing `lazyhand.toml`. Canonical harness ids are `<root_id>/<harness_name>`. A bare name resolves when it is unique across roots. Otherwise `POST /v1/runs` returns `409` and lists the matching canonical ids.
 
@@ -189,9 +207,9 @@ lazyhand remote --url http://127.0.0.1:7420 roots remove extra
 lazyhand remote --url http://127.0.0.1:7420 roots reload
 ```
 
-`lazyhand tui --connect <url>` loads `GET /v1/harnesses` into the same workspace view. Starting a harness calls `POST /v1/runs`. Workflow events from `GET /v1/runs/{id}/events` feed the existing activity list and graph projector. Pending `input.ask` and `permissions.request` prompts are answered with `POST /v1/approvals/{request_id}`. Ctrl-C cancels through `POST /v1/runs/{id}/cancel`. The header shows `connected` or `reconnecting`.
+`lazyhand tui --connect <url>` loads `GET /v1/harnesses` into the same workspace view. Starting a harness calls `POST /v1/runs`. Workflow events from `GET /v1/runs/{id}/events` feed the existing activity list and graph projector. Pending `input.ask` and `permissions.request` prompts are answered with `POST /v1/approvals/{request_id}`. A resolved prompt shows the answering channel, such as `via telegram` or `via daemon`. If another channel answers or the prompt expires, the remote prompt closes. Ctrl-C cancels through `POST /v1/runs/{id}/cancel`. The header shows `connected` or `reconnecting`.
 
-`lazyhand run --remote <url> <harness_id>` streams events until the run finishes. `--output json` prints NDJSON. `--detach` prints the run id and returns. A dropped event stream reconnects with `Last-Event-ID` and continues without replaying events the client already applied.
+`lazyhand run --remote <url> <harness_id>` streams events until the run finishes. A resolved approval or input prints the answering channel when one is recorded, for example `approval.resolved approved via telegram`. `--output json` prints NDJSON. `--detach` prints the run id and returns. A dropped event stream reconnects with `Last-Event-ID` and continues without replaying events the client already applied.
 
 `lazyhand remote` is the line-oriented client for health, the harness catalog, runs, logs, cancel, approvals, and harness-root admin (`list`, `add`, `remove`, `reload`).
 
@@ -251,9 +269,40 @@ Place contiguous `---` lines immediately above the statement calling `step(id, f
 ```toml
 [approvals]
 channel = "terminal" # or "deny", or "approvals.yaml"
+
+[approvals.telegram]
+enabled = false
+bot_token_secret = "TELEGRAM_BOT_TOKEN"
+allowed_chat_ids = [123456789]
+# api_base_url = "https://api.telegram.org"
+# poll_timeout_secs = 25
+# request_timeout = "30s"
 ```
 
 `lazyhand new` writes `channel = "terminal"`. With no `[approvals]` table and no `--approve`, manifest channels apply. Ask rules that do not name a channel use the built-in `terminal` channel, which denies when stdin and stdout are not terminals.
+
+`[approvals.telegram]` is optional and off unless `enabled = true`. It fans the same prompt out to a Telegram bot and to the terminal or TUI. The first approval or input answer wins, and the other prompt is cleared. `bot_token_secret` is a secret name (`TELEGRAM_BOT_TOKEN` by default), resolved through the same secret chain as every other secret: the environment, then 1Password when `[secrets]` enables it, then the OS keychain, then `credentials.toml`. The token itself is never written in `lazyhand.toml` or in the Telegram message.
+
+```toml
+[secrets.onepassword]
+enabled = true
+vault = "Example"
+account = "example.1password.com"
+
+[secrets.onepassword.refs]
+TELEGRAM_BOT_TOKEN = "op://Example/Telegram/credential"
+
+[approvals.telegram]
+enabled = true
+bot_token_secret = "TELEGRAM_BOT_TOKEN"
+allowed_chat_ids = [123456789]
+```
+
+`allowed_chat_ids` is required when Telegram is enabled; callbacks and replies from any other chat are rejected. The bot long-polls `getUpdates`, so it does not listen on an inbound port. `api_base_url` overrides the Bot API base URL. `poll_timeout_secs` is the long-poll timeout (0 through 50). `request_timeout` is the HTTP timeout for each Bot API call.
+
+Telegram is attached only for a terminal channel, including the built-in terminal channel used when `[approvals].channel` is unset. `--approve`, `channel = "deny"`, and a script channel stay on that one channel. With no terminal attached, the terminal leg reports unavailable and Telegram can still answer. Inside `lazyhand tui`, replacing the terminal prompt keeps the Telegram leg. Messages are the redacted prompt the runtime already shows locally. Approve once, approve for this run, and deny are inline buttons. `input.ask` text waits for a reply in an allowed chat; confirm and choice use buttons. A late or unknown button is answered `Expired`. A button that already settled is answered `Already resolved`.
+
+The runtime owns each prompt's deadline and decides the outcome once: an answer received before the deadline is the result, otherwise the prompt expires or is cancelled. Slow message edits cannot turn that accepted answer into a timeout. Every channel that showed the prompt is then told how it ended: answered, including by another channel, expired, or cancelled. A resolved approval or input records `source` as the answering channel id, such as `telegram`, `terminal`, or `tui`. The TUI shows `Approval · approved via telegram`. A winning Telegram prompt is edited to `Resolved: approved`. A losing Telegram prompt is edited to `Resolved: approved via terminal`. Expiry, cancellation, policy rules, saved grants, and `--approve` do not name an answering channel. Telegram edits that message and removes the buttons. Cleanup after an answer, expiry, or cancellation uses one two-second budget. Ctrl-C cancels the run and exits 1. `SIGTERM` and `SIGHUP` do the same cleanup, then exit 143 and 129. A second stop signal exits immediately.
 
 A manifest channel loads a script relative to the harness directory:
 

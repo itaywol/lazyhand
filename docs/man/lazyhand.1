@@ -30,6 +30,13 @@ and
 .B \-\-bind
 overrides
 .BR [daemon].bind .
+Secrets, including the bearer token and an optional Telegram bot token,
+use the same
+.B [secrets]
+chain as other commands.
+When
+.B [approvals.telegram]
+is enabled, daemon prompts are also sent to Telegram.
 .TP
 .B init
 Configure the model provider, API key, and editor hints for this machine.
@@ -214,10 +221,38 @@ Default secret name for the daemon bearer token used by
 and
 .BR \-\-remote .
 The value is never printed.
+.TP
+.B OP_SERVICE_ACCOUNT_TOKEN
+Headless credential for the
+.B op
+CLI when
+.B [secrets.onepassword]
+is enabled.
+Lazyhand does not print the token or pass it as an argument.
 .SH FILES
 .TP
 .I lazyhand.toml
 Workspace and project configuration.
+.B [approvals.telegram]
+optionally fans approval and input prompts out to a Telegram bot
+listed in
+.BR allowed_chat_ids .
+The bot token is a secret name, not a value stored in this file.
+When a prompt is answered, expires, or the run is cancelled, the
+Telegram message is edited and its buttons are removed.
+An answer received before the deadline is the run result even if
+that edit is slow. Cleanup uses one two-second budget.
+A resolved prompt records the answering channel as
+.BR source .
+.TP
+.B [secrets]
+Optional table in
+.I lazyhand.toml
+for the secret resolution order and the 1Password
+.B op
+backend.
+See
+.I docs/reference.md .
 .TP
 .I manifest.yaml
 Harness package manifest.

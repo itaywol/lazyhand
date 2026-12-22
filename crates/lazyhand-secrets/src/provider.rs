@@ -1,9 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use async_trait::async_trait;
 
 use crate::file::{self, FileSecretProvider};
 use crate::keychain::KeychainSecretProvider;
+use crate::onepassword::OnePasswordProviderConfig;
 use crate::secret::{Secret, SecretError, SecretName};
 
 #[async_trait]
@@ -110,9 +111,16 @@ impl SecretProvider for FileSecretProvider {
     }
 }
 
+/// Backend order and 1Password settings used to build a [`ChainSecretProvider`].
+pub struct SecretChainPlan {
+    pub order: Vec<String>,
+    pub onepassword: OnePasswordProviderConfig,
+}
+
 /// Resolves the first provider that has the secret.
 ///
-/// The process-wide chain is environment, then the OS keychain, then the credentials file.
+/// The default chain is environment, then the OS keychain, then the credentials file.
+/// A configured plan can insert `1password` (see [`SecretChainPlan`]).
 pub struct ChainSecretProvider {
     layers: Vec<Box<dyn SecretProvider>>,
 }
@@ -127,6 +135,31 @@ impl ChainSecretProvider {
     }
 
     pub fn from_layers(layers: Vec<Box<dyn SecretProvider>>) -> Self {
+        Self { layers }
+    }
+
+    /// Builds the chain described by `plan`.
+    ///
+    /// Unknown backend names are skipped. `1password` is skipped when that feature is
+    /// not compiled. An empty result falls back to [`ChainSecretProvider::new`].
+    pub fn from_plan(plan: SecretChainPlan) -> Self {
+        let mut layers: Vec<Box<dyn SecretProvider>> = Vec::new();
+        let mut seen = HashSet::new();
+        for id in plan.order {
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            match id.as_str() {
+                "env" => layers.push(Box::new(EnvSecretProvider)),
+                "keychain" => layers.push(Box::new(KeychainSecretProvider)),
+                "file" => layers.push(Box::new(FileSecretProvider::from_user_config())),
+                "1password" => push_onepassword(&mut layers, &plan.onepassword),
+                _ => {}
+            }
+        }
+        if layers.is_empty() {
+            return Self::new();
+        }
         Self { layers }
     }
 
@@ -154,17 +187,99 @@ impl SecretProvider for ChainSecretProvider {
     }
 
     async fn resolve(&self, name: &SecretName) -> Result<Secret, SecretError> {
-        let mut missing = SecretError::NotFound {
-            name: name.0.clone(),
-            provider: self.id().to_string(),
-        };
+        let mut fallback: Option<SecretError> = None;
         for layer in &self.layers {
             match layer.resolve(name).await {
                 Ok(secret) => return Ok(secret),
-                Err(err @ SecretError::NotFound { .. }) => missing = err,
+                Err(err @ (SecretError::NotFound { .. } | SecretError::Unavailable { .. })) => {
+                    fallback = Some(keep_unavailable(fallback, err));
+                }
                 Err(err) => return Err(err),
             }
         }
-        Err(missing)
+        Err(fallback.unwrap_or_else(|| SecretError::NotFound {
+            name: name.0.clone(),
+            provider: self.id().to_string(),
+        }))
+    }
+}
+
+fn keep_unavailable(current: Option<SecretError>, next: SecretError) -> SecretError {
+    match current {
+        Some(prev @ SecretError::Unavailable { .. })
+            if matches!(next, SecretError::NotFound { .. }) =>
+        {
+            prev
+        }
+        _ => next,
+    }
+}
+
+#[cfg(feature = "onepassword")]
+fn push_onepassword(layers: &mut Vec<Box<dyn SecretProvider>>, cfg: &OnePasswordProviderConfig) {
+    layers.push(Box::new(
+        crate::onepassword::OnePasswordSecretProvider::new(cfg.clone()),
+    ));
+}
+
+#[cfg(not(feature = "onepassword"))]
+fn push_onepassword(layers: &mut Vec<Box<dyn SecretProvider>>, cfg: &OnePasswordProviderConfig) {
+    let _ = (layers, cfg);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct UnavailableProvider;
+
+    #[async_trait]
+    impl SecretProvider for UnavailableProvider {
+        fn id(&self) -> &str {
+            "1password"
+        }
+
+        async fn resolve(&self, name: &SecretName) -> Result<Secret, SecretError> {
+            Err(SecretError::Unavailable {
+                provider: self.id().to_string(),
+                name: name.0.clone(),
+                message: "op CLI timed out".to_string(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn unavailable_backend_falls_through() {
+        let chain = ChainSecretProvider::from_layers(vec![
+            Box::new(UnavailableProvider),
+            Box::new(MapSecretProvider::new().with("OPENAI_API_KEY", "from-map")),
+        ]);
+        let name = SecretName::new("OPENAI_API_KEY");
+        assert_eq!(chain.resolve(&name).await.unwrap().expose(), "from-map");
+
+        let missing = chain
+            .resolve(&SecretName::new("MISSING"))
+            .await
+            .unwrap_err();
+        let shown = missing.to_string();
+        assert!(shown.contains("timed out"), "{shown}");
+        assert!(!shown.contains("from-map"));
+    }
+
+    #[cfg(not(feature = "onepassword"))]
+    #[tokio::test]
+    async fn onepassword_layer_compiles_out() {
+        let plan = SecretChainPlan {
+            order: vec!["1password".into(), "env".into()],
+            onepassword: OnePasswordProviderConfig::default(),
+        };
+        let chain = ChainSecretProvider::from_plan(plan);
+        let name = SecretName::new("LAZYHAND_OP_COMPILE_OUT");
+        // SAFETY: this test owns the variable name and removes it before returning.
+        unsafe { std::env::set_var(name.as_str(), "from-env") };
+        let resolved = chain.resolve(&name).await.unwrap();
+        assert_eq!(resolved.expose(), "from-env");
+        assert_eq!(chain.locate(&name).await.as_deref(), Some("env"));
+        unsafe { std::env::remove_var(name.as_str()) };
     }
 }

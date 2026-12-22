@@ -13,16 +13,20 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use indexmap::IndexMap;
 use lazyhand_format::{
-    ApprovalChannelSetting, LoadedDaemonFile, Workspace, headless_approval_warning,
-    load_daemon_file,
+    ApprovalChannelSetting, LoadedDaemonFile, OnePasswordSecretsConfig, SecretsConfig, Workspace,
+    headless_approval_warning, load_daemon_file, secrets_from_toml,
 };
 use lazyhand_policy::{
-    ApprovalChannel, ApprovalOutcome, ApprovalScope, AutoChannel, InputStatus, InteractionPayload,
-    InteractionRequest, InteractionResponse, PersistTarget, ScriptedChannel,
+    ApprovalChannel, ApprovalOutcome, ApprovalScope, AutoChannel, CompositeInteractionChannel,
+    InputStatus, InteractionChannel, InteractionPayload, InteractionRequest, InteractionResponse,
+    PersistTarget, ScriptedChannel,
 };
 use lazyhand_providers::{ProviderRegistry, UserConfig};
 use lazyhand_runtime::Runtime;
-use lazyhand_secrets::{ChainSecretProvider, Redactor, Secret, SecretName, SecretProvider};
+use lazyhand_secrets::{
+    ChainSecretProvider, DEFAULT_OP_BIN, DEFAULT_OP_FIELD, OnePasswordProviderConfig, Redactor,
+    Secret, SecretChainPlan, SecretName, SecretProvider,
+};
 use lazyhand_telemetry::{WorkflowEvent, redact_json_value};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -63,9 +67,9 @@ pub struct DaemonOptions {
 impl DaemonOptions {
     pub fn from_env(config: Option<PathBuf>, bind: Option<String>) -> Self {
         Self {
+            secrets: Arc::new(secret_chain(config.as_deref())),
             config,
             bind,
-            secrets: Arc::new(ChainSecretProvider::new()),
             authenticators: Vec::new(),
         }
     }
@@ -162,8 +166,25 @@ pub async fn serve(options: DaemonOptions) -> Result<RunningDaemon, DaemonError>
     let (user_cfg, _) =
         UserConfig::load_with_defaults(Some(&loaded.directory)).map_err(DaemonError::Config)?;
     let providers = ProviderRegistry::from_user_config(&user_cfg, Arc::clone(&options.secrets));
-    let runtime = Runtime::new(providers, options.secrets);
+    let runtime = Runtime::new(providers, Arc::clone(&options.secrets));
     let approval_override = approval_override(&loaded.approvals, &loaded.directory)?;
+    let companion = if approval_override.is_none() {
+        crate::telegram::companion(
+            &loaded.approvals.telegram,
+            options.secrets.as_ref(),
+            &redactor,
+        )
+        .await?
+    } else {
+        None
+    };
+    let terminal_channel: Arc<dyn InteractionChannel> = match companion {
+        Some(telegram) => Arc::new(CompositeInteractionChannel::new(vec![
+            approvals.clone(),
+            telegram,
+        ])),
+        None => approvals.clone(),
+    };
     let runs = RunService::new(runs::RunDeps {
         state_dir,
         max_concurrent: loaded.config.max_concurrent_runs,
@@ -172,6 +193,7 @@ pub async fn serve(options: DaemonOptions) -> Result<RunningDaemon, DaemonError>
         registry,
         events,
         approvals,
+        terminal_channel,
         runtime,
         approval_override,
         redactor,
@@ -531,12 +553,14 @@ fn answer_from_body(
             outcome,
             scope: body.scope.unwrap_or_default(),
             persist: body.persist,
+            source: None,
         })
     } else {
         let status = body.status.unwrap_or(InputStatus::Answered);
         Ok(InteractionResponse::UserInput {
             status,
             value: body.value.clone(),
+            source: None,
         })
     }
 }
@@ -720,6 +744,64 @@ fn reset_event() -> Event {
         .event("reset")
         .json_data(json!({ "reason": "retention" }))
         .expect("retention reset payload")
+}
+
+fn secret_chain(config: Option<&Path>) -> ChainSecretProvider {
+    let cfg = secrets_config(config);
+    ChainSecretProvider::from_plan(SecretChainPlan {
+        order: cfg.resolution_order(),
+        onepassword: onepassword_provider_config(&cfg.onepassword),
+    })
+}
+
+fn secrets_config(config: Option<&Path>) -> SecretsConfig {
+    let user_path = lazyhand_secrets::user_config_path();
+    let mut selected = user_path
+        .as_ref()
+        .and_then(|path| read_secrets_file(path).ok().flatten());
+    if let Some(path) = daemon_config_path(config) {
+        let same_file = user_path.as_ref().is_some_and(|user| user == &path);
+        if !same_file && let Ok(Some(project)) = read_secrets_file(&path) {
+            selected = Some(project);
+        }
+    }
+    selected.unwrap_or_default()
+}
+
+fn daemon_config_path(config: Option<&Path>) -> Option<PathBuf> {
+    if let Some(path) = config {
+        return Some(path.to_path_buf());
+    }
+    if let Ok(cwd) = std::env::current_dir()
+        && let Some(workspace) = Workspace::discover(&cwd)
+    {
+        return Some(workspace.toml_path());
+    }
+    lazyhand_secrets::user_config_path().filter(|path| path.is_file())
+}
+
+fn read_secrets_file(path: &Path) -> Result<Option<SecretsConfig>, String> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(path).map_err(|err| err.to_string())?;
+    secrets_from_toml(&text)
+}
+
+fn onepassword_provider_config(cfg: &OnePasswordSecretsConfig) -> OnePasswordProviderConfig {
+    OnePasswordProviderConfig {
+        vault: nonempty(cfg.vault.clone()),
+        account: nonempty(cfg.account.clone()),
+        field: nonempty(cfg.field.clone()).unwrap_or_else(|| DEFAULT_OP_FIELD.to_string()),
+        op_bin: nonempty(cfg.op_bin.clone()).unwrap_or_else(|| DEFAULT_OP_BIN.to_string()),
+        timeout: cfg.timeout_or_default(),
+        cache_ttl: cfg.cache_ttl_or_default(),
+        refs: cfg.refs.clone(),
+    }
+}
+
+fn nonempty(value: Option<String>) -> Option<String> {
+    value.filter(|text| !text.trim().is_empty())
 }
 
 fn load_config(config: Option<PathBuf>) -> Result<LoadedDaemonFile, DaemonError> {

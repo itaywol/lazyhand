@@ -88,6 +88,7 @@ fn parse_answer(input: &InputSpec, line: String) -> InteractionResponse {
     InteractionResponse::UserInput {
         status: InputStatus::Answered,
         value,
+        source: None,
     }
 }
 

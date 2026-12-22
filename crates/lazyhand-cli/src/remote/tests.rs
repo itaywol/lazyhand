@@ -383,6 +383,7 @@ token_secret = "LAZYHAND_DAEMON_TOKEN"
                 &response_body(&InteractionResponse::UserInput {
                     status: InputStatus::Answered,
                     value: json!("yes"),
+                    source: None,
                 }),
             )
             .await
@@ -427,6 +428,7 @@ token_secret = "LAZYHAND_DAEMON_TOKEN"
                     outcome: ApprovalOutcome::Approved,
                     scope: ApprovalScope::Once,
                     persist: None,
+                    source: None,
                 }),
             )
             .await
@@ -443,6 +445,24 @@ token_secret = "LAZYHAND_DAEMON_TOKEN"
             .await,
             "permissions.request approval did not finish the run"
         );
+        let mut permit_events =
+            client.follow(&permit.id, tokio_util::sync::CancellationToken::new());
+        let resolved = next_matching(&mut permit_events, |event| {
+            matches!(
+                event,
+                DaemonEvent::Workflow { event, .. }
+                    if event.event == EventKind::ApprovalResolved
+            )
+        })
+        .await;
+        let source = resolved.iter().find_map(|event| match event {
+            DaemonEvent::Workflow { event, .. } if event.event == EventKind::ApprovalResolved => {
+                event.data.get("source").and_then(Value::as_str)
+            }
+            _ => None,
+        });
+        assert_eq!(source, Some("daemon"), "{resolved:?}");
+        drop(permit_events);
 
         let cancelled = client.start("ask", Default::default()).await.unwrap();
         assert!(

@@ -13,6 +13,10 @@ categories.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["onepassword"]
+onepassword = []
+
 [dependencies]
 async-trait.workspace = true
 dirs.workspace = true

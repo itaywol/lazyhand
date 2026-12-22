@@ -564,7 +564,7 @@ fn input_prompts_mask_text_select_choices_and_cancel() {
             "{text}"
         );
         press(&mut app, key);
-        let InteractionResponse::UserInput { status, value } = rx.try_recv().unwrap() else {
+        let InteractionResponse::UserInput { status, value, .. } = rx.try_recv().unwrap() else {
             panic!()
         };
         assert_eq!(
@@ -657,7 +657,7 @@ end"#,
         event: ApprovalResolved,
         span_id: "approve".into(),
         parent_span_id: Some("agent".into()),
-        data: json!({"outcome":"approved"}),
+        data: json!({"outcome":"approved","source":"telegram"}),
     });
     app.workflow.apply(&WorkflowEvent {
         v: 1,
@@ -694,8 +694,17 @@ end"#,
     });
     let finished = render(&mut app, 110, 40);
     assert!(
-        finished.contains('✓') && finished.contains('✗') && finished.contains("out.txt"),
+        finished.contains('✓')
+            && finished.contains('✗')
+            && finished.contains("out.txt")
+            && finished.contains("via")
+            && finished.contains("telegram"),
         "{finished}"
+    );
+    let narrow = render(&mut app, 36, 24);
+    assert!(
+        narrow.contains("via") || narrow.contains("tele"),
+        "{narrow}"
     );
     press(&mut app, Char('g'));
     let detailed = render(&mut app, 110, 40);
@@ -740,6 +749,122 @@ end"#,
     let snapshot = app.workflow.snapshot().expect("snapshot");
     let encoded = serde_json::to_value(&snapshot).unwrap();
     assert!(encoded.to_string().contains("\"subgraph\""), "{encoded}");
+}
+
+#[test]
+fn harness_graph_shows_the_answering_channel_on_the_action() {
+    use KeyCode::*;
+    use lazyhand_telemetry::{EventKind::*, WorkflowEvent};
+    let (_tmp, mut app) = fixture();
+    press(&mut app, Char('z'));
+    let apply = |app: &mut App, event, span: &str, parent: Option<&str>, data| {
+        app.workflow.apply(&WorkflowEvent {
+            v: 1,
+            seq: 1,
+            trace_id: "trace".into(),
+            ts_ms: 1,
+            run_id: "run".into(),
+            event,
+            span_id: span.into(),
+            parent_span_id: parent.map(str::to_owned),
+            data,
+        });
+    };
+    apply(&mut app, RunStarted, "root", None, json!({}));
+    apply(
+        &mut app,
+        StepStarted,
+        "step",
+        Some("root"),
+        json!({"name":"collect"}),
+    );
+    apply(
+        &mut app,
+        CapabilityStarted,
+        "read",
+        Some("step"),
+        json!({"action":"fs.read","target":"data.txt"}),
+    );
+    apply(
+        &mut app,
+        ApprovalRequested,
+        "approve",
+        Some("read"),
+        json!({"action":"fs.read","target":"data.txt"}),
+    );
+    apply(
+        &mut app,
+        ApprovalResolved,
+        "approve",
+        Some("read"),
+        json!({"outcome":"approved","source":"telegram"}),
+    );
+    apply(
+        &mut app,
+        CapabilityFinished,
+        "read",
+        Some("step"),
+        json!({"status":"ok","duration_ms":137}),
+    );
+    apply(
+        &mut app,
+        StepFinished,
+        "step",
+        Some("root"),
+        json!({"status":"ok","duration_ms":137}),
+    );
+
+    let steps = render(&mut app, 110, 40);
+    assert!(steps.contains("via telegram"), "{steps}");
+    press(&mut app, Char('g'));
+    let detailed = render(&mut app, 110, 40);
+    assert!(
+        detailed.contains("via telegram")
+            && (detailed.contains("read") || detailed.contains("fs.read")),
+        "{detailed}"
+    );
+    press(&mut app, Char('c'));
+    let list = render(&mut app, 110, 40);
+    assert!(list.contains("via telegram"), "{list}");
+    let narrow = render(&mut app, 36, 24);
+    assert!(
+        narrow.contains("via") || narrow.contains("tele") || narrow.contains('…'),
+        "{narrow}"
+    );
+}
+
+#[test]
+fn approval_activity_shows_the_answering_channel() {
+    use lazyhand_telemetry::{EventKind::*, WorkflowEvent};
+    let (_tmp, mut app) = fixture();
+    let event = |data| WorkflowEvent {
+        event: ApprovalResolved,
+        data,
+        v: 1,
+        seq: 1,
+        ts_ms: 1,
+        parent_span_id: None,
+        run_id: "run".into(),
+        trace_id: "trace".into(),
+        span_id: "approve".into(),
+    };
+    app.activity.event(&event(json!({"outcome":"approved"})));
+    app.activity
+        .event(&event(json!({"outcome":"approved","source":"telegram"})));
+    app.activity
+        .event(&event(json!({"outcome":"denied","source":"terminal"})));
+    let summary = render(&mut app, 80, 24);
+    assert!(
+        summary.contains("Approval · denied via terminal"),
+        "{summary}"
+    );
+    press(&mut app, KeyCode::Char('v'));
+    let detail = render(&mut app, 80, 24);
+    assert!(detail.contains("Approval · approved"), "{detail}");
+    assert!(
+        detail.contains("Approval · approved via telegram"),
+        "{detail}"
+    );
 }
 
 #[test]
@@ -905,6 +1030,136 @@ fn enter_and_r_launch_a_remote_harness_without_a_local_package() {
             "Enter should open the remote input form"
         );
         assert!(form.live.is_none());
+        daemon.shutdown().await.unwrap();
+    });
+}
+
+#[cfg(all(feature = "remote", feature = "daemon"))]
+#[test]
+fn remote_prompt_closes_when_answered_elsewhere_or_expired() {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use lazyhand_daemon::DaemonOptions;
+    use lazyhand_secrets::{MapSecretProvider, Secret};
+
+    use super::catalog::RemoteMeta;
+
+    fn write_harness(dir: &Path, name: &str, lua: &str, extra: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(
+            dir.join("manifest.yaml"),
+            format!(
+                "schema: lazyhand/1\nname: {name}\nversion: 0.1.0\ndescription: {name}\n{extra}"
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.join("harness.lua"), lua).unwrap();
+    }
+
+    async fn wait_for(app: &mut App, pred: impl Fn(&App) -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        while std::time::Instant::now() < deadline {
+            app.tick();
+            if pred(app) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        panic!("timed out waiting for remote TUI state: {}", app.notice);
+    }
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        write_harness(
+            &root.join("permit"),
+            "permit",
+            "function harness.main()\n  local access = permissions.request { action = \"fs.read\", path = \".\", reason = \"inspect\" }\n  return { status = access.status }\nend\n",
+            "approvals:\n  rules:\n    - action: fs.read\n      effect: ask\n",
+        );
+        write_harness(
+            &root.join("expire"),
+            "expire",
+            "function harness.main()\n  local reply = input.ask { prompt = \"Approve deploy?\", timeout = \"1s\" }\n  return { status = reply.status }\nend\n",
+            "",
+        );
+        let state = tmp.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let config = tmp.path().join("lazyhand.toml");
+        std::fs::write(
+            &config,
+            format!(
+                "[daemon]\nbind = \"127.0.0.1:0\"\nstate_dir = \"{}\"\nroots = [{{ id = \"local\", path = \"{}\" }}]\n",
+                state.display(),
+                root.display()
+            ),
+        )
+        .unwrap();
+        let daemon = lazyhand_daemon::serve(DaemonOptions {
+            config: Some(config),
+            bind: Some("127.0.0.1:0".into()),
+            secrets: Arc::new(MapSecretProvider::new()),
+            authenticators: Vec::new(),
+        })
+        .await
+        .unwrap();
+        let client = crate::remote::RemoteClient::new(
+            &format!("http://{}", daemon.addr()),
+            Some(Secret::new("unused")),
+        )
+        .unwrap();
+        let harnesses = client.harnesses().await.unwrap();
+        let metas: Vec<RemoteMeta> = harnesses
+            .into_iter()
+            .map(|harness| RemoteMeta {
+                id: harness.id,
+                name: harness.name,
+                description: harness.description,
+                quarantined: harness.trust == "quarantined",
+                inputs: harness.inputs,
+            })
+            .collect();
+
+        let mut answered = App::remote(Catalog::remote(metas.clone()), Arc::new(client.clone()));
+        let permit = answered
+            .catalog
+            .items
+            .iter()
+            .position(|item| item.name == "local/permit")
+            .expect("permit harness");
+        answered.select(permit);
+        press(&mut answered, KeyCode::Char('r'));
+        wait_for(&mut answered, |app| app.prompt().is_some()).await;
+        let pending = client.approvals().await.unwrap();
+        let request_id = pending[0].request_id.clone();
+        client
+            .answer(
+                &request_id,
+                &json!({"outcome":"approved","scope":"once"}),
+            )
+            .await
+            .unwrap();
+        wait_for(&mut answered, |app| app.prompt().is_none()).await;
+        press(&mut answered, KeyCode::Char('v'));
+        let shown = render(&mut answered, 110, 40);
+        assert!(shown.contains("via daemon"), "{shown}");
+
+        let mut expired = App::remote(Catalog::remote(metas), Arc::new(client));
+        let expire = expired
+            .catalog
+            .items
+            .iter()
+            .position(|item| item.name == "local/expire")
+            .expect("expire harness");
+        expired.select(expire);
+        press(&mut expired, KeyCode::Char('r'));
+        wait_for(&mut expired, |app| app.prompt().is_some()).await;
+        wait_for(&mut expired, |app| app.prompt().is_none()).await;
         daemon.shutdown().await.unwrap();
     });
 }

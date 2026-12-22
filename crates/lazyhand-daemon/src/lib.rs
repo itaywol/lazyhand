@@ -5,6 +5,7 @@ mod registry;
 mod runs;
 mod server;
 mod snapshot;
+mod telegram;
 
 pub use auth::{
     AuthChain, AuthOutcome, AuthPrincipal, BearerTokenAuthenticator, DaemonAuthenticator,

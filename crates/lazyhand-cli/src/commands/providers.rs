@@ -3,8 +3,9 @@ use std::process::ExitCode;
 use anyhow::Result;
 use clap::{Args, Subcommand};
 use lazyhand_providers::{UserConfig, run_providers_doctor};
+use lazyhand_secrets::diagnose_onepassword;
 
-use crate::runtime_setup::host_secrets;
+use crate::runtime_setup::{host_secrets, load_secrets_config, onepassword_provider_config};
 
 #[derive(Args)]
 pub(crate) struct ProvidersArgs {
@@ -37,7 +38,7 @@ async fn doctor() -> Result<ExitCode> {
         }
     }
 
-    let secrets = host_secrets();
+    let secrets = host_secrets()?;
     let entries = run_providers_doctor(&cfg, secrets.as_ref()).await;
     for entry in entries {
         let status = if entry.ok {
@@ -68,5 +69,19 @@ async fn doctor() -> Result<ExitCode> {
             println!("  detail:   {line}");
         }
     }
+    print_onepassword_doctor().await?;
     Ok(ExitCode::SUCCESS)
+}
+
+async fn print_onepassword_doctor() -> Result<()> {
+    let cfg = load_secrets_config()?;
+    if !cfg.uses_onepassword() {
+        return Ok(());
+    }
+    let report = diagnose_onepassword(&onepassword_provider_config(&cfg.onepassword)).await;
+    println!();
+    for line in report.lines() {
+        println!("{line}");
+    }
+    Ok(())
 }

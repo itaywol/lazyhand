@@ -219,6 +219,7 @@ async fn run_child(
                 cancel: cx.cancel.clone(),
                 approval_channel: cx.approval_channel.clone(),
                 terminal_channel: cx.terminal_channel.clone(),
+                companion_channel: cx.companion_channel.clone(),
                 test_mocks: cx.test_mocks.clone(),
                 work_base_override: work_base,
                 shared_trace: Some(cx.trace.clone()),

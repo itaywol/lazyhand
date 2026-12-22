@@ -229,12 +229,13 @@ pub(crate) fn response_body(response: &lazyhand_policy::InteractionResponse) -> 
             outcome,
             scope,
             persist,
+            ..
         } => json!({
             "outcome": outcome,
             "scope": scope,
             "persist": persist,
         }),
-        lazyhand_policy::InteractionResponse::UserInput { status, value } => json!({
+        lazyhand_policy::InteractionResponse::UserInput { status, value, .. } => json!({
             "status": status,
             "value": value,
         }),

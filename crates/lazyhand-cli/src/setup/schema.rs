@@ -66,9 +66,9 @@ mod tests {
     fn assert_valid(validator: &jsonschema::Validator, instance: &Value) {
         let errors: Vec<String> = validator
             .iter_errors(instance)
-            .map(|err| err.to_string())
+            .map(|err| format!("{}: {err}", err.instance_path()))
             .collect();
-        assert!(errors.is_empty(), "{errors:?}\n{instance}");
+        assert!(errors.is_empty(), "{errors:?}");
     }
 
     #[test]
@@ -126,6 +126,27 @@ mod tests {
             }
         });
         assert_valid(&validator, &daemon);
+
+        let with_refs = json!({
+            "secrets": {
+                "order": ["env", "1password", "keychain", "file"],
+                "onepassword": {
+                    "enabled": true,
+                    "vault": "Example",
+                    "account": "example.1password.com",
+                    "field": "credential",
+                    "op_bin": "op",
+                    "timeout": "10s",
+                    "cache_ttl": "5m",
+                    "refs": { "OPENAI_API_KEY": "op://Example/OpenAI/credential" }
+                }
+            }
+        });
+        assert_valid(&validator, &with_refs);
+
+        let mut unknown = json!({});
+        unknown["not_a_real_table"] = json!({});
+        assert!(!validator.is_valid(&unknown));
 
         let mut invalid = sample;
         invalid["providers"]["openai"]["kind"] = json!("nope");

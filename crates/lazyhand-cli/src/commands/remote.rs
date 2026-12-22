@@ -287,7 +287,7 @@ pub(crate) async fn execute_run(args: RunArgs) -> Result<ExitCode> {
 }
 
 pub(crate) async fn connect(url: &str, token: Option<&str>) -> Result<RemoteClient> {
-    let secrets = host_secrets();
+    let secrets = host_secrets()?;
     let secret = resolve_daemon_token(secrets.as_ref(), token, None).await?;
     RemoteClient::new(url, secret)
 }
@@ -372,6 +372,10 @@ fn print_event(args: &RunArgs, event: &DaemonEvent) -> Result<()> {
                 println!("{} interaction.requested {request_id}", workflow.seq);
                 return Ok(());
             }
+            if let Some(line) = resolved_line(workflow) {
+                println!("{line}");
+                return Ok(());
+            }
             let action = workflow
                 .data
                 .get("action")
@@ -410,6 +414,35 @@ fn print_event(args: &RunArgs, event: &DaemonEvent) -> Result<()> {
     Ok(())
 }
 
+fn resolved_line(workflow: &lazyhand_telemetry::WorkflowEvent) -> Option<String> {
+    let source = workflow
+        .data
+        .get("source")
+        .and_then(Value::as_str)
+        .filter(|source| !source.is_empty());
+    let label = match workflow.event {
+        EventKind::ApprovalResolved => workflow
+            .data
+            .get("outcome")
+            .and_then(Value::as_str)
+            .unwrap_or("done"),
+        EventKind::InteractionResolved => workflow
+            .data
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("done"),
+        _ => return None,
+    };
+    Some(match source {
+        Some(source) => format!(
+            "{} {} {label} via {source}",
+            workflow.seq,
+            workflow.event.as_str()
+        ),
+        None => format!("{} {} {label}", workflow.seq, workflow.event.as_str()),
+    })
+}
+
 fn event_value(event: &DaemonEvent) -> Result<Value> {
     match event {
         DaemonEvent::Workflow {
@@ -430,4 +463,51 @@ fn event_value(event: &DaemonEvent) -> Result<Value> {
 fn print_json(value: &impl serde::Serialize) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(value)?);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use lazyhand_telemetry::{EventKind, WorkflowEvent};
+    use serde_json::json;
+
+    use super::resolved_line;
+
+    fn event(kind: EventKind, data: serde_json::Value) -> WorkflowEvent {
+        WorkflowEvent {
+            v: 1,
+            seq: 4,
+            trace_id: "trace".into(),
+            ts_ms: 4,
+            run_id: "run".into(),
+            event: kind,
+            span_id: "span".into(),
+            parent_span_id: None,
+            data,
+        }
+    }
+
+    #[test]
+    fn remote_cli_prints_the_answering_channel() {
+        let approved = event(
+            EventKind::ApprovalResolved,
+            json!({"outcome":"approved","source":"telegram"}),
+        );
+        assert_eq!(
+            resolved_line(&approved).as_deref(),
+            Some("4 approval.resolved approved via telegram")
+        );
+        let answered = event(
+            EventKind::InteractionResolved,
+            json!({"status":"answered","source":"daemon"}),
+        );
+        assert_eq!(
+            resolved_line(&answered).as_deref(),
+            Some("4 interaction.resolved answered via daemon")
+        );
+        let expired = event(EventKind::ApprovalResolved, json!({"outcome":"timeout"}));
+        assert_eq!(
+            resolved_line(&expired).as_deref(),
+            Some("4 approval.resolved timeout")
+        );
+    }
 }

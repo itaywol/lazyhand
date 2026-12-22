@@ -18,6 +18,7 @@ pub(crate) mod repl;
 pub(crate) mod run;
 pub(crate) mod setup;
 pub(crate) mod spec;
+pub(crate) mod telegram;
 pub(crate) mod test;
 pub(crate) mod trace;
 pub(crate) mod tui;

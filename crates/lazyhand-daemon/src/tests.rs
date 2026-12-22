@@ -696,6 +696,303 @@ async fn shutdown_interrupts_active_runs_and_startup_recovers_them() {
     drop(_tmp);
 }
 
+#[tokio::test]
+async fn http_answers_record_daemon_as_the_approval_source() {
+    let tmp = tempfile::tempdir().unwrap();
+    let harness = tmp.path().join("harness");
+    write_harness(&harness, "demo", "source", ASK);
+    let server = TestServer::start(bearer_spec(&[("local", harness.as_path())], "")).await;
+    let started = server
+        .post("/v1/runs", &json!({"harness": "demo", "inputs": {}}))
+        .await;
+    assert_eq!(started.status(), 202);
+    let id = started.json::<Value>().await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        wait_for(|| {
+            let server = &server;
+            async move {
+                !server
+                    .get("/v1/approvals")
+                    .await
+                    .json::<Value>()
+                    .await
+                    .unwrap()["approvals"]
+                    .as_array()
+                    .unwrap()
+                    .is_empty()
+            }
+        })
+        .await
+    );
+    let pending: Value = server.get("/v1/approvals").await.json().await.unwrap();
+    let request_id = pending["approvals"][0]["request_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let answered = server
+        .post(
+            &format!("/v1/approvals/{request_id}"),
+            &json!({"status": "answered", "value": "yes"}),
+        )
+        .await;
+    assert_eq!(answered.status(), 200);
+    assert!(
+        wait_for(|| {
+            let server = &server;
+            let id = id.clone();
+            async move {
+                server
+                    .get(&format!("/v1/runs/{id}"))
+                    .await
+                    .json::<Value>()
+                    .await
+                    .unwrap()["status"]
+                    == "succeeded"
+            }
+        })
+        .await
+    );
+    let events =
+        std::fs::read_to_string(server.state.join("events").join(format!("{id}.jsonl"))).unwrap();
+    assert!(
+        events.contains("\"source\":\"daemon\""),
+        "HTTP answer did not record source: {events}"
+    );
+    server.shutdown().await;
+}
+
+#[cfg(all(unix, feature = "telegram"))]
+#[tokio::test]
+async fn telegram_can_answer_a_daemon_run_without_leaking_the_bot_token() {
+    use std::sync::Mutex;
+
+    use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate, matchers::method};
+
+    const TOKEN: &str = "12345:daemon-telegram-token";
+
+    struct Api {
+        sends: Mutex<Vec<Value>>,
+        updates: Mutex<Vec<Value>>,
+        next_id: Mutex<i64>,
+        paths: Mutex<Vec<String>>,
+    }
+
+    #[derive(Clone)]
+    struct SharedApi(Arc<Api>);
+
+    impl Respond for SharedApi {
+        fn respond(&self, request: &Request) -> ResponseTemplate {
+            let path = request.url.path().to_ascii_lowercase();
+            self.0.paths.lock().unwrap().push(path.clone());
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+            if path.ends_with("/sendmessage") {
+                self.0.sends.lock().unwrap().push(body.clone());
+                let chat = body.get("chat_id").and_then(Value::as_i64).unwrap_or(1);
+                let text = body.get("text").and_then(Value::as_str).unwrap_or("");
+                let data = body
+                    .pointer("/reply_markup/inline_keyboard/0")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .find(|button| {
+                        button.get("text").and_then(Value::as_str) == Some("Approve once")
+                            || button.get("text").and_then(Value::as_str) == Some("Yes")
+                    })
+                    .and_then(|button| button.get("callback_data").and_then(Value::as_str))
+                    .unwrap_or("")
+                    .to_string();
+                if !data.is_empty() {
+                    let mut next = self.0.next_id.lock().unwrap();
+                    *next += 1;
+                    let id = *next;
+                    self.0.updates.lock().unwrap().push(json!({
+                        "update_id": id,
+                        "callback_query": {
+                            "id": format!("cq-{id}"),
+                            "from": {"id": chat, "is_bot": false, "first_name": "User"},
+                            "message": {
+                                "message_id": 70,
+                                "date": 1_700_000_000,
+                                "chat": {"id": chat, "type": "private", "first_name": "User"},
+                                "text": text
+                            },
+                            "chat_instance": "1",
+                            "data": data
+                        }
+                    }));
+                }
+                return ResponseTemplate::new(200).set_body_json(json!({
+                    "ok": true,
+                    "result": {
+                        "message_id": 70,
+                        "date": 1_700_000_000,
+                        "chat": {"id": chat, "type": "private", "first_name": "User"},
+                        "text": text
+                    }
+                }));
+            }
+            if path.ends_with("/getupdates") {
+                let offset = body.get("offset").and_then(Value::as_i64).unwrap_or(0);
+                let updates: Vec<Value> = self
+                    .0
+                    .updates
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|update| {
+                        update.get("update_id").and_then(Value::as_i64).unwrap_or(0) >= offset
+                    })
+                    .cloned()
+                    .collect();
+                return ResponseTemplate::new(200)
+                    .set_body_json(json!({"ok": true, "result": updates}));
+            }
+            if path.ends_with("/answercallbackquery") || path.ends_with("/editmessagetext") {
+                return ResponseTemplate::new(200)
+                    .set_body_json(json!({"ok": true, "result": true}));
+            }
+            ResponseTemplate::new(404)
+        }
+    }
+
+    let api = SharedApi(Arc::new(Api {
+        sends: Mutex::new(Vec::new()),
+        updates: Mutex::new(Vec::new()),
+        next_id: Mutex::new(1),
+        paths: Mutex::new(Vec::new()),
+    }));
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(api.clone())
+        .mount(&mock)
+        .await;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let harness = tmp.path().join("harness");
+    std::fs::create_dir_all(&harness).unwrap();
+    std::fs::write(harness.join("note.txt"), "from-disk").unwrap();
+    std::fs::write(
+        harness.join("manifest.yaml"),
+        "schema: lazyhand/1\nname: demo\nversion: 0.1.0\nlimits:\n  folders:\n    read: [\"./\"]\napprovals:\n  rules:\n    - action: fs.read\n      effect: ask\n",
+    )
+    .unwrap();
+    std::fs::write(
+        harness.join("harness.lua"),
+        "function harness.main()\n  return { text = fs.read(\"note.txt\") }\nend\n",
+    )
+    .unwrap();
+    let extra = format!(
+        "\n[approvals.telegram]\nenabled = true\nbot_token_secret = \"TELEGRAM_BOT_TOKEN\"\nallowed_chat_ids = [100]\napi_base_url = \"{}\"\npoll_timeout_secs = 0\nrequest_timeout = \"2s\"\n",
+        mock.uri()
+    );
+    let mut spec = bearer_spec(&[("local", harness.as_path())], &extra);
+    spec.secrets = spec.secrets.with("TELEGRAM_BOT_TOKEN", TOKEN);
+    let server = TestServer::start(spec).await;
+    assert!(server.daemon.approval_warning().is_none());
+
+    let started = server
+        .post("/v1/runs", &json!({"harness": "demo", "inputs": {}}))
+        .await;
+    assert_eq!(started.status(), 202);
+    let id = started.json::<Value>().await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        wait_for(|| {
+            let server = &server;
+            let id = id.clone();
+            async move {
+                server
+                    .get(&format!("/v1/runs/{id}"))
+                    .await
+                    .json::<Value>()
+                    .await
+                    .unwrap()["status"]
+                    == "succeeded"
+            }
+        })
+        .await,
+        "telegram did not answer the daemon prompt"
+    );
+    let run = server
+        .get(&format!("/v1/runs/{id}"))
+        .await
+        .text()
+        .await
+        .unwrap();
+    let events =
+        std::fs::read_to_string(server.state.join("events").join(format!("{id}.jsonl"))).unwrap();
+    assert!(
+        events.contains("\"source\":\"telegram\""),
+        "telegram answer did not record source: {events}"
+    );
+    assert!(!run.contains(TOKEN), "{run}");
+    assert!(!events.contains(TOKEN), "{events}");
+    let paths = api.0.paths.lock().unwrap().clone();
+    assert!(
+        paths.iter().any(|path| path.contains(TOKEN)),
+        "mock Telegram never saw the bot token: {paths:?}"
+    );
+    server.shutdown().await;
+}
+
+#[cfg(all(unix, feature = "onepassword"))]
+#[tokio::test]
+async fn daemon_resolves_its_bearer_token_through_onepassword() {
+    const TOKEN: &str = "daemon-from-onepassword";
+    let tmp = tempfile::tempdir().unwrap();
+    let harness = tmp.path().join("harness");
+    write_harness(&harness, "demo", "secrets", RETURN_OK);
+    let op_dir = tmp.path().join("op");
+    std::fs::create_dir_all(&op_dir).unwrap();
+    let op = op_dir.join("op");
+    std::fs::write(
+        &op,
+        "#!/bin/sh\ndir=$(CDPATH= cd -- \"$(dirname \"$0\")\" && pwd)\nprintf '%s\\n' \"$@\" > \"$dir/argv\"\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    --account) shift; [ $# -gt 0 ] && shift ;;\n    *) break ;;\n  esac\ndone\n[ \"$1\" = read ] || exit 2\ncat \"$dir/value\"\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let mut perms = std::fs::metadata(&op).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&op, perms).unwrap();
+    std::fs::write(op_dir.join("value"), TOKEN).unwrap();
+
+    let state = tmp.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let config = tmp.path().join("lazyhand.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "[approvals]\nchannel = \"deny\"\n\n[daemon]\nbind = \"127.0.0.1:0\"\nstate_dir = \"{}\"\nroots = [{{ id = \"local\", path = \"{}\" }}]\n\n[daemon.auth]\nmethods = [\"bearer\"]\n\n[daemon.auth.bearer]\ntoken_secret = \"LAZYHAND_DAEMON_TOKEN\"\n\n[secrets.onepassword]\nenabled = true\nvault = \"Example\"\naccount = \"example.1password.com\"\nfield = \"credential\"\nop_bin = \"{}\"\ntimeout = \"5s\"\n\n[secrets.onepassword.refs]\nLAZYHAND_DAEMON_TOKEN = \"op://Example/Daemon/credential\"\n",
+            state.display(),
+            harness.display(),
+            op.display()
+        ),
+    )
+    .unwrap();
+    let daemon = crate::serve(DaemonOptions::from_env(
+        Some(config),
+        Some("127.0.0.1:0".into()),
+    ))
+    .await
+    .expect("daemon starts with a 1Password token");
+    let response = reqwest::Client::new()
+        .get(format!("http://{}/v1/harnesses", daemon.addr()))
+        .header("authorization", format!("Bearer {TOKEN}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let argv = std::fs::read_to_string(op_dir.join("argv")).unwrap();
+    assert!(argv.contains("op://Example/Daemon/credential"), "{argv}");
+    assert!(!argv.contains(TOKEN), "{argv}");
+    daemon.shutdown().await.unwrap();
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn cancelling_a_run_kills_shell_grandchildren() {

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use lazyhand_policy::{
-    InteractionChannel, InteractionPayload, InteractionRequest, InteractionResponse,
+    InteractionChannel, InteractionPayload, InteractionRequest, InteractionResponse, PromptEnd,
 };
 use tokio::sync::{Notify, oneshot};
 
@@ -107,6 +107,10 @@ impl InteractionChannel for ApprovalHub {
         true
     }
 
+    fn records_answer(&self) -> bool {
+        true
+    }
+
     async fn request(&self, req: InteractionRequest, _deadline: Duration) -> InteractionResponse {
         let approval = matches!(req.payload, InteractionPayload::Approval { .. });
         self.in_flight.fetch_add(1, Ordering::SeqCst);
@@ -129,6 +133,8 @@ impl InteractionChannel for ApprovalHub {
             Err(_) => InteractionResponse::closed(approval, false),
         }
     }
+
+    async fn finish(&self, _request_id: &str, _end: PromptEnd) {}
 }
 
 /// Removes a still-pending prompt when the run future is dropped.
