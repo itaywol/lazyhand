@@ -220,7 +220,8 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
     let live = app.live.is_some();
     let browse = !live && !app.view.replay;
     let canvas = app.view.focus == Focus::Workflow && app.workflow.canvas();
-    let draft = app.catalog.selected().is_ok_and(|item| item.draft);
+    let catalog = app.catalog();
+    let draft = catalog.selected().is_ok_and(|item| item.draft);
     if app.view.zoom {
         keys.push(bind(Esc, Back, "restore split"));
     } else if app.view.showing_details() {
@@ -234,14 +235,14 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
         keys.push(bind(Enter, InspectNode, "inspect node"));
     } else if browse
         && app.view.focus != Focus::Workflow
-        && (app.runnable() || app.catalog.items.is_empty())
+        && (app.runnable() || catalog.items.is_empty())
     {
         keys.push(bind(
             Enter,
             Run,
             if app.inputs.has_fields() {
                 "edit inputs"
-            } else if app.pkg.is_some() {
+            } else if app.runnable() {
                 "run"
             } else {
                 "no harness loaded"
@@ -279,13 +280,13 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
     if app.workflow.fits_canvas() && (!app.view.zoom || app.view.focus == Focus::Workflow) {
         keys.push(bind(Char('c'), Canvas, "canvas / list"));
     }
-    if browse && app.catalog.workspace.is_some() {
+    if browse && (app.multiple() || catalog.workspace.is_some()) && app.item_count() > 0 {
         keys.push(bind(Char('w'), Harnesses, "harnesses"));
     }
     if browse && app.pkg.is_some() {
         keys.push(bind(Char('i'), Inspector, "inspector"));
     }
-    if !live && (app.pkg.is_some() || app.remote_selected()) {
+    if !live && app.runnable() {
         keys.push(bind(Char('h'), History, "run history"));
     }
     keys.extend(pages);
@@ -307,7 +308,7 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
             bind(Char('K'), Pan(0, -3), "pan up"),
             bind(Char('J'), Pan(0, 3), "pan down"),
         ]);
-    } else if app.view.focus == Focus::Browse && browse && app.catalog.items.len() > 1 {
+    } else if app.view.focus == Focus::Browse && browse && app.item_count() > 1 {
         keys.extend([
             bind(Up, Switch(false), "previous harness"),
             bind(Down, Switch(true), "next harness"),
@@ -324,7 +325,8 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
             bind(Right, GraphLine(1), "graph down"),
         ]);
     }
-    if (app.catalog.workspace.is_some() || app.catalog.items.is_empty()) && !app.view.zoom {
+    if (app.multiple() || catalog.workspace.is_some() || catalog.items.is_empty()) && !app.view.zoom
+    {
         keys.push(bind(Char('b'), Sidebar, "toggle sidebar"));
     }
     if !app.view.zoom {
@@ -334,11 +336,11 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
         ]);
     }
     if browse {
-        if !app.catalog.items.is_empty() {
+        if !app.remote_selected() && !catalog.items.is_empty() {
             keys.push(bind(Char('e'), EditFile, "edit source or manifest"));
-        }
-        if app.catalog.items.len() > 1 {
-            keys.push(bind(Char('x'), Target, "run another harness"));
+            if catalog.items.len() > 1 {
+                keys.push(bind(Char('x'), Target, "run another harness"));
+            }
         }
         if app.remote_selected() {
             keys.push(bind(

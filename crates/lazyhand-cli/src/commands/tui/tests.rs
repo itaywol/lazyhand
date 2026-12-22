@@ -100,7 +100,7 @@ fn workspace_views_and_neutral_runner_picker() {
     assert!(render(&mut app, 80, 20).contains("another harness"));
     press(&mut app, Enter);
     press(&mut app, Enter);
-    assert_eq!(app.catalog.selected().unwrap().name, "second");
+    assert_eq!(app.catalog().selected().unwrap().name, "second");
     assert_eq!(app.inputs.editor().unwrap().as_str(), "first");
     press(&mut app, Tab);
     app.paste("secret-pin");
@@ -115,7 +115,7 @@ fn reordered_manifest_keeps_form_values_bound_to_their_names() {
     app.paste("release");
     press(&mut app, KeyCode::Tab);
     app.paste("1234");
-    let mut reloaded = app.catalog.selected().unwrap().load().unwrap();
+    let mut reloaded = app.catalog().selected().unwrap().load().unwrap();
     reloaded.manifest.inputs.reverse();
     let inputs = app.inputs.parse(&reloaded).unwrap();
     assert_eq!(inputs["note"], "release");
@@ -144,7 +144,7 @@ fn overview_keeps_configuration_in_the_inspector_and_inputs_in_the_form() {
     assert!(render(&mut app, 70, 22).contains("note"));
     app.paste("unfinished");
     press(&mut app, Esc);
-    let pages = catalog::inspect(app.pkg.as_ref().unwrap(), &app.catalog, Some("local")).unwrap();
+    let pages = catalog::inspect(app.pkg.as_ref().unwrap(), app.catalog(), Some("local")).unwrap();
     app.overlay = Some(app::Overlay::Document(panes::Document::inspector(pages)));
     let overview = render(&mut app, 120, 24);
     assert!(overview.contains("Workspace") && !overview.contains("Selected provider:"));
@@ -477,7 +477,7 @@ fn focused_graph_pages_through_wrapped_labels_without_switching_harnesses() {
         end.contains("marker11") && !end.contains("marker0"),
         "{end}"
     );
-    assert_eq!(app.catalog.selected().unwrap().name, "first");
+    assert_eq!(app.catalog().selected().unwrap().name, "first");
     press(&mut app, End);
     assert!(render(&mut app, 48, 24).contains("marker0"));
 }
@@ -1184,7 +1184,7 @@ fn remote_prompt_closes_when_answered_elsewhere_or_expired() {
 
         let mut answered = App::remote(Catalog::remote(metas.clone()), Arc::new(client.clone()));
         let permit = answered
-            .catalog
+            .catalog()
             .items
             .iter()
             .position(|item| item.name == "local/permit")
@@ -1208,7 +1208,7 @@ fn remote_prompt_closes_when_answered_elsewhere_or_expired() {
 
         let mut expired = App::remote(Catalog::remote(metas), Arc::new(client));
         let expire = expired
-            .catalog
+            .catalog()
             .items
             .iter()
             .position(|item| item.name == "local/expire")
@@ -1507,10 +1507,7 @@ fn empty_remote_catalog_opens_with_an_overview_hint() {
     let shown = render(&mut app, 120, 30);
     assert!(shown.contains("Harnesses"), "{shown}");
     assert!(shown.contains("Empty catalog"), "{shown}");
-    assert!(
-        shown.contains("Add a harness root, then reload."),
-        "{shown}"
-    );
+    assert!(shown.contains("Add a harness to the daemon."), "{shown}");
     assert!(!shown.contains("Empty workspace"), "{shown}");
     assert!(!shown.contains("No harness loaded"), "{shown}");
     assert_eq!(app.status, "Empty catalog");

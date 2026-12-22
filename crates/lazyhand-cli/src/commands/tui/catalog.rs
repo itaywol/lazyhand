@@ -1,17 +1,19 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use camino::Utf8Path;
 use lazyhand_format::{HarnessPackage, Workspace, is_harness_dir};
 use serde_json::Value;
 
 pub(super) mod history;
 pub(super) mod inspect;
+#[cfg(feature = "remote")]
+mod remote;
 
 pub(super) use history::Run;
 pub(super) use inspect::inspect;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct RemoteMeta {
     pub id: String,
     pub name: String,
@@ -36,12 +38,16 @@ impl Item {
     }
 }
 
+#[derive(Default)]
 pub(super) struct Catalog {
+    pub alias: String,
     pub workspace: Option<Workspace>,
     pub root: PathBuf,
+    pub standalone_trace: Option<PathBuf>,
     pub items: Vec<Item>,
     pub index: usize,
-    pub remote: bool,
+    #[cfg(feature = "remote")]
+    pub remote: Option<remote::Daemon>,
 }
 
 impl Catalog {
@@ -49,6 +55,7 @@ impl Catalog {
         let start = start
             .canonicalize()
             .with_context(|| format!("cannot open {}", start.display()))?;
+        ensure!(start.is_dir(), "{} is not a directory", start.display());
         let workspace = Workspace::discover(&start);
         let mut items = Vec::new();
         let root = if let Some(ws) = &workspace {
@@ -96,7 +103,7 @@ impl Catalog {
             root,
             items,
             index,
-            remote: false,
+            ..Self::default()
         })
     }
 
@@ -107,44 +114,29 @@ impl Catalog {
     }
 
     pub fn shows_sidebar(&self) -> bool {
-        self.workspace.is_some() || self.remote || self.items.is_empty()
+        self.workspace.is_some() || self.is_remote() || self.items.is_empty()
     }
 
-    #[cfg(feature = "remote")]
-    pub fn remote(metas: Vec<RemoteMeta>) -> Self {
-        let mut catalog = Self {
-            workspace: None,
-            root: PathBuf::new(),
-            items: Vec::new(),
-            index: 0,
-            remote: true,
-        };
-        catalog.replace_remote(metas);
-        catalog
+    pub fn is_remote(&self) -> bool {
+        #[cfg(feature = "remote")]
+        return self.remote.is_some();
+        #[cfg(not(feature = "remote"))]
+        false
     }
 
-    #[cfg(feature = "remote")]
-    pub fn replace_remote(&mut self, metas: Vec<RemoteMeta>) {
-        let selected = self
-            .items
-            .get(self.index)
-            .and_then(|item| item.remote.as_ref().map(|meta| meta.id.clone()));
-        self.items = metas
-            .into_iter()
-            .map(|meta| Item {
-                name: meta.id.clone(),
-                dir: PathBuf::new(),
-                draft: false,
-                remote: Some(meta),
-            })
-            .collect();
-        self.index = selected
-            .and_then(|id| {
-                self.items
-                    .iter()
-                    .position(|item| item.remote.as_ref().is_some_and(|meta| meta.id == id))
-            })
-            .unwrap_or(0);
+    pub fn offline(&self) -> Option<&'static str> {
+        #[cfg(feature = "remote")]
+        return self.remote.as_ref()?.error;
+        #[cfg(not(feature = "remote"))]
+        None
+    }
+
+    pub fn rediscover(&mut self, start: &Path) -> Result<()> {
+        let mut catalog = Self::discover(start)?;
+        catalog.alias = std::mem::take(&mut self.alias);
+        catalog.standalone_trace = self.standalone_trace.take();
+        *self = catalog;
+        Ok(())
     }
 }
 
