@@ -99,6 +99,76 @@
       "additionalProperties": {
         "$ref": "#/$defs/mcpServer"
       }
+    },
+    "secrets": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Secret resolution order and backends. Unknown top-level keys are rejected.",
+      "properties": {
+        "order": {
+          "type": "array",
+          "description": "Backend order. Defaults to env, keychain, file. When 1Password is enabled and order is omitted, 1password is inserted between env and keychain.",
+          "items": {
+            "type": "string",
+            "enum": ["env", "1password", "keychain", "file"]
+          }
+        },
+        "onepassword": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "1Password CLI (`op read`). Disabled unless enabled is true or order lists 1password.",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": false,
+              "description": "Insert 1password between env and keychain when order is omitted."
+            },
+            "vault": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Vault used by the op://<vault>/<name>/<field> template."
+            },
+            "account": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Desktop account forwarded as op --account. The service-account token stays in the environment."
+            },
+            "field": {
+              "type": "string",
+              "minLength": 1,
+              "default": "credential",
+              "description": "Field name for the vault template."
+            },
+            "op_bin": {
+              "type": "string",
+              "minLength": 1,
+              "description": "op binary name or path. Defaults to op on PATH."
+            },
+            "timeout": {
+              "description": "How long to wait for op before killing it. Default 10s.",
+              "oneOf": [
+                { "type": "string", "minLength": 1 },
+                { "type": "integer", "minimum": 0 }
+              ]
+            },
+            "cache_ttl": {
+              "description": "In-memory cache lifetime for resolved values. Default 5m.",
+              "oneOf": [
+                { "type": "string", "minLength": 1 },
+                { "type": "integer", "minimum": 0 }
+              ]
+            },
+            "refs": {
+              "type": "object",
+              "description": "Secret name to op:// reference. Values are references, not secret contents.",
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
     }
   },
   "$defs": {

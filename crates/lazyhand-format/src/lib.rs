@@ -6,6 +6,7 @@ mod overlay;
 mod package;
 mod prompt;
 mod registry;
+mod secrets_config;
 mod spec;
 mod workspace;
 pub mod yaml;
@@ -39,6 +40,7 @@ pub use prompt::{
     Question, RenderedPrompt, SanitizedInput, neutralize_data_markers,
 };
 pub use registry::{CapabilityDoc, action_covers, capability_doc, capability_docs};
+pub use secrets_config::{OnePasswordSecretsConfig, SecretsConfig, secrets_from_toml};
 pub use spec::{
     API_SPEC_VERSION, api_spec_json, api_spec_markdown, api_spec_section, api_spec_value,
     compact_capability_index, compact_manifest_lines, compact_prompt_lines, lazyhand_test_lines,

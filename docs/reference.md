@@ -84,6 +84,24 @@ A `grok_cli` provider runs `agent.run` through the official Grok CLI and the exi
 
 Secrets are resolved from the environment, then the OS keychain, then `credentials.toml` in that same directory. The file is owner-only (`0600` on Unix). `init` tries the keychain first and falls back to the file when no secret service is running. `LAZYHAND_DISABLE_KEYCHAIN=1` skips the keychain. `init --show` prints which backend holds each key and never prints secret values. Pass a key with `--key-stdin` or an environment variable. Arguments are rejected.
 
+`[secrets]` in the user config or a workspace `lazyhand.toml` can add 1Password to that order. The backend stays off unless `[secrets.onepassword] enabled = true` or `order` lists `1password`. When it is enabled and `order` is omitted, resolution is the environment, 1Password, the OS keychain, then the credentials file.
+
+```toml
+[secrets.onepassword]
+enabled = true
+vault = "Example"
+account = "example.1password.com"
+field = "credential"
+op_bin = "op"
+timeout = "10s"
+cache_ttl = "5m"
+
+[secrets.onepassword.refs]
+OPENAI_API_KEY = "op://Example/OpenAI/credential"
+```
+
+A name in `refs` is read with `op read` of that `op://` URI. Each `refs` value has to be an `op://` URI. Other names use `op://<vault>/<name>/<field>` when `vault` is set (`field` defaults to `credential`). Resolved values stay in process memory for `cache_ttl` (default `5m`) and are zeroized when the cache entry expires. `timeout` (default `10s`) stops an `op` process that is waiting for an interactive sign-in. The `op` CLI reads `OP_SERVICE_ACCOUNT_TOKEN` from the environment for a headless service account; lazyhand does not put secret values on the command line. `account` is forwarded as `op --account` for a desktop session. If `op` is missing, not signed in, or times out, resolution continues with the next backend. `lazyhand providers doctor` reports whether the `op` binary is available, whether a service-account token is set or `op whoami` succeeds, and how many refs are configured. It does not print secret values or `op` stderr.
+
 `init` copies `manifest.schema.json`, `lazyhand.toml.schema.json`, and `lazyhand.d.lua` next to the user config. Before it exits it runs the same authenticated check as `lazyhand providers doctor`. On a TTY, after that check, it prints what it detected and asks two questions that default to no: install shell completions for the current shell, and set up detected editors. `--non-interactive`, `--key-stdin`, and a non-TTY run skip those questions. A failure in that optional step does not change the exit code.
 
 `lazyhand new` writes a project. The default project routes a task, explores it, and can draft reusable harnesses under `_drafts/`. `--provider` selects the alias written to `providers.default` and `providers.allow`. Without that flag, `new` reads `[defaults].provider` and falls back to `ollama`. When that alias is already in the user config, the project `lazyhand.toml` omits a duplicate `[providers.<alias>]` block. Generated `manifest.yaml` files start with `# yaml-language-server: $schema=./manifest.schema.json`. Generated `lazyhand.toml` files start with `#:schema ./lazyhand.toml.schema.json` when the project schema is written, or with the user-config schema path when `--no-lsp` skips it. Unless `--no-lsp` is set, `new` also writes `lazyhand.d.lua`, `.luarc.json`, `manifest.schema.json`, and `lazyhand.toml.schema.json`. `new` then runs offline `check` and `test`. It writes `[approvals] channel = "terminal"`. On a TTY it then asks whether to add `.vscode` workspace settings and extension recommendations. That question defaults to no and is skipped with `--non-interactive` or without a TTY.

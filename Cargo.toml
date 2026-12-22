@@ -26,7 +26,7 @@ categories = ["command-line-utilities", "development-tools"]
 
 [workspace.dependencies]
 lazyhand-format = { path = "crates/lazyhand-format" }
-lazyhand-secrets = { path = "crates/lazyhand-secrets" }
+lazyhand-secrets = { path = "crates/lazyhand-secrets", default-features = false }
 lazyhand-telemetry = { path = "crates/lazyhand-telemetry" }
 lazyhand-policy = { path = "crates/lazyhand-policy" }
 lazyhand-providers = { path = "crates/lazyhand-providers" }

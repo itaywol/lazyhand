@@ -11,6 +11,7 @@ use zeroize::Zeroize;
 
 use crate::commands::init_lsp;
 use crate::commands::presets::{ProviderPreset, kind_name, provider_def};
+use crate::runtime_setup::{host_chain, load_secrets_config};
 
 #[derive(Args)]
 pub(crate) struct InitArgs {
@@ -52,7 +53,7 @@ pub(crate) async fn execute(args: InitArgs) -> Result<ExitCode> {
     let base_url = choose_base_url(spec.base_url, args.base_url.as_deref(), interactive)?;
     require_http_url(&base_url)?;
 
-    let secrets = ChainSecretProvider::new();
+    let secrets = host_chain()?;
     if let Some(name) = spec.secret {
         ensure_secret(&secrets, name, args.key_stdin, interactive).await?;
     }
@@ -184,8 +185,13 @@ async fn ensure_secret(
         return Ok(());
     }
     if !interactive {
+        let backends = if load_secrets_config()?.uses_onepassword() {
+            "the environment, 1Password, OS keychain, or credentials file"
+        } else {
+            "the environment, OS keychain, or credentials file"
+        };
         bail!(
-            "provider needs secret `{name}`, and it is not in the environment, OS keychain, or credentials file. Pass --key-stdin or export {name}. Secrets are not accepted as arguments"
+            "provider needs secret `{name}`, and it is not in {backends}. Pass --key-stdin or export {name}. Secrets are not accepted as arguments"
         );
     }
     let mut entered = cliclack::password(name.to_string()).mask('•').interact()?;
@@ -278,7 +284,7 @@ async fn verify_provider(alias: &str) -> Result<ExitCode> {
         return Ok(ExitCode::FAILURE);
     };
     only.providers.insert(alias.to_string(), def);
-    let secrets = ChainSecretProvider::new();
+    let secrets = host_chain()?;
     let report = run_providers_doctor(&only, &secrets).await;
     let Some(entry) = report.into_iter().next() else {
         println!("verify: FAIL — no provider to check");
@@ -315,7 +321,7 @@ async fn print_show() -> Result<()> {
         println!("No providers configured.");
         return Ok(());
     }
-    let secrets = ChainSecretProvider::new();
+    let secrets = host_chain()?;
     for (alias, def) in &cfg.providers {
         println!("\n[providers.{alias}]");
         println!("  kind: {}", kind_name(def.kind));
@@ -340,6 +346,7 @@ async fn print_show() -> Result<()> {
 fn backend_label(id: &str) -> &'static str {
     match id {
         "env" => "environment",
+        "1password" => "1password",
         "keychain" => "os keychain",
         "file" => "credentials file",
         _ => "unknown",

@@ -18,10 +18,11 @@ name = "lazyhand"
 path = "src/main.rs"
 
 [features]
-default = ["lua55", "telegram"]
+default = ["lua55", "telegram", "onepassword"]
 lua55 = ["lazyhand-runtime/lua55", "lazyhand-testkit/lua55"]
 lua54 = ["lazyhand-runtime/lua54", "lazyhand-testkit/lua54"]
 telegram = ["dep:lazyhand-channels"]
+onepassword = ["lazyhand-secrets/onepassword"]
 
 [dependencies]
 anyhow.workspace = true

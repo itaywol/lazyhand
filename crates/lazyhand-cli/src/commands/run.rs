@@ -345,7 +345,7 @@ async fn run_package(
         Some(p) => DryRunStubs::load(p).map_err(|e| anyhow::anyhow!(e))?,
         None => DryRunStubs::default(),
     };
-    let secrets = host_secrets();
+    let secrets = host_secrets()?;
     let companion = if telegram
         && resolved
             .channel

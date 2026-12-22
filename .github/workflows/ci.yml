@@ -34,6 +34,11 @@ jobs:
       - name: Clippy
         if: matrix.lua == 'lua55'
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Check the 1password feature compiles out
+        if: matrix.lua == 'lua55'
+        run: |
+          cargo check -p lazyhand-cli --no-default-features --features lua55
+          cargo check -p lazyhand-secrets --no-default-features
       - name: Run workspace tests (lua55)
         if: matrix.lua == 'lua55'
         run: cargo test --workspace
