@@ -239,11 +239,12 @@ impl GraphProjector {
             return;
         };
         let status = match event.data["status"].as_str() {
-            Some("error" | "cancelled" | "failed") => NodeStatus::Error,
+            Some("error" | "cancelled" | "failed" | "interrupted") => NodeStatus::Error,
             _ if event.data["outcome"] == "denied" => NodeStatus::Error,
             _ => NodeStatus::Ok,
         };
         if span.kind == EventKind::RunStarted {
+            let unsuccessful = status == NodeStatus::Error;
             for node in &frame.graph.nodes {
                 let state = frame.states.get_mut(&node.id).unwrap();
                 if node.kind == NodeKind::Exit {
@@ -251,6 +252,15 @@ impl GraphProjector {
                     state.started_at_ms = Some(event.ts_ms);
                 } else if state.status == NodeStatus::Pending {
                     state.status = NodeStatus::Skipped;
+                } else if unsuccessful
+                    && matches!(
+                        state.status,
+                        NodeStatus::Running
+                            | NodeStatus::WaitingApproval
+                            | NodeStatus::WaitingInput
+                    )
+                {
+                    state.status = NodeStatus::Error;
                 }
             }
         } else if let Some(id) = span.node.clone() {

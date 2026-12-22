@@ -1433,3 +1433,89 @@ fn empty_remote_catalog_opens_with_an_overview_hint() {
     assert!(!shown.contains("No harness loaded"), "{shown}");
     assert_eq!(app.status, "Empty catalog");
 }
+
+#[test]
+fn cancelled_and_interrupted_runs_settle_the_workflow_graph() {
+    use lazyhand_telemetry::{EventKind, NodeStatus, WorkflowEvent};
+
+    fn started(app: &mut App) {
+        app.workflow.apply(&WorkflowEvent {
+            v: 1,
+            seq: 1,
+            ts_ms: 1,
+            trace_id: "trace".into(),
+            run_id: "run".into(),
+            span_id: "root".into(),
+            parent_span_id: None,
+            event: EventKind::RunStarted,
+            data: json!({}),
+        });
+        app.workflow.apply(&WorkflowEvent {
+            v: 1,
+            seq: 2,
+            ts_ms: 2,
+            trace_id: "trace".into(),
+            run_id: "run".into(),
+            span_id: "step".into(),
+            parent_span_id: Some("root".into()),
+            event: EventKind::StepStarted,
+            data: json!({"name":"collect"}),
+        });
+    }
+
+    fn assert_settled(app: &mut App, label: &str) {
+        let snapshot = app.workflow.snapshot().expect("snapshot");
+        let step = snapshot
+            .nodes
+            .iter()
+            .find(|node| node.node.kind == lazyhand_format::NodeKind::Step)
+            .unwrap_or_else(|| panic!("{label}: missing collect node {snapshot:?}"));
+        let exit = snapshot
+            .nodes
+            .iter()
+            .find(|node| node.node.kind == lazyhand_format::NodeKind::Exit)
+            .unwrap();
+        assert_eq!(step.status, NodeStatus::Error, "{label}: {snapshot:?}");
+        assert_eq!(exit.status, NodeStatus::Error, "{label}: {snapshot:?}");
+        assert!(
+            snapshot
+                .nodes
+                .iter()
+                .all(|node| node.status != NodeStatus::Running),
+            "{label}: {snapshot:?}"
+        );
+        let shown = render(app, 120, 30);
+        assert!(shown.contains('✗'), "{label}: {shown}");
+    }
+
+    let (_tmp, mut cancelled) = fixture();
+    started(&mut cancelled);
+    cancelled.workflow.finish_root("cancelled");
+    assert_settled(&mut cancelled, "cancelled");
+
+    let (_tmp, mut interrupted) = fixture();
+    started(&mut interrupted);
+    interrupted.workflow.apply(&WorkflowEvent {
+        v: 1,
+        seq: 3,
+        ts_ms: 3,
+        trace_id: "trace".into(),
+        run_id: "run".into(),
+        span_id: "root".into(),
+        parent_span_id: None,
+        event: EventKind::RunFinished,
+        data: json!({"status":"interrupted","error":"interrupted by daemon restart"}),
+    });
+    assert_settled(&mut interrupted, "interrupted");
+
+    let (_tmp, mut left) = fixture();
+    started(&mut left);
+    let snapshot = left.workflow.snapshot().expect("snapshot");
+    assert!(
+        snapshot
+            .nodes
+            .iter()
+            .any(|node| node.status == NodeStatus::Running),
+        "{snapshot:?}"
+    );
+}

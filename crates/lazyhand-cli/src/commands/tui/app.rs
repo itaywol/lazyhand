@@ -341,8 +341,6 @@ impl App {
                     };
                 }
                 Ok(Update::Done(result)) => {
-                    let cancelled =
-                        matches!(&result, Ok((lazyhand_runtime::RunStatus::Cancelled, _)));
                     self.live = None;
                     if matches!(self.overlay, Some(Overlay::Prompt(_))) {
                         self.overlay = None;
@@ -360,8 +358,21 @@ impl App {
                             } else {
                                 format!("{status:?}")
                             };
-                            if cancelled {
-                                self.workflow.finish_root("cancelled");
+                            match status {
+                                lazyhand_runtime::RunStatus::Cancelled => {
+                                    self.workflow.finish_root("cancelled");
+                                }
+                                lazyhand_runtime::RunStatus::Error => {
+                                    let finish = if error.as_deref().is_some_and(|text| {
+                                        text.to_ascii_lowercase().contains("interrupted")
+                                    }) {
+                                        "interrupted"
+                                    } else {
+                                        "failed"
+                                    };
+                                    self.workflow.finish_root(finish);
+                                }
+                                lazyhand_runtime::RunStatus::Ok => {}
                             }
                             if let Some(error) = error {
                                 self.activity.error(error);
