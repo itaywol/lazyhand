@@ -33,7 +33,8 @@ pub(super) enum Action {
     Line(i16),
     Page(i16),
     Switch(bool),
-    Workflows,
+    Collapse(bool),
+    Workspaces,
     Reload,
     Inspector,
     Details,
@@ -281,7 +282,7 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
         keys.push(bind(Char('c'), Canvas, "canvas / list"));
     }
     if browse && (app.multiple() || catalog.workspace.is_some()) && app.item_count() > 0 {
-        keys.push(bind(Char('w'), Workflows, "workflows"));
+        keys.push(bind(Char('w'), Workspaces, "workspaces"));
     }
     if browse && app.pkg.is_some() {
         keys.push(bind(Char('i'), Inspector, "inspector"));
@@ -319,7 +320,12 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
             bind(Down, Line(1), "scroll down"),
         ]);
     }
-    if !canvas && (!app.view.zoom || app.view.focus == Focus::Graph) {
+    if browse && app.view.focus == Focus::Browse && !canvas {
+        keys.extend([
+            bind(Left, Collapse(true), "collapse workspace"),
+            bind(Right, Collapse(false), "expand workspace"),
+        ]);
+    } else if !canvas && (!app.view.zoom || app.view.focus == Focus::Graph) {
         keys.extend([
             bind(Left, GraphLine(-1), "graph up"),
             bind(Right, GraphLine(1), "graph down"),

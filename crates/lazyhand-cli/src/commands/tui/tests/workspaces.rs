@@ -134,7 +134,7 @@ async fn duplicate_local_names_keep_selection_runs_and_history_across_empty_grou
     let mut app = App::from_catalogs(open(parse(&args).unwrap()).unwrap(), None);
     let screen = render(&mut app, 120, 30);
     assert!(
-        screen.contains("local empty") && screen.contains("one / demo"),
+        screen.contains("empty") && screen.contains("local") && screen.contains("one / demo"),
         "{screen}"
     );
     assert_eq!(app.item_count(), 2);
@@ -170,16 +170,43 @@ async fn duplicate_local_names_keep_selection_runs_and_history_across_empty_grou
 }
 
 #[test]
+fn sidebar_groups_collapse_and_keep_the_selected_workflow_visible() {
+    use KeyCode::*;
+    let (_tmp, mut app) = fixture();
+    let open = render(&mut app, 120, 30);
+    for text in ["Workspaces", "local", "▾", "●", "first", "second", "◇ demo"] {
+        assert!(open.contains(text), "{open}");
+    }
+    press(&mut app, Left);
+    let collapsed = render(&mut app, 120, 30);
+    assert!(
+        collapsed.contains("▸") && collapsed.contains("first") && !collapsed.contains("second"),
+        "{collapsed}"
+    );
+    press(&mut app, Down);
+    assert_eq!(app.catalog().selected().unwrap().name, "second");
+    let moved = render(&mut app, 120, 30);
+    assert!(moved.contains("▾") && moved.contains("second"), "{moved}");
+    press(&mut app, Char('w'));
+    let picker = render(&mut app, 72, 30);
+    assert!(picker.contains("Workspaces"), "{picker}");
+    press(&mut app, Esc);
+    press(&mut app, Right);
+    assert!(render(&mut app, 120, 30).contains("◇ demo"));
+}
+
+#[test]
 fn no_workspaces_or_workflows_have_no_synthetic_entries() {
     let dir = tempfile::tempdir().unwrap();
     for catalogs in [vec![], vec![Catalog::discover(dir.path()).unwrap()]] {
         let mut app = App::from_catalogs(catalogs, None);
         let screen = render(&mut app, 120, 30);
         assert!(
-            screen.contains("Workflows") && !screen.contains("root"),
+            screen.contains("Workspaces") && !screen.contains("root"),
             "{screen}"
         );
         assert_eq!(app.item_count(), 0);
+        assert!(screen.contains("new / Ctrl+P to create"), "{screen}");
     }
 }
 
@@ -239,8 +266,10 @@ async fn daemon_clients_isolate_approvals_and_history_with_the_same_workflow_id(
     .await;
     let shown = render(&mut app, 130, 35);
     for label in [
-        "remote a",
-        "remote b",
+        "a",
+        "b",
+        "remote",
+        "offline",
         "offline: unreachable",
         "offline: unauthorized",
     ] {

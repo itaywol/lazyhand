@@ -178,8 +178,9 @@ impl App {
             Switch(forward) => {
                 self.select_flat(next(self.flat_index(), self.item_count(), forward))
             }
+            Collapse(collapsed) => self.set_group_collapsed(collapsed),
             Reload => self.reload()?,
-            Workflows | Promote | Discard | EditFile | Target | Review | Inspector | History
+            Workspaces | Promote | Discard | EditFile | Target | Review | Inspector | History
             | Run
                 if self.catalog().items.is_empty() =>
             {
@@ -187,8 +188,8 @@ impl App {
                     "No workflow loaded · create one with lazyhand new <name>, or open a workspace"
                         .into();
             }
-            Workflows => {
-                let mut picker = super::Picker::new(Menu::Workflows);
+            Workspaces => {
+                let mut picker = super::Picker::new(Menu::Workspaces);
                 picker.choice = self.flat_index();
                 self.overlay = Some(Overlay::Picker(picker));
             }
@@ -270,7 +271,7 @@ impl App {
         }
         let item = self.catalog().selected()?;
         match menu {
-            Menu::Workflows => self.select_flat(choice),
+            Menu::Workspaces => self.select_flat(choice),
             Menu::Edit => {
                 let path = if choice == 1 {
                     item.dir.join("manifest.yaml")

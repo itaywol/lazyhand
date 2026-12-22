@@ -131,6 +131,16 @@ impl Catalog {
         None
     }
 
+    pub fn connecting(&self) -> bool {
+        #[cfg(feature = "remote")]
+        return self
+            .remote
+            .as_ref()
+            .is_some_and(|remote| remote.client.is_none() && remote.error.is_none());
+        #[cfg(not(feature = "remote"))]
+        false
+    }
+
     pub fn rediscover(&mut self, start: &Path) -> Result<()> {
         let mut catalog = Self::discover(start)?;
         catalog.alias = std::mem::take(&mut self.alias);
