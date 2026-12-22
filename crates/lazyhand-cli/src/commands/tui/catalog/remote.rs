@@ -2,10 +2,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
+use lazyhand_secrets::SecretProvider;
 use tokio::sync::mpsc;
 
 use super::{Catalog, Item, RemoteMeta};
-use crate::remote::{RemoteClient, RemoteHarness};
+use crate::remote::{RemoteClient, RemoteHarness, resolve_daemon_token};
 
 type Snapshot = Result<(Arc<RemoteClient>, Vec<RemoteMeta>), &'static str>;
 
@@ -58,17 +59,27 @@ impl Catalog {
         }
     }
 
-    pub fn watch(url: url::Url, token: Option<String>, single: bool) -> Self {
+    pub fn watch(
+        url: url::Url,
+        token: Option<String>,
+        single: bool,
+        secrets: impl Fn() -> Result<Arc<dyn SecretProvider>> + Send + 'static,
+    ) -> Self {
         let (tx, rx) = mpsc::channel(1);
         tokio::spawn(async move {
             let mut client = None;
             loop {
                 if client.is_none() {
-                    let connection = if single || token.is_some() {
-                        crate::commands::remote::connect(url.as_str(), token.as_deref()).await
-                    } else {
-                        RemoteClient::new(url.as_str(), None)
-                    };
+                    let connection = async {
+                        let secret = if single || token.is_some() {
+                            resolve_daemon_token(secrets()?.as_ref(), token.as_deref(), None)
+                                .await?
+                        } else {
+                            None
+                        };
+                        RemoteClient::new(url.as_str(), secret)
+                    }
+                    .await;
                     client = connection.ok().map(Arc::new);
                 }
                 let result = match &client {
@@ -105,9 +116,9 @@ impl Catalog {
             }
             Ok(snapshot) => snapshot,
         };
-        let recovered = remote.error.take().is_some();
+        remote.error = None;
         remote.client = Some(client);
-        can_replace && (self.replace_remote(metas) || recovered)
+        can_replace && self.replace_remote(metas)
     }
 
     fn replace_remote(&mut self, metas: Vec<RemoteMeta>) -> bool {

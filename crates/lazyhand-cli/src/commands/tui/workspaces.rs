@@ -142,7 +142,9 @@ pub(super) fn open(entries: Vec<WorkspaceEntry>) -> Result<Vec<Catalog>> {
             let mut catalog = match entry.source {
                 Source::Local(path) => Catalog::discover(&path)?,
                 #[cfg(feature = "remote")]
-                Source::Remote { url, token } => Catalog::watch(url, token, single),
+                Source::Remote { url, token } => {
+                    Catalog::watch(url, token, single, crate::runtime_setup::host_secrets)
+                }
             };
             catalog.alias = entry.alias;
             Ok(catalog)
