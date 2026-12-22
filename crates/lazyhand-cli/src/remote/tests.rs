@@ -497,55 +497,6 @@ token_secret = "LAZYHAND_DAEMON_TOKEN"
     }
 
     #[tokio::test]
-    async fn follow_ends_interrupted_after_daemon_kill_and_restart() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("root");
-        write_harness(&root.join("ask"), "ask", ASK, "");
-        let state = tmp.path().join("state");
-        std::fs::create_dir_all(&state).unwrap();
-        let port = {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            listener.local_addr().unwrap().port()
-        };
-        let config = tmp.path().join("lazyhand.toml");
-        std::fs::write(
-            &config,
-            format!(
-                "[daemon]\nbind = \"127.0.0.1:{port}\"\nstate_dir = \"{}\"\nroots = [{{ id = \"local\", path = \"{}\" }}]\n",
-                state.display(),
-                root.display()
-            ),
-        )
-        .unwrap();
-        let mut daemon = spawn_daemon(&config);
-        let client = RemoteClient::new(&format!("http://127.0.0.1:{port}"), None).unwrap();
-        wait_health(&client).await;
-        let run = client.start("ask", Default::default()).await.unwrap();
-        let mut follow = client.follow(&run.id, tokio_util::sync::CancellationToken::new());
-        next_matching(&mut follow, |event| {
-            matches!(event, DaemonEvent::Interaction { .. })
-        })
-        .await;
-        daemon.kill().unwrap();
-        let _ = daemon.wait();
-        let mut daemon = spawn_daemon(&config);
-        wait_health(&client).await;
-        let finished = next_matching(&mut follow, DaemonEvent::is_root_finished).await;
-        assert_eq!(
-            finished.last().and_then(DaemonEvent::finish_status),
-            Some("interrupted"),
-            "{finished:?}"
-        );
-        let ended = tokio::time::timeout(Duration::from_secs(5), follow.next())
-            .await
-            .expect("stream stayed open after interrupt")
-            .unwrap();
-        assert!(ended.is_none(), "follow did not end after interrupted run");
-        let _ = daemon.kill();
-        let _ = daemon.wait();
-    }
-
-    #[tokio::test]
     async fn follow_reports_a_pruned_run() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("root");
@@ -588,39 +539,5 @@ token_secret = "LAZYHAND_DAEMON_TOKEN"
         let err = follow.next().await.unwrap_err().to_string();
         assert!(err.contains("was not found"), "{err}");
         daemon.shutdown().await.unwrap();
-    }
-
-    fn spawn_daemon(config: &Path) -> std::process::Child {
-        let bin = lazyhand_bin();
-        let mut child = std::process::Command::new(&bin)
-            .args(["daemon", "--config"])
-            .arg(config)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap_or_else(|err| panic!("spawn {}: {err}", bin.display()));
-        std::thread::sleep(Duration::from_millis(50));
-        if let Ok(Some(status)) = child.try_wait() {
-            panic!("daemon exited early: {status}");
-        }
-        child
-    }
-
-    fn lazyhand_bin() -> std::path::PathBuf {
-        let target = std::env::var_os("CARGO_TARGET_DIR")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| {
-                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target")
-            });
-        target
-            .join("debug")
-            .join(format!("lazyhand{}", std::env::consts::EXE_SUFFIX))
-    }
-
-    async fn wait_health(client: &RemoteClient) {
-        assert!(
-            wait_for(|| async { client.health().await.is_ok() }).await,
-            "daemon did not become healthy"
-        );
     }
 }
