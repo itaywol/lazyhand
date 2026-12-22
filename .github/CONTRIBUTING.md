@@ -31,13 +31,38 @@ for template in crates/lazyhand-cli/templates/*; do cargo run -p lazyhand-cli --
 
 CI runs formatting, clippy, the workspace tests, the lua54 feature tests, the example and template checks, and a `lazyhand-cli` feature matrix (`.github/workflows/ci.yml`). Default features are `lua55`, `tui`, `setup`, `repl`, `telegram`, and `onepassword`. The `setup` feature includes both `lazyhand setup` and `lazyhand init`. The Lua 5.4 test command above keeps those optional features enabled. `cargo check -p lazyhand-cli --no-default-features --features lua55` is the minimal runner. On pull requests, `Test (lua54)` and `Test (lua55)` still report success when a change does not touch Rust-related paths, so required checks stay green. macOS workspace tests run on `main` pushes. Installer jobs run when `scripts/` or the CI workflow changes.
 
+## Architecture
+
+New features should implement an existing extension point so later work can reuse it.
+
+| Concern | Extension point | Config |
+| --- | --- | --- |
+| Secret resolution | `SecretProvider` in `crates/lazyhand-secrets/src/provider.rs` | `[secrets]` |
+| Approvals and input prompts | `InteractionChannel` in `crates/lazyhand-policy/src/interaction.rs` (TUI, Telegram, and future channels) | `[approvals]`, `[approvals.telegram]`, manifest `approvals` |
+| Permissions | grants, limits, and deny paths in `lazyhand-policy` | harness manifest |
+| Lua capabilities | `Capability` in `crates/lazyhand-runtime/src/capabilities.rs` | harness manifest |
+| Model providers | `DecisionProvider` / `AgentBackend` in `lazyhand-providers` | `[providers.<alias>]` |
+| Daemon authentication | `DaemonAuthenticator` in `crates/lazyhand-daemon/src/auth.rs` | `[daemon.auth]` |
+| Local vs remote workspace | in-process runtime, or the CLI remote client against `lazyhand daemon` | `[daemon]` |
+
+`lazyhand-secrets` stays free of internal crate dependencies. Library crates may depend on lower crates such as `lazyhand-format`, `lazyhand-secrets`, and `lazyhand-policy`. Shared domain logic belongs in those crates so `lazyhand-cli` and the TUI can consume the same structured results. Library crates must not depend on `lazyhand-cli` or `lazyhand-daemon`.
+
+For a new core feature, say which trait it implements, which config table configures it, how it interacts with permissions, secrets, and channels, and which tests cover denial and error paths. Keep PRs to one concern. Prefer crates and code already in the workspace; when a new dependency is justified, pick a popular, well-maintained crate.
+
 ## Standards
 
-- Rust 2018+ module layout: `foo.rs` next to `foo/*.rs`. No `mod.rs`.
+- Rust 2018+ module layout: `foo.rs` next to `foo/*.rs`. No new `mod.rs` files. `crates/lazyhand-cli/src/remote/mod.rs` is legacy.
+- Keep production files cohesive. Split a non-test file that grows past about 600–800 lines along a clear responsibility boundary.
 - Keep visibility tight: `pub(crate)` unless the item is part of a crate's public API.
 - Prefer `std` and dependencies already in the workspace over adding new ones.
 - No narrative comments. Comment only non-obvious *why*.
-- Minimal, high-signal tests: cover behavior, not implementation.
+
+## Testing
+
+- Favor integration and end-to-end tests over redundant unit-test coverage.
+- Use a few representative good inputs and a few representative bad or edge inputs. Do not duplicate the same assertion across tests.
+- Share test helpers and fixtures (`lazyhand-testkit` and existing crate test modules) to keep setup small.
+- Cover denial and error paths for permission, secret, and channel behavior.
 
 ## Changing the terminal UI
 

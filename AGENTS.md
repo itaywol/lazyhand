@@ -57,14 +57,49 @@ nix flake check
 - Manifest schema: keep `schema/manifest.schema.json` in sync with `generate_manifest_schema()` (`committed_manifest_schema_matches_generator`).
 - Lua API: update `lua/lazyhand.d.lua` with capability changes.
 - User-facing CLI or Lua behavior: update `docs/reference.md` and the matching man page in `docs/man/`.
+- New backends, channels, capabilities, or transports: implement the matching trait in [Architecture](#architecture). Do not add a parallel registry in the CLI or TUI.
+
+## Architecture
+
+Plug new features into these extension points. Later work should implement the same trait.
+
+| Concern | Plug in here | Configured by |
+| --- | --- | --- |
+| Secrets | `SecretProvider` (`crates/lazyhand-secrets/src/provider.rs`) | `[secrets]` in `lazyhand.toml` |
+| Approvals and prompts | `InteractionChannel` (`crates/lazyhand-policy/src/interaction.rs`); TUI, Telegram, and later channels implement it | `[approvals]`, `[approvals.telegram]`, manifest `approvals` |
+| Permissions | `PolicyEngine`, grants, and deny verdicts in `lazyhand-policy` | manifest grants, limits, and approvals |
+| Lua host APIs | `Capability` (`crates/lazyhand-runtime/src/capabilities.rs`) | harness manifest |
+| Model backends | `DecisionProvider` / `AgentBackend` (`lazyhand-providers`) | `[providers.<alias>]` |
+| Daemon auth | `DaemonAuthenticator` (`crates/lazyhand-daemon/src/auth.rs`) | `[daemon.auth]` |
+| Local vs remote | in-process runtime, or `RemoteClient` (`crates/lazyhand-cli/src/remote/`) against the daemon `/v1` HTTP/SSE API | `[daemon]` |
+
+Crate direction: `lazyhand-secrets` has no internal crate dependencies. Library crates may depend on lower crates (`format`, `secrets`, `policy`, and so on). `lazyhand-cli` and the TUI are presentation layers. Keep shared domain logic and structured results in the library crates so CLI and TUI reuse them. Library crates must not depend on `lazyhand-cli` or `lazyhand-daemon`.
+
+### New core feature checklist
+
+Before opening a PR, the change should answer:
+
+1. Which trait or extension point does it implement?
+2. Which config table configures it?
+3. How does it use permissions, secrets, and channels?
+4. Which tests cover denial and error paths?
+
+Keep the PR to one concern. Prefer existing code and popular, well-maintained crates. Shape the abstraction so the next feature can implement the same trait.
 
 ## Standards
 
 - Rust 1.91+, edition 2024. `rust-toolchain.toml` tracks stable. Vendored Lua needs a C compiler.
-- Rust 2018+ module layout (`foo.rs` + `foo/*.rs`); never `mod.rs`.
+- Rust 2018+ module layout (`foo.rs` + `foo/*.rs`); never `mod.rs`. `crates/lazyhand-cli/src/remote/mod.rs` is legacy; do not copy it.
+- Keep production files cohesive. When a non-test file grows past about 600–800 lines, split it along a clear responsibility boundary instead of appending to it.
 - Tight `pub(crate)`; prefer `std` and existing dependencies.
-- No narrative comments. Minimal, high-signal tests.
+- No narrative comments.
 - Conventional Commits. PR titles are checked by `.github/workflows/pr-title.yml`. Small focused PRs.
+
+## Testing
+
+- Prefer integration and end-to-end tests over redundant, low-signal unit tests.
+- Cover each behavior with a few representative good inputs and a few representative bad or edge inputs. Do not repeat the same assertion across tests.
+- Share helpers and fixtures (`lazyhand-testkit`, crate test modules) instead of copying setup.
 
 ## Issue workflow
 
