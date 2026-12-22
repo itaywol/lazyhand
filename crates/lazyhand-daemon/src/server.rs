@@ -13,8 +13,8 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use indexmap::IndexMap;
 use lazyhand_format::{
-    ApprovalChannelSetting, LoadedDaemonFile, SecretsConfig, Workspace, headless_approval_warning,
-    load_daemon_file, secret_chain_plan, secrets_from_toml,
+    ApprovalChannelSetting, ApprovalsConfig, DaemonConfig, LoadedDaemonFile, SecretsConfig,
+    Workspace, headless_approval_warning, load_daemon_file, secret_chain_plan, secrets_from_toml,
 };
 use lazyhand_policy::{
     ApprovalChannel, ApprovalOutcome, ApprovalScope, AutoChannel, CompositeInteractionChannel,
@@ -127,7 +127,7 @@ pub fn ensure_bind_allowed(addr: &SocketAddr, methods: &[String]) -> Result<(), 
 }
 
 pub async fn serve(options: DaemonOptions) -> Result<RunningDaemon, DaemonError> {
-    let loaded = load_config(options.config)?;
+    let (loaded, config_found) = load_config(options.config)?;
     let bind = options
         .bind
         .clone()
@@ -155,8 +155,11 @@ pub async fn serve(options: DaemonOptions) -> Result<RunningDaemon, DaemonError>
             state_dir.display()
         ))
     })?;
-    let roots = resolve_roots(&loaded, &state_dir)?;
+    let roots = resolve_roots(&loaded, &state_dir, config_found)?;
     let registry = HarnessRegistry::start(roots, state_dir.clone()).map_err(DaemonError::Config)?;
+    if registry.current().entries.is_empty() {
+        eprintln!("no harnesses configured; add a root with POST /v1/registry/roots");
+    }
     let events = Arc::new(EventLog::new(state_dir.join("events")));
     let approvals = ApprovalHub::new();
     let (user_cfg, _) =
@@ -865,7 +868,7 @@ fn read_secrets_file(path: &Path) -> Result<Option<SecretsConfig>, String> {
     secrets_from_toml(&text)
 }
 
-fn load_config(config: Option<PathBuf>) -> Result<LoadedDaemonFile, DaemonError> {
+fn load_config(config: Option<PathBuf>) -> Result<(LoadedDaemonFile, bool), DaemonError> {
     let path = if let Some(path) = config {
         if !path.is_file() {
             return Err(DaemonError::Config(format!(
@@ -883,11 +886,18 @@ fn load_config(config: Option<PathBuf>) -> Result<LoadedDaemonFile, DaemonError>
     {
         path
     } else {
-        return Err(DaemonError::Config(
-            "no lazyhand.toml found; pass --config or run inside a workspace".into(),
+        let directory = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        return Ok((
+            LoadedDaemonFile {
+                path: directory.join("lazyhand.toml"),
+                directory,
+                config: DaemonConfig::default(),
+                approvals: ApprovalsConfig::default(),
+            },
+            false,
         ));
     };
-    load_daemon_file(&path).map_err(DaemonError::Config)
+    Ok((load_daemon_file(&path).map_err(DaemonError::Config)?, true))
 }
 
 fn resolve_state_dir(loaded: &LoadedDaemonFile) -> PathBuf {
@@ -909,12 +919,17 @@ fn resolve_state_dir(loaded: &LoadedDaemonFile) -> PathBuf {
 fn resolve_roots(
     loaded: &LoadedDaemonFile,
     state_dir: &Path,
+    config_found: bool,
 ) -> Result<Vec<WatchedRoot>, DaemonError> {
     let specs = loaded.config.roots.clone().unwrap_or_else(|| {
-        vec![lazyhand_format::DaemonRootConfig {
-            id: "workspace".into(),
-            path: ".".into(),
-        }]
+        if config_found {
+            vec![lazyhand_format::DaemonRootConfig {
+                id: "workspace".into(),
+                path: ".".into(),
+            }]
+        } else {
+            Vec::new()
+        }
     });
     let mut roots = Vec::new();
     for spec in specs {

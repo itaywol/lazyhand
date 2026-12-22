@@ -193,8 +193,9 @@ impl RunService {
             return Err(StartError::Quarantined(entry.id));
         }
         let id = new_run_id();
-        let stored_inputs = redact_json_value(
+        let stored_inputs = mask_run_inputs(
             &self.inner.redactor,
+            &entry.inputs,
             serde_json::to_value(&inputs).unwrap_or(Value::Null),
         );
         self.admit(RunRecord {
@@ -256,7 +257,10 @@ impl RunService {
                         run_id: Some(run_id.clone()),
                         approval_channel: approval_override,
                         terminal_channel: Some(terminal_channel),
-                        event_sinks: vec![Arc::new(DaemonEventSink { events })],
+                        event_sinks: vec![Arc::new(DaemonEventSink {
+                            events,
+                            run_id: run_id.clone(),
+                        })],
                         ..Default::default()
                     },
                 )
@@ -614,12 +618,37 @@ impl RunService {
 
 struct DaemonEventSink {
     events: Arc<EventLog>,
+    run_id: String,
 }
 
 impl EventSink for DaemonEventSink {
     fn emit(&self, event: &WorkflowEvent) -> Result<(), TelemetryError> {
+        if event.event == lazyhand_telemetry::EventKind::RunFinished && event.run_id == self.run_id
+        {
+            return Ok(());
+        }
         self.events.append(event)
     }
+}
+
+fn mask_run_inputs(redactor: &Redactor, schema: &Value, mut inputs: Value) -> Value {
+    if let Some(object) = inputs.as_object_mut()
+        && let Some(properties) = schema.get("properties").and_then(Value::as_object)
+    {
+        for (name, spec) in properties {
+            if spec.get("sensitive").and_then(Value::as_bool) != Some(true) {
+                continue;
+            }
+            let Some(value) = object.get_mut(name) else {
+                continue;
+            };
+            if let Some(text) = value.as_str() {
+                redactor.register_sensitive(text);
+            }
+            *value = json!("[sensitive]");
+        }
+    }
+    redact_json_value(redactor, inputs)
 }
 
 fn new_run_id() -> String {

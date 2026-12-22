@@ -7,6 +7,7 @@ use clap::Args;
 #[derive(Args)]
 pub(crate) struct DaemonArgs {
     /// Path to lazyhand.toml. Defaults to the workspace file, then the user config.
+    /// If neither exists, the daemon starts with default settings and an empty catalog.
     #[arg(long)]
     pub(crate) config: Option<PathBuf>,
 
