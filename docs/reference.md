@@ -215,13 +215,14 @@ A non-loopback `bind` address is refused unless `[daemon.auth].methods` lists at
 
 Each root is a workspace directory or a single harness directory. The catalog reloads when a harness is added, edited, or removed. `POST /v1/registry/roots` adds a root and writes it to `state_dir/roots.json` without changing `lazyhand.toml`. Canonical harness ids are `<root_id>/<harness_name>`. A bare name resolves when it is unique across roots. Otherwise `POST /v1/runs` returns `409` and lists the matching canonical ids.
 
-Starting a run copies the harness into `state_dir/snapshots/<run_id>` and executes that copy. A later edit does not change the in-flight run. Catalog entries include `trust`: `trusted` or `quarantined`.
+Starting a run copies the harness into `state_dir/snapshots/<run_id>` and executes that copy. A later edit does not change the in-flight run. Catalog entries include `trust`: `trusted` or `quarantined`. Each input schema property includes `default` when the manifest sets one, and `sensitive` when the input is sensitive. A sensitive input never includes its default value; `has_default` is set when a default exists. `GET /v1/harnesses/{id}/graph` returns the expanded workflow graph for a trusted harness. The route uses a catch-all because canonical ids contain `/`. An unknown id returns `404`. A harness with a `load_error`, or one that is quarantined, is refused the same way a run is refused.
 
 `GET /v1/health` does not require authentication. Other routes require the scope in parentheses. Send `Authorization: Bearer <token>` when `bearer` is configured.
 
 | Method | Path | Scope |
 | --- | --- | --- |
 | GET | `/v1/harnesses` | `harnesses:read` |
+| GET | `/v1/harnesses/{id}/graph` | `harnesses:read` |
 | POST | `/v1/runs` | `runs:write` |
 | GET | `/v1/runs` | `runs:read` |
 | GET | `/v1/runs/{id}` | `runs:read` |
