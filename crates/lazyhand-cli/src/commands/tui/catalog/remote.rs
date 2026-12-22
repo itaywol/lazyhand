@@ -63,7 +63,7 @@ impl Catalog {
         url: url::Url,
         token: Option<String>,
         single: bool,
-        secrets: impl Fn() -> Result<Arc<dyn SecretProvider>> + Send + 'static,
+        secrets: fn() -> Result<Arc<dyn SecretProvider>>,
     ) -> Self {
         let (tx, rx) = mpsc::channel(1);
         tokio::spawn(async move {
