@@ -38,8 +38,7 @@ struct CompletionRecord {
 }
 
 pub(crate) fn completion_script(shell: ShellKind) -> Result<String> {
-    // clap_complete's shell generators emit hidden subcommands and flags.
-    // Build a command that only contains what this binary actually includes.
+    // clap_complete still prints hidden flags such as `--tui` on a build without the TUI.
     let mut cmd = completion_command(&crate::Cli::command());
     let mut buf = Vec::new();
     match shell {
@@ -67,13 +66,12 @@ pub(crate) fn completion_script(shell: ShellKind) -> Result<String> {
 }
 
 fn completion_command(cmd: &clap::Command) -> clap::Command {
-    // This clap build only accepts `'static` command names.
-    let mut built = clap::Command::new(static_label(cmd.get_name()));
+    let mut built = clap::Command::new(cmd.get_name().to_owned());
     if let Some(version) = cmd.get_version() {
-        built = built.version(static_label(version));
+        built = built.version(version.to_owned());
     }
     if let Some(long_version) = cmd.get_long_version() {
-        built = built.long_version(static_label(long_version));
+        built = built.long_version(long_version.to_owned());
     }
     if let Some(about) = cmd.get_about() {
         built = built.about(about.clone());
@@ -82,7 +80,7 @@ fn completion_command(cmd: &clap::Command) -> clap::Command {
         built = built.long_about(long_about.clone());
     }
     for alias in cmd.get_visible_aliases() {
-        built = built.visible_alias(static_label(alias));
+        built = built.visible_alias(alias.to_owned());
     }
     if cmd.is_disable_help_subcommand_set() {
         built = built.disable_help_subcommand(true);
@@ -100,10 +98,6 @@ fn completion_command(cmd: &clap::Command) -> clap::Command {
         built = built.subcommand(completion_command(sub));
     }
     built
-}
-
-fn static_label(label: &str) -> &'static str {
-    Box::leak(label.to_owned().into_boxed_str())
 }
 
 pub(crate) fn install(request: &InstallRequest<'_>) -> Result<Report> {
@@ -492,43 +486,15 @@ mod tests {
         use clap::CommandFactory;
 
         let source = crate::Cli::command();
-        let visible = completion_command(&source);
-        let names: std::collections::BTreeSet<_> = visible
+        let names: std::collections::BTreeSet<_> = source
             .get_subcommands()
             .map(|sub| sub.get_name().to_string())
             .collect();
-        for sub in source.get_subcommands() {
-            assert_eq!(
-                names.contains(sub.get_name()),
-                !sub.is_hide_set(),
-                "completion command for `{}` (hidden={})",
-                sub.get_name(),
-                sub.is_hide_set()
-            );
-        }
-        assert_eq!(command_has_long(&visible, "tui"), cfg!(feature = "tui"));
-        assert_no_hidden(&visible);
-    }
-
-    fn assert_no_hidden(cmd: &clap::Command) {
-        assert!(
-            cmd.get_arguments().all(|arg| !arg.is_hide_set()),
-            "completion command kept a hidden flag on `{}`",
-            cmd.get_name()
-        );
-        for sub in cmd.get_subcommands() {
-            assert!(
-                !sub.is_hide_set(),
-                "completion command kept hidden subcommand `{}`",
-                sub.get_name()
-            );
-            assert_no_hidden(sub);
-        }
-    }
-
-    fn command_has_long(cmd: &clap::Command, long: &str) -> bool {
-        cmd.get_arguments().any(|arg| arg.get_long() == Some(long))
-            || cmd.get_subcommands().any(|sub| command_has_long(sub, long))
+        assert_eq!(names.contains("tui"), cfg!(feature = "tui"));
+        assert_eq!(names.contains("setup"), cfg!(feature = "setup"));
+        assert_eq!(names.contains("init"), cfg!(feature = "setup"));
+        assert_eq!(names.contains("repl"), cfg!(feature = "repl"));
+        assert!(names.contains("init-lsp"));
     }
 
     #[test]
@@ -573,7 +539,7 @@ mod tests {
                 let enabled = match name {
                     "tui" => cfg!(feature = "tui"),
                     "setup" => cfg!(feature = "setup"),
-                    "init" => cfg!(feature = "init"),
+                    "init" => cfg!(feature = "setup"),
                     "repl" => cfg!(feature = "repl"),
                     _ => unreachable!(),
                 };

@@ -2,6 +2,7 @@ use std::io::IsTerminal;
 use std::process::ExitCode;
 
 use clap::Parser;
+use clap::error::{ContextKind, ContextValue, ErrorKind};
 use lazyhand_cli::{
     Cli, cwd_can_open_workspace, dispatch, maybe_print_help_mascot, missing_workspace_help_for_cwd,
 };
@@ -12,7 +13,7 @@ async fn main() -> ExitCode {
         if cwd_can_open_workspace() {
             #[cfg(feature = "tui")]
             {
-                return exit_from(Cli::parse_from(["lazyhand", "tui"])).await;
+                return exit_from(parse_cli(["lazyhand", "tui"])).await;
             }
         } else {
             println!("{}", missing_workspace_help_for_cwd());
@@ -20,13 +21,41 @@ async fn main() -> ExitCode {
         }
     }
     maybe_print_help_mascot();
-    exit_from(Cli::parse()).await
+    exit_from(parse_cli(std::env::args_os())).await
 }
 
 fn bare_terminal() -> bool {
     std::env::args_os().len() == 1
         && std::io::stdin().is_terminal()
         && std::io::stdout().is_terminal()
+}
+
+fn parse_cli<I, T>(args: I) -> Cli
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString> + Clone,
+{
+    match Cli::try_parse_from(args) {
+        Ok(cli) => cli,
+        Err(err) => {
+            if let Some(message) = excluded_invocation(&err) {
+                eprintln!("Error: {message}");
+                std::process::exit(1);
+            }
+            err.exit();
+        }
+    }
+}
+
+fn excluded_invocation(err: &clap::Error) -> Option<String> {
+    if err.kind() != ErrorKind::InvalidSubcommand {
+        return None;
+    }
+    let name = match err.get(ContextKind::InvalidSubcommand)? {
+        ContextValue::String(name) => name.as_str(),
+        _ => return None,
+    };
+    lazyhand_cli::excluded_command_message(name)
 }
 
 async fn exit_from(cli: Cli) -> ExitCode {

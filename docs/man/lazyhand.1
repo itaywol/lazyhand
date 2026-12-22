@@ -175,7 +175,6 @@ and release binaries, enable
 .BR lua55 ,
 .BR tui ,
 .BR setup ,
-.BR init ,
 .BR repl ,
 .BR telegram ,
 and
@@ -190,9 +189,8 @@ and bare
 on a terminal.
 .B setup
 includes
-.BR setup .
-.B init
-includes
+.B setup
+and
 .BR init .
 .B repl
 includes
@@ -220,7 +218,7 @@ and from shell completions.
 Invoking one exits with an error:
 .PP
 .nf
-init is not included in this build (rebuild with --features init)
+init is not included in this build (rebuild with --features setup)
 .fi
 .SH ENVIRONMENT
 .TP

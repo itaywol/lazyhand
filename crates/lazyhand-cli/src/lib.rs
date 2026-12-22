@@ -12,7 +12,7 @@ use std::process::ExitCode;
 use anyhow::Result;
 
 pub use brand::maybe_print_help_mascot;
-pub use cli::Cli;
+pub use cli::{Cli, excluded_command_message};
 
 pub fn cwd_can_open_workspace() -> bool {
     commands::onboard::cwd_can_open_workspace()

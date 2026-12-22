@@ -24,12 +24,12 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test -p lazyhand-runtime --no-default-features --features lua54
-cargo test -p lazyhand-cli --no-default-features --features lua54,tui,setup,init,repl,telegram,onepassword
+cargo test -p lazyhand-cli --no-default-features --features lua54,tui,setup,repl,telegram,onepassword
 cargo run -p lazyhand-cli -- check examples/ci-issue-triage && cargo run -p lazyhand-cli -- test examples/ci-issue-triage
 for template in crates/lazyhand-cli/templates/*; do cargo run -p lazyhand-cli -- check "$template" && cargo run -p lazyhand-cli -- test "$template"; done
 ```
 
-CI runs formatting, clippy, the workspace tests, the lua54 feature tests, the example and template checks, and a `lazyhand-cli` feature matrix (`.github/workflows/ci.yml`). Default features are `lua55`, `tui`, `setup`, `init`, `repl`, `telegram`, and `onepassword`. The Lua 5.4 test command above keeps those optional features enabled. `cargo check -p lazyhand-cli --no-default-features --features lua55` is the minimal runner.
+CI runs formatting, clippy, the workspace tests, the lua54 feature tests, the example and template checks, and a `lazyhand-cli` feature matrix (`.github/workflows/ci.yml`). Default features are `lua55`, `tui`, `setup`, `repl`, `telegram`, and `onepassword`. The `setup` feature includes both `lazyhand setup` and `lazyhand init`. The Lua 5.4 test command above keeps those optional features enabled. `cargo check -p lazyhand-cli --no-default-features --features lua55` is the minimal runner.
 
 ## Standards
 

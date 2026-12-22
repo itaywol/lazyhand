@@ -43,7 +43,7 @@ pub(crate) fn lsp_files() -> Result<Vec<(&'static str, String)>> {
     ])
 }
 
-#[cfg_attr(not(any(feature = "setup", feature = "init")), allow(dead_code))]
+#[cfg_attr(not(feature = "setup"), allow(dead_code))]
 pub(crate) fn user_editor_files() -> Result<Vec<(&'static str, String)>> {
     Ok(lsp_files()?
         .into_iter()

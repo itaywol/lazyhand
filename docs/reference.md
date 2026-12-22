@@ -97,12 +97,12 @@ lazyhand providers doctor
 
 ## Build features
 
-`cargo build`, `cargo install`, Nix, and the release binaries use the default features: `lua55`, `tui`, `setup`, `init`, `repl`, `telegram`, and `onepassword`. That is the full CLI. A smaller binary can omit optional pieces:
+`cargo build`, `cargo install`, Nix, and the release binaries use the default features: `lua55`, `tui`, `setup`, `repl`, `telegram`, and `onepassword`. That is the full CLI. A smaller binary can omit optional pieces:
 
 ```bash
 cargo build -p lazyhand-cli --no-default-features --features lua55
 cargo build -p lazyhand-cli --no-default-features --features lua55,tui
-cargo build -p lazyhand-cli --no-default-features --features lua55,setup,init,repl
+cargo build -p lazyhand-cli --no-default-features --features lua55,setup,repl
 cargo build -p lazyhand-cli --no-default-features --features lua55,telegram,onepassword
 ```
 
@@ -111,17 +111,16 @@ Use `lua54` instead of `lua55` for the Lua 5.4 runtime. Do not enable both.
 | Feature | What it includes |
 | --- | --- |
 | `tui` | `lazyhand tui`, the interactive view of `lazyhand run`, and bare `lazyhand` opening the workspace on a terminal. Compiles `ratatui`, `crossterm`, `similar`, and `shlex`. |
-| `setup` | `lazyhand setup`. Compiles `cliclack`, shared with `init`. |
-| `init` | `lazyhand init`. Compiles `cliclack`, shared with `setup`. |
+| `setup` | `lazyhand setup` and `lazyhand init`. Compiles `cliclack`. |
 | `repl` | `lazyhand repl`. Compiles `rustyline`. |
 | `telegram` | Telegram approval and input prompts. Compiles `lazyhand-channels`. |
 | `onepassword` | The 1Password `op` secret backend. |
 
-`check`, `test`, `run`, `graph`, `trace`, `providers`, `completions`, `new`, `init-lsp`, `harness`, `grants`, `mcp`, `spec`, and `schema` stay in every build. `init-lsp` does not use `cliclack`; `lazyhand setup lsp` is the same writer behind the `setup` feature. `lazyhand new` still scaffolds a project without `cliclack`. The template picker and the `.vscode` prompt need `init` or `setup`.
+`check`, `test`, `run`, `graph`, `trace`, `providers`, `completions`, `new`, `init-lsp`, `harness`, `grants`, `mcp`, `spec`, and `schema` stay in every build. `init-lsp` does not use `cliclack`; `lazyhand setup lsp` is the same writer behind the `setup` feature. `lazyhand new` still scaffolds a project without `cliclack`. The template picker and the `.vscode` prompt need `setup`.
 
-Compiled-out commands stay hidden from `--help` and from `lazyhand completions`. Invoking one exits with an error such as `init is not included in this build (rebuild with --features init)`. `--no-tui` remains available so scripts keep working when `tui` is omitted. Passing `--tui` to a build without that feature exits with the same kind of error, and `lazyhand run` on a terminal uses the line-oriented runner.
+Compiled-out commands stay hidden from `--help` and from `lazyhand completions`. Invoking one exits with an error such as `init is not included in this build (rebuild with --features setup)`. `lazyhand help` for a command this build left out uses that same error. `--no-tui` remains available so scripts keep working when `tui` is omitted. Passing `--tui` to a build without that feature exits with the same kind of error, and `lazyhand run` on a terminal uses the line-oriented runner.
 
-A build without `telegram` still reads `[approvals.telegram]`. If that table sets `enabled = true`, the run exits with `Telegram approvals are not compiled into this lazyhand build`. A build without `onepassword` leaves the 1Password backend out; `lazyhand providers doctor` reports that it is not compiled in.
+A build without `telegram` still reads `[approvals.telegram]`. If that table sets `enabled = true`, the run exits with `Telegram approvals are not compiled into this lazyhand build`. A build without `onepassword` leaves the 1Password backend out. If `[secrets]` enables 1Password and a secret is missing, `lazyhand run` says that 1Password support is not compiled into this build. `lazyhand providers doctor` reports the same. Neither prints a secret reference.
 
 ## Container
 

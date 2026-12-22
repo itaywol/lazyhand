@@ -10,14 +10,14 @@ pub(crate) mod schema;
 
 #[cfg(feature = "setup")]
 use detect::EditorKind;
-#[cfg(feature = "init")]
+#[cfg(feature = "setup")]
 use detect::Environment;
-#[cfg(any(feature = "setup", feature = "init"))]
+#[cfg(feature = "setup")]
 use detect::ShellKind;
 
 pub(crate) struct Layout {
     pub(crate) home: PathBuf,
-    #[cfg_attr(not(any(feature = "setup", feature = "init")), allow(dead_code))]
+    #[cfg_attr(not(feature = "setup"), allow(dead_code))]
     pub(crate) config: PathBuf,
     pub(crate) lazyhand: PathBuf,
 }
@@ -46,7 +46,7 @@ impl Report {
         self.lines.push(line.into());
     }
 
-    #[cfg_attr(not(any(feature = "setup", feature = "init")), allow(dead_code))]
+    #[cfg_attr(not(feature = "setup"), allow(dead_code))]
     pub(crate) fn extend(&mut self, lines: impl IntoIterator<Item = String>) {
         self.lines.extend(lines);
     }
@@ -100,7 +100,7 @@ pub(crate) fn status_report(layout: &Layout) -> Report {
     report
 }
 
-#[cfg(feature = "init")]
+#[cfg(feature = "setup")]
 pub(crate) fn offer_machine_setup() {
     let layout = match Layout::from_env() {
         Ok(layout) => layout,
@@ -163,7 +163,7 @@ pub(crate) fn offer_workspace_vscode(dir: &std::path::Path, force: bool) {
     }
 }
 
-#[cfg(feature = "init")]
+#[cfg(feature = "setup")]
 fn install_shell(layout: &Layout, shell: ShellKind) {
     let profile = (shell == ShellKind::Powershell).then(|| powershell_profile(layout));
     match completions::install(&completions::InstallRequest {
@@ -179,7 +179,7 @@ fn install_shell(layout: &Layout, shell: ShellKind) {
     }
 }
 
-#[cfg(feature = "init")]
+#[cfg(feature = "setup")]
 fn apply_editors(layout: &Layout, env: &Environment) {
     match editors::apply_detected(layout, env, false, false) {
         Ok(report) => report.print(),
@@ -198,14 +198,14 @@ pub(crate) fn powershell_profile(layout: &Layout) -> PathBuf {
 }
 
 fn confirm_no(prompt: &str) -> Result<bool> {
-    #[cfg(any(feature = "init", feature = "setup"))]
+    #[cfg(feature = "setup")]
     {
         cliclack::confirm(prompt)
             .initial_value(false)
             .interact()
             .map_err(Into::into)
     }
-    #[cfg(not(any(feature = "init", feature = "setup")))]
+    #[cfg(not(feature = "setup"))]
     {
         let _ = prompt;
         Ok(false)

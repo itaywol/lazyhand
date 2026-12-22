@@ -270,7 +270,7 @@ fn setup_editors_merge_jsonc_and_uninstall_only_managed_keys() {
     assert!(!restored.contains("evenBetterToml"), "{restored}");
 }
 
-#[cfg(all(feature = "setup", feature = "init"))]
+#[cfg(feature = "setup")]
 #[test]
 fn setup_print_lsp_workspace_and_noninteractive_init_new() {
     let tmp = tempfile::tempdir().unwrap();
@@ -394,7 +394,7 @@ fn setup_print_lsp_workspace_and_noninteractive_init_new() {
     assert!(!vscode_settings(root).exists());
 }
 
-#[cfg(all(feature = "setup", feature = "init"))]
+#[cfg(feature = "setup")]
 fn spawn_ok() -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();

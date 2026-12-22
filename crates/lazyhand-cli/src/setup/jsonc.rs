@@ -1,4 +1,4 @@
-#![cfg_attr(not(any(feature = "setup", feature = "init")), allow(dead_code))]
+#![cfg_attr(not(feature = "setup"), allow(dead_code))]
 
 use anyhow::{Result, bail};
 use serde_json::Value;

@@ -43,7 +43,7 @@ fn help_lists_core_commands_and_only_compiled_optional_commands() {
         cfg!(feature = "setup"),
         "{help}"
     );
-    assert_eq!(help_lists(&help, "init"), cfg!(feature = "init"), "{help}");
+    assert_eq!(help_lists(&help, "init"), cfg!(feature = "setup"), "{help}");
     assert_eq!(help_lists(&help, "repl"), cfg!(feature = "repl"), "{help}");
 }
 
@@ -52,7 +52,7 @@ fn compiled_out_subcommands_explain_the_rebuild() {
     for (command, feature, enabled) in [
         ("tui", "tui", cfg!(feature = "tui")),
         ("setup", "setup", cfg!(feature = "setup")),
-        ("init", "init", cfg!(feature = "init")),
+        ("init", "setup", cfg!(feature = "setup")),
         ("repl", "repl", cfg!(feature = "repl")),
     ] {
         let message =
@@ -109,7 +109,7 @@ fn bash_completions_omit_compiled_out_commands() {
     for (name, enabled) in [
         ("tui", cfg!(feature = "tui")),
         ("setup", cfg!(feature = "setup")),
-        ("init", cfg!(feature = "init")),
+        ("init", cfg!(feature = "setup")),
         ("repl", cfg!(feature = "repl")),
         ("check", true),
         ("run", true),
@@ -125,16 +125,16 @@ fn bash_completions_omit_compiled_out_commands() {
 #[cfg(not(feature = "tui"))]
 #[test]
 fn compiled_out_tui_help_uses_the_rebuild_error() {
-    let output = lazyhand()
-        .args(["tui", "--help"])
-        .assert()
-        .failure()
-        .get_output()
-        .stderr
-        .clone();
-    let stderr = String::from_utf8(output).unwrap();
-    assert!(
-        stderr.contains("tui is not included in this build (rebuild with --features tui)"),
-        "{stderr}"
-    );
+    let message = "tui is not included in this build (rebuild with --features tui)";
+    for args in [["tui", "--help"], ["help", "tui"]] {
+        let output = lazyhand()
+            .args(args)
+            .assert()
+            .failure()
+            .get_output()
+            .stderr
+            .clone();
+        let stderr = String::from_utf8(output).unwrap();
+        assert!(stderr.contains(message), "{args:?}: {stderr}");
+    }
 }

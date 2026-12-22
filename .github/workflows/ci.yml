@@ -46,7 +46,7 @@ jobs:
         if: matrix.lua == 'lua54'
         run: |
           cargo test -p lazyhand-runtime --no-default-features --features lua54
-          cargo test -p lazyhand-cli --no-default-features --features lua54,tui,setup,init,repl,telegram,onepassword
+          cargo test -p lazyhand-cli --no-default-features --features lua54,tui,setup,repl,telegram,onepassword
       - name: Verify examples and project templates check and test
         if: matrix.lua == 'lua55'
         run: |
@@ -82,8 +82,8 @@ jobs:
             args: --no-default-features --features lua55
           - name: tui
             args: --no-default-features --features lua55,tui
-          - name: setup-init-repl
-            args: --no-default-features --features lua55,setup,init,repl
+          - name: setup-repl
+            args: --no-default-features --features lua55,setup,repl
           - name: telegram
             args: --no-default-features --features lua55,telegram
           - name: telegram-onepassword

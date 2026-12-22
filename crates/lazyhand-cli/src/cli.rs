@@ -1,11 +1,11 @@
-use clap::{Args, Parser, Subcommand};
+use clap::{Parser, Subcommand};
 
 use crate::commands::check::CheckArgs;
 use crate::commands::completions::CompletionsArgs;
 use crate::commands::grants::GrantsArgs;
 use crate::commands::graph::GraphArgs;
 use crate::commands::harness::HarnessArgs;
-#[cfg(feature = "init")]
+#[cfg(feature = "setup")]
 use crate::commands::init::InitArgs;
 use crate::commands::init_lsp::InitLspArgs;
 use crate::commands::mcp::McpArgs;
@@ -22,13 +22,6 @@ use crate::commands::trace::TraceArgs;
 #[cfg(feature = "tui")]
 use crate::commands::tui::TuiArgs;
 
-/// Arguments swallowed by a subcommand that this binary was built without.
-#[derive(Args, Default)]
-pub(crate) struct ExcludedArgs {
-    #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
-    _args: Vec<std::ffi::OsString>,
-}
-
 #[derive(Parser)]
 #[command(
     name = "lazyhand",
@@ -43,12 +36,8 @@ pub struct Cli {
 #[derive(Subcommand)]
 pub(crate) enum Commands {
     /// Configure the model provider, API key, and editor hints for this machine.
-    #[cfg(feature = "init")]
+    #[cfg(feature = "setup")]
     Init(InitArgs),
-    /// Configure the model provider, API key, and editor hints for this machine.
-    #[cfg(not(feature = "init"))]
-    #[command(hide = true, disable_help_flag = true)]
-    Init(ExcludedArgs),
 
     /// Create a project from a built-in template.
     New(NewArgs),
@@ -59,10 +48,6 @@ pub(crate) enum Commands {
     /// Install editor support, or report what is already set up.
     #[cfg(feature = "setup")]
     Setup(SetupArgs),
-    /// Install editor support, or report what is already set up.
-    #[cfg(not(feature = "setup"))]
-    #[command(hide = true, disable_help_flag = true)]
-    Setup(ExcludedArgs),
 
     /// Validate manifest.yaml, prompts, require() modules, and Lua syntax without executing the harness.
     Check(CheckArgs),
@@ -70,10 +55,6 @@ pub(crate) enum Commands {
     /// Explore workspace harnesses, run workflows, and review drafts and traces.
     #[cfg(feature = "tui")]
     Tui(TuiArgs),
-    /// Explore workspace harnesses, run workflows, and review drafts and traces.
-    #[cfg(not(feature = "tui"))]
-    #[command(hide = true, disable_help_flag = true)]
-    Tui(ExcludedArgs),
 
     /// Write a workflow graph, optionally projected from a recorded run.
     Graph(GraphArgs),
@@ -90,10 +71,6 @@ pub(crate) enum Commands {
     /// Interactive Lua REPL loaded with the harness environment in dry-run mode.
     #[cfg(feature = "repl")]
     Repl(ReplArgs),
-    /// Interactive Lua REPL loaded with the harness environment in dry-run mode.
-    #[cfg(not(feature = "repl"))]
-    #[command(hide = true, disable_help_flag = true)]
-    Repl(ExcludedArgs),
 
     /// Inspect and diagnose configured model providers.
     Providers(ProvidersArgs),
@@ -115,4 +92,22 @@ pub(crate) enum Commands {
 
     /// Pin or inspect MCP tool contracts.
     Mcp(McpArgs),
+}
+
+/// Feature that must be enabled to include `command`, when this build left it out.
+pub(crate) fn excluded_feature(command: &str) -> Option<&'static str> {
+    match command {
+        #[cfg(not(feature = "setup"))]
+        "init" | "setup" => Some("setup"),
+        #[cfg(not(feature = "tui"))]
+        "tui" => Some("tui"),
+        #[cfg(not(feature = "repl"))]
+        "repl" => Some("repl"),
+        _ => None,
+    }
+}
+
+pub fn excluded_command_message(command: &str) -> Option<String> {
+    excluded_feature(command)
+        .map(|feature| crate::commands::feature_excluded(command, feature).to_string())
 }

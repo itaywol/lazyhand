@@ -34,10 +34,10 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test -p lazyhand-runtime --no-default-features --features lua54
-cargo test -p lazyhand-cli --no-default-features --features lua54,tui,setup,init,repl,telegram,onepassword
+cargo test -p lazyhand-cli --no-default-features --features lua54,tui,setup,repl,telegram,onepassword
 cargo check -p lazyhand-cli --no-default-features --features lua55
 cargo check -p lazyhand-cli --no-default-features --features lua55,tui
-cargo check -p lazyhand-cli --no-default-features --features lua55,setup,init,repl
+cargo check -p lazyhand-cli --no-default-features --features lua55,setup,repl
 cargo check -p lazyhand-cli --no-default-features --features lua55,telegram
 cargo check -p lazyhand-cli --no-default-features --features lua55,telegram,onepassword
 cargo check -p lazyhand-cli

@@ -18,12 +18,11 @@ name = "lazyhand"
 path = "src/main.rs"
 
 [features]
-default = ["lua55", "tui", "setup", "init", "repl", "telegram", "onepassword"]
+default = ["lua55", "tui", "setup", "repl", "telegram", "onepassword"]
 lua55 = ["lazyhand-runtime/lua55", "lazyhand-testkit/lua55"]
 lua54 = ["lazyhand-runtime/lua54", "lazyhand-testkit/lua54"]
 tui = ["dep:ratatui", "dep:crossterm", "dep:similar", "dep:shlex"]
 setup = ["dep:cliclack"]
-init = ["dep:cliclack"]
 repl = ["dep:rustyline"]
 telegram = ["dep:lazyhand-channels"]
 onepassword = ["lazyhand-secrets/onepassword"]
