@@ -77,7 +77,7 @@ jobs:
             '{issue_content:$issue_content, labels:$labels, open_issues:$open_issues}' > /tmp/triage-input.json
 
           set +e
-          lazyhand run examples/ci-issue-triage --approve deny \
+          lazyhand run examples/ci-issue-triage/harnesses/ci-issue-triage --approve deny \
             --output json \
             --trace file:/tmp/triage-trace.jsonl \
             --input "$(cat /tmp/triage-input.json)" \

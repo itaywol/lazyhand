@@ -1,5 +1,5 @@
 [workspace]
-harnesses = ["."]
+harnesses = ["harnesses/*"]
 
 [approvals]
 channel = "deny"

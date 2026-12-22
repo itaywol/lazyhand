@@ -1,6 +1,6 @@
 # ci-issue-triage
 
-GitHub issue triage harness. Evolved with the Lazyhand self-evolving-workflow harness and promoted from `_drafts/ci-issue-triage`.
+GitHub issue triage workspace. The harness lives under `harnesses/ci-issue-triage/`. Evolved with the Lazyhand self-evolving-workflow harness and promoted from `_drafts/ci-issue-triage`.
 
 CI supplies untrusted issue text, repository label names, and open issues (`{number, title}`).
 The harness declares `grants: []` — no shell, filesystem, HTTP, MCP, or judge capabilities
@@ -18,7 +18,7 @@ cargo run -p lazyhand-cli -- check examples/ci-issue-triage
 cargo run -p lazyhand-cli -- test examples/ci-issue-triage
 
 # Live run (needs OPENROUTER_API_KEY; `lazyhand init --provider openrouter` writes the user config)
-cargo run -p lazyhand-cli -- run examples/ci-issue-triage --approve deny --input '{
+cargo run -p lazyhand-cli -- run examples/ci-issue-triage/harnesses/ci-issue-triage --approve deny --input '{
   "issue_content": "Crash on startup…",
   "labels": ["bug", "harness", "documentation", "duplicate", "invalid", "needs-info"],
   "open_issues": [{"number": 12, "title": "Startup crash on macOS"}]

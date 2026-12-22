@@ -23,7 +23,7 @@ t.test("routes to a matching promoted harness", function()
   t.mock.introspect({
     workspace = {
       harnesses = {
-        { name = "root", path = ".", version = "0.1.0", graph = {} },
+        { name = "root", path = "harnesses/root", version = "0.1.0", graph = {} },
         { name = "specialist", path = "harnesses/specialist", version = "0.1.0", graph = { nodes = 4 } },
       },
     },
@@ -59,7 +59,7 @@ end)
 
 t.test("explores and drafts a reusable harness when no specialist matches", function()
   t.mock.introspect({
-    workspace = { harnesses = { { name = "root", path = ".", version = "0.1.0", graph = {} } } },
+    workspace = { harnesses = { { name = "root", path = "harnesses/root", version = "0.1.0", graph = {} } } },
     run = { run_id = "run-1", steps = {}, usage = {}, grants = {} },
     spec = { lazyhand_version = "0.1.0", capabilities = {}, manifest = {} },
   })
@@ -106,7 +106,7 @@ t.test("recovers from delegated mcp.drift via explore and evolve", function()
   t.mock.introspect({
     workspace = {
       harnesses = {
-        { name = "root", path = ".", version = "0.1.0", graph = {} },
+        { name = "root", path = "harnesses/root", version = "0.1.0", graph = {} },
         { name = "issues", path = "harnesses/issues", version = "0.1.0", graph = { nodes = 3 } },
       },
     },
@@ -165,7 +165,7 @@ end)
 
 t.test("routes build intent directly to evolve without a keyword prefix", function()
   t.mock.introspect({
-    workspace = { harnesses = { { name = "root", path = ".", version = "0.1.0", graph = {} } } },
+    workspace = { harnesses = { { name = "root", path = "harnesses/root", version = "0.1.0", graph = {} } } },
     spec = { lazyhand_version = "0.1.0", capabilities = {}, manifest = {} },
   })
   t.mock.judge("route", {
@@ -197,7 +197,7 @@ end)
 
 t.test("repairs a failing draft before succeeding", function()
   t.mock.introspect({
-    workspace = { harnesses = { { name = "root", path = ".", version = "0.1.0", graph = {} } } },
+    workspace = { harnesses = { { name = "root", path = "harnesses/root", version = "0.1.0", graph = {} } } },
     spec = { lazyhand_version = "0.1.0", capabilities = {}, manifest = {} },
   })
   t.mock.judge("route", {
@@ -241,7 +241,7 @@ end)
 
 t.test("recovers writes when evolve hits a length limit", function()
   t.mock.introspect({
-    workspace = { harnesses = { { name = "root", path = ".", version = "0.1.0", graph = {} } } },
+    workspace = { harnesses = { { name = "root", path = "harnesses/root", version = "0.1.0", graph = {} } } },
     spec = { lazyhand_version = "0.1.0", capabilities = {}, manifest = {} },
   })
   t.mock.judge("route", {
@@ -274,7 +274,7 @@ end)
 
 t.test("fails visibly when draft validation still fails after two repairs", function()
   t.mock.introspect({
-    workspace = { harnesses = { { name = "root", path = ".", version = "0.1.0", graph = {} } } },
+    workspace = { harnesses = { { name = "root", path = "harnesses/root", version = "0.1.0", graph = {} } } },
     spec = { lazyhand_version = "0.1.0", capabilities = {}, manifest = {} },
   })
   t.mock.judge("route", {
@@ -327,7 +327,7 @@ end)
 
 t.test("runs tests alongside loadable check errors so one repair fixes both", function()
   t.mock.introspect({
-    workspace = { harnesses = { { name = "root", path = ".", version = "0.1.0", graph = {} } } },
+    workspace = { harnesses = { { name = "root", path = "harnesses/root", version = "0.1.0", graph = {} } } },
     spec = { lazyhand_version = "0.1.0", capabilities = {}, manifest = {} },
   })
   t.mock.judge("route", {
@@ -376,7 +376,7 @@ end)
 
 t.test("grants one test-repair round after two unloadable check repairs", function()
   t.mock.introspect({
-    workspace = { harnesses = { { name = "root", path = ".", version = "0.1.0", graph = {} } } },
+    workspace = { harnesses = { { name = "root", path = "harnesses/root", version = "0.1.0", graph = {} } } },
     spec = { lazyhand_version = "0.1.0", capabilities = {}, manifest = {} },
   })
   t.mock.judge("route", {

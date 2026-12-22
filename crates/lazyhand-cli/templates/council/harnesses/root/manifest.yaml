@@ -1,15 +1,14 @@
-# yaml-language-server: $schema=./manifest.schema.json
+# yaml-language-server: $schema=../../manifest.schema.json
 schema: lazyhand/1
 name: root
 version: 0.1.0
-description: Generate two candidates and pick the winner with a short rationale.
+description: Gather three independent views and synthesize one verdict.
 
 inputs:
-  task: { type: string, required: true, description: Task for the candidate passes. }
+  task: { type: string, required: true, description: Question for the council. }
 
 outputs:
-  winner: { type: string }
-  result: { type: string }
+  verdict: { type: string }
   rationale: { type: string }
 
 limits:
