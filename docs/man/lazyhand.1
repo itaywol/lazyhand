@@ -19,12 +19,15 @@ On a terminal, bare
 .B lazyhand
 opens the interactive workspace when the
 .B tui
-feature is compiled in.
+feature is compiled in, including when no harness is loaded.
 Default builds include it.
 Piped or non-TTY invocations print command usage instead.
 A build without
 .B tui
 prints command usage instead of opening the workspace.
+When that build is used in a folder with no workspace or harness, bare
+.B lazyhand
+prints the next-step help.
 .SH COMMANDS
 .TP
 .B daemon
@@ -50,6 +53,18 @@ Configure the model provider, API key, and editor hints for this machine.
 .TP
 .B new
 Create a project.
+The harness is written under
+.I harnesses/
+and named from the project directory.
+Other characters become
+.BR \- ,
+then leading and trailing
+.B \-
+are removed.
+.B new
+prints the harness name.
+.B [workspace].default
+selects that harness from the project folder.
 .TP
 .B completions
 Print or install shell completions.

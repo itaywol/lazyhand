@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use indexmap::IndexMap;
-use lazyhand_format::HarnessPackage;
+use lazyhand_format::{HarnessPackage, Workspace};
 use lazyhand_policy::{ApprovalChannel, InteractionChannel};
 use lazyhand_runtime::{RunOptions, RunStatus, Runtime};
 use lazyhand_secrets::Redactor;
@@ -261,6 +261,7 @@ impl RunService {
                             events,
                             run_id: run_id.clone(),
                         })],
+                        workspace: Workspace::discover(&entry.dir),
                         ..Default::default()
                     },
                 )

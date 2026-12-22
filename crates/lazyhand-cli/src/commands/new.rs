@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, ValueEnum};
-use lazyhand_format::{DRAFTS_DIR, RUNS_DIR};
+use lazyhand_format::{DRAFTS_DIR, HARNESSES_DIR, RUNS_DIR, validate_harness_name};
 use lazyhand_providers::{ProviderKind, UserConfig};
 
 use crate::commands::check::{self, CheckArgs};
@@ -569,6 +569,9 @@ pub(crate) async fn execute(args: NewArgs) -> Result<ExitCode> {
         );
     }
 
+    let harness_name = harness_name_for_project(&args.dir)?;
+    let harness_rel = PathBuf::from(HARNESSES_DIR).join(&harness_name);
+
     let mut planned = Vec::new();
     let sources = template_files(template);
     for &(rel, raw) in sources {
@@ -576,7 +579,8 @@ pub(crate) async fn execute(args: NewArgs) -> Result<ExitCode> {
         if rel == "lazyhand.toml" {
             content = crate::setup::schema::ensure_schema_header(&content, !args.no_lsp);
         }
-        planned.push((PathBuf::from(rel), content));
+        content = apply_harness_name(rel, content, &harness_name);
+        planned.push((scaffold_rel(rel, &harness_rel), content));
     }
     if !args.no_lsp {
         for (name, content) in init_lsp::lsp_files()? {
@@ -601,6 +605,8 @@ pub(crate) async fn execute(args: NewArgs) -> Result<ExitCode> {
 
     std::fs::create_dir_all(&args.dir)
         .with_context(|| format!("failed to create `{}`", args.dir.display()))?;
+    std::fs::create_dir_all(args.dir.join(&harness_rel))
+        .with_context(|| format!("failed to create `{}`", harness_rel.display()))?;
     let dirs = match template {
         ProjectTemplate::SelfEvolvingWorkflow => &[DRAFTS_DIR, RUNS_DIR][..],
         _ => &[RUNS_DIR][..],
@@ -619,20 +625,22 @@ pub(crate) async fn execute(args: NewArgs) -> Result<ExitCode> {
     }
 
     println!(
-        "Created {} project in `{}` (provider: {})",
+        "Created {} project in `{}` (provider: {}, harness: {})",
         template_name(template),
         args.dir.display(),
-        scaffold.alias
+        scaffold.alias,
+        harness_name
     );
 
+    let harness_dir = args.dir.join(&harness_rel);
     let check_code = check::execute(CheckArgs {
-        dir: Some(args.dir.clone()),
+        dir: Some(harness_dir.clone()),
         watch: false,
         no_clear: false,
     })
     .await?;
     let test_code = test::execute(TestArgs {
-        dir: Some(args.dir.clone()),
+        dir: Some(harness_dir),
     })
     .await?;
     let failed = check_code != ExitCode::SUCCESS || test_code != ExitCode::SUCCESS;
@@ -944,6 +952,98 @@ fn ready_command(dir: &Path, template: ProjectTemplate) -> String {
     }
 }
 
+fn scaffold_rel(rel: &str, harness_rel: &Path) -> PathBuf {
+    match rel {
+        "lazyhand.toml" | ".gitignore" | "README.md" => PathBuf::from(rel),
+        _ => harness_rel.join(rel),
+    }
+}
+
+fn apply_harness_name(rel: &str, content: String, name: &str) -> String {
+    let mut content = content.replace("name: root", &format!("name: {name}"));
+    if rel == "manifest.yaml" {
+        content = content.replace(
+            "$schema=./manifest.schema.json",
+            "$schema=../../manifest.schema.json",
+        );
+    }
+    if rel == "lazyhand.toml" && !content.contains("\ndefault = ") {
+        content = content.replacen(
+            "promote_to = \"harnesses\"",
+            &format!("promote_to = \"harnesses\"\ndefault = \"{name}\""),
+            1,
+        );
+    }
+    if rel == "harness.lua" {
+        content = content.replace("item.name ~= \"root\"", &format!("item.name ~= \"{name}\""));
+    }
+    if rel.ends_with(".test.lua") {
+        content = content.replace("name = \"root\"", &format!("name = \"{name}\""));
+        content = content.replace(
+            "path = \".\"",
+            &format!("path = \"{HARNESSES_DIR}/{name}\""),
+        );
+    }
+    content
+}
+
+fn harness_name_for_project(dir: &Path) -> Result<String> {
+    let resolved = if dir.as_os_str().is_empty() || dir == Path::new(".") {
+        std::env::current_dir().context("cannot resolve the current directory")?
+    } else if dir.is_absolute() {
+        dir.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .context("cannot resolve the current directory")?
+            .join(dir)
+    };
+    let raw = resolved
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty() && *name != "." && *name != "..")
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "cannot derive a harness name from project path `{}`",
+                dir.display()
+            )
+        })?;
+    sanitize_harness_name(raw)
+}
+
+fn sanitize_harness_name(raw: &str) -> Result<String> {
+    let mut out = String::new();
+    let mut pending_dash = false;
+    for c in raw.chars() {
+        if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+            if pending_dash && !out.is_empty() && !out.ends_with('-') {
+                out.push('-');
+            }
+            out.push(c);
+            pending_dash = false;
+        } else {
+            pending_dash = true;
+        }
+    }
+    while out.starts_with('-') {
+        out.remove(0);
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.len() > 128 {
+        out.truncate(128);
+        while out.ends_with('-') {
+            out.pop();
+        }
+    }
+    validate_harness_name(&out).map_err(|_| {
+        anyhow::anyhow!(
+            "cannot derive a valid harness name from `{raw}`; use letters, digits, `_`, or `-`"
+        )
+    })?;
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1052,5 +1152,25 @@ mod tests {
         let empty = scaffold_from(&UserConfig::default(), None).unwrap();
         assert_eq!(empty.alias, "ollama");
         assert!(empty.include_provider_block);
+    }
+
+    #[test]
+    fn project_names_sanitize_to_valid_harness_names() {
+        assert_eq!(
+            sanitize_harness_name("my-workflows").unwrap(),
+            "my-workflows"
+        );
+        assert_eq!(sanitize_harness_name("My Project").unwrap(), "My-Project");
+        assert_eq!(sanitize_harness_name("a__b").unwrap(), "a__b");
+        assert_eq!(sanitize_harness_name("café").unwrap(), "caf");
+        assert_eq!(sanitize_harness_name("root").unwrap(), "root");
+        let hebrew = sanitize_harness_name("שלום").unwrap_err().to_string();
+        assert!(
+            hebrew.contains("cannot derive a valid harness name"),
+            "{hebrew}"
+        );
+        let err = sanitize_harness_name("!!!").unwrap_err().to_string();
+        assert!(err.contains("cannot derive a valid harness name"), "{err}");
+        assert!(err.contains("!!!"), "{err}");
     }
 }

@@ -108,6 +108,9 @@ impl Activity {
                 }
             } else {
                 lines.push(Line::from("No harness loaded").fg(ATTENTION));
+                lines.push(Line::from(
+                    "Create one with lazyhand new <name>, or open a workspace.",
+                ));
             }
             let inner = panel("Overview", BORDER).inner(area);
             if let Some(art) = crate::brand::idle_mascot(inner.width, inner.height, elapsed_ms) {

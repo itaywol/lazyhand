@@ -19,6 +19,8 @@ pub struct WorkspaceConfig {
     pub harnesses: Option<Vec<String>>,
     #[serde(default)]
     pub promote_to: Option<String>,
+    #[serde(default)]
+    pub default: Option<String>,
 }
 
 /// `[approvals].channel` in `lazyhand.toml`.

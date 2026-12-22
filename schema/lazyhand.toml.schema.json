@@ -22,6 +22,11 @@
           "type": "string",
           "minLength": 1,
           "description": "Directory for lazyhand harness promote."
+        },
+        "default": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Harness name used when a command is run from the project folder and no harness is named."
         }
       }
     },

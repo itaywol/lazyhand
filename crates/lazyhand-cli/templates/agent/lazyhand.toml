@@ -1,5 +1,5 @@
 [workspace]
-harnesses = [".", "harnesses/*"]
+harnesses = ["harnesses/*"]
 promote_to = "harnesses"
 
 [approvals]

@@ -125,8 +125,10 @@ impl App {
         self.status = "Ready".into();
         self.pkg = None;
         self.workflow.reset(None);
-        if self.catalog.remote && self.catalog.items.is_empty() {
-            self.status = "Empty catalog".into();
+        if self.catalog.items.is_empty() {
+            if self.catalog.remote {
+                self.status = "Empty catalog".into();
+            }
             return;
         }
         if let Some(meta) = self

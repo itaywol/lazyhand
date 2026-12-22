@@ -232,14 +232,19 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
     }
     if canvas {
         keys.push(bind(Enter, InspectNode, "inspect node"));
-    } else if browse && app.runnable() && app.view.focus != Focus::Workflow {
+    } else if browse
+        && app.view.focus != Focus::Workflow
+        && (app.runnable() || app.catalog.items.is_empty())
+    {
         keys.push(bind(
             Enter,
             Run,
             if app.inputs.has_fields() {
                 "edit inputs"
-            } else {
+            } else if app.pkg.is_some() {
                 "run"
+            } else {
+                "no harness loaded"
             },
         ));
     }
@@ -319,7 +324,7 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
             bind(Right, GraphLine(1), "graph down"),
         ]);
     }
-    if app.catalog.workspace.is_some() && !app.view.zoom {
+    if (app.catalog.workspace.is_some() || app.catalog.items.is_empty()) && !app.view.zoom {
         keys.push(bind(Char('b'), Sidebar, "toggle sidebar"));
     }
     if !app.view.zoom {
