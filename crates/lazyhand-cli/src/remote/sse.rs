@@ -1,7 +1,13 @@
 use std::collections::VecDeque;
-use std::time::Duration;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::task::{Context, Poll};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
+use eventsource_stream::Eventsource;
+use futures_util::StreamExt;
 use lazyhand_telemetry::{EventKind, WorkflowEvent};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -10,14 +16,8 @@ use super::{RemoteClient, StreamError};
 
 const INITIAL_BACKOFF: Duration = Duration::from_millis(200);
 const MAX_BACKOFF: Duration = Duration::from_secs(2);
-
-/// One server-sent event from `GET /v1/runs/{id}/events`.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct EventEnvelope {
-    pub id: Option<u64>,
-    pub event: String,
-    pub data: Value,
-}
+/// Daemon keep-alives are 15s. Three missed intervals means the connection is dead.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Parsed daemon stream event.
 ///
@@ -64,13 +64,24 @@ pub(crate) enum FollowItem {
     Event(Box<DaemonEvent>),
 }
 
+type EventStream = Pin<
+    Box<
+        dyn futures_util::Stream<
+                Item = Result<
+                    eventsource_stream::Event,
+                    eventsource_stream::EventStreamError<reqwest::Error>,
+                >,
+            > + Send,
+    >,
+>;
+
 pub(crate) struct EventFollow {
     client: RemoteClient,
     run_id: String,
     last_id: Option<u64>,
     cancel: CancellationToken,
-    response: Option<reqwest::Response>,
-    parser: SseParser,
+    stream: Option<EventStream>,
+    last_byte_ms: Arc<AtomicU64>,
     pending: VecDeque<DaemonEvent>,
     backoff: Duration,
     wait: bool,
@@ -89,8 +100,8 @@ impl EventFollow {
             run_id,
             last_id,
             cancel,
-            response: None,
-            parser: SseParser::default(),
+            stream: None,
+            last_byte_ms: Arc::new(AtomicU64::new(now_ms())),
             pending: VecDeque::new(),
             backoff: INITIAL_BACKOFF,
             wait: false,
@@ -110,16 +121,26 @@ impl EventFollow {
             if self.terminal {
                 return Ok(None);
             }
-            if self.response.is_none() {
+            if self.stream.is_none() {
                 if self.wait {
                     self.wait = false;
                     if !self.pause().await {
                         return Ok(None);
                     }
                 }
-                match self.client.open_events(&self.run_id, self.last_id).await {
+                let opened = tokio::select! {
+                    _ = self.cancel.cancelled() => return Ok(None),
+                    opened = self.client.open_events(&self.run_id, self.last_id) => opened,
+                };
+                match opened {
                     Ok(response) => {
-                        self.response = Some(response);
+                        self.last_byte_ms.store(now_ms(), Ordering::Relaxed);
+                        let last = Arc::clone(&self.last_byte_ms);
+                        let bytes = ActivityStream {
+                            inner: Box::pin(response.bytes_stream()),
+                            last_byte_ms: last,
+                        };
+                        self.stream = Some(Box::pin(bytes.eventsource()));
                         self.backoff = INITIAL_BACKOFF;
                         return Ok(Some(FollowItem::Connected));
                     }
@@ -132,22 +153,31 @@ impl EventFollow {
                     Err(err) => return Err(anyhow::anyhow!(err)),
                 }
             }
+            let idle = self.idle_remaining();
             let cancel = self.cancel.clone();
-            let Some(response) = self.response.as_mut() else {
+            let Some(stream) = self.stream.as_mut() else {
                 continue;
             };
-            let chunk = tokio::select! {
+            let next = tokio::select! {
                 _ = cancel.cancelled() => return Ok(None),
-                chunk = response.chunk() => chunk,
+                _ = tokio::time::sleep(idle) => None,
+                event = stream.next() => Some(event),
             };
-            match chunk {
-                Ok(Some(bytes)) => {
-                    let text = String::from_utf8_lossy(&bytes);
-                    self.pending.extend(self.parser.push(&text));
+            match next {
+                None => {
+                    if self.idle_remaining().is_zero() {
+                        self.drop_stream();
+                        self.wait = true;
+                        return Ok(Some(FollowItem::Reconnecting));
+                    }
                 }
-                Ok(None) | Err(_) => {
-                    self.response = None;
-                    self.parser.reset();
+                Some(Some(Ok(event))) => {
+                    if let Some(parsed) = parse_event(event) {
+                        self.pending.push_back(parsed);
+                    }
+                }
+                Some(Some(Err(_))) | Some(None) => {
+                    self.drop_stream();
                     if self.terminal {
                         return Ok(None);
                     }
@@ -167,6 +197,16 @@ impl EventFollow {
         }
     }
 
+    fn drop_stream(&mut self) {
+        self.stream = None;
+    }
+
+    fn idle_remaining(&self) -> Duration {
+        let last = self.last_byte_ms.load(Ordering::Relaxed);
+        let elapsed = now_ms().saturating_sub(last);
+        IDLE_TIMEOUT.saturating_sub(Duration::from_millis(elapsed))
+    }
+
     async fn pause(&mut self) -> bool {
         let delay = self.backoff;
         self.backoff = (self.backoff * 2).min(MAX_BACKOFF);
@@ -177,115 +217,98 @@ impl EventFollow {
     }
 }
 
-#[derive(Default)]
-struct SseParser {
-    buf: String,
+struct ActivityStream {
+    inner: Pin<Box<dyn futures_util::Stream<Item = Result<bytes::Bytes, reqwest::Error>> + Send>>,
+    last_byte_ms: Arc<AtomicU64>,
 }
 
-impl SseParser {
-    fn push(&mut self, chunk: &str) -> Vec<DaemonEvent> {
-        self.buf.push_str(chunk);
-        let mut events = Vec::new();
-        while let Some(index) = self.buf.find("\n\n") {
-            let block = self.buf[..index].to_string();
-            self.buf.drain(..index + 2);
-            if let Some(event) = parse_block(&block).and_then(EventEnvelope::into_daemon_event) {
-                events.push(event);
-            }
-        }
-        events
-    }
+impl futures_util::Stream for ActivityStream {
+    type Item = Result<bytes::Bytes, reqwest::Error>;
 
-    fn reset(&mut self) {
-        self.buf.clear();
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        match self.inner.as_mut().poll_next(cx) {
+            Poll::Ready(Some(Ok(bytes))) => {
+                self.last_byte_ms.store(now_ms(), Ordering::Relaxed);
+                Poll::Ready(Some(Ok(bytes)))
+            }
+            other => other,
+        }
     }
 }
 
-fn parse_block(block: &str) -> Option<EventEnvelope> {
-    let mut id = None;
-    let mut event = "message".to_string();
-    let mut data = String::new();
-    for line in block.lines() {
-        let line = line.trim_end_matches('\r');
-        if line.is_empty() || line.starts_with(':') {
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix("id:") {
-            id = rest.trim().parse().ok();
-        } else if let Some(rest) = line.strip_prefix("event:") {
-            event = rest.trim().to_string();
-        } else if let Some(rest) = line.strip_prefix("data:") {
-            if !data.is_empty() {
-                data.push('\n');
-            }
-            data.push_str(rest.strip_prefix(' ').unwrap_or(rest));
+fn parse_event(event: eventsource_stream::Event) -> Option<DaemonEvent> {
+    let data: Value = serde_json::from_str(&event.data).ok()?;
+    let sse_id = event.id.parse().unwrap_or(0);
+    match event.event.as_str() {
+        "interaction" => Some(DaemonEvent::Interaction { sse_id, data }),
+        "reset" => Some(DaemonEvent::Reset {
+            reason: data
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("retention")
+                .to_string(),
+        }),
+        _ => {
+            let event = serde_json::from_value(data).ok()?;
+            Some(DaemonEvent::Workflow { sse_id, event })
         }
     }
-    if data.is_empty() {
-        return None;
-    }
-    Some(EventEnvelope {
-        id,
-        event,
-        data: serde_json::from_str(&data).ok()?,
-    })
 }
 
-impl EventEnvelope {
-    fn into_daemon_event(self) -> Option<DaemonEvent> {
-        match self.event.as_str() {
-            "interaction" => Some(DaemonEvent::Interaction {
-                sse_id: self.id.unwrap_or(0),
-                data: self.data,
-            }),
-            "reset" => Some(DaemonEvent::Reset {
-                reason: self
-                    .data
-                    .get("reason")
-                    .and_then(Value::as_str)
-                    .unwrap_or("retention")
-                    .to_string(),
-            }),
-            _ => {
-                let event = serde_json::from_value(self.data).ok()?;
-                Some(DaemonEvent::Workflow {
-                    sse_id: self.id.unwrap_or(0),
-                    event,
-                })
-            }
-        }
-    }
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
 mod parse_tests {
-    use super::SseParser;
+    use super::parse_event;
 
     #[test]
-    fn parser_reads_workflow_interaction_reset_and_a_split_chunk() {
-        let mut parser = SseParser::default();
-        let first = parser.push(
-            "id: 4\ndata: {\"v\":1,\"seq\":4,\"ts_ms\":1,\"trace_id\":\"t\",\"run_id\":\"r\",\"span_id\":\"s\",\"parent_span_id\":null,\"event\":\"run.started\",\"data\":{}}\n\n\
-event: interaction\nid: 4\ndata: {\"request_id\":\"r-1\",\"kind\":\"user_input\"}\n\n\
-event: reset\ndata: {\"reason\":\"retention\"}\n\nid: 5\ndata: {\"v\":1",
-        );
-        assert_eq!(first.len(), 3);
+    fn parser_reads_workflow_interaction_and_reset() {
+        let workflow = parse_event(eventsource_stream::Event {
+            event: "message".into(),
+            data: r#"{"v":1,"seq":4,"ts_ms":1,"trace_id":"t","run_id":"r","span_id":"s","parent_span_id":null,"event":"run.started","data":{}}"#.into(),
+            id: "4".into(),
+            retry: None,
+        })
+        .unwrap();
         assert!(matches!(
-            first[0],
+            workflow,
             super::DaemonEvent::Workflow { sse_id: 4, .. }
         ));
+        let interaction = parse_event(eventsource_stream::Event {
+            event: "interaction".into(),
+            data: r#"{"request_id":"r-1","kind":"user_input"}"#.into(),
+            id: "3".into(),
+            retry: None,
+        })
+        .unwrap();
         assert!(matches!(
-            first[1],
-            super::DaemonEvent::Interaction { sse_id: 4, .. }
+            interaction,
+            super::DaemonEvent::Interaction { sse_id: 3, .. }
         ));
+        let reset = parse_event(eventsource_stream::Event {
+            event: "reset".into(),
+            data: r#"{"reason":"retention"}"#.into(),
+            id: String::new(),
+            retry: None,
+        })
+        .unwrap();
         assert!(matches!(
-            first[2],
+            reset,
             super::DaemonEvent::Reset { ref reason } if reason == "retention"
         ));
-        let rest = parser.push(
-            ",\"seq\":5,\"ts_ms\":2,\"trace_id\":\"t\",\"run_id\":\"r\",\"span_id\":\"s5\",\"parent_span_id\":null,\"event\":\"run.finished\",\"data\":{\"status\":\"ok\"}}\n\n",
-        );
-        assert!(rest[0].is_root_finished());
-        assert_eq!(rest[0].finish_status(), Some("ok"));
+        let finished = parse_event(eventsource_stream::Event {
+            event: "message".into(),
+            data: r#"{"v":1,"seq":5,"ts_ms":2,"trace_id":"t","run_id":"r","span_id":"s5","parent_span_id":null,"event":"run.finished","data":{"status":"interrupted"}}"#.into(),
+            id: "10".into(),
+            retry: None,
+        })
+        .unwrap();
+        assert!(finished.is_root_finished());
+        assert_eq!(finished.finish_status(), Some("interrupted"));
     }
 }

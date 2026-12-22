@@ -281,8 +281,15 @@ pub(crate) async fn execute_run(args: RunArgs) -> Result<ExitCode> {
         return Ok(ExitCode::FAILURE);
     }
     match status.as_deref() {
-        Some("ok") => Ok(ExitCode::SUCCESS),
-        _ => Ok(ExitCode::FAILURE),
+        Some("ok") | Some("succeeded") => Ok(ExitCode::SUCCESS),
+        Some(other) => {
+            eprintln!("run {other}");
+            Ok(ExitCode::FAILURE)
+        }
+        None => {
+            eprintln!("run ended without a finished status");
+            Ok(ExitCode::FAILURE)
+        }
     }
 }
 
@@ -295,6 +302,7 @@ pub(crate) async fn connect(url: &str, token: Option<&str>) -> Result<RemoteClie
 async fn logs(client: &RemoteClient, run_id: &str) -> Result<ExitCode> {
     let cancel = spawn_ctrl_c_token();
     let mut follow = client.follow(run_id, cancel.clone());
+    let mut status = None;
     while let Some(item) = follow.next().await? {
         if cancel.is_cancelled() {
             break;
@@ -303,6 +311,9 @@ async fn logs(client: &RemoteClient, run_id: &str) -> Result<ExitCode> {
             FollowItem::Connected => {}
             FollowItem::Reconnecting => eprintln!("reconnecting"),
             FollowItem::Event(event) => {
+                if event.is_root_finished() {
+                    status = event.finish_status().map(str::to_string);
+                }
                 println!("{}", serde_json::to_string(&event_value(&event)?)?);
                 if event.is_root_finished() {
                     break;
@@ -310,7 +321,18 @@ async fn logs(client: &RemoteClient, run_id: &str) -> Result<ExitCode> {
             }
         }
     }
-    Ok(ExitCode::SUCCESS)
+    match status.as_deref() {
+        Some("ok") | Some("succeeded") => Ok(ExitCode::SUCCESS),
+        Some(other) => {
+            eprintln!("run {other}");
+            Ok(ExitCode::FAILURE)
+        }
+        None if cancel.is_cancelled() => Ok(ExitCode::FAILURE),
+        None => {
+            eprintln!("run ended without a finished status");
+            Ok(ExitCode::FAILURE)
+        }
+    }
 }
 
 fn approve_body(

@@ -160,16 +160,18 @@ async fn drive_remote(
     let mut open_prompt: Option<(String, bool)> = None;
     loop {
         if cancel.is_cancelled() {
-            let _ = client.cancel(&run_id).await;
+            finish_cancel(&client, &run_id).await;
             let _ = tx.send(Update::Done(Ok((RunStatus::Cancelled, None))));
             return;
         }
         match follow.next().await {
             Ok(None) => {
                 if cancel.is_cancelled() {
-                    let _ = client.cancel(&run_id).await;
+                    finish_cancel(&client, &run_id).await;
                     let _ = tx.send(Update::Done(Ok((RunStatus::Cancelled, None))));
+                    return;
                 }
+                let _ = tx.send(Update::Done(finish_from_record(&client, &run_id).await));
                 return;
             }
             Ok(Some(FollowItem::Connected)) => {
@@ -194,45 +196,19 @@ async fn drive_remote(
                         .to_string();
                     let _ = tx.send(Update::Event(event));
                     if finished {
-                        let run_status = match status.as_str() {
-                            "ok" => RunStatus::Ok,
-                            "cancelled" => RunStatus::Cancelled,
-                            _ => RunStatus::Error,
-                        };
-                        let error = if run_status == RunStatus::Ok {
-                            None
-                        } else {
-                            client.run(&run_id).await.ok().and_then(|run| run.error)
-                        };
-                        let _ = tx.send(Update::Done(Ok((run_status, error))));
+                        let _ =
+                            tx.send(Update::Done(finish_status(&client, &run_id, &status).await));
                         return;
                     }
                 }
                 DaemonEvent::Interaction { data, .. } => {
-                    let Some(request_id) = data
-                        .get("request_id")
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                    else {
+                    let Ok(request) = serde_json::from_value::<InteractionRequest>(data) else {
                         continue;
                     };
+                    let request_id = request.request_id.clone();
                     if !prompted.insert(request_id.clone()) {
                         continue;
                     }
-                    let found = tokio::select! {
-                        _ = cancel.cancelled() => {
-                            let _ = client.cancel(&run_id).await;
-                            let _ = tx.send(Update::Done(Ok((RunStatus::Cancelled, None))));
-                            return;
-                        }
-                        found = find_approval(&client, &request_id) => found,
-                    };
-                    let Some(request) = found else {
-                        let _ = tx.send(Update::Notice(format!(
-                            "pending prompt `{request_id}` was not listed"
-                        )));
-                        continue;
-                    };
                     let is_approval =
                         matches!(request.payload, InteractionPayload::Approval { .. });
                     open_prompt = Some((request_id.clone(), is_approval));
@@ -281,24 +257,45 @@ fn resolved_prompt_id(event: &WorkflowEvent, open: Option<&(String, bool)>) -> O
 }
 
 #[cfg(feature = "remote")]
-async fn find_approval(
+async fn finish_cancel(client: &crate::remote::RemoteClient, run_id: &str) {
+    let _ = tokio::time::timeout(Duration::from_secs(2), client.cancel(run_id)).await;
+}
+
+#[cfg(feature = "remote")]
+async fn finish_from_record(
     client: &crate::remote::RemoteClient,
-    request_id: &str,
-) -> Option<InteractionRequest> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    loop {
-        if let Ok(pending) = client.approvals().await
-            && let Some(request) = pending
-                .into_iter()
-                .find(|request| request.request_id == request_id)
-        {
-            return Some(request);
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return None;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
+    run_id: &str,
+) -> Result<(RunStatus, Option<String>)> {
+    match client.run(run_id).await {
+        Ok(record) => finish_status(client, run_id, &record.status).await,
+        Err(err) => Err(err),
     }
+}
+
+#[cfg(feature = "remote")]
+async fn finish_status(
+    client: &crate::remote::RemoteClient,
+    run_id: &str,
+    status: &str,
+) -> Result<(RunStatus, Option<String>)> {
+    let run_status = match status {
+        "ok" | "succeeded" => RunStatus::Ok,
+        "cancelled" => RunStatus::Cancelled,
+        _ => RunStatus::Error,
+    };
+    let error = if status == "interrupted" {
+        Some("interrupted".into())
+    } else if run_status == RunStatus::Ok {
+        None
+    } else {
+        client
+            .run(run_id)
+            .await
+            .ok()
+            .and_then(|run| run.error)
+            .or_else(|| Some(status.to_string()))
+    };
+    Ok((run_status, error))
 }
 
 impl Drop for Live {

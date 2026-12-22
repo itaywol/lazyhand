@@ -30,7 +30,7 @@ lua54 = [
     "lazyhand-daemon?/lua54",
 ]
 daemon = ["dep:lazyhand-daemon"]
-remote = ["dep:reqwest"]
+remote = ["dep:reqwest", "dep:eventsource-stream", "dep:futures-util", "dep:url", "dep:bytes", "reqwest/stream"]
 telegram = ["dep:lazyhand-channels", "lazyhand-daemon?/telegram"]
 onepassword = ["lazyhand-secrets/onepassword", "lazyhand-daemon?/onepassword"]
 
@@ -55,7 +55,11 @@ lazyhand-runtime = { workspace = true, default-features = false }
 lazyhand-secrets.workspace = true
 lazyhand-telemetry.workspace = true
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "unstable-rendered-line-info"] }
+bytes = { version = "1.11.0", optional = true }
+eventsource-stream = { version = "0.2.3", optional = true }
+futures-util = { version = "0.3.31", optional = true }
 reqwest = { workspace = true, optional = true }
+url = { workspace = true, optional = true }
 rustyline.workspace = true
 serde.workspace = true
 serde_json.workspace = true

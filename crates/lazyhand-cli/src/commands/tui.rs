@@ -63,6 +63,7 @@ fn remote_meta(harness: &crate::remote::RemoteHarness) -> catalog::RemoteMeta {
         name: harness.name.clone(),
         description: harness.description.clone(),
         quarantined: harness.trust == "quarantined",
+        load_error: harness.load_error.clone(),
         inputs: harness.inputs.clone(),
     }
 }

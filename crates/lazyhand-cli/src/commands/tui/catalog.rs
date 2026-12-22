@@ -17,6 +17,7 @@ pub(super) struct RemoteMeta {
     pub name: String,
     pub description: Option<String>,
     pub quarantined: bool,
+    pub load_error: Option<String>,
     pub inputs: Value,
 }
 

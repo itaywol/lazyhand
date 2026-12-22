@@ -12,8 +12,9 @@ use lazyhand_policy::InteractionRequest;
 use lazyhand_secrets::Secret;
 use reqwest::header::{ACCEPT, AUTHORIZATION};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
+use url::Url;
 
 pub(crate) use sse::{DaemonEvent, EventFollow, FollowItem};
 pub(crate) use token::resolve_daemon_token;
@@ -24,7 +25,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Clone)]
 pub(crate) struct RemoteClient {
     http: reqwest::Client,
-    base: String,
+    base: Url,
     token: Option<Secret>,
 }
 
@@ -42,28 +43,25 @@ impl RemoteClient {
         let base = normalize_base(base)?;
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(24 * 60 * 60))
             .build()
             .context("failed to build daemon HTTP client")?;
         Ok(Self { http, base, token })
     }
 
     pub(crate) async fn health(&self) -> Result<Value> {
-        self.get_json("/v1/health").await
+        self.get_json_url(self.join(&["v1", "health"])?).await
     }
 
     pub(crate) async fn harnesses(&self) -> Result<Vec<RemoteHarness>> {
-        let body: Listed<RemoteHarness> = self.get_json("/v1/harnesses").await?;
-        Ok(body.harnesses)
+        self.listed("/v1/harnesses", "harnesses").await
     }
 
     pub(crate) async fn runs(&self) -> Result<Vec<RemoteRun>> {
-        let body: ListedRuns = self.get_json("/v1/runs").await?;
-        Ok(body.runs)
+        self.listed("/v1/runs", "runs").await
     }
 
     pub(crate) async fn run(&self, id: &str) -> Result<RemoteRun> {
-        self.get_json(&format!("/v1/runs/{id}")).await
+        self.get_json_url(self.join(&["v1", "runs", id])?).await
     }
 
     pub(crate) async fn start(
@@ -72,36 +70,32 @@ impl RemoteClient {
         inputs: IndexMap<String, Value>,
     ) -> Result<RemoteRun> {
         self.send_json(
-            self.authed(self.http.post(self.url("/v1/runs")))
+            self.authed(self.http.post(self.join(&["v1", "runs"])?))
                 .json(&json!({ "harness": harness, "inputs": inputs })),
         )
         .await
     }
 
     pub(crate) async fn cancel(&self, id: &str) -> Result<RemoteRun> {
-        self.send_json(self.authed(self.http.post(self.url(&format!("/v1/runs/{id}/cancel")))))
+        self.send_json(self.authed(self.http.post(self.join(&["v1", "runs", id, "cancel"])?)))
             .await
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) async fn approvals(&self) -> Result<Vec<InteractionRequest>> {
-        let body: ListedApprovals = self.get_json("/v1/approvals").await?;
-        Ok(body.approvals)
+        self.listed("/v1/approvals", "approvals").await
     }
 
     pub(crate) async fn answer(&self, request_id: &str, body: &Value) -> Result<Value> {
         self.send_json(
-            self.authed(
-                self.http
-                    .post(self.url(&format!("/v1/approvals/{request_id}"))),
-            )
-            .json(body),
+            self.authed(self.http.post(self.join(&["v1", "approvals", request_id])?))
+                .json(body),
         )
         .await
     }
 
     pub(crate) async fn roots(&self) -> Result<Vec<RemoteRoot>> {
-        let body: ListedRoots = self.get_json("/v1/registry/roots").await?;
-        Ok(body.roots)
+        self.listed("/v1/registry/roots", "roots").await
     }
 
     pub(crate) async fn add_root(
@@ -115,7 +109,7 @@ impl RemoteClient {
             body["trust"] = json!(trust);
         }
         self.send_json(
-            self.authed(self.http.post(self.url("/v1/registry/roots")))
+            self.authed(self.http.post(self.join(&["v1", "registry", "roots"])?))
                 .json(&body),
         )
         .await
@@ -126,7 +120,7 @@ impl RemoteClient {
             .dispatch(
                 self.authed(
                     self.http
-                        .delete(self.url(&format!("/v1/registry/roots/{id}"))),
+                        .delete(self.join(&["v1", "registry", "roots", id])?),
                 ),
             )
             .await?;
@@ -134,7 +128,7 @@ impl RemoteClient {
     }
 
     pub(crate) async fn reload(&self) -> Result<Value> {
-        self.send_json(self.authed(self.http.post(self.url("/v1/registry/reload"))))
+        self.send_json(self.authed(self.http.post(self.join(&["v1", "registry", "reload"])?)))
             .await
     }
 
@@ -157,11 +151,11 @@ impl RemoteClient {
         run_id: &str,
         last_id: Option<u64>,
     ) -> Result<reqwest::Response, StreamError> {
+        let url = self
+            .join(&["v1", "runs", run_id, "events"])
+            .map_err(|err| StreamError::fatal(err.to_string()))?;
         let mut request = self
-            .authed(
-                self.http
-                    .get(self.url(&format!("/v1/runs/{run_id}/events"))),
-            )
+            .authed(self.http.get(url))
             .header(ACCEPT, "text/event-stream");
         if let Some(id) = last_id {
             request = request.header("last-event-id", id.to_string());
@@ -177,6 +171,9 @@ impl RemoteClient {
             return Ok(response);
         }
         let body = response.text().await.unwrap_or_default();
+        if status.as_u16() == 404 {
+            return Err(StreamError::fatal(format!("run `{run_id}` was not found")));
+        }
         let message = format!("event stream returned {status}: {body}");
         if matches!(status.as_u16(), 408 | 429 | 500 | 502 | 503 | 504) {
             Err(StreamError::retry(message))
@@ -192,13 +189,38 @@ impl RemoteClient {
         }
     }
 
-    fn url(&self, path: &str) -> String {
-        format!("{}{path}", self.base)
+    fn join(&self, segments: &[&str]) -> Result<Url> {
+        let mut url = self.base.clone();
+        {
+            let mut path = url
+                .path_segments_mut()
+                .map_err(|_| anyhow::anyhow!("daemon url cannot be a base"))?;
+            path.pop_if_empty();
+            path.extend(segments);
+        }
+        Ok(url)
     }
 
     async fn get_json<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<T> {
-        self.send_json(self.authed(self.http.get(self.url(path))))
-            .await
+        let segments: Vec<&str> = path
+            .split('/')
+            .filter(|segment| !segment.is_empty())
+            .collect();
+        self.get_json_url(self.join(&segments)?).await
+    }
+
+    async fn get_json_url<T: for<'de> Deserialize<'de>>(&self, url: Url) -> Result<T> {
+        self.send_json(self.authed(self.http.get(url))).await
+    }
+
+    async fn listed<T: for<'de> Deserialize<'de>>(
+        &self,
+        path: &str,
+        field: &str,
+    ) -> Result<Vec<T>> {
+        let mut body: Map<String, Value> = self.get_json(path).await?;
+        let items = body.remove(field).unwrap_or(Value::Array(Vec::new()));
+        serde_json::from_value(items).with_context(|| format!("daemon response missing `{field}`"))
     }
 
     async fn dispatch(&self, request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
@@ -286,6 +308,8 @@ pub(crate) struct RemoteHarness {
     #[serde(default)]
     pub trust: String,
     #[serde(default)]
+    pub load_error: Option<String>,
+    #[serde(default)]
     pub content_hash: String,
 }
 
@@ -318,35 +342,15 @@ pub(crate) struct RemoteRoot {
     pub trust: String,
 }
 
-#[derive(Deserialize)]
-struct Listed<T> {
-    harnesses: Vec<T>,
-}
-
-#[derive(Deserialize)]
-struct ListedRuns {
-    runs: Vec<RemoteRun>,
-}
-
-#[derive(Deserialize)]
-struct ListedApprovals {
-    approvals: Vec<InteractionRequest>,
-}
-
-#[derive(Deserialize)]
-struct ListedRoots {
-    roots: Vec<RemoteRoot>,
-}
-
-fn normalize_base(base: &str) -> Result<String> {
-    let base = base.trim().trim_end_matches('/');
-    if !(base.starts_with("http://") || base.starts_with("https://")) {
+fn normalize_base(base: &str) -> Result<Url> {
+    let url = Url::parse(base.trim()).map_err(|_| anyhow::anyhow!("daemon url is invalid"))?;
+    if url.scheme() != "http" && url.scheme() != "https" {
         bail!("daemon url must start with http:// or https://");
     }
-    if base.contains(char::is_whitespace) {
+    if url.cannot_be_a_base() {
         bail!("daemon url is invalid");
     }
-    Ok(base.to_string())
+    Ok(url)
 }
 
 async fn expect_success(response: reqwest::Response) -> Result<String> {

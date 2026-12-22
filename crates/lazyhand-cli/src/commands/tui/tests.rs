@@ -979,6 +979,7 @@ fn enter_and_r_launch_a_remote_harness_without_a_local_package() {
                 name: harness.name,
                 description: harness.description,
                 quarantined: harness.trust == "quarantined",
+                load_error: harness.load_error,
                 inputs: harness.inputs,
             })
             .collect();
@@ -1121,6 +1122,7 @@ fn remote_prompt_closes_when_answered_elsewhere_or_expired() {
                 name: harness.name,
                 description: harness.description,
                 quarantined: harness.trust == "quarantined",
+                load_error: harness.load_error,
                 inputs: harness.inputs,
             })
             .collect();

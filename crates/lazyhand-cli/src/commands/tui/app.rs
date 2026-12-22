@@ -125,6 +125,10 @@ impl App {
             if meta.quarantined {
                 self.status = "Quarantined".into();
             }
+            if let Some(error) = meta.load_error.filter(|text| !text.trim().is_empty()) {
+                self.notice = error;
+                self.status = "Load error".into();
+            }
             if let Some(description) = meta.description.filter(|text| !text.trim().is_empty()) {
                 self.notice = description;
             }
@@ -160,6 +164,7 @@ impl App {
                             name: harness.name,
                             description: harness.description,
                             quarantined: harness.trust == "quarantined",
+                            load_error: harness.load_error,
                             inputs: harness.inputs,
                         })
                         .collect(),
@@ -265,7 +270,11 @@ impl App {
                     }
                     match result {
                         Ok((status, error)) => {
-                            self.status = format!("{status:?}");
+                            self.status = if error.as_deref() == Some("interrupted") {
+                                "Interrupted".into()
+                            } else {
+                                format!("{status:?}")
+                            };
                             if let Some(error) = error {
                                 self.activity.error(error);
                             }
@@ -341,12 +350,16 @@ impl App {
             .clone()
             .context("not a remote harness")?;
         ensure!(!meta.quarantined, "harness `{}` is quarantined", meta.id);
+        if let Some(error) = meta.load_error.as_deref() {
+            anyhow::bail!("harness `{}` failed to load: {error}", meta.id);
+        }
         let inputs = self.inputs.values()?;
         let client = self
             .remote
             .clone()
             .context("remote daemon is not connected")?;
         self.workflow.reset(Some(remote_graph(&meta.name)));
+        self.activity = Activity::default();
         self.view.close_details();
         self.activity.scroll(false).follow();
         self.activity.scroll(true).follow();
