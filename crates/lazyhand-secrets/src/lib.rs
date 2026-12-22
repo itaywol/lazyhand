@@ -1,13 +1,22 @@
 mod file;
 mod keychain;
+mod onepassword;
 mod paths;
 mod provider;
 mod redactor;
 mod secret;
 mod store;
 
+#[cfg(feature = "onepassword")]
+pub use onepassword::OnePasswordSecretProvider;
+pub use onepassword::{
+    DEFAULT_OP_BIN, DEFAULT_OP_CACHE_TTL, DEFAULT_OP_FIELD, DEFAULT_OP_TIMEOUT,
+    OnePasswordDiagnostic, OnePasswordProviderConfig, diagnose_onepassword,
+};
 pub use paths::{CONFIG_DIR_ENV, credentials_path, user_config_dir, user_config_path};
-pub use provider::{ChainSecretProvider, EnvSecretProvider, MapSecretProvider, SecretProvider};
+pub use provider::{
+    ChainSecretProvider, EnvSecretProvider, MapSecretProvider, SecretChainPlan, SecretProvider,
+};
 pub use redactor::Redactor;
 pub use secret::{Secret, SecretError, SecretFormat, SecretName, SecretRef};
 pub use store::{StoredAt, store_secret};

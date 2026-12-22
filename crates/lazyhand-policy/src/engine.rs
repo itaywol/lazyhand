@@ -1,9 +1,12 @@
 mod matcher;
 
 use std::collections::HashMap;
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+use tokio_util::sync::CancellationToken;
 
 use lazyhand_format::{
     ActionKind, ApprovalChannelSpec, ApprovalChannelType, ApprovalConfigSpec, EffectiveConfig,
@@ -16,8 +19,9 @@ use thiserror::Error;
 use crate::action::Action;
 use crate::approval::{
     ApprovalDecision, ApprovalKind, ApprovalOutcome, ApprovalRequest, ApprovalScope, AutoChannel,
-    ScriptedChannel, TerminalChannel,
+    ScriptedChannel, TerminalChannel, UnavailableTerminalChannel,
 };
+use crate::composite::CompositeInteractionChannel;
 use crate::grants::{GrantRecordSource, RecordedGrant, action_to_grant};
 use crate::limits::{AccessMode, HostEnforcer, LimitEnforcer, LimitError};
 use crate::resolver::PathResolver;
@@ -58,16 +62,30 @@ pub struct AuthRecord {
     pub recorded: Option<RecordedGrant>,
 }
 
+fn approval_rejected_message(
+    outcome: &ApprovalOutcome,
+    action: &str,
+    answer_source: Option<&str>,
+) -> String {
+    match answer_source.filter(|source| !source.is_empty()) {
+        Some(channel) if matches!(outcome, ApprovalOutcome::Approved | ApprovalOutcome::Denied) => {
+            format!("approval {outcome} for {action} via channel `{channel}`")
+        }
+        _ => format!("approval {outcome} for {action}"),
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum PermissionError {
     #[error("permission denied for {action}: {reason}")]
     Denied { action: String, reason: String },
 
-    #[error("approval {outcome} for {action} via channel `{channel}`")]
+    #[error("{}", approval_rejected_message(.outcome, .action, .answer_source.as_deref()))]
     ApprovalRejected {
         action: String,
         channel: String,
         outcome: ApprovalOutcome,
+        answer_source: Option<String>,
     },
 
     #[error("limit error: {0}")]
@@ -112,6 +130,7 @@ pub struct PolicyEngine {
     approved_once: Mutex<Vec<Action>>,
     approved_for_run: Mutex<Vec<Action>>,
     recorded: Mutex<Vec<RecordedGrant>>,
+    cancel: Mutex<CancellationToken>,
 }
 
 impl PolicyEngine {
@@ -196,7 +215,13 @@ impl PolicyEngine {
             approved_once: Mutex::new(Vec::new()),
             approved_for_run: Mutex::new(Vec::new()),
             recorded: Mutex::new(Vec::new()),
+            cancel: Mutex::new(CancellationToken::new()),
         })
+    }
+
+    /// Run cancellation. A prompt waiting on a channel ends as cancelled.
+    pub fn set_cancel(&self, cancel: CancellationToken) {
+        *self.cancel.lock().unwrap() = cancel;
     }
 
     pub fn set_identity(&mut self, name: impl Into<String>, dir: impl Into<String>, root: &Path) {
@@ -268,15 +293,46 @@ impl PolicyEngine {
     }
 
     /// Replace terminal I/O only. Names (including "terminal") are user-defined.
+    /// A fan-out channel keeps its other legs and swaps only the terminal leg.
     pub fn replace_terminal_channel(&mut self, channel: Arc<dyn ApprovalChannel>) {
         for candidate in self
             .override_channel
             .iter_mut()
             .chain(self.channels.values_mut().map(|entry| &mut entry.channel))
         {
+            if candidate.replace_terminal_leg(&channel) {
+                continue;
+            }
             if candidate.is_terminal() {
                 *candidate = Arc::clone(&channel);
             }
+        }
+    }
+
+    /// Ask `companion` alongside every terminal leg. An existing fan-out is left as-is.
+    /// With no terminal attached, the terminal leg answers unavailable so the companion
+    /// can still decide.
+    pub fn attach_companion(&mut self, companion: Arc<dyn ApprovalChannel>) {
+        let wrap = |channel: Arc<dyn ApprovalChannel>| -> Arc<dyn ApprovalChannel> {
+            if channel.fans_out() || !channel.is_terminal() {
+                return channel;
+            }
+            let primary = if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+                channel
+            } else {
+                Arc::new(UnavailableTerminalChannel::new(channel.id().to_string()))
+                    as Arc<dyn ApprovalChannel>
+            };
+            Arc::new(CompositeInteractionChannel::new(vec![
+                primary,
+                Arc::clone(&companion),
+            ]))
+        };
+        if let Some(channel) = self.override_channel.take() {
+            self.override_channel = Some(wrap(channel));
+        }
+        for entry in self.channels.values_mut() {
+            entry.channel = wrap(Arc::clone(&entry.channel));
         }
     }
 
@@ -292,13 +348,18 @@ impl PolicyEngine {
     }
 
     /// Input uses the attached UI even when an approval override automates decisions.
+    /// A fan-out channel already contains that UI plus its other legs.
     pub fn input_channel(
         &self,
         terminal: Option<Arc<dyn ApprovalChannel>>,
     ) -> Arc<dyn ApprovalChannel> {
+        let resolved = self.raw_channel(&self.default_channel);
+        if resolved.fans_out() {
+            return self.adapt(resolved);
+        }
         match terminal {
             Some(channel) => self.adapt(channel),
-            None => self.resolve_channel(&self.default_channel).0,
+            None => self.adapt(resolved),
         }
     }
 
@@ -374,13 +435,13 @@ impl PolicyEngine {
         if decision.outcome == ApprovalOutcome::Approved {
             let scope = decision.scope;
             self.remember_approval(action.clone(), scope);
-            let recorded = self.record_approval(&action, decision, reason, run_id);
+            let recorded = self.record_approval(&action, decision.clone(), reason, run_id);
             Ok(AuthRecord {
                 verdict: Verdict::Ask {
                     rule: "agent-elevation".into(),
                     channel,
                 },
-                channel_used: Some(ch_id),
+                channel_used: decision.source.clone(),
                 approval_outcome: Some(decision.outcome),
                 wait_ms,
                 approved_by_channel: true,
@@ -392,6 +453,7 @@ impl PolicyEngine {
                 action: format!("{reason} — {} ({})", action.kind(), action.target_summary()),
                 channel: ch_id,
                 outcome: decision.outcome,
+                answer_source: decision.source.clone(),
             })
         }
     }
@@ -508,17 +570,18 @@ impl PolicyEngine {
             .channels
             .get(channel_name)
             .map_or(Duration::from_secs(120), |c| c.timeout);
+        (self.adapt(self.raw_channel(channel_name)), timeout)
+    }
 
-        let channel = self
-            .override_channel
+    fn raw_channel(&self, channel_name: &str) -> Arc<dyn ApprovalChannel> {
+        self.override_channel
             .clone()
             .or_else(|| {
                 self.channels
                     .get(channel_name)
                     .map(|entry| Arc::clone(&entry.channel))
             })
-            .unwrap_or_else(|| Arc::new(AutoChannel::deny()));
-        (self.adapt(channel), timeout)
+            .unwrap_or_else(|| Arc::new(AutoChannel::deny()))
     }
 
     fn adapt(&self, channel: Arc<dyn ApprovalChannel>) -> Arc<dyn ApprovalChannel> {
@@ -559,19 +622,29 @@ impl PolicyEngine {
             timeout,
         );
         let started = Instant::now();
-        let decision = match tokio::time::timeout(timeout, ch.request(req, timeout)).await {
-            Ok(InteractionResponse::Approval {
+        let cancel = self.cancel.lock().unwrap().clone();
+        let response = crate::await_prompt(ch.as_ref(), req, timeout, Some(&cancel)).await;
+        let source = response.source().map(str::to_owned);
+        let mut decision = match response {
+            InteractionResponse::Approval {
                 outcome,
                 scope,
                 persist,
-            }) => ApprovalDecision {
+                ..
+            } => ApprovalDecision {
                 outcome,
                 scope,
                 persist: if allow_persist { persist } else { None },
+                source: None,
             },
-            Ok(_) => ApprovalDecision::once(ApprovalOutcome::Unavailable),
-            Err(_) => ApprovalDecision::once(ApprovalOutcome::Timeout),
+            _ => ApprovalDecision::once(ApprovalOutcome::Unavailable),
         };
+        if matches!(
+            decision.outcome,
+            ApprovalOutcome::Approved | ApprovalOutcome::Denied
+        ) {
+            decision.source = source;
+        }
         (
             ch.id().to_string(),
             decision,
@@ -642,10 +715,10 @@ impl PolicyEngine {
                     if decision.scope == ApprovalScope::Run {
                         self.remember_approval(action.clone(), ApprovalScope::Run);
                     }
-                    let recorded = self.record_approval(&action, decision, reason, run_id);
+                    let recorded = self.record_approval(&action, decision.clone(), reason, run_id);
                     Ok(AuthRecord {
                         verdict,
-                        channel_used: Some(ch_id),
+                        channel_used: decision.source.clone(),
                         approval_outcome: Some(decision.outcome),
                         wait_ms,
                         approved_by_channel: true,
@@ -661,6 +734,7 @@ impl PolicyEngine {
                         ),
                         channel: ch_id,
                         outcome: decision.outcome,
+                        answer_source: decision.source.clone(),
                     })
                 }
             }
@@ -703,7 +777,7 @@ impl PolicyEngine {
             ),
             Verdict::Ask { channel, .. } => {
                 let reason = req.reason.clone();
-                let (ch_id, decision, wait_ms) = self
+                let (_ch_id, decision, wait_ms) = self
                     .ask_channel(channel, &req.action, reason.clone(), run_id, req.details)
                     .await;
                 let scope =
@@ -712,6 +786,7 @@ impl PolicyEngine {
                     } else {
                         ApprovalScope::Once
                     };
+                let source = decision.source.clone();
                 let recorded = (decision.outcome == ApprovalOutcome::Approved).then(|| {
                     self.remember_approval(req.action.clone(), scope);
                     self.record_approval(
@@ -725,7 +800,7 @@ impl PolicyEngine {
                     decision.outcome,
                     AuthRecord {
                         verdict,
-                        channel_used: Some(ch_id),
+                        channel_used: source,
                         approval_outcome: Some(decision.outcome),
                         wait_ms,
                         approved_by_channel: recorded.is_some(),

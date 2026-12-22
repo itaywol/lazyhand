@@ -257,7 +257,7 @@ fn agent_tool_calls_build_a_live_subgraph_for_replay_and_steps() {
         ApprovalResolved,
         "p",
         "a",
-        json!({"outcome":"approved"}),
+        json!({"outcome":"approved","source":"telegram"}),
     ));
     p.apply(&event(
         CapabilityStarted,
@@ -276,6 +276,7 @@ fn agent_tool_calls_build_a_live_subgraph_for_replay_and_steps() {
         .unwrap()
         .nodes[0];
     assert_eq!(call.status, NodeStatus::Running);
+    assert_eq!(call.source.as_deref(), Some("telegram"));
 
     p.apply(&event(
         CapabilityFinished,
@@ -347,6 +348,147 @@ fn agent_tool_calls_build_a_live_subgraph_for_replay_and_steps() {
         replayed.nodes[1].subgraph.as_ref().unwrap().nodes[0].status,
         NodeStatus::Ok
     );
+}
+
+fn harness_approval_graph() -> WorkflowGraph {
+    graph(vec![
+        json!({"kind":"step","meta":{"id":"work"}}),
+        json!({"kind":"capability","meta":{"action":"fs.read"}}),
+        json!({"kind":"capability","meta":{"action":"fs.write"}}),
+    ])
+}
+
+fn apply_harness_approval(
+    p: &mut GraphProjector,
+    cap: &str,
+    approval: &str,
+    action: &str,
+    outcome: &str,
+    source: Option<&str>,
+) {
+    p.apply(&event(
+        CapabilityStarted,
+        cap,
+        "s",
+        json!({"action": action, "target": "./note.txt"}),
+    ));
+    p.apply(&event(
+        ApprovalRequested,
+        approval,
+        cap,
+        json!({"action": action, "target": "./note.txt"}),
+    ));
+    p.apply(&event(
+        InteractionRequested,
+        &format!("{approval}-i"),
+        approval,
+        json!({"kind":"approval","action": action}),
+    ));
+    p.apply(&event(
+        InteractionResolved,
+        &format!("{approval}-i"),
+        approval,
+        json!({}),
+    ));
+    let mut data = json!({"outcome": outcome});
+    if let Some(source) = source {
+        data["source"] = json!(source);
+    }
+    p.apply(&event(ApprovalResolved, approval, cap, data));
+    p.apply(&event(
+        CapabilityFinished,
+        cap,
+        "s",
+        json!({
+            "status": if outcome == "denied" { "error" } else { "ok" },
+            "duration_ms": 12
+        }),
+    ));
+}
+
+#[test]
+fn harness_approval_source_follows_the_capability_span() {
+    let mut p = GraphProjector::new(harness_approval_graph());
+    p.apply(&event(RunStarted, "r", "", json!({})));
+    p.apply(&event(StepStarted, "s", "r", json!({"name":"work"})));
+    apply_harness_approval(&mut p, "c", "p", "fs.read", "approved", Some("telegram"));
+    p.apply(&event(StepFinished, "s", "r", json!({})));
+    p.apply(&event(RunFinished, "r", "", json!({})));
+
+    let detailed = p.snapshot(GraphView::Detailed);
+    let read = detailed
+        .nodes
+        .iter()
+        .find(|node| node.node.meta.get("action").and_then(Value::as_str) == Some("fs.read"))
+        .unwrap();
+    assert_eq!(read.source.as_deref(), Some("telegram"));
+    let steps = p.snapshot(GraphView::Steps);
+    let step = steps
+        .nodes
+        .iter()
+        .find(|node| node.node.kind == NodeKind::Step)
+        .unwrap();
+    assert_eq!(step.source.as_deref(), Some("telegram"));
+}
+
+#[test]
+fn denied_harness_approval_keeps_the_answering_channel() {
+    let mut p = GraphProjector::new(harness_approval_graph());
+    p.apply(&event(RunStarted, "r", "", json!({})));
+    p.apply(&event(StepStarted, "s", "r", json!({"name":"work"})));
+    apply_harness_approval(&mut p, "c", "p", "fs.read", "denied", Some("terminal"));
+    let detailed = p.snapshot(GraphView::Detailed);
+    let read = detailed
+        .nodes
+        .iter()
+        .find(|node| node.node.meta.get("action").and_then(Value::as_str) == Some("fs.read"))
+        .unwrap();
+    assert_eq!(read.source.as_deref(), Some("terminal"));
+    assert_eq!(read.status, NodeStatus::Error);
+}
+
+#[test]
+fn mixed_step_approvals_do_not_credit_one_channel() {
+    let mut p = GraphProjector::new(harness_approval_graph());
+    p.apply(&event(RunStarted, "r", "", json!({})));
+    p.apply(&event(StepStarted, "s", "r", json!({"name":"work"})));
+    apply_harness_approval(&mut p, "c1", "p1", "fs.read", "approved", Some("telegram"));
+    apply_harness_approval(&mut p, "c2", "p2", "fs.write", "denied", Some("terminal"));
+    let detailed = p.snapshot(GraphView::Detailed);
+    let read = detailed
+        .nodes
+        .iter()
+        .find(|node| node.node.meta.get("action").and_then(Value::as_str) == Some("fs.read"))
+        .unwrap();
+    let write = detailed
+        .nodes
+        .iter()
+        .find(|node| node.node.meta.get("action").and_then(Value::as_str) == Some("fs.write"))
+        .unwrap();
+    assert_eq!(read.source.as_deref(), Some("telegram"));
+    assert_eq!(write.source.as_deref(), Some("terminal"));
+    let step = p
+        .snapshot(GraphView::Steps)
+        .nodes
+        .into_iter()
+        .find(|node| node.node.kind == NodeKind::Step)
+        .unwrap();
+    assert_eq!(step.source, None);
+}
+
+#[test]
+fn harness_approval_without_source_stays_unlabeled() {
+    let mut p = GraphProjector::new(harness_approval_graph());
+    p.apply(&event(RunStarted, "r", "", json!({})));
+    p.apply(&event(StepStarted, "s", "r", json!({"name":"work"})));
+    apply_harness_approval(&mut p, "c", "p", "fs.read", "approved", None);
+    let read = p
+        .snapshot(GraphView::Detailed)
+        .nodes
+        .into_iter()
+        .find(|node| node.node.meta.get("action").and_then(Value::as_str) == Some("fs.read"))
+        .unwrap();
+    assert_eq!(read.source, None);
 }
 
 #[test]
