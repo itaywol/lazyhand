@@ -9,7 +9,66 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  changes:
+    name: Detect changed paths
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+      github: ${{ steps.filter.outputs.github }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Detect changed paths
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          rust=true
+          github=true
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            rust=false
+            github=false
+            if [ -z "${BASE_SHA}" ]; then
+              rust=true
+              github=true
+            else
+              if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+                git fetch --no-tags --depth=1 origin "$BASE_SHA"
+              fi
+              if ! files=$(git diff --name-only "${BASE_SHA}...HEAD"); then
+                rust=true
+                github=true
+              else
+                while IFS= read -r file; do
+                  [ -n "$file" ] || continue
+                  case "$file" in
+                    crates/*|examples/*|lua/*|schema/*|assets/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|.cargo/*|.github/workflows/security.yml)
+                      rust=true
+                      ;;
+                  esac
+                  case "$file" in
+                    .github/*)
+                      github=true
+                      ;;
+                  esac
+                done <<< "$files"
+              fi
+            fi
+          fi
+          echo "rust=${rust}" >> "$GITHUB_OUTPUT"
+          echo "github=${github}" >> "$GITHUB_OUTPUT"
+
   gitleaks:
     name: Gitleaks
     runs-on: ubuntu-latest
@@ -70,6 +129,8 @@ jobs:
 
   zizmor:
     name: zizmor
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.github == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -84,8 +145,10 @@ jobs:
           inputs: .github/workflows
           advanced-security: false
 
-  codeql:
-    name: CodeQL (${{ matrix.language }})
+  codeql-rust:
+    name: CodeQL (rust)
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -93,26 +156,51 @@ jobs:
       security-events: write
     env:
       CODEQL_EXTRACTOR_RUST_OPTION_CARGO_FEATURES: default
-    strategy:
-      fail-fast: false
-      matrix:
-        language: [rust, actions]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install Rust stable
-        if: matrix.language == 'rust'
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: codeql-rust
+          cache-workspace-crates: true
+          cache-on-failure: true
       - name: Initialize CodeQL
         uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
-          languages: ${{ matrix.language }}
+          languages: rust
           build-mode: none
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
-          category: "/language:${{ matrix.language }}"
+          category: "/language:rust"
+          upload: ${{ !github.event.repository.private && 'always' || 'never' }}
+
+  codeql-actions:
+    name: CodeQL (actions)
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.github == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: actions
+          build-mode: none
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: "/language:actions"
           upload: ${{ !github.event.repository.private && 'always' || 'never' }}
