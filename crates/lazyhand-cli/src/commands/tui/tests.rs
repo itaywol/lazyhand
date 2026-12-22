@@ -912,7 +912,7 @@ fn empty_folder_opens_with_no_harness_and_reload_picks_up_a_new_one() {
     let before: Vec<_> = std::fs::read_dir(root).unwrap().collect();
     assert!(before.is_empty());
     let mut app = App::new(Catalog::discover(root).unwrap(), None);
-    assert!(app.catalog.items.is_empty());
+    assert!(app.catalog().items.is_empty());
     assert!(app.pkg.is_none());
     let screen = render(&mut app, 120, 30);
     assert!(screen.contains("Harnesses"), "{screen}");
@@ -937,7 +937,7 @@ fn empty_folder_opens_with_no_harness_and_reload_picks_up_a_new_one() {
     }
     app.dispatch(keymap::Action::Run).unwrap();
     assert!(
-        app.notice.contains("No harness loaded") || app.catalog.items.is_empty(),
+        app.notice.contains("No harness loaded") || app.catalog().items.is_empty(),
         "{}",
         app.notice
     );
@@ -955,7 +955,7 @@ fn empty_folder_opens_with_no_harness_and_reload_picks_up_a_new_one() {
     .unwrap();
     std::fs::write(harness.join("harness.lua"), "function harness.main() end\n").unwrap();
     app.reload().unwrap();
-    assert_eq!(app.catalog.selected().unwrap().name, "demo");
+    assert_eq!(app.catalog().selected().unwrap().name, "demo");
     assert!(app.pkg.is_some());
 }
 
