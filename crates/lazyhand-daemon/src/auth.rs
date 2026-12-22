@@ -192,8 +192,12 @@ impl AuthChain {
 fn bearer_token(headers: &HeaderMap) -> Option<&str> {
     let value = headers.get(axum::http::header::AUTHORIZATION)?;
     let value = value.to_str().ok()?;
-    let token = value.strip_prefix("Bearer ")?;
-    if token.is_empty() { None } else { Some(token) }
+    let (scheme, token) = value.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("Bearer") || token.is_empty() {
+        None
+    } else {
+        Some(token)
+    }
 }
 
 /// Compare SHA-256 digests with a constant-time equality check.
@@ -248,5 +252,21 @@ mod tests {
             }
             other => panic!("expected authenticated, got {other:?}"),
         }
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            "bearer secret-token".parse().unwrap(),
+        );
+        assert!(matches!(
+            auth.authenticate(&headers),
+            AuthOutcome::Authenticated(_)
+        ));
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            "bearer Secret-token".parse().unwrap(),
+        );
+        assert!(matches!(
+            auth.authenticate(&headers),
+            AuthOutcome::Rejected(_)
+        ));
     }
 }
