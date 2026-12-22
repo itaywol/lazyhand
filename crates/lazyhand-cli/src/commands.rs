@@ -17,6 +17,7 @@ pub(crate) mod run;
 #[cfg(feature = "setup")]
 pub(crate) mod setup;
 pub(crate) mod spec;
+pub(crate) mod telegram;
 pub(crate) mod test;
 pub(crate) mod trace;
 #[cfg(feature = "tui")]

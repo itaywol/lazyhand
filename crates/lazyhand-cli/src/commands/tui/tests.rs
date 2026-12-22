@@ -564,7 +564,7 @@ fn input_prompts_mask_text_select_choices_and_cancel() {
             "{text}"
         );
         press(&mut app, key);
-        let InteractionResponse::UserInput { status, value } = rx.try_recv().unwrap() else {
+        let InteractionResponse::UserInput { status, value, .. } = rx.try_recv().unwrap() else {
             panic!()
         };
         assert_eq!(
@@ -657,7 +657,7 @@ end"#,
         event: ApprovalResolved,
         span_id: "approve".into(),
         parent_span_id: Some("agent".into()),
-        data: json!({"outcome":"approved"}),
+        data: json!({"outcome":"approved","source":"telegram"}),
     });
     app.workflow.apply(&WorkflowEvent {
         v: 1,
@@ -694,8 +694,17 @@ end"#,
     });
     let finished = render(&mut app, 110, 40);
     assert!(
-        finished.contains('✓') && finished.contains('✗') && finished.contains("out.txt"),
+        finished.contains('✓')
+            && finished.contains('✗')
+            && finished.contains("out.txt")
+            && finished.contains("via")
+            && finished.contains("telegram"),
         "{finished}"
+    );
+    let narrow = render(&mut app, 36, 24);
+    assert!(
+        narrow.contains("via") || narrow.contains("tele"),
+        "{narrow}"
     );
     press(&mut app, Char('g'));
     let detailed = render(&mut app, 110, 40);
@@ -740,6 +749,122 @@ end"#,
     let snapshot = app.workflow.snapshot().expect("snapshot");
     let encoded = serde_json::to_value(&snapshot).unwrap();
     assert!(encoded.to_string().contains("\"subgraph\""), "{encoded}");
+}
+
+#[test]
+fn harness_graph_shows_the_answering_channel_on_the_action() {
+    use KeyCode::*;
+    use lazyhand_telemetry::{EventKind::*, WorkflowEvent};
+    let (_tmp, mut app) = fixture();
+    press(&mut app, Char('z'));
+    let apply = |app: &mut App, event, span: &str, parent: Option<&str>, data| {
+        app.workflow.apply(&WorkflowEvent {
+            v: 1,
+            seq: 1,
+            trace_id: "trace".into(),
+            ts_ms: 1,
+            run_id: "run".into(),
+            event,
+            span_id: span.into(),
+            parent_span_id: parent.map(str::to_owned),
+            data,
+        });
+    };
+    apply(&mut app, RunStarted, "root", None, json!({}));
+    apply(
+        &mut app,
+        StepStarted,
+        "step",
+        Some("root"),
+        json!({"name":"collect"}),
+    );
+    apply(
+        &mut app,
+        CapabilityStarted,
+        "read",
+        Some("step"),
+        json!({"action":"fs.read","target":"data.txt"}),
+    );
+    apply(
+        &mut app,
+        ApprovalRequested,
+        "approve",
+        Some("read"),
+        json!({"action":"fs.read","target":"data.txt"}),
+    );
+    apply(
+        &mut app,
+        ApprovalResolved,
+        "approve",
+        Some("read"),
+        json!({"outcome":"approved","source":"telegram"}),
+    );
+    apply(
+        &mut app,
+        CapabilityFinished,
+        "read",
+        Some("step"),
+        json!({"status":"ok","duration_ms":137}),
+    );
+    apply(
+        &mut app,
+        StepFinished,
+        "step",
+        Some("root"),
+        json!({"status":"ok","duration_ms":137}),
+    );
+
+    let steps = render(&mut app, 110, 40);
+    assert!(steps.contains("via telegram"), "{steps}");
+    press(&mut app, Char('g'));
+    let detailed = render(&mut app, 110, 40);
+    assert!(
+        detailed.contains("via telegram")
+            && (detailed.contains("read") || detailed.contains("fs.read")),
+        "{detailed}"
+    );
+    press(&mut app, Char('c'));
+    let list = render(&mut app, 110, 40);
+    assert!(list.contains("via telegram"), "{list}");
+    let narrow = render(&mut app, 36, 24);
+    assert!(
+        narrow.contains("via") || narrow.contains("tele") || narrow.contains('…'),
+        "{narrow}"
+    );
+}
+
+#[test]
+fn approval_activity_shows_the_answering_channel() {
+    use lazyhand_telemetry::{EventKind::*, WorkflowEvent};
+    let (_tmp, mut app) = fixture();
+    let event = |data| WorkflowEvent {
+        event: ApprovalResolved,
+        data,
+        v: 1,
+        seq: 1,
+        ts_ms: 1,
+        parent_span_id: None,
+        run_id: "run".into(),
+        trace_id: "trace".into(),
+        span_id: "approve".into(),
+    };
+    app.activity.event(&event(json!({"outcome":"approved"})));
+    app.activity
+        .event(&event(json!({"outcome":"approved","source":"telegram"})));
+    app.activity
+        .event(&event(json!({"outcome":"denied","source":"terminal"})));
+    let summary = render(&mut app, 80, 24);
+    assert!(
+        summary.contains("Approval · denied via terminal"),
+        "{summary}"
+    );
+    press(&mut app, KeyCode::Char('v'));
+    let detail = render(&mut app, 80, 24);
+    assert!(detail.contains("Approval · approved"), "{detail}");
+    assert!(
+        detail.contains("Approval · approved via telegram"),
+        "{detail}"
+    );
 }
 
 #[test]

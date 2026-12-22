@@ -112,12 +112,16 @@ async fn ask(lua: &Lua, cx: &CapabilityCx, opts: Options) -> mlua::Result<Table>
         input,
     };
     let req = InteractionRequest::new(&cx.run_id, payload, timeout);
-    let InteractionResponse::UserInput { status, value } = channel.request(req, timeout).await
+    let InteractionResponse::UserInput { status, value, .. } =
+        lazyhand_policy::await_prompt(channel.as_ref(), req, timeout, Some(&cx.cancel)).await
     else {
         return Err(mlua::Error::runtime(
             "input.ask received an approval response",
         ));
     };
+    if cx.cancel.is_cancelled() {
+        return Err(mlua::Error::runtime("run cancelled"));
+    }
     let result = lua.create_table()?;
     result.set("status", lua.to_value(&status)?)?;
     if status == InputStatus::Answered {

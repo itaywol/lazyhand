@@ -27,7 +27,7 @@ pub(crate) async fn execute(args: McpArgs) -> Result<ExitCode> {
     match args.command {
         McpCommand::Lock { dir } => {
             let dir = resolve_harness_dir(dir)?;
-            let lock = write_harness_lock(&dir, host_secrets())
+            let lock = write_harness_lock(&dir, host_secrets()?)
                 .await
                 .map_err(anyhow::Error::msg)?;
             for (server, pinned) in &lock.servers {

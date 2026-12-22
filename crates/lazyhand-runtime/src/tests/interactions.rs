@@ -1,8 +1,8 @@
 use std::sync::Mutex;
 
 use lazyhand_policy::{
-    ApprovalScope, InputStatus, InteractionChannel, InteractionPayload, InteractionRequest,
-    InteractionResponse, PersistTarget,
+    ApprovalDecision, ApprovalScope, CompositeInteractionChannel, InputStatus, InteractionChannel,
+    InteractionPayload, InteractionRequest, InteractionResponse, PersistTarget,
 };
 use lazyhand_telemetry::{EventKind, MemoryEventSink};
 use tokio_util::sync::CancellationToken;
@@ -158,6 +158,8 @@ impl InteractionChannel for SaveChannel {
         "test-ui"
     }
 
+    async fn finish(&self, _: &str, _: lazyhand_policy::PromptEnd) {}
+
     async fn request(&self, req: InteractionRequest, _: Duration) -> InteractionResponse {
         self.requests.lock().unwrap().push(req.clone());
         match req.payload {
@@ -165,10 +167,12 @@ impl InteractionChannel for SaveChannel {
                 outcome: ApprovalOutcome::Approved,
                 scope: ApprovalScope::Run,
                 persist: Some(self.target),
+                source: None,
             },
             InteractionPayload::UserInput { .. } => InteractionResponse::UserInput {
                 status: InputStatus::Answered,
                 value: serde_json::Value::Null,
+                source: None,
             },
         }
     }
@@ -287,6 +291,119 @@ end"#,
     }
 }
 
+struct AnswerChannel;
+
+#[async_trait::async_trait]
+impl InteractionChannel for AnswerChannel {
+    fn id(&self) -> &str {
+        "tui"
+    }
+
+    fn records_answer(&self) -> bool {
+        true
+    }
+
+    async fn finish(&self, _: &str, _: lazyhand_policy::PromptEnd) {}
+
+    async fn request(&self, req: InteractionRequest, _: Duration) -> InteractionResponse {
+        match req.payload {
+            InteractionPayload::Approval { .. } => {
+                lazyhand_policy::ApprovalDecision::once(lazyhand_policy::ApprovalOutcome::Approved)
+                    .into()
+            }
+            InteractionPayload::UserInput { .. } => InteractionResponse::UserInput {
+                status: InputStatus::Answered,
+                value: json!("north"),
+                source: None,
+            },
+        }
+    }
+}
+
+struct Recording {
+    ends: Mutex<Vec<lazyhand_policy::PromptEnd>>,
+}
+
+#[async_trait::async_trait]
+impl InteractionChannel for Recording {
+    fn id(&self) -> &str {
+        "recording"
+    }
+
+    async fn request(&self, _: InteractionRequest, _: Duration) -> InteractionResponse {
+        std::future::pending().await
+    }
+
+    async fn finish(&self, _: &str, end: lazyhand_policy::PromptEnd) {
+        self.ends.lock().unwrap().push(end);
+    }
+}
+
+#[tokio::test]
+async fn shared_prompt_lifecycle_finishes_expiry_and_cancel() {
+    let root = tempfile::tempdir().unwrap();
+    let pkg = write_harness(
+        root.path(),
+        BASE,
+        r#"
+function harness.main()
+  return input.ask {prompt="?", timeout="80ms"}
+end"#,
+        &[],
+        &[],
+    );
+    let expired = Arc::new(Recording {
+        ends: Mutex::new(Vec::new()),
+    });
+    let started = std::time::Instant::now();
+    let res = runtime()
+        .run(
+            &pkg,
+            RunOptions {
+                terminal_channel: Some(expired.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.outputs, json!({"status":"timeout"}));
+    assert_eq!(
+        expired.ends.lock().unwrap().as_slice(),
+        [lazyhand_policy::PromptEnd::Expired]
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(80) + Duration::from_millis(500),
+        "responsive expiry took {:?}",
+        started.elapsed()
+    );
+
+    let cancelled = Arc::new(Recording {
+        ends: Mutex::new(Vec::new()),
+    });
+    let token = CancellationToken::new();
+    let stop = token.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        stop.cancel();
+    });
+    let res = runtime()
+        .run(
+            &pkg,
+            RunOptions {
+                terminal_channel: Some(cancelled.clone()),
+                cancel: token,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status, RunStatus::Cancelled);
+    assert_eq!(
+        cancelled.ends.lock().unwrap().as_slice(),
+        [lazyhand_policy::PromptEnd::Cancelled]
+    );
+}
+
 struct Pending(CancellationToken, bool);
 
 #[async_trait::async_trait]
@@ -301,6 +418,8 @@ impl InteractionChannel for Pending {
         }
         std::future::pending().await
     }
+
+    async fn finish(&self, _: &str, _: lazyhand_policy::PromptEnd) {}
 }
 
 #[tokio::test]
@@ -346,4 +465,188 @@ end"#,
             if cancelled { "cancelled" } else { "timeout" }
         );
     }
+}
+
+struct ReasonLog(Mutex<Vec<String>>);
+
+#[async_trait::async_trait]
+impl InteractionChannel for ReasonLog {
+    fn id(&self) -> &str {
+        "reason-log"
+    }
+
+    async fn finish(&self, _: &str, _: lazyhand_policy::PromptEnd) {}
+
+    async fn request(&self, req: InteractionRequest, _: Duration) -> InteractionResponse {
+        match req.payload {
+            InteractionPayload::Approval { request, .. } => {
+                self.0.lock().unwrap().push(request.reason);
+                ApprovalDecision::once(ApprovalOutcome::Approved).into()
+            }
+            InteractionPayload::UserInput { .. } => InteractionResponse::UserInput {
+                status: InputStatus::Answered,
+                value: json!("private answer"),
+                source: None,
+            },
+        }
+    }
+}
+
+#[tokio::test]
+async fn composite_channel_receives_the_redacted_request() {
+    let root = tempfile::tempdir().unwrap();
+    let pkg = write_harness(
+        root.path(),
+        &format!("{BASE}approvals:\n  rules:\n    - {{ action: fs.read, effect: ask }}\n"),
+        r#"
+function harness.main()
+  local text = input.ask { prompt = "Who?", type = "text", secret = true }
+  local access = permissions.request { action = "fs.read", path = ".", reason = text.value }
+  return { permission = access.status }
+end"#,
+        &[],
+        &[],
+    );
+    let log = Arc::new(ReasonLog(Mutex::new(Vec::new())));
+    let channel = Arc::new(CompositeInteractionChannel::new(vec![
+        log.clone() as Arc<dyn InteractionChannel>,
+        log.clone(),
+    ]));
+    let res = runtime()
+        .run(
+            &pkg,
+            RunOptions {
+                approval_channel: Some(channel),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        res.outputs,
+        json!({"permission": "approved"}),
+        "{:?}",
+        res.error
+    );
+    let reasons = log.0.lock().unwrap().clone();
+    assert!(!reasons.is_empty());
+    for reason in reasons {
+        assert!(!reason.contains("private answer"), "{reason}");
+        assert!(reason.contains("[sensitive]"), "{reason}");
+    }
+}
+
+#[tokio::test]
+async fn resolved_events_name_the_answering_channel() {
+    let root = tempfile::tempdir().unwrap();
+    let pkg = write_harness(
+        root.path(),
+        &format!(
+            "{BASE}approvals:\n  default_channel: terminal\n  channels:\n    terminal:\n      type: terminal\n      timeout: 40ms\n  rules:\n    - {{ action: fs.read, effect: ask }}\n"
+        ),
+        r#"
+function harness.main()
+  local access = permissions.request { action="fs.read", path=".", reason="need" }
+  local reply = input.ask { prompt="Ship?", type="choice", options={"north","south"}, timeout="200ms" }
+  return { permission=access.status, choice=reply.value }
+end"#,
+        &[],
+        &[],
+    );
+
+    let sink = MemoryEventSink::new();
+    let answer = ScriptedChannel::from_queue([ApprovalOutcome::Denied])
+        .with_inputs([(InputStatus::Answered, json!("north"))]);
+    let res = runtime()
+        .run(
+            &pkg,
+            RunOptions {
+                approval_channel: Some(Arc::new(answer)),
+                terminal_channel: Some(Arc::new(
+                    ScriptedChannel::from_queue([])
+                        .with_inputs([(InputStatus::Answered, json!("north"))]),
+                )),
+                event_sinks: vec![Arc::new(sink.clone())],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.outputs["choice"], "north");
+    let events = sink.snapshot();
+    let approval = events
+        .iter()
+        .find(|e| e.event == EventKind::ApprovalResolved)
+        .unwrap();
+    assert_eq!(approval.data["outcome"], "denied");
+    assert!(approval.data.get("source").is_none());
+    let input = events
+        .iter()
+        .find(|e| e.event == EventKind::InteractionResolved && e.data["kind"] == "user_input")
+        .unwrap();
+    assert_eq!(input.data["status"], "answered");
+    assert!(input.data.get("source").is_none());
+    assert!(input.data.get("value").is_none());
+
+    let answered = MemoryEventSink::new();
+    let approved = runtime()
+        .run(
+            &pkg,
+            RunOptions {
+                approval_channel: Some(Arc::new(AnswerChannel)),
+                terminal_channel: Some(Arc::new(AnswerChannel)),
+                event_sinks: vec![Arc::new(answered.clone())],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(approved.outputs["permission"], "approved");
+    let approved_event = answered
+        .snapshot()
+        .into_iter()
+        .find(|e| e.event == EventKind::ApprovalResolved)
+        .unwrap();
+    assert_eq!(approved_event.data["source"], "tui");
+
+    let auto = MemoryEventSink::new();
+    let _ = runtime()
+        .run(
+            &pkg,
+            RunOptions {
+                approval_channel: Some(Arc::new(AutoChannel::deny())),
+                event_sinks: vec![Arc::new(auto.clone())],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let denied = auto
+        .snapshot()
+        .into_iter()
+        .find(|e| e.event == EventKind::ApprovalResolved)
+        .unwrap();
+    assert_eq!(denied.data["outcome"], "denied");
+    assert!(denied.data.get("source").is_none());
+
+    let expired = MemoryEventSink::new();
+    let pending = Arc::new(Recording {
+        ends: Mutex::new(Vec::new()),
+    });
+    let _ = runtime()
+        .run(
+            &pkg,
+            RunOptions {
+                approval_channel: Some(pending),
+                event_sinks: vec![Arc::new(expired.clone())],
+                ..Default::default()
+            },
+        )
+        .await;
+    let timeout = expired
+        .snapshot()
+        .into_iter()
+        .find(|e| e.event == EventKind::ApprovalResolved)
+        .unwrap();
+    assert!(timeout.data.get("source").is_none());
 }

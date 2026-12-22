@@ -6,6 +6,7 @@ mod overlay;
 mod package;
 mod prompt;
 mod registry;
+mod secrets_config;
 mod spec;
 mod workspace;
 pub mod yaml;
@@ -39,16 +40,18 @@ pub use prompt::{
     Question, RenderedPrompt, SanitizedInput, neutralize_data_markers,
 };
 pub use registry::{CapabilityDoc, action_covers, capability_doc, capability_docs};
+pub use secrets_config::{OnePasswordSecretsConfig, SecretsConfig, secrets_from_toml};
 pub use spec::{
     API_SPEC_VERSION, api_spec_json, api_spec_markdown, api_spec_section, api_spec_value,
     compact_capability_index, compact_manifest_lines, compact_prompt_lines, lazyhand_test_lines,
     spec_document,
 };
 pub use workspace::{
-    ApprovalChannelSetting, ApprovalsConfig, DRAFTS_DIR, GrantDiff, HARNESSES_DIR, RUNS_DIR,
-    Workspace, WorkspaceConfig, WorkspaceMember, blocks_promoted_source, format_grant,
-    is_harness_dir, is_harness_source_rel, is_logical_harness_name, mentions_drafts,
-    path_is_drafts, resolve_draft_file, validate_harness_name,
+    ApprovalChannelSetting, ApprovalsConfig, DEFAULT_TELEGRAM_BOT_TOKEN_SECRET, DRAFTS_DIR,
+    GrantDiff, HARNESSES_DIR, RUNS_DIR, TelegramApprovalsConfig, Workspace, WorkspaceConfig,
+    WorkspaceMember, blocks_promoted_source, format_grant, is_harness_dir, is_harness_source_rel,
+    is_logical_harness_name, mentions_drafts, path_is_drafts, resolve_draft_file,
+    validate_harness_name,
 };
 
 #[cfg(test)]

@@ -334,7 +334,12 @@ pub(crate) fn progress_line(event: &WorkflowEvent) -> Option<String> {
                 .and_then(Value::as_str)
                 .unwrap_or("done");
             let wait = data.get("wait_ms").and_then(Value::as_u64).unwrap_or(0);
-            Some(format!("approval {outcome} ({wait}ms)"))
+            Some(match data.get("source").and_then(Value::as_str) {
+                Some(source) if !source.is_empty() => {
+                    format!("approval {outcome} via {source} ({wait}ms)")
+                }
+                _ => format!("approval {outcome} ({wait}ms)"),
+            })
         }
         _ => None,
     }

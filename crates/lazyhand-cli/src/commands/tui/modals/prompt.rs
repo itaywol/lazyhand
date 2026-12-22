@@ -40,6 +40,10 @@ impl Prompt {
         &self.req.payload
     }
 
+    pub fn request_id(&self) -> &str {
+        &self.req.request_id
+    }
+
     pub fn title(&self) -> &'static str {
         match self.req.payload {
             InteractionPayload::Approval { .. } => "Waiting for approval",
@@ -71,12 +75,14 @@ impl Prompt {
                         outcome: ApprovalOutcome::Approved,
                         scope,
                         persist,
+                        source: None,
                     })
                 }
                 Action::Back | Action::Deny => Some(InteractionResponse::Approval {
                     outcome: ApprovalOutcome::Denied,
                     scope: ApprovalScope::Once,
                     persist: None,
+                    source: None,
                 }),
                 _ => None,
             },
@@ -111,6 +117,7 @@ impl Prompt {
                 Some(InteractionResponse::UserInput {
                     status: InputStatus::Answered,
                     value,
+                    source: None,
                 })
             }
         }

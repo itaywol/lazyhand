@@ -8,6 +8,7 @@ Guidance for coding agents working in this repo. Humans: see [CONTRIBUTING.md](.
 - `crates/lazyhand-runtime` — embedded Lua runtime (Lua 5.5 by default, `lua54` feature), capabilities, REPL, test runner
 - `crates/lazyhand-format` — `manifest.yaml`, `lazyhand.toml` workspace, prompts, overlays, workflow graph, `lazyhand spec`
 - `crates/lazyhand-policy` — permissions, grants, approvals, interactions, limits
+- `crates/lazyhand-channels` — remote approval channels (Telegram). Optional; the CLI `telegram` feature is on by default
 - `crates/lazyhand-providers` — model providers
 - `crates/lazyhand-mcp` — MCP client, lockfile, drift checks
 - `crates/lazyhand-secrets` — secret resolution, keychain/file store, redaction
@@ -33,10 +34,12 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test -p lazyhand-runtime --no-default-features --features lua54
-cargo test -p lazyhand-cli --no-default-features --features lua54,tui,setup,init,repl
+cargo test -p lazyhand-cli --no-default-features --features lua54,tui,setup,init,repl,telegram,onepassword
 cargo check -p lazyhand-cli --no-default-features --features lua55
 cargo check -p lazyhand-cli --no-default-features --features lua55,tui
 cargo check -p lazyhand-cli --no-default-features --features lua55,setup,init,repl
+cargo check -p lazyhand-cli --no-default-features --features lua55,telegram
+cargo check -p lazyhand-cli --no-default-features --features lua55,telegram,onepassword
 cargo check -p lazyhand-cli
 cargo deny --all-features check
 cargo run -p lazyhand-cli -- check examples/ci-issue-triage
