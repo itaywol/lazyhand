@@ -657,7 +657,7 @@ end"#,
         event: ApprovalResolved,
         span_id: "approve".into(),
         parent_span_id: Some("agent".into()),
-        data: json!({"outcome":"approved"}),
+        data: json!({"outcome":"approved","source":"telegram"}),
     });
     app.workflow.apply(&WorkflowEvent {
         v: 1,
@@ -694,8 +694,17 @@ end"#,
     });
     let finished = render(&mut app, 110, 40);
     assert!(
-        finished.contains('✓') && finished.contains('✗') && finished.contains("out.txt"),
+        finished.contains('✓')
+            && finished.contains('✗')
+            && finished.contains("out.txt")
+            && finished.contains("via")
+            && finished.contains("telegram"),
         "{finished}"
+    );
+    let narrow = render(&mut app, 36, 24);
+    assert!(
+        narrow.contains("via") || narrow.contains("tele"),
+        "{narrow}"
     );
     press(&mut app, Char('g'));
     let detailed = render(&mut app, 110, 40);
@@ -740,6 +749,40 @@ end"#,
     let snapshot = app.workflow.snapshot().expect("snapshot");
     let encoded = serde_json::to_value(&snapshot).unwrap();
     assert!(encoded.to_string().contains("\"subgraph\""), "{encoded}");
+}
+
+#[test]
+fn approval_activity_shows_the_answering_channel() {
+    use lazyhand_telemetry::{EventKind::*, WorkflowEvent};
+    let (_tmp, mut app) = fixture();
+    let event = |data| WorkflowEvent {
+        event: ApprovalResolved,
+        data,
+        v: 1,
+        seq: 1,
+        ts_ms: 1,
+        parent_span_id: None,
+        run_id: "run".into(),
+        trace_id: "trace".into(),
+        span_id: "approve".into(),
+    };
+    app.activity.event(&event(json!({"outcome":"approved"})));
+    app.activity
+        .event(&event(json!({"outcome":"approved","source":"telegram"})));
+    app.activity
+        .event(&event(json!({"outcome":"denied","source":"terminal"})));
+    let summary = render(&mut app, 80, 24);
+    assert!(
+        summary.contains("Approval · denied via terminal"),
+        "{summary}"
+    );
+    press(&mut app, KeyCode::Char('v'));
+    let detail = render(&mut app, 80, 24);
+    assert!(detail.contains("Approval · approved"), "{detail}");
+    assert!(
+        detail.contains("Approval · approved via telegram"),
+        "{detail}"
+    );
 }
 
 #[test]

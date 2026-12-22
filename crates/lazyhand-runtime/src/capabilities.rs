@@ -515,14 +515,15 @@ pub(crate) async fn authorize_with_events(
             false,
         ),
         Err(PermissionError::ApprovalRejected {
-            channel, outcome, ..
+            outcome,
+            answer_source,
+            ..
         }) => disarm_approval(
             trace,
             pending,
             outcome.as_str(),
             None,
-            (outcome == &lazyhand_policy::ApprovalOutcome::Denied && !channel.is_empty())
-                .then_some(channel.as_str()),
+            answer_source.as_deref(),
             elapsed,
             true,
         ),
@@ -577,14 +578,15 @@ pub(crate) async fn elevate_with_events(
             false,
         ),
         Err(PermissionError::ApprovalRejected {
-            channel, outcome, ..
+            outcome,
+            answer_source,
+            ..
         }) => disarm_approval(
             &cx.trace,
             pending,
             outcome.as_str(),
             None,
-            (outcome == &lazyhand_policy::ApprovalOutcome::Denied && !channel.is_empty())
-                .then_some(channel.as_str()),
+            answer_source.as_deref(),
             elapsed,
             true,
         ),

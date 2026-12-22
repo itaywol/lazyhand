@@ -69,11 +69,13 @@ impl ApprovalScope {
 }
 
 /// A channel's answer. `scope` applies when `outcome` is approved.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovalDecision {
     pub outcome: ApprovalOutcome,
     pub scope: ApprovalScope,
     pub persist: Option<PersistTarget>,
+    /// Channel that answered. Absent for automatic or unanswered decisions.
+    pub source: Option<String>,
 }
 
 impl ApprovalDecision {
@@ -82,6 +84,7 @@ impl ApprovalDecision {
             outcome,
             scope: ApprovalScope::Once,
             persist: None,
+            source: None,
         }
     }
 
@@ -90,6 +93,7 @@ impl ApprovalDecision {
             outcome: ApprovalOutcome::Approved,
             scope,
             persist: None,
+            source: None,
         }
     }
 }

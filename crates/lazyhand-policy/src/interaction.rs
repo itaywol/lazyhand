@@ -271,10 +271,16 @@ pub trait InteractionChannel: Send + Sync {
             deadline,
         );
         match await_prompt(self, req, deadline, None).await {
-            InteractionResponse::Approval { outcome, scope, .. } => ApprovalDecision {
+            InteractionResponse::Approval {
+                outcome,
+                scope,
+                source,
+                ..
+            } => ApprovalDecision {
                 outcome,
                 scope,
                 persist: None,
+                source,
             },
             _ => ApprovalDecision::once(ApprovalOutcome::Unavailable),
         }
@@ -298,14 +304,21 @@ pub async fn await_prompt(
     let stopped = {
         let request = channel.request(req, deadline);
         tokio::pin!(request);
+        let timer = tokio::time::sleep(deadline);
+        tokio::pin!(timer);
         if let Some(cancel) = cancel {
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => None,
-                result = tokio::time::timeout(deadline, &mut request) => Some(result),
+                response = &mut request => Some(Ok(response)),
+                _ = &mut timer => Some(Err(())),
             }
         } else {
-            Some(tokio::time::timeout(deadline, &mut request).await)
+            tokio::select! {
+                biased;
+                response = &mut request => Some(Ok(response)),
+                _ = &mut timer => Some(Err(())),
+            }
         }
     };
     let (response, end) = match stopped {
@@ -534,5 +547,226 @@ mod tests {
             "{elapsed:?}"
         );
         assert!(channel.ends.lock().unwrap().is_empty());
+    }
+
+    struct Gate {
+        ends: Mutex<Vec<PromptEnd>>,
+        response: InteractionResponse,
+        wait: bool,
+        notify: tokio::sync::Notify,
+        slow_finish: bool,
+    }
+
+    impl Gate {
+        fn new(response: InteractionResponse, wait: bool, slow_finish: bool) -> Self {
+            Self {
+                ends: Mutex::new(Vec::new()),
+                response,
+                wait,
+                notify: tokio::sync::Notify::new(),
+                slow_finish,
+            }
+        }
+    }
+
+    #[async_trait]
+    impl InteractionChannel for Gate {
+        fn id(&self) -> &str {
+            "gate"
+        }
+
+        async fn request(
+            &self,
+            _req: InteractionRequest,
+            _deadline: Duration,
+        ) -> InteractionResponse {
+            if self.wait {
+                self.notify.notified().await;
+            }
+            self.response.clone()
+        }
+
+        async fn finish(&self, _request_id: &str, end: PromptEnd) {
+            self.ends.lock().unwrap().push(end);
+            if self.slow_finish {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            }
+        }
+    }
+
+    fn confirm_req(deadline: Duration) -> InteractionRequest {
+        InteractionRequest::new(
+            "run-1",
+            InteractionPayload::UserInput {
+                prompt: "Ship?".into(),
+                input: crate::InputSpec {
+                    kind: crate::InputKind::Confirm,
+                    options: Vec::new(),
+                    default: None,
+                    fallback_default: false,
+                    secret: false,
+                },
+            },
+            deadline,
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn answer_near_deadline_is_kept_when_cleanup_is_slow() {
+        let channel = Arc::new(Gate::new(
+            ApprovalDecision::once(ApprovalOutcome::Denied).into(),
+            true,
+            true,
+        ));
+        let deadline = Duration::from_secs(6);
+        let pending = tokio::spawn({
+            let channel = Arc::clone(&channel);
+            async move { await_prompt(channel.as_ref(), approval_req(deadline), deadline, None).await }
+        });
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(5900)).await;
+        channel.notify.notify_one();
+        let response = pending.await.unwrap();
+        assert!(matches!(
+            response,
+            InteractionResponse::Approval {
+                outcome: ApprovalOutcome::Denied,
+                ..
+            }
+        ));
+        assert_eq!(response.source(), Some("gate"));
+        assert_eq!(
+            channel.ends.lock().unwrap().as_slice(),
+            [PromptEnd::Answered {
+                resolution: "denied",
+                source: Some("gate".into()),
+            }]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn confirm_answer_near_deadline_matches_the_prompt_end() {
+        let channel = Arc::new(Gate::new(
+            InteractionResponse::UserInput {
+                status: crate::InputStatus::Answered,
+                value: serde_json::json!(true),
+                source: None,
+            },
+            true,
+            true,
+        ));
+        let deadline = Duration::from_secs(6);
+        let pending = tokio::spawn({
+            let channel = Arc::clone(&channel);
+            async move { await_prompt(channel.as_ref(), confirm_req(deadline), deadline, None).await }
+        });
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(5920)).await;
+        channel.notify.notify_one();
+        let response = pending.await.unwrap();
+        assert!(matches!(
+            response,
+            InteractionResponse::UserInput {
+                status: crate::InputStatus::Answered,
+                ..
+            }
+        ));
+        assert_eq!(
+            channel.ends.lock().unwrap().as_slice(),
+            [PromptEnd::Answered {
+                resolution: "answered",
+                source: Some("gate".into()),
+            }]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unanswered_prompt_expires_and_shows_expired() {
+        let channel = Gate::new(
+            ApprovalDecision::once(ApprovalOutcome::Denied).into(),
+            true,
+            false,
+        );
+        let deadline = Duration::from_secs(6);
+        let response = await_prompt(&channel, approval_req(deadline), deadline, None).await;
+        assert!(matches!(
+            response,
+            InteractionResponse::Approval {
+                outcome: ApprovalOutcome::Timeout,
+                ..
+            }
+        ));
+        assert_eq!(response.source(), None);
+        assert_eq!(
+            channel.ends.lock().unwrap().as_slice(),
+            [PromptEnd::Expired]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_cleanup_after_an_answer_stops_at_the_cap() {
+        let channel = Fake::new(false, true);
+        let started = Instant::now();
+        let response = await_prompt(
+            &channel,
+            approval_req(Duration::from_secs(6)),
+            Duration::from_secs(6),
+            None,
+        )
+        .await;
+        let elapsed = started.elapsed();
+        assert!(matches!(
+            response,
+            InteractionResponse::Approval {
+                outcome: ApprovalOutcome::Denied,
+                ..
+            }
+        ));
+        assert!(
+            elapsed < PROMPT_CLEANUP_CAP + Duration::from_millis(50),
+            "{elapsed:?}"
+        );
+        assert!(channel.ends.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn composite_answer_near_deadline_matches_every_leg() {
+        let winner = Arc::new(Gate::new(
+            ApprovalDecision::once(ApprovalOutcome::Approved).into(),
+            true,
+            true,
+        ));
+        let loser = Arc::new(Gate::new(
+            ApprovalDecision::once(ApprovalOutcome::Denied).into(),
+            true,
+            true,
+        ));
+        let composite = crate::CompositeInteractionChannel::new(vec![
+            winner.clone() as Arc<dyn InteractionChannel>,
+            loser.clone() as Arc<dyn InteractionChannel>,
+        ]);
+        let deadline = Duration::from_secs(6);
+        let pending = tokio::spawn({
+            let composite_req = approval_req(deadline);
+            async move { await_prompt(&composite, composite_req, deadline, None).await }
+        });
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(5850)).await;
+        winner.notify.notify_one();
+        let response = pending.await.unwrap();
+        assert!(matches!(
+            response,
+            InteractionResponse::Approval {
+                outcome: ApprovalOutcome::Approved,
+                ..
+            }
+        ));
+        assert_eq!(response.source(), Some("gate"));
+        let answered = [PromptEnd::Answered {
+            resolution: "approved",
+            source: Some("gate".into()),
+        }];
+        assert_eq!(winner.ends.lock().unwrap().as_slice(), answered);
+        assert_eq!(loser.ends.lock().unwrap().as_slice(), answered);
     }
 }

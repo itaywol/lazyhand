@@ -334,7 +334,7 @@ mod tests {
             _deadline: std::time::Duration,
         ) -> InteractionResponse {
             self.asks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            self.decision.into()
+            self.decision.clone().into()
         }
 
         async fn finish(&self, _request_id: &str, _end: PromptEnd) {}
@@ -641,10 +641,14 @@ rules:
             .unwrap_err();
         match err {
             PermissionError::ApprovalRejected {
-                channel, outcome, ..
+                channel,
+                outcome,
+                answer_source: source,
+                ..
             } => {
                 assert_eq!(channel, "auto-deny");
                 assert_eq!(outcome, ApprovalOutcome::Denied);
+                assert!(source.is_none());
             }
             other => panic!("expected the override deny, got {other}"),
         }

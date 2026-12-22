@@ -506,3 +506,97 @@ end"#,
         assert!(reason.contains("[sensitive]"), "{reason}");
     }
 }
+
+#[tokio::test]
+async fn resolved_events_name_the_answering_channel() {
+    let root = tempfile::tempdir().unwrap();
+    let pkg = write_harness(
+        root.path(),
+        &format!(
+            "{BASE}approvals:\n  default_channel: terminal\n  channels:\n    terminal:\n      type: terminal\n      timeout: 40ms\n  rules:\n    - {{ action: fs.read, effect: ask }}\n"
+        ),
+        r#"
+function harness.main()
+  local access = permissions.request { action="fs.read", path=".", reason="need" }
+  local reply = input.ask { prompt="Ship?", type="choice", options={"north","south"}, timeout="200ms" }
+  return { permission=access.status, choice=reply.value }
+end"#,
+        &[],
+        &[],
+    );
+
+    let sink = MemoryEventSink::new();
+    let answer = ScriptedChannel::from_queue([ApprovalOutcome::Denied])
+        .with_inputs([(InputStatus::Answered, json!("north"))]);
+    let res = runtime()
+        .run(
+            &pkg,
+            RunOptions {
+                approval_channel: Some(Arc::new(answer)),
+                terminal_channel: Some(Arc::new(
+                    ScriptedChannel::from_queue([])
+                        .with_inputs([(InputStatus::Answered, json!("north"))]),
+                )),
+                event_sinks: vec![Arc::new(sink.clone())],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.outputs["choice"], "north");
+    let events = sink.snapshot();
+    let approval = events
+        .iter()
+        .find(|e| e.event == EventKind::ApprovalResolved)
+        .unwrap();
+    assert_eq!(approval.data["outcome"], "denied");
+    assert_eq!(approval.data["source"], "scripted");
+    let input = events
+        .iter()
+        .find(|e| e.event == EventKind::InteractionResolved && e.data["kind"] == "user_input")
+        .unwrap();
+    assert_eq!(input.data["status"], "answered");
+    assert_eq!(input.data["source"], "scripted");
+    assert!(input.data.get("value").is_none());
+
+    let auto = MemoryEventSink::new();
+    let _ = runtime()
+        .run(
+            &pkg,
+            RunOptions {
+                approval_channel: Some(Arc::new(AutoChannel::deny())),
+                event_sinks: vec![Arc::new(auto.clone())],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let denied = auto
+        .snapshot()
+        .into_iter()
+        .find(|e| e.event == EventKind::ApprovalResolved)
+        .unwrap();
+    assert_eq!(denied.data["outcome"], "denied");
+    assert!(denied.data.get("source").is_none());
+
+    let expired = MemoryEventSink::new();
+    let pending = Arc::new(Recording {
+        ends: Mutex::new(Vec::new()),
+    });
+    let _ = runtime()
+        .run(
+            &pkg,
+            RunOptions {
+                approval_channel: Some(pending),
+                event_sinks: vec![Arc::new(expired.clone())],
+                ..Default::default()
+            },
+        )
+        .await;
+    let timeout = expired
+        .snapshot()
+        .into_iter()
+        .find(|e| e.event == EventKind::ApprovalResolved)
+        .unwrap();
+    assert!(timeout.data.get("source").is_none());
+}

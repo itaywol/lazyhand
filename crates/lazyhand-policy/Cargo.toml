@@ -35,3 +35,4 @@ console = "0.16.8"
 
 [dev-dependencies]
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

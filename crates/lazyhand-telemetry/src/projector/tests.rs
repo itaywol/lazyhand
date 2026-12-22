@@ -257,7 +257,7 @@ fn agent_tool_calls_build_a_live_subgraph_for_replay_and_steps() {
         ApprovalResolved,
         "p",
         "a",
-        json!({"outcome":"approved"}),
+        json!({"outcome":"approved","source":"telegram"}),
     ));
     p.apply(&event(
         CapabilityStarted,
@@ -276,6 +276,7 @@ fn agent_tool_calls_build_a_live_subgraph_for_replay_and_steps() {
         .unwrap()
         .nodes[0];
     assert_eq!(call.status, NodeStatus::Running);
+    assert_eq!(call.source.as_deref(), Some("telegram"));
 
     p.apply(&event(
         CapabilityFinished,

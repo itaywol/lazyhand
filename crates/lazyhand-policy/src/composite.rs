@@ -6,7 +6,6 @@ use tokio::sync::mpsc;
 
 use crate::interaction::{
     InteractionChannel, InteractionPayload, InteractionRequest, InteractionResponse, PromptEnd,
-    interaction_resolution,
 };
 
 /// Fan one interaction out to every leg. The first decisive answer wins and
@@ -112,11 +111,6 @@ impl InteractionChannel for CompositeInteractionChannel {
                         {
                             response.set_source(leg.id());
                         }
-                        let end = PromptEnd::Answered {
-                            resolution: interaction_resolution(&response),
-                            source: response.source().map(str::to_owned),
-                        };
-                        finish_except(&legs, Some(item.index), &req.request_id, end).await;
                         return response;
                     }
                     if is_unavailable(&item.response) {
@@ -179,12 +173,19 @@ async fn finish_except(
     request_id: &str,
     end: PromptEnd,
 ) {
+    let mut tasks = tokio::task::JoinSet::new();
     for (index, channel) in legs.iter().enumerate() {
         if Some(index) == except {
             continue;
         }
-        channel.finish(request_id, end.clone()).await;
+        let channel = Arc::clone(channel);
+        let request_id = request_id.to_owned();
+        let end = end.clone();
+        tasks.spawn(async move {
+            channel.finish(&request_id, end).await;
+        });
     }
+    while tasks.join_next().await.is_some() {}
 }
 
 struct AbortOnDrop(Vec<tokio::task::JoinHandle<()>>);
@@ -290,6 +291,7 @@ mod tests {
             outcome,
             scope,
             persist: None,
+            source: None,
         }
         .into()
     }
@@ -348,26 +350,30 @@ mod tests {
             false,
             true,
         );
-        let response = composite
-            .request(
-                approval_request(Duration::from_secs(2)),
-                Duration::from_secs(2),
-            )
-            .await;
-        assert_eq!(
+        let response = crate::await_prompt(
+            &composite,
+            approval_request(Duration::from_secs(2)),
+            Duration::from_secs(2),
+            None,
+        )
+        .await;
+        assert!(matches!(
             response,
-            approval(ApprovalOutcome::Approved, ApprovalScope::Run)
-        );
+            InteractionResponse::Approval {
+                outcome: ApprovalOutcome::Approved,
+                scope: ApprovalScope::Run,
+                ..
+            }
+        ));
+        assert_eq!(response.source(), Some("tui"));
         assert_eq!(tui.calls.load(Ordering::SeqCst), 1);
         assert_eq!(telegram.calls.load(Ordering::SeqCst), 1);
-        assert!(tui.finished.lock().unwrap().is_empty());
-        assert_eq!(
-            telegram.finished.lock().unwrap().as_slice(),
-            [PromptEnd::Answered {
-                resolution: "approved for this run",
-                source: Some("tui".into()),
-            }]
-        );
+        let answered = [PromptEnd::Answered {
+            resolution: "approved for this run",
+            source: Some("tui".into()),
+        }];
+        assert_eq!(tui.finished.lock().unwrap().as_slice(), answered);
+        assert_eq!(telegram.finished.lock().unwrap().as_slice(), answered);
     }
 
     #[tokio::test]
@@ -378,26 +384,29 @@ mod tests {
             true,
             false,
         );
-        let response = composite
-            .request(
-                approval_request(Duration::from_secs(2)),
-                Duration::from_secs(2),
-            )
-            .await;
-        assert_eq!(
+        let response = crate::await_prompt(
+            &composite,
+            approval_request(Duration::from_secs(2)),
+            Duration::from_secs(2),
+            None,
+        )
+        .await;
+        assert!(matches!(
             response,
-            approval(ApprovalOutcome::Denied, ApprovalScope::Once)
-        );
+            InteractionResponse::Approval {
+                outcome: ApprovalOutcome::Denied,
+                ..
+            }
+        ));
+        assert_eq!(response.source(), Some("telegram"));
         assert_eq!(tui.calls.load(Ordering::SeqCst), 1);
         assert_eq!(telegram.calls.load(Ordering::SeqCst), 1);
-        assert!(telegram.finished.lock().unwrap().is_empty());
-        assert_eq!(
-            tui.finished.lock().unwrap().as_slice(),
-            [PromptEnd::Answered {
-                resolution: "denied",
-                source: Some("telegram".into()),
-            }]
-        );
+        let answered = [PromptEnd::Answered {
+            resolution: "denied",
+            source: Some("telegram".into()),
+        }];
+        assert_eq!(tui.finished.lock().unwrap().as_slice(), answered);
+        assert_eq!(telegram.finished.lock().unwrap().as_slice(), answered);
     }
 
     #[tokio::test]
@@ -414,10 +423,14 @@ mod tests {
                 Duration::from_secs(2),
             )
             .await;
-        assert_eq!(
+        assert!(matches!(
             response,
-            approval(ApprovalOutcome::Approved, ApprovalScope::Once)
-        );
+            InteractionResponse::Approval {
+                outcome: ApprovalOutcome::Approved,
+                ..
+            }
+        ));
+        assert_eq!(response.source(), Some("telegram"));
         assert_eq!(tui.calls.load(Ordering::SeqCst), 1);
         assert_eq!(telegram.calls.load(Ordering::SeqCst), 1);
     }
@@ -478,6 +491,7 @@ mod tests {
             response,
             approval(ApprovalOutcome::Timeout, ApprovalScope::Once)
         );
+        assert_eq!(response.source(), None);
         assert_eq!(
             tui_cancelled.finished.lock().unwrap().as_slice(),
             [PromptEnd::Expired]
@@ -515,7 +529,15 @@ mod tests {
                 Duration::from_secs(2),
             )
             .await;
-        assert_eq!(response, input(InputStatus::Answered, json!("ship")));
+        assert!(matches!(
+            &response,
+            InteractionResponse::UserInput {
+                status: InputStatus::Answered,
+                value,
+                ..
+            } if value == "ship"
+        ));
+        assert_eq!(response.source(), Some("telegram"));
     }
 
     fn ask_engine(channel: Arc<dyn InteractionChannel>) -> PolicyEngine {
@@ -542,6 +564,35 @@ mod tests {
             Path::new("."),
         )
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn nested_composite_keeps_the_inner_answer_source() {
+        let (tui, _telegram, inner) = gated(
+            approval(ApprovalOutcome::Approved, ApprovalScope::Once),
+            approval(ApprovalOutcome::Denied, ApprovalScope::Once),
+            false,
+            true,
+        );
+        let outer = CompositeInteractionChannel::new(vec![
+            Arc::new(inner) as Arc<dyn InteractionChannel>,
+            Probe::arc(
+                "extra",
+                false,
+                approval(ApprovalOutcome::Denied, ApprovalScope::Once),
+                Arc::new(AtomicUsize::new(0)),
+                1,
+                true,
+            ) as _,
+        ]);
+        let response = outer
+            .request(
+                approval_request(Duration::from_secs(2)),
+                Duration::from_secs(2),
+            )
+            .await;
+        assert_eq!(response.source(), Some("tui"));
+        assert_eq!(tui.calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
@@ -607,6 +658,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(decision.approval_outcome, Some(ApprovalOutcome::Approved));
+        assert_eq!(decision.channel_used.as_deref(), Some("tui"));
+        assert_eq!(tui.id(), "tui");
         assert_eq!(terminal.calls.load(Ordering::SeqCst), 0);
         assert_eq!(tui.calls.load(Ordering::SeqCst), 1);
         assert_eq!(telegram.calls.load(Ordering::SeqCst), 1);
@@ -614,8 +667,8 @@ mod tests {
             end,
             PromptEnd::Answered {
                 resolution: "approved",
-                ..
-            }
+                source: Some(source),
+            } if source == "tui"
         )));
     }
 }

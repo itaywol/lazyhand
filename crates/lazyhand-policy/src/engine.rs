@@ -72,6 +72,7 @@ pub enum PermissionError {
         action: String,
         channel: String,
         outcome: ApprovalOutcome,
+        answer_source: Option<String>,
     },
 
     #[error("limit error: {0}")]
@@ -421,13 +422,13 @@ impl PolicyEngine {
         if decision.outcome == ApprovalOutcome::Approved {
             let scope = decision.scope;
             self.remember_approval(action.clone(), scope);
-            let recorded = self.record_approval(&action, decision, reason, run_id);
+            let recorded = self.record_approval(&action, decision.clone(), reason, run_id);
             Ok(AuthRecord {
                 verdict: Verdict::Ask {
                     rule: "agent-elevation".into(),
                     channel,
                 },
-                channel_used: (!ch_id.is_empty()).then_some(ch_id),
+                channel_used: decision.source.clone(),
                 approval_outcome: Some(decision.outcome),
                 wait_ms,
                 approved_by_channel: true,
@@ -439,6 +440,7 @@ impl PolicyEngine {
                 action: format!("{reason} — {} ({})", action.kind(), action.target_summary()),
                 channel: ch_id,
                 outcome: decision.outcome,
+                answer_source: decision.source.clone(),
             })
         }
     }
@@ -610,7 +612,7 @@ impl PolicyEngine {
         let cancel = self.cancel.lock().unwrap().clone();
         let response = crate::await_prompt(ch.as_ref(), req, timeout, Some(&cancel)).await;
         let source = response.source().map(str::to_owned);
-        let decision = match response {
+        let mut decision = match response {
             InteractionResponse::Approval {
                 outcome,
                 scope,
@@ -620,25 +622,18 @@ impl PolicyEngine {
                 outcome,
                 scope,
                 persist: if allow_persist { persist } else { None },
+                source: None,
             },
             _ => ApprovalDecision::once(ApprovalOutcome::Unavailable),
         };
-        let answered = matches!(
+        if matches!(
             decision.outcome,
             ApprovalOutcome::Approved | ApprovalOutcome::Denied
-        );
+        ) {
+            decision.source = source;
+        }
         (
-            if answered {
-                source.unwrap_or_else(|| {
-                    if ch.fans_out() || !ch.records_answer() {
-                        String::new()
-                    } else {
-                        ch.id().to_string()
-                    }
-                })
-            } else {
-                String::new()
-            },
+            ch.id().to_string(),
             decision,
             started.elapsed().as_millis() as u64,
         )
@@ -707,10 +702,10 @@ impl PolicyEngine {
                     if decision.scope == ApprovalScope::Run {
                         self.remember_approval(action.clone(), ApprovalScope::Run);
                     }
-                    let recorded = self.record_approval(&action, decision, reason, run_id);
+                    let recorded = self.record_approval(&action, decision.clone(), reason, run_id);
                     Ok(AuthRecord {
                         verdict,
-                        channel_used: (!ch_id.is_empty()).then_some(ch_id),
+                        channel_used: decision.source.clone(),
                         approval_outcome: Some(decision.outcome),
                         wait_ms,
                         approved_by_channel: true,
@@ -726,6 +721,7 @@ impl PolicyEngine {
                         ),
                         channel: ch_id,
                         outcome: decision.outcome,
+                        answer_source: decision.source.clone(),
                     })
                 }
             }
@@ -768,7 +764,7 @@ impl PolicyEngine {
             ),
             Verdict::Ask { channel, .. } => {
                 let reason = req.reason.clone();
-                let (ch_id, decision, wait_ms) = self
+                let (_ch_id, decision, wait_ms) = self
                     .ask_channel(channel, &req.action, reason.clone(), run_id, req.details)
                     .await;
                 let scope =
@@ -777,6 +773,7 @@ impl PolicyEngine {
                     } else {
                         ApprovalScope::Once
                     };
+                let source = decision.source.clone();
                 let recorded = (decision.outcome == ApprovalOutcome::Approved).then(|| {
                     self.remember_approval(req.action.clone(), scope);
                     self.record_approval(
@@ -790,7 +787,7 @@ impl PolicyEngine {
                     decision.outcome,
                     AuthRecord {
                         verdict,
-                        channel_used: (!ch_id.is_empty()).then_some(ch_id),
+                        channel_used: source,
                         approval_outcome: Some(decision.outcome),
                         wait_ms,
                         approved_by_channel: recorded.is_some(),

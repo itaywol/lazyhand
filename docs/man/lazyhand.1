@@ -188,6 +188,10 @@ listed in
 The bot token is a secret name, not a value stored in this file.
 When a prompt is answered, expires, or the run is cancelled, the
 Telegram message is edited and its buttons are removed.
+An answer received before the deadline is the run result even if
+that edit is slow. Cleanup uses one two-second budget.
+A resolved prompt records the answering channel as
+.BR source .
 .TP
 .B [secrets]
 Optional table in

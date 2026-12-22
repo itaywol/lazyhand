@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use lazyhand_policy::{
     ApprovalDecision, ApprovalOutcome, ApprovalScope, InputKind, InteractionChannel,
-    InteractionPayload, InteractionRequest, InteractionResponse, PromptEnd, interaction_resolution,
+    InteractionPayload, InteractionRequest, InteractionResponse, PROMPT_CLEANUP_CAP, PromptEnd,
 };
 use serde_json::Value;
 use teloxide_core::errors::ApiError;
@@ -35,15 +35,15 @@ pub struct TelegramConfig {
     pub request_timeout: Duration,
 }
 
+#[derive(Clone)]
 enum PromptKind {
     Approval,
     Confirm,
     Choice(Vec<String>),
-    Text { secret: bool },
+    Text,
 }
 
 struct Pending {
-    request_id: String,
     token: String,
     kind: PromptKind,
     text: String,
@@ -245,23 +245,29 @@ impl Inner {
             }
             Lookup::Pending(request_id) => request_id,
         };
-        let Some(mut pending) = self.take(&request_id) else {
+        let Some(kind) = self.pending_kind(&request_id) else {
             self.answer(&query_id, "Already resolved", true).await;
             return;
         };
-        let Some(response) = decode_action(&pending.kind, &action) else {
-            self.restore(pending);
+        let Some(response) = decode_action(&kind, &action) else {
             self.answer(&query_id, "Unrecognized", true).await;
             return;
         };
-        self.state.lock().unwrap().resolved.insert(token);
-        let label = interaction_resolution(&response);
-        self.edit_messages(&pending, &format!("Resolved: {label}"))
+        if !self.accept(&request_id, response.clone()) {
+            let expired = self.state.lock().unwrap().expired.contains(&token);
+            self.answer(
+                &query_id,
+                if expired {
+                    "Expired"
+                } else {
+                    "Already resolved"
+                },
+                true,
+            )
             .await;
-        self.answer(&query_id, answer_label(&response), false).await;
-        if let Some(tx) = pending.notify.take() {
-            let _ = tx.send(response);
+            return;
         }
+        self.answer(&query_id, answer_label(&response), false).await;
     }
 
     async fn handle_message(&self, message: &Message) {
@@ -279,37 +285,52 @@ impl Inner {
         let reply_to = message
             .reply_to_message()
             .map(|reply| i64::from(reply.id.0));
-        let Some(mut pending) = self.take_text_reply(chat_id, reply_to) else {
+        let Some(request_id) = self.text_reply_id(chat_id, reply_to) else {
             return;
         };
-        let secret = matches!(pending.kind, PromptKind::Text { secret: true });
         let response = InteractionResponse::UserInput {
             status: lazyhand_policy::InputStatus::Answered,
             value: Value::String(text.to_string()),
             source: None,
         };
+        let _ = self.accept(&request_id, response);
+    }
+
+    fn pending_kind(&self, request_id: &str) -> Option<PromptKind> {
         self.state
             .lock()
             .unwrap()
-            .resolved
-            .insert(pending.token.clone());
-        let status = if secret {
-            "Resolved: answered".to_string()
-        } else {
-            format!("Resolved: {}", interaction_resolution(&response))
-        };
-        self.edit_messages(&pending, &status).await;
-        if let Some(tx) = pending.notify.take() {
-            let _ = tx.send(response);
-        }
+            .pending
+            .get(request_id)
+            .map(|pending| pending.kind.clone())
     }
 
-    fn take_text_reply(&self, chat_id: i64, reply_to: Option<i64>) -> Option<Pending> {
-        let mut state = self.state.lock().unwrap();
-        let matches = |pending: &Pending| {
-            let PromptKind::Text { .. } = pending.kind else {
+    fn accept(&self, request_id: &str, response: InteractionResponse) -> bool {
+        let tx = {
+            let mut state = self.state.lock().unwrap();
+            let Some(pending) = state.pending.get_mut(request_id) else {
                 return false;
             };
+            let Some(tx) = pending.notify.take() else {
+                return false;
+            };
+            let token = pending.token.clone();
+            state.resolved.insert(token);
+            tx
+        };
+        let _ = tx.send(response);
+        true
+    }
+
+    fn text_reply_id(&self, chat_id: i64, reply_to: Option<i64>) -> Option<String> {
+        let state = self.state.lock().unwrap();
+        let matches = |pending: &Pending| {
+            let PromptKind::Text = pending.kind else {
+                return false;
+            };
+            if pending.notify.is_none() {
+                return false;
+            }
             if let Some(reply) = reply_to {
                 return pending
                     .messages
@@ -328,22 +349,11 @@ impl Inner {
                 return None;
             }
         }
-        let request_id = state
+        state
             .pending
             .iter()
             .find(|(_, pending)| matches(pending))
-            .map(|(id, _)| id.clone())?;
-        let pending = state.pending.remove(&request_id)?;
-        state.by_token.remove(&pending.token);
-        Some(pending)
-    }
-
-    fn restore(&self, pending: Pending) {
-        let mut state = self.state.lock().unwrap();
-        state
-            .by_token
-            .insert(pending.token.clone(), pending.request_id.clone());
-        state.pending.insert(pending.request_id.clone(), pending);
+            .map(|(id, _)| id.clone())
     }
 
     fn take(&self, request_id: &str) -> Option<Pending> {
@@ -386,7 +396,7 @@ impl Inner {
             let bot = self.bot.clone();
             let text = text.clone();
             if let Err(err) = self
-                .execute(self.request_timeout, || {
+                .execute(self.cleanup_timeout(), || {
                     let bot = bot.clone();
                     let text = text.clone();
                     async move {
@@ -410,7 +420,7 @@ impl Inner {
         let query_id = CallbackQueryId(query_id.to_string());
         let text = truncate_chars(text, 180);
         if let Err(err) = self
-            .execute(self.request_timeout, || {
+            .execute(self.cleanup_timeout(), || {
                 let bot = bot.clone();
                 let query_id = query_id.clone();
                 let text = text.clone();
@@ -475,6 +485,10 @@ impl Inner {
         }
     }
 
+    fn cleanup_timeout(&self) -> Duration {
+        self.request_timeout.min(PROMPT_CLEANUP_CAP)
+    }
+
     fn describe(&self, err: &RequestError) -> String {
         redact(self.token.as_str(), &err.to_string())
     }
@@ -512,7 +526,7 @@ fn decode_action(kind: &PromptKind, action: &str) -> Option<InteractionResponse>
             let option = options.get(index)?.clone();
             Some(answered(Value::String(option)))
         }
-        PromptKind::Text { .. } => None,
+        PromptKind::Text => None,
     }
 }
 
@@ -521,6 +535,7 @@ fn decision(outcome: ApprovalOutcome, scope: ApprovalScope) -> InteractionRespon
         outcome,
         scope,
         persist: None,
+        source: None,
     }
     .into()
 }
@@ -661,9 +676,7 @@ impl InteractionChannel for TelegramInteractionChannel {
                     },
                 };
                 let kind = match input.kind {
-                    InputKind::Text => PromptKind::Text {
-                        secret: input.secret,
-                    },
+                    InputKind::Text => PromptKind::Text,
                     InputKind::Confirm => PromptKind::Confirm,
                     InputKind::Choice => PromptKind::Choice(input.options.clone()),
                 };
@@ -677,7 +690,6 @@ impl InteractionChannel for TelegramInteractionChannel {
             state.pending.insert(
                 req.request_id.clone(),
                 Pending {
-                    request_id: req.request_id.clone(),
                     token,
                     kind,
                     text: text.clone(),
@@ -748,7 +760,7 @@ mod tests {
 
     use lazyhand_policy::{
         ApprovalKind, ApprovalOutcome, ApprovalRequest, ApprovalScope, InputKind, InputSpec,
-        InputStatus, InteractionPayload, InteractionRequest,
+        InputStatus, InteractionPayload, InteractionRequest, PROMPT_CLEANUP_CAP,
     };
     use serde_json::{Value, json};
     use tracing_subscriber::fmt::MakeWriter;
@@ -769,6 +781,7 @@ mod tests {
         paths: Mutex<Vec<String>>,
         next_id: AtomicI64,
         unauthorized: bool,
+        hang_edits: bool,
     }
 
     #[derive(Clone)]
@@ -783,6 +796,19 @@ mod tests {
             Self::with_auth(true)
         }
 
+        fn hanging_edits() -> Self {
+            Self(Arc::new(ApiState {
+                sends: Mutex::new(Vec::new()),
+                answers: Mutex::new(Vec::new()),
+                edits: Mutex::new(Vec::new()),
+                updates: Mutex::new(Vec::new()),
+                paths: Mutex::new(Vec::new()),
+                next_id: AtomicI64::new(1),
+                unauthorized: false,
+                hang_edits: true,
+            }))
+        }
+
         fn with_auth(unauthorized: bool) -> Self {
             Self(Arc::new(ApiState {
                 sends: Mutex::new(Vec::new()),
@@ -792,6 +818,7 @@ mod tests {
                 paths: Mutex::new(Vec::new()),
                 next_id: AtomicI64::new(1),
                 unauthorized,
+                hang_edits: false,
             }))
         }
 
@@ -871,6 +898,11 @@ mod tests {
                 return ok(Value::Bool(true));
             }
             if path.ends_with("/editmessagetext") {
+                if self.0.hang_edits {
+                    return ResponseTemplate::new(200)
+                        .set_delay(Duration::from_secs(30))
+                        .set_body_json(json!({"ok": true, "result": message_json(1, 70, "late")}));
+                }
                 self.0.edits.lock().unwrap().push(body.clone());
                 let chat = body.get("chat_id").and_then(Value::as_i64).unwrap_or(1);
                 let text = body.get("text").and_then(Value::as_str).unwrap_or("");
@@ -921,12 +953,20 @@ mod tests {
     }
 
     async fn channel(server: &MockServer, chats: Vec<i64>) -> Arc<TelegramInteractionChannel> {
+        channel_with_timeout(server, chats, Duration::from_secs(2)).await
+    }
+
+    async fn channel_with_timeout(
+        server: &MockServer,
+        chats: Vec<i64>,
+        request_timeout: Duration,
+    ) -> Arc<TelegramInteractionChannel> {
         TelegramInteractionChannel::connect(TelegramConfig {
             bot_token: "12345:abc".into(),
             allowed_chat_ids: chats,
             api_base_url: server.uri(),
             poll_timeout: Duration::from_secs(0),
-            request_timeout: Duration::from_secs(2),
+            request_timeout,
         })
         .await
         .unwrap()
@@ -1095,9 +1135,13 @@ mod tests {
         let pending = tokio::spawn({
             let channel = Arc::clone(&channel);
             async move {
-                channel
-                    .request(approval_req(), Duration::from_secs(2))
-                    .await
+                lazyhand_policy::await_prompt(
+                    channel.as_ref(),
+                    approval_req(),
+                    Duration::from_secs(2),
+                    None,
+                )
+                .await
             }
         });
         wait_until(|| !api.0.sends.lock().unwrap().is_empty()).await;
@@ -1281,6 +1325,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn losing_prompt_names_the_answering_channel() {
+        let api = SharedApi::new();
+        let server = mount(api.clone()).await;
+        let channel = channel(&server, vec![100]).await;
+        let req = approval_req();
+        let request_id = req.request_id.clone();
+        let pending = tokio::spawn({
+            let channel = Arc::clone(&channel);
+            async move { channel.request(req, Duration::from_secs(2)).await }
+        });
+        wait_until(|| !api.0.sends.lock().unwrap().is_empty()).await;
+        channel
+            .finish(
+                &request_id,
+                lazyhand_policy::PromptEnd::Answered {
+                    resolution: "approved",
+                    source: Some("terminal".into()),
+                },
+            )
+            .await;
+        wait_until(|| {
+            api.0.edits.lock().unwrap().iter().any(|edit| {
+                edit.get("text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| text.contains("Resolved: approved via terminal"))
+                    && cleared(edit)
+            })
+        })
+        .await;
+        let _ = pending.await;
+    }
+
+    #[tokio::test]
     async fn text_prompt_accepts_a_reply_from_an_allowed_chat() {
         let api = SharedApi::new();
         let server = mount(api.clone()).await;
@@ -1301,7 +1378,10 @@ mod tests {
         );
         let pending = tokio::spawn({
             let channel = Arc::clone(&channel);
-            async move { channel.request(req, Duration::from_secs(2)).await }
+            async move {
+                lazyhand_policy::await_prompt(channel.as_ref(), req, Duration::from_secs(2), None)
+                    .await
+            }
         });
         wait_until(|| !api.0.sends.lock().unwrap().is_empty()).await;
         let sent = api.0.sends.lock().unwrap()[0].clone();
@@ -1318,9 +1398,10 @@ mod tests {
             InteractionResponse::UserInput {
                 status: InputStatus::Answered,
                 value: json!("north"),
-                source: None,
+                source: Some("telegram".into()),
             }
         );
+        wait_until(|| !api.0.edits.lock().unwrap().is_empty()).await;
         let edit = api
             .0
             .edits
@@ -1331,5 +1412,108 @@ mod tests {
             .unwrap_or(Value::Null);
         let edited = edit.get("text").and_then(Value::as_str).unwrap_or("");
         assert!(!edited.contains("north"));
+        assert!(edited.contains("Resolved: answered"), "{edited}");
+    }
+
+    #[tokio::test]
+    async fn answer_is_kept_when_the_winning_edit_hangs() {
+        let api = SharedApi::hanging_edits();
+        let server = mount(api.clone()).await;
+        let channel = channel_with_timeout(&server, vec![100], Duration::from_secs(30)).await;
+        let started = Instant::now();
+        let pending = tokio::spawn({
+            let channel = Arc::clone(&channel);
+            async move {
+                lazyhand_policy::await_prompt(
+                    channel.as_ref(),
+                    approval_req(),
+                    Duration::from_secs(6),
+                    None,
+                )
+                .await
+            }
+        });
+        wait_until(|| !api.0.sends.lock().unwrap().is_empty()).await;
+        let data = button_data(&api.0.sends.lock().unwrap()[0], "Approve once");
+        api.push_callback(100, &data);
+        let response = pending.await.unwrap();
+        let elapsed = started.elapsed();
+        assert!(matches!(
+            response,
+            InteractionResponse::Approval {
+                outcome: ApprovalOutcome::Approved,
+                scope: ApprovalScope::Once,
+                ..
+            }
+        ));
+        assert_eq!(response.source(), Some("telegram"));
+        assert!(
+            elapsed < PROMPT_CLEANUP_CAP + Duration::from_secs(3),
+            "winning edit held the run for {elapsed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn expired_cleanup_is_bounded_when_edits_hang() {
+        let api = SharedApi::hanging_edits();
+        let server = mount(api.clone()).await;
+        let channel = channel_with_timeout(&server, vec![100], Duration::from_secs(30)).await;
+        let started = Instant::now();
+        let response = lazyhand_policy::await_prompt(
+            channel.as_ref(),
+            approval_req(),
+            Duration::from_millis(150),
+            None,
+        )
+        .await;
+        let elapsed = started.elapsed();
+        assert!(matches!(
+            response,
+            InteractionResponse::Approval {
+                outcome: ApprovalOutcome::Timeout,
+                ..
+            }
+        ));
+        assert!(
+            elapsed < Duration::from_millis(150) + PROMPT_CLEANUP_CAP + Duration::from_secs(2),
+            "expired edit held the run for {elapsed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn cancelled_cleanup_is_bounded_when_edits_hang() {
+        let api = SharedApi::hanging_edits();
+        let server = mount(api.clone()).await;
+        let channel = channel_with_timeout(&server, vec![100], Duration::from_secs(30)).await;
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let pending = tokio::spawn({
+            let channel = Arc::clone(&channel);
+            let cancel = cancel.clone();
+            async move {
+                lazyhand_policy::await_prompt(
+                    channel.as_ref(),
+                    approval_req(),
+                    Duration::from_secs(6),
+                    Some(&cancel),
+                )
+                .await
+            }
+        });
+        wait_until(|| !api.0.sends.lock().unwrap().is_empty()).await;
+        let started = Instant::now();
+        cancel.cancel();
+        let response = pending.await.unwrap();
+        let elapsed = started.elapsed();
+        assert!(matches!(
+            response,
+            InteractionResponse::Approval {
+                outcome: ApprovalOutcome::Unavailable,
+                ..
+            }
+        ));
+        assert!(
+            elapsed < PROMPT_CLEANUP_CAP + Duration::from_secs(2),
+            "cancelled edit held the run for {elapsed:?}"
+        );
     }
 }

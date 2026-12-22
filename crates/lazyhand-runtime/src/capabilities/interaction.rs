@@ -162,6 +162,14 @@ impl InteractionChannel for ObservedChannel {
             }
             (None, _) => ApprovalDecision::once(ApprovalOutcome::Unavailable).into(),
         };
+        let mut response = response;
+        if response.answered()
+            && response.source().is_none()
+            && self.channel.records_answer()
+            && !self.channel.fans_out()
+        {
+            response.set_source(self.channel.id());
+        }
         pending.finish(&response);
         response
     }

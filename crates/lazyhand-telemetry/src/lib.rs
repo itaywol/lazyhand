@@ -256,4 +256,36 @@ mod tests {
         );
         TtyProgressSink.emit(&started).unwrap();
     }
+
+    #[test]
+    fn replayed_approval_keeps_the_answering_channel() {
+        let rec = TraceRecorder::new(Redactor::new());
+        rec.set_run_id("run-1");
+        let mut span = rec.start_span(
+            "lazyhand.approval",
+            BTreeMap::from([
+                ("approval.kind".into(), Value::String("action".into())),
+                ("approval.channel".into(), Value::String("terminal".into())),
+                ("target".into(), Value::String("fs.read".into())),
+            ]),
+        );
+        span.set_attr("approval.outcome", Value::String("approved".into()));
+        span.set_attr("approval.source", Value::String("telegram".into()));
+        span.set_attr("wait_ms", serde_json::json!(12));
+        span.finish();
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("trace.jsonl");
+        rec.write_jsonl(&path).unwrap();
+        let events = read_events(&path).unwrap();
+        let resolved = events
+            .iter()
+            .find(|event| event.event == EventKind::ApprovalResolved)
+            .unwrap();
+        assert_eq!(resolved.data["source"], "telegram");
+        assert_eq!(
+            crate::events::progress_line(resolved).as_deref(),
+            Some("approval approved via telegram (12ms)")
+        );
+    }
 }
