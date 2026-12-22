@@ -28,7 +28,7 @@ prints command usage instead of opening the workspace.
 .SH COMMANDS
 .TP
 .B daemon
-Serve configured harness roots over HTTP.
+Serve harness roots over HTTP.
 .B \-\-config
 selects
 .I lazyhand.toml
@@ -36,6 +36,7 @@ and
 .B \-\-bind
 overrides
 .BR [daemon].bind .
+If no workspace or user config exists, the daemon starts with default settings and an empty catalog.
 Secrets, including the bearer token and an optional Telegram bot token,
 use the same
 .B [secrets]

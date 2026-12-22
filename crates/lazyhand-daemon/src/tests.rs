@@ -1362,6 +1362,317 @@ async fn catalog_inputs_include_defaults_and_hide_sensitive_defaults() {
     server.shutdown().await;
 }
 
+#[tokio::test]
+async fn empty_catalog_starts_and_runtime_root_survives_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let empty_ws = tmp.path().join("empty-ws");
+    std::fs::create_dir_all(&empty_ws).unwrap();
+    std::fs::write(
+        empty_ws.join("lazyhand.toml"),
+        "[workspace]\nharnesses = [\"*\"]\n",
+    )
+    .unwrap();
+    let config = tmp.path().join("lazyhand.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "[daemon]\nbind = \"127.0.0.1:0\"\nstate_dir = \"{}\"\nroots = []\n\n[daemon.auth]\nmethods = [\"bearer\"]\n\n[daemon.auth.bearer]\ntoken_secret = \"LAZYHAND_DAEMON_TOKEN\"\n",
+            state.display()
+        ),
+    )
+    .unwrap();
+    let secrets = || MapSecretProvider::new().with("LAZYHAND_DAEMON_TOKEN", "test-token");
+    let start = |config: PathBuf| {
+        let secrets = secrets();
+        async move {
+            crate::serve(DaemonOptions {
+                config: Some(config),
+                bind: Some("127.0.0.1:0".into()),
+                secrets: Arc::new(secrets),
+                authenticators: Vec::new(),
+            })
+            .await
+        }
+    };
+
+    let daemon = start(config.clone()).await.expect("empty roots start");
+    let base = format!("http://{}", daemon.addr());
+    let client = reqwest::Client::new();
+    let listed: Value = client
+        .get(format!("{base}/v1/harnesses"))
+        .header("authorization", "Bearer test-token")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(listed["harnesses"].as_array().unwrap().len(), 0, "{listed}");
+    let roots: Value = client
+        .get(format!("{base}/v1/registry/roots"))
+        .header("authorization", "Bearer test-token")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(roots["roots"].as_array().unwrap().len(), 0, "{roots}");
+
+    let harness = tmp.path().join("added");
+    write_harness(&harness, "demo", "added", RETURN_OK);
+    let created = client
+        .post(format!("{base}/v1/registry/roots"))
+        .header("authorization", "Bearer test-token")
+        .json(&json!({"id": "added", "path": harness.display().to_string()}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status(), 201);
+    daemon.shutdown().await.unwrap();
+
+    let daemon = start(config.clone()).await.expect("restart");
+    let base = format!("http://{}", daemon.addr());
+    let listed: Value = client
+        .get(format!("{base}/v1/harnesses"))
+        .header("authorization", "Bearer test-token")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        listed["harnesses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["id"] == "added/demo"),
+        "{listed}"
+    );
+    daemon.shutdown().await.unwrap();
+
+    let workspace_state = tmp.path().join("ws-state");
+    std::fs::create_dir_all(&workspace_state).unwrap();
+    std::fs::write(
+        empty_ws.join("lazyhand.toml"),
+        format!(
+            "[workspace]\nharnesses = [\"*\"]\n\n[daemon]\nbind = \"127.0.0.1:0\"\nstate_dir = \"{}\"\n\n[daemon.auth]\nmethods = [\"bearer\"]\n\n[daemon.auth.bearer]\ntoken_secret = \"LAZYHAND_DAEMON_TOKEN\"\n",
+            workspace_state.display()
+        ),
+    )
+    .unwrap();
+    let daemon = start(empty_ws.join("lazyhand.toml"))
+        .await
+        .expect("empty workspace starts");
+    let listed: Value = client
+        .get(format!("http://{}/v1/harnesses", daemon.addr()))
+        .header("authorization", "Bearer test-token")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(listed["harnesses"].as_array().unwrap().len(), 0, "{listed}");
+    daemon.shutdown().await.unwrap();
+
+    let missing = crate::serve(DaemonOptions {
+        config: Some(tmp.path().join("missing.toml")),
+        bind: Some("127.0.0.1:0".into()),
+        secrets: Arc::new(secrets()),
+        authenticators: Vec::new(),
+    })
+    .await;
+    let missing = match missing {
+        Ok(_) => panic!("missing config was accepted"),
+        Err(err) => err.to_string(),
+    };
+    assert!(missing.contains("does not exist"), "{missing}");
+
+    let invalid = tmp.path().join("invalid.toml");
+    std::fs::write(&invalid, "[daemon\n").unwrap();
+    let invalid_err = match crate::serve(DaemonOptions {
+        config: Some(invalid),
+        bind: Some("127.0.0.1:0".into()),
+        secrets: Arc::new(secrets()),
+        authenticators: Vec::new(),
+    })
+    .await
+    {
+        Ok(_) => panic!("invalid config was accepted"),
+        Err(err) => err.to_string(),
+    };
+    assert!(
+        invalid_err.contains("invalid TOML") || invalid_err.contains("failed to read"),
+        "{invalid_err}"
+    );
+
+    let open = tmp.path().join("open.toml");
+    std::fs::write(
+        &open,
+        format!(
+            "[daemon]\nbind = \"0.0.0.0:9\"\nstate_dir = \"{}\"\nroots = []\n",
+            state.display()
+        ),
+    )
+    .unwrap();
+    let bind_err = match crate::serve(DaemonOptions {
+        config: Some(open),
+        bind: Some("0.0.0.0:9".into()),
+        secrets: Arc::new(MapSecretProvider::new()),
+        authenticators: Vec::new(),
+    })
+    .await
+    {
+        Ok(_) => panic!("non-loopback bind was accepted"),
+        Err(err) => err.to_string(),
+    };
+    assert!(bind_err.contains("refusing to bind"), "{bind_err}");
+}
+
+#[tokio::test]
+async fn lua_failure_finished_event_matches_run_record() {
+    let tmp = tempfile::tempdir().unwrap();
+    let harness = tmp.path().join("harness");
+    write_harness(
+        &harness,
+        "demo",
+        "lua-fail",
+        "function harness.main()\n  error(\"lua-boom\")\nend\n",
+    );
+    let server = TestServer::start(bearer_spec(&[("local", harness.as_path())], "")).await;
+    let started = server
+        .post("/v1/runs", &json!({"harness": "demo", "inputs": {}}))
+        .await;
+    assert_eq!(started.status(), 202);
+    let started: Value = started.json().await.unwrap();
+    let id = started["id"].as_str().unwrap().to_string();
+    let stream = server
+        .auth(
+            server
+                .client()
+                .get(format!("{}/v1/runs/{id}/events", server.base)),
+        )
+        .send()
+        .await
+        .unwrap();
+    let live = read_sse(stream, |body| body.contains("run.finished")).await;
+    assert!(live.contains("run.finished"), "{live}");
+    assert!(live.contains("\"status\":\"failed\""), "{live}");
+    assert!(live.contains("lua-boom"), "{live}");
+    assert!(
+        wait_for(|| {
+            let server = &server;
+            let id = id.clone();
+            async move {
+                let body: Value = server
+                    .get(&format!("/v1/runs/{id}"))
+                    .await
+                    .json()
+                    .await
+                    .unwrap();
+                body["status"] == "failed"
+                    && body["error"]
+                        .as_str()
+                        .is_some_and(|error| error.contains("lua-boom"))
+            }
+        })
+        .await
+    );
+    let events =
+        std::fs::read_to_string(server.state.join("events").join(format!("{id}.jsonl"))).unwrap();
+    let finished: Vec<Value> = events
+        .lines()
+        .filter(|line| line.contains("\"event\":\"run.finished\""))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(finished.len(), 1, "{events}");
+    assert_eq!(finished[0]["data"]["status"], "failed");
+    assert!(
+        finished[0]["data"]["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("lua-boom")),
+        "{finished:?}"
+    );
+    let replay = server
+        .auth(
+            server
+                .client()
+                .get(format!("{}/v1/runs/{id}/events", server.base))
+                .header("last-event-id", "0"),
+        )
+        .send()
+        .await
+        .unwrap();
+    let replayed = read_sse(replay, |body| body.contains("run.finished")).await;
+    assert!(replayed.contains("\"status\":\"failed\""), "{replayed}");
+    assert!(replayed.contains("lua-boom"), "{replayed}");
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn sensitive_inputs_are_masked_in_run_records() {
+    let tmp = tempfile::tempdir().unwrap();
+    let harness = tmp.path().join("harness");
+    std::fs::create_dir_all(&harness).unwrap();
+    std::fs::write(
+        harness.join("manifest.yaml"),
+        "schema: lazyhand/1\nname: demo\nversion: 0.1.0\ninputs:\n  note:\n    type: string\n    required: true\n  token:\n    type: string\n    required: true\n    sensitive: true\n",
+    )
+    .unwrap();
+    std::fs::write(harness.join("harness.lua"), RETURN_OK).unwrap();
+    let server = TestServer::start(bearer_spec(&[("local", harness.as_path())], "")).await;
+    let started = server
+        .post(
+            "/v1/runs",
+            &json!({"harness": "demo", "inputs": {"note": "visible", "token": "super-secret-token"}}),
+        )
+        .await;
+    assert_eq!(started.status(), 202);
+    let started: Value = started.json().await.unwrap();
+    let id = started["id"].as_str().unwrap().to_string();
+    assert_eq!(started["inputs"]["note"], "visible");
+    assert_eq!(started["inputs"]["token"], "[sensitive]");
+    assert!(
+        wait_for(|| {
+            let server = &server;
+            let id = id.clone();
+            async move {
+                server
+                    .get(&format!("/v1/runs/{id}"))
+                    .await
+                    .json::<Value>()
+                    .await
+                    .unwrap()["status"]
+                    == "succeeded"
+            }
+        })
+        .await
+    );
+    let record: Value = server
+        .get(&format!("/v1/runs/{id}"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(record["inputs"]["token"], "[sensitive]");
+    let listed: Value = server.get("/v1/runs").await.json().await.unwrap();
+    let listed_text = listed.to_string();
+    assert!(!listed_text.contains("super-secret-token"), "{listed_text}");
+    let disk =
+        std::fs::read_to_string(server.state.join("runs").join(format!("{id}.json"))).unwrap();
+    assert!(!disk.contains("super-secret-token"), "{disk}");
+    assert!(disk.contains("[sensitive]"), "{disk}");
+    let events =
+        std::fs::read_to_string(server.state.join("events").join(format!("{id}.jsonl"))).unwrap();
+    assert!(!events.contains("super-secret-token"), "{events}");
+    assert!(events.contains("[sensitive]"), "{events}");
+    server.shutdown().await;
+}
+
 #[cfg(unix)]
 fn process_alive(pid: i32) -> bool {
     std::process::Command::new("kill")
