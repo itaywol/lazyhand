@@ -13,6 +13,7 @@ use super::super::theme::*;
 use super::Viewport;
 
 pub(in super::super) struct Workflow {
+    graph: Option<WorkflowGraph>,
     projector: Option<GraphProjector>,
     view: GraphView,
     collapsed: bool,
@@ -24,6 +25,7 @@ pub(in super::super) struct Workflow {
 impl Default for Workflow {
     fn default() -> Self {
         Self {
+            graph: None,
             projector: None,
             view: GraphView::Steps,
             collapsed: false,
@@ -36,7 +38,8 @@ impl Default for Workflow {
 
 impl Workflow {
     pub fn reset(&mut self, graph: Option<WorkflowGraph>) {
-        self.projector = graph.map(GraphProjector::new);
+        self.graph = graph;
+        self.projector = self.graph.clone().map(GraphProjector::new);
         self.scroll = Viewport::default();
         self.nav.reset();
         self.cached = None;

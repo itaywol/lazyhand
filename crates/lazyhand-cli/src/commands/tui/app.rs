@@ -31,6 +31,11 @@ pub(super) enum Loaded {
     Promoted(PathBuf),
     #[cfg(feature = "remote")]
     Remote(Vec<super::catalog::RemoteMeta>),
+    #[cfg(feature = "remote")]
+    Graph {
+        id: String,
+        graph: WorkflowGraph,
+    },
 }
 
 pub(super) enum Overlay {
@@ -50,6 +55,8 @@ pub(super) struct App {
     pub view: View,
     pub overlay: Option<Overlay>,
     pub loading: Option<oneshot::Receiver<Result<Loaded>>>,
+    #[cfg(feature = "remote")]
+    graph_loading: Option<oneshot::Receiver<Result<Loaded>>>,
     pub live: Option<Live>,
     pub link: Link,
     #[cfg(feature = "remote")]
@@ -76,6 +83,8 @@ impl App {
             view: View::default(),
             overlay: None,
             loading: None,
+            #[cfg(feature = "remote")]
+            graph_loading: None,
             live: None,
             link: Link::Local,
             #[cfg(feature = "remote")]
@@ -99,6 +108,7 @@ impl App {
         let mut app = Self::new(catalog, None);
         app.remote = Some(client);
         app.link = Link::Connected;
+        app.select(app.catalog.index);
         app
     }
 
@@ -132,6 +142,7 @@ impl App {
             if let Some(description) = meta.description.filter(|text| !text.trim().is_empty()) {
                 self.notice = description;
             }
+            self.load_remote_graph(meta.id);
             return;
         }
         match self.catalog.selected().and_then(|item| item.load()) {
@@ -206,6 +217,26 @@ impl App {
     }
 
     pub(super) fn tick(&mut self) {
+        #[cfg(feature = "remote")]
+        if let Some(rx) = &mut self.graph_loading {
+            match rx.try_recv() {
+                Err(oneshot::error::TryRecvError::Empty) => {}
+                result => {
+                    self.graph_loading = None;
+                    if let Ok(Ok(Loaded::Graph { id, graph })) = result
+                        && self.live.is_none()
+                        && self
+                            .catalog
+                            .selected()
+                            .ok()
+                            .and_then(|item| item.remote.as_ref())
+                            .is_some_and(|meta| meta.id == id)
+                    {
+                        self.workflow.reset(Some(graph));
+                    }
+                }
+            }
+        }
         if let Some(rx) = &mut self.loading {
             match rx.try_recv() {
                 Err(oneshot::error::TryRecvError::Empty) => return,
@@ -219,6 +250,19 @@ impl App {
                             self.catalog.replace_remote(metas);
                             let index = self.catalog.index;
                             self.select(index);
+                        }
+                        #[cfg(feature = "remote")]
+                        Ok(Loaded::Graph { id, graph }) => {
+                            if self.live.is_none()
+                                && self
+                                    .catalog
+                                    .selected()
+                                    .ok()
+                                    .and_then(|item| item.remote.as_ref())
+                                    .is_some_and(|meta| meta.id == id)
+                            {
+                                self.workflow.reset(Some(graph));
+                            }
                         }
                         Ok(Loaded::Promoted(dir)) => match Catalog::discover(&dir) {
                             Ok(c) => {
@@ -249,6 +293,8 @@ impl App {
                 Ok(Update::Link(link)) => self.link = link,
                 #[cfg(feature = "remote")]
                 Ok(Update::Notice(text)) => self.notice = text,
+                #[cfg(feature = "remote")]
+                Ok(Update::Graph(graph)) => self.workflow.reset(Some(graph)),
                 Ok(Update::Prompt(request, reply)) => {
                     if !reply.is_closed() && !live.cancel.is_cancelled() {
                         self.overlay =
@@ -317,6 +363,31 @@ impl App {
         self.activity.event(event);
     }
 
+    #[cfg(feature = "remote")]
+    fn load_remote_graph(&mut self, id: String) {
+        let Some(client) = self.remote.clone() else {
+            return;
+        };
+        let fallback = self
+            .catalog
+            .selected()
+            .ok()
+            .and_then(|item| item.remote.as_ref())
+            .map(|meta| remote_graph(&meta.name));
+        let (tx, rx) = oneshot::channel();
+        self.graph_loading = Some(rx);
+        tokio::spawn(async move {
+            let loaded = match client.graph(&id).await {
+                Ok(graph) => Ok(Loaded::Graph { id, graph }),
+                Err(_) => Ok(Loaded::Graph {
+                    id,
+                    graph: fallback.unwrap_or_else(|| remote_graph("remote")),
+                }),
+            };
+            let _ = tx.send(loaded);
+        });
+    }
+
     fn start(&mut self) -> Result<()> {
         #[cfg(feature = "remote")]
         if self.remote.is_some() {
@@ -358,7 +429,9 @@ impl App {
             .remote
             .clone()
             .context("remote daemon is not connected")?;
-        self.workflow.reset(Some(remote_graph(&meta.name)));
+        if self.workflow.snapshot().is_none() {
+            self.workflow.reset(Some(remote_graph(&meta.name)));
+        }
         self.activity = Activity::default();
         self.view.close_details();
         self.activity.scroll(false).follow();

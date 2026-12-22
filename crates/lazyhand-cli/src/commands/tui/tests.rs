@@ -1165,3 +1165,98 @@ fn remote_prompt_closes_when_answered_elsewhere_or_expired() {
         daemon.shutdown().await.unwrap();
     });
 }
+
+#[cfg(all(feature = "remote", feature = "daemon"))]
+#[test]
+fn remote_harness_loads_the_daemon_workflow_graph() {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use lazyhand_daemon::DaemonOptions;
+    use lazyhand_secrets::{MapSecretProvider, Secret};
+
+    use super::catalog::RemoteMeta;
+
+    fn write_harness(dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(
+            dir.join("manifest.yaml"),
+            "schema: lazyhand/1\nname: graphy\nversion: 0.1.0\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("harness.lua"),
+            "function harness.main()\n  step(\"collect_data\", function() return true end)\nend\n",
+        )
+        .unwrap();
+    }
+
+    async fn wait_for(app: &mut App, mut pred: impl FnMut(&mut App) -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        while std::time::Instant::now() < deadline {
+            app.tick();
+            if pred(app) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        panic!("timed out waiting for remote graph: {}", app.notice);
+    }
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        write_harness(&root.join("graphy"));
+        let state = tmp.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let config = tmp.path().join("lazyhand.toml");
+        std::fs::write(
+            &config,
+            format!(
+                "[daemon]\nbind = \"127.0.0.1:0\"\nstate_dir = \"{}\"\nroots = [{{ id = \"local\", path = \"{}\" }}]\n",
+                state.display(),
+                root.display()
+            ),
+        )
+        .unwrap();
+        let daemon = lazyhand_daemon::serve(DaemonOptions {
+            config: Some(config),
+            bind: Some("127.0.0.1:0".into()),
+            secrets: Arc::new(MapSecretProvider::new()),
+            authenticators: Vec::new(),
+        })
+        .await
+        .unwrap();
+        let client = crate::remote::RemoteClient::new(
+            &format!("http://{}", daemon.addr()),
+            Some(Secret::new("unused")),
+        )
+        .unwrap();
+        let harnesses = client.harnesses().await.unwrap();
+        let metas: Vec<RemoteMeta> = harnesses
+            .into_iter()
+            .map(|harness| RemoteMeta {
+                id: harness.id,
+                name: harness.name,
+                description: harness.description,
+                quarantined: harness.trust == "quarantined",
+                load_error: harness.load_error,
+                inputs: harness.inputs,
+            })
+            .collect();
+        let mut app = App::remote(Catalog::remote(metas), Arc::new(client));
+        wait_for(&mut app, |app| {
+            app.workflow.snapshot().is_some_and(|snap| {
+                snap.nodes
+                    .iter()
+                    .any(|node| node.node.label.to_ascii_lowercase().contains("collect"))
+            })
+        })
+        .await;
+        daemon.shutdown().await.unwrap();
+    });
+}

@@ -56,6 +56,17 @@ impl RemoteClient {
         self.listed("/v1/harnesses", "harnesses").await
     }
 
+    pub(crate) async fn graph(&self, id: &str) -> Result<lazyhand_format::WorkflowGraph> {
+        let mut segments = vec!["v1", "harnesses"];
+        let parts: Vec<&str> = id.split('/').filter(|part| !part.is_empty()).collect();
+        if parts.is_empty() {
+            bail!("harness id is empty");
+        }
+        segments.extend(parts);
+        segments.push("graph");
+        self.get_json_url(self.join(&segments)?).await
+    }
+
     pub(crate) async fn runs(&self) -> Result<Vec<RemoteRun>> {
         self.listed("/v1/runs", "runs").await
     }

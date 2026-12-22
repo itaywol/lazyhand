@@ -43,6 +43,8 @@ pub(super) enum Update {
     Link(Link),
     #[cfg(feature = "remote")]
     Notice(String),
+    #[cfg(feature = "remote")]
+    Graph(lazyhand_format::WorkflowGraph),
     Prompt(
         Box<InteractionRequest>,
         oneshot::Sender<InteractionResponse>,
@@ -154,6 +156,9 @@ async fn drive_remote(
             return;
         }
     };
+    if let Ok(graph) = client.graph(&harness).await {
+        let _ = tx.send(Update::Graph(graph));
+    }
     let run_id = record.id;
     let mut follow = client.follow(&run_id, cancel.clone());
     let mut prompted = HashSet::new();

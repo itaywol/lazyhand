@@ -606,6 +606,12 @@ token_secret = "LAZYHAND_DAEMON_TOKEN"
     async fn follow_stops_on_an_already_finished_run() {
         let server = Server::start().await;
         let client = &server.client;
+        let graph = client.graph("local/quick").await.unwrap();
+        assert_eq!(graph.harness, "quick");
+        assert!(
+            graph.nodes.len() > 2,
+            "expected the real workflow graph, got {graph:?}"
+        );
         let started = client.start("quick", Default::default()).await.unwrap();
         assert!(
             wait_for(|| async { client.run(&started.id).await.unwrap().status == "succeeded" })
