@@ -20,9 +20,80 @@ let
   dedicatedUser = cfg.enable && !cfg.dynamicUser && cfg.user == "lazyhand";
   dedicatedGroup = cfg.enable && !cfg.dynamicUser && cfg.group == "lazyhand";
   rootPaths = map (root: root.path) cfg.roots;
+  systemdQuote = path: "\"" + lib.replaceStrings [ "\\" "\"" ] [ "\\\\" "\\\"" ] path + "\"";
   readWritePaths = lib.unique (
-    cfg.readWritePaths ++ rootPaths ++ lib.optional (!stateDirIsDefault) cfg.stateDir
+    map systemdQuote cfg.readWritePaths
+    ++ map (path: "-${systemdQuote path}") rootPaths
+    ++ lib.optional (!stateDirIsDefault) (systemdQuote cfg.stateDir)
   );
+  pathHasControl = path: lib.any (char: char == "\n" || char == "\r") (lib.stringToCharacters path);
+  ensureRootDirectories = pkgs.writeShellScript "lazyhand-ensure-roots" ''
+        set -eu
+        set -o pipefail
+        state_dir=${lib.escapeShellArg cfg.stateDir}
+        fail() {
+          echo "$1" >&2
+          exit 1
+        }
+        check_parents() {
+          root=$1
+          parent=''${root%/*}
+          while [ -n "$parent" ] && [ "$parent" != "/" ]; do
+            if [ -L "$parent" ]; then
+              if [ "$parent" != "$state_dir" ]; then
+                fail "lazyhand root $root has a symlinked parent $parent"
+              fi
+              target=$(${pkgs.coreutils}/bin/readlink -f -- "$state_dir") || fail "lazyhand state directory $state_dir is a dangling symlink"
+              if [ ! -d "$target" ] || [ -L "$target" ]; then
+                fail "lazyhand state directory $state_dir does not resolve to a directory"
+              fi
+            elif [ -e "$parent" ] && [ ! -d "$parent" ]; then
+              fail "lazyhand root $root parent $parent is not a directory"
+            fi
+            next=''${parent%/*}
+            if [ "$next" = "$parent" ]; then
+              break
+            fi
+            parent=$next
+          done
+        }
+        ensure_parents() {
+          root=$1
+          parent=''${root%/*}
+          missing=""
+          while [ -n "$parent" ] && [ "$parent" != "/" ] && [ ! -e "$parent" ]; do
+            missing="$parent''${missing:+
+    }$missing"
+            next=''${parent%/*}
+            if [ "$next" = "$parent" ]; then
+              break
+            fi
+            parent=$next
+          done
+          if [ -n "$missing" ]; then
+            printf '%s\n' "$missing" | while IFS= read -r dir; do
+              ${pkgs.coreutils}/bin/mkdir -- "$dir"
+            done
+          fi
+        }
+        ${lib.concatMapStrings (path: ''
+          root=${lib.escapeShellArg path}
+          if [ -L "$root" ]; then
+            fail "lazyhand root $root is a symlink"
+          elif [ ! -e "$root" ]; then
+            check_parents "$root"
+            ensure_parents "$root"
+            ${pkgs.coreutils}/bin/mkdir -- "$root"
+            if [ -L "$root" ] || [ ! -d "$root" ]; then
+              fail "lazyhand root $root was not created as a directory"
+            fi
+            ${pkgs.coreutils}/bin/chown --reference="$state_dir" -- "$root"
+            ${pkgs.coreutils}/bin/chmod 0750 -- "$root"
+          elif [ ! -d "$root" ]; then
+            fail "lazyhand root $root exists and is not a directory"
+          fi
+        '') rootPaths}
+  '';
   generatedSettings = lib.recursiveUpdate cfg.settings {
     daemon = {
       bind = cfg.bind;
@@ -100,7 +171,9 @@ in
       description = ''
         Daemon state directory, written to `daemon.state_dir`.
         The default is systemd `StateDirectory=lazyhand`.
-        Another path requires `dynamicUser = false` so the dedicated user owns it.
+        Another path is created with tmpfiles and requires `dynamicUser = false`
+        so the dedicated user owns it. `StateDirectory=lazyhand` is set only
+        for the default path.
       '';
     };
 
@@ -130,7 +203,16 @@ in
           }
         ]
       '';
-      description = "Harness roots written to `daemon.roots` and added to `ReadWritePaths`.";
+      description = ''
+        Harness roots written to `daemon.roots` and added to `ReadWritePaths`.
+        A missing root directory is created before the daemon starts, owned so
+        the daemon can write to it. The root is listed in `ReadWritePaths` with
+        a `-` prefix so a missing directory does not fail mount-namespace setup
+        before that helper runs. The helper fails the unit if the root cannot
+        be created. A root that already exists keeps its owner and mode. A root
+        path that is a symlink, or that exists and is not a directory, fails
+        the service start.
+      '';
     };
 
     settings = lib.mkOption {
@@ -161,17 +243,15 @@ in
     };
 
     environmentFile = lib.mkOption {
-      type = lib.types.nullOr (
-        lib.types.coercedTo lib.types.path builtins.toString (lib.types.strMatching "/.*")
-      );
+      type = lib.types.nullOr lib.types.str;
       default = null;
       example = "/run/secrets/lazyhand.env";
       description = ''
         systemd `EnvironmentFile` for runtime secrets such as
         `OP_SERVICE_ACCOUNT_TOKEN`, `TELEGRAM_BOT_TOKEN`, and `LAZYHAND_DAEMON_TOKEN`.
-        Pass a string path outside the Nix store. A Nix path is coerced with
-        `builtins.toString` so the file is not copied into the store; a value
-        under `/nix/store` is refused.
+        Pass an absolute string path outside the Nix store. `/nix/store` and
+        any path under `/nix/store/` are refused so secret values are not copied
+        into the store.
       '';
     };
 
@@ -234,10 +314,12 @@ in
         '';
       }
       {
-        assertion = cfg.environmentFile == null || !inNixStore cfg.environmentFile;
+        assertion =
+          cfg.environmentFile == null
+          || (lib.hasPrefix "/" cfg.environmentFile && !inNixStore cfg.environmentFile);
         message = ''
-          services.lazyhand.environmentFile must not point into the Nix store
-          ("/nix/store" or "/nix/store/..."). Use a runtime path such as
+          services.lazyhand.environmentFile must be an absolute path outside the
+          Nix store ("/nix/store" or "/nix/store/..."). Use a runtime path such as
           /run/secrets/lazyhand.env so secret values are never copied to /nix/store.
         '';
       }
@@ -249,8 +331,14 @@ in
         '';
       }
       {
-        assertion = lib.all (root: lib.hasPrefix "/" root.path && !inNixStore root.path) cfg.roots;
-        message = "services.lazyhand.roots paths must be absolute and outside the Nix store.";
+        assertion = lib.all (
+          root: lib.hasPrefix "/" root.path && !inNixStore root.path && !pathHasControl root.path
+        ) cfg.roots;
+        message = "services.lazyhand.roots paths must be absolute, outside the Nix store, and contain no newline.";
+      }
+      {
+        assertion = lib.all (path: lib.hasPrefix "/" path && !pathHasControl path) cfg.readWritePaths;
+        message = "services.lazyhand.readWritePaths must be absolute and contain no newline.";
       }
     ];
 
@@ -288,19 +376,22 @@ in
         WorkingDirectory = cfg.stateDir;
         User = cfg.user;
         Group = cfg.group;
-        StateDirectory = "lazyhand";
         Restart = "on-failure";
         NoNewPrivileges = true;
         PrivateTmp = true;
         ProtectSystem = "strict";
         ProtectHome = cfg.protectHome;
       }
+      // lib.optionalAttrs stateDirIsDefault { StateDirectory = "lazyhand"; }
       // lib.optionalAttrs cfg.dynamicUser { DynamicUser = true; }
       // lib.optionalAttrs (cfg.environmentFile != null) {
         EnvironmentFile = cfg.environmentFile;
       }
       // lib.optionalAttrs (readWritePaths != [ ]) {
         ReadWritePaths = readWritePaths;
+      }
+      // lib.optionalAttrs (rootPaths != [ ]) {
+        ExecStartPre = "+${ensureRootDirectories}";
       };
     };
   };

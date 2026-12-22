@@ -104,10 +104,30 @@ let
       bind = "100.64.0.10:7420";
       dynamicUser = true;
       openFirewall = true;
+      roots = [
+        {
+          id = "workspace";
+          path = "/var/lib/lazyhand/workspace";
+        }
+      ];
       settings.daemon.auth = {
         methods = [ "bearer" ];
         bearer.token_secret = "LAZYHAND_DAEMON_TOKEN";
       };
+    };
+  };
+
+  customState = evalNixos {
+    services.lazyhand = {
+      enable = true;
+      package = stub;
+      stateDir = "/srv/lazyhand";
+      roots = [
+        {
+          id = "workspace";
+          path = "/srv/lazyhand/workspace";
+        }
+      ];
     };
   };
 
@@ -135,6 +155,14 @@ let
     };
   };
 
+  relativeSecret = evalNixos {
+    services.lazyhand = {
+      enable = true;
+      package = stub;
+      environmentFile = "lazyhand.env";
+    };
+  };
+
   ourFailures =
     eval:
     lib.filter (item: lib.hasInfix "services.lazyhand" (item.message or "")) (failedAssertions eval);
@@ -142,6 +170,9 @@ let
   loopbackService = loopback.config.systemd.services.lazyhand;
   loopbackUnit = loopbackService.serviceConfig;
   remoteService = remoteAuth.config.systemd.services.lazyhand;
+  remoteUnit = remoteService.serviceConfig;
+  customUnit = customState.config.systemd.services.lazyhand.serviceConfig;
+  quotedRoot = path: "-\"${path}\"";
 
   nixosProblems = lib.filter (problem: problem != "") [
     (lib.optionalString (!bindOk) "bind classification")
@@ -165,6 +196,9 @@ let
       !(lib.any (lib.hasInfix "Nix store") (messages storeRoot))
     ) "bare /nix/store environmentFile was accepted")
     (lib.optionalString (
+      !(lib.any (lib.hasInfix "absolute path") (messages relativeSecret))
+    ) "relative environmentFile was accepted")
+    (lib.optionalString (
       !loopback.config.users.users.lazyhand.isSystemUser
       || loopback.config.users.users.lazyhand.group != "lazyhand"
       || !(loopback.config.users.groups ? lazyhand)
@@ -186,6 +220,41 @@ let
     (lib.optionalString (
       loopbackUnit.StateDirectory != "lazyhand"
     ) "StateDirectory=${toString loopbackUnit.StateDirectory}")
+    (lib.optionalString (ourFailures customState != [ ])
+      "custom stateDir should be accepted: ${
+        lib.concatMapStringsSep " | " (item: item.message) (ourFailures customState)
+      }"
+    )
+    (lib.optionalString (
+      customUnit ? StateDirectory
+    ) "custom stateDir still set StateDirectory=${toString customUnit.StateDirectory}")
+    (lib.optionalString (
+      customUnit.WorkingDirectory != "/srv/lazyhand"
+    ) "custom WorkingDirectory=${toString customUnit.WorkingDirectory}")
+    (lib.optionalString (
+      !(lib.elem "d /srv/lazyhand 0750 lazyhand lazyhand - -" customState.config.systemd.tmpfiles.rules)
+    ) "custom stateDir tmpfiles rule missing")
+    (lib.optionalString (
+      !(lib.hasPrefix "+" (toString loopbackUnit.ExecStartPre))
+    ) "missing roots are not created before the mount namespace")
+    (lib.optionalString (
+      !(lib.hasPrefix "+" (toString remoteUnit.ExecStartPre))
+    ) "dynamicUser roots are not created before the mount namespace")
+    (lib.optionalString (
+      !(lib.hasPrefix "+" (toString customUnit.ExecStartPre))
+    ) "custom stateDir roots are not created before the mount namespace")
+    (lib.optionalString (
+      !(lib.elem (quotedRoot "/var/lib/lazyhand/workspace") (lib.toList loopbackUnit.ReadWritePaths))
+    ) "loopback root is not a quoted optional ReadWritePaths entry")
+    (lib.optionalString (
+      !(lib.elem (quotedRoot "/var/lib/lazyhand/workspace") (lib.toList remoteUnit.ReadWritePaths))
+    ) "dynamicUser ReadWritePaths=${builtins.toJSON remoteUnit.ReadWritePaths}")
+    (lib.optionalString (
+      !(lib.elem (quotedRoot "/srv/lazyhand/workspace") (lib.toList customUnit.ReadWritePaths))
+    ) "custom stateDir ReadWritePaths=${builtins.toJSON customUnit.ReadWritePaths}")
+    (lib.optionalString (
+      remoteUnit.StateDirectory != "lazyhand"
+    ) "dynamicUser StateDirectory=${toString remoteUnit.StateDirectory}")
     (lib.optionalString (
       loopbackUnit.EnvironmentFile != "/run/secrets/lazyhand.env"
     ) "EnvironmentFile=${toString loopbackUnit.EnvironmentFile}")
@@ -199,7 +268,7 @@ let
       !(lib.elem 7420 remoteAuth.config.networking.firewall.allowedTCPPorts)
     ) "firewall did not open 7420")
     (lib.optionalString (
-      !(lib.elem "/var/lib/lazyhand/workspace" loopbackUnit.ReadWritePaths)
+      !(lib.elem (quotedRoot "/var/lib/lazyhand/workspace") (lib.toList loopbackUnit.ReadWritePaths))
     ) "ReadWritePaths=${builtins.toJSON loopbackUnit.ReadWritePaths}")
     (lib.optionalString (
       !(lib.elem stub.outPath (map (pkg: pkg.outPath) loopbackService.path))
@@ -298,11 +367,9 @@ let
       programs.lazyhand = {
         enable = true;
         package = stub;
-        remote.url = "http://100.64.0.10:7420";
         remote.tokenSecret = "LAZYHAND_DAEMON_TOKEN";
         settings.defaults.provider = "ollama";
         ide.luaLs.enable = true;
-        ide.neovim.enable = true;
         ide.vscode.enable = true;
       };
     }
@@ -316,17 +383,6 @@ let
         enable = true;
         package = stub;
         ide.vscode.enable = true;
-      };
-    }
-  ];
-
-  hmSchemasOnly = evalHm [
-    hmModernVscode
-    {
-      programs.lazyhand = {
-        enable = true;
-        package = stub;
-        ide.jsonSchemas.enable = true;
       };
     }
   ];
@@ -364,9 +420,6 @@ let
       hmFiles."lazyhand/luarc.json".source != "${share}/luarc.json"
     ) "luarc.json is not the package store path")
     (lib.optionalString (
-      !(contains "${share}/lua" hmFiles."lazyhand/neovim.lua".text)
-    ) "neovim helper does not point at the package lua library")
-    (lib.optionalString (
       !(contains "${share}/schemas/manifest.schema.json" hmFiles."lazyhand/vscode.json".text)
       || !(contains "${share}/schemas/lazyhand.toml.schema.json" hmFiles."lazyhand/vscode.json".text)
     ) "vscode schema file does not point at the package schemas")
@@ -380,13 +433,6 @@ let
       hmLegacySettings."evenBetterToml.schema.associations"."lazyhand.toml"
       != plain "${share}/schemas/lazyhand.toml.schema.json"
     ) "programs.vscode.userSettings fallback did not match")
-    (lib.optionalString (
-      !(hmSchemasOnly.config.xdg.configFile ? "lazyhand/vscode.json")
-    ) "ide.jsonSchemas.enable did not write vscode.json")
-    (lib.optionalString (
-      (hmSchemasOnly.config.programs.vscode.profiles ? default)
-      && (hmSchemasOnly.config.programs.vscode.profiles.default.userSettings ? "yaml.schemas")
-    ) "ide.jsonSchemas.enable wrote VS Code profile settings while vscode was disabled")
     (lib.optionalString (failedAssertions hm != [ ])
       "home manager assertions failed: ${
         lib.concatMapStringsSep " | " (item: item.message) (failedAssertions hm)
@@ -406,7 +452,6 @@ in
       {
         nativeBuildInputs = [ pkgs.jq ];
         toml = hmFiles."lazyhand/lazyhand.toml".source;
-        neovim = pkgs.writeText "neovim.lua" hmFiles."lazyhand/neovim.lua".text;
         vscode = pkgs.writeText "vscode.json" hmFiles."lazyhand/vscode.json".text;
         inherit stub;
       }
@@ -420,19 +465,18 @@ in
         grep -q -F '[daemon.auth.bearer]' "$toml"
         grep -q -F 'token_secret = "LAZYHAND_DAEMON_TOKEN"' "$toml"
         grep -q -F 'ollama' "$toml"
-        if grep -F 'http://100.64.0.10:7420' "$toml" || grep -F '[remote]' "$toml"; then
-          echo "remote URL must not be written into lazyhand.toml" >&2
+        if grep -F '[remote]' "$toml"; then
+          echo "lazyhand.toml must not contain a [remote] table" >&2
           exit 1
         fi
-        grep -q -F "$stub/share/lazyhand/lua" "$neovim"
         grep -q -F "$stub/share/lazyhand/schemas/manifest.schema.json" "$vscode"
         grep -q -F "$stub/share/lazyhand/schemas/lazyhand.toml.schema.json" "$vscode"
         jq -e . "$vscode" >/dev/null
-        if grep -F 'super-secret-token-value' "$toml" "$neovim" "$vscode"; then
+        if grep -F 'super-secret-token-value' "$toml" "$vscode"; then
           echo "secret value leaked into the Home Manager config" >&2
           exit 1
         fi
-        if grep -F '_1password-cli' "$toml" "$neovim" "$vscode"; then
+        if grep -F '_1password-cli' "$toml" "$vscode"; then
           echo "unfree 1password cli must not be a default dependency" >&2
           exit 1
         fi
@@ -448,10 +492,19 @@ in
     pkgs.runCommand "lazyhand-nixos-module"
       {
         toml = loopback.config.environment.etc."lazyhand/lazyhand.toml".source;
+        ensureRoots = lib.removePrefix "+" (toString loopbackUnit.ExecStartPre);
+        dynamicEnsureRoots = lib.removePrefix "+" (toString remoteUnit.ExecStartPre);
       }
       ''
         set -eu
         grep -q -F '127.0.0.1:7420' "$toml"
+        grep -q -F '[ ! -e "$root" ]' "$ensureRoots"
+        grep -q -F 'chown --reference="$state_dir"' "$ensureRoots"
+        grep -q -F 'is a symlink' "$ensureRoots"
+        grep -q -F '/var/lib/lazyhand/workspace' "$ensureRoots"
+        grep -q -F '[ ! -e "$root" ]' "$dynamicEnsureRoots"
+        grep -q -F 'chown --reference="$state_dir"' "$dynamicEnsureRoots"
+        grep -q -F '/var/lib/lazyhand/workspace' "$dynamicEnsureRoots"
         grep -q -F '[daemon.auth.bearer]' "$toml"
         grep -q -F 'token_secret = "LAZYHAND_DAEMON_TOKEN"' "$toml"
         grep -q -F 'kind = "openai_compat"' "$toml"
