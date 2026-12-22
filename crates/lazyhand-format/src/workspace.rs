@@ -1188,5 +1188,13 @@ mod tests {
         .unwrap();
         let err = ws.approvals().unwrap_err();
         assert!(err.contains("nope"), "{err}");
+
+        std::fs::write(
+            root.join("lazyhand.toml"),
+            "[approvals.telegram]\nenabled = true\nbot_token = \"123:abc\"\n",
+        )
+        .unwrap();
+        let err = ws.approvals().unwrap_err();
+        assert!(err.contains("bot_token"), "{err}");
     }
 }

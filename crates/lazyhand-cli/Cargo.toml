@@ -62,3 +62,4 @@ lazyhand-testkit = { workspace = true, default-features = false }
 predicates.workspace = true
 tempfile.workspace = true
 toml.workspace = true
+wiremock.workspace = true
