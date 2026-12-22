@@ -160,6 +160,7 @@ pub(super) fn draft_name<'a>(workspace: &Workspace, dir: &'a Path) -> Result<&'a
     Ok(name)
 }
 
+#[cfg(feature = "tui")]
 pub(super) fn discard_draft(workspace: &Workspace, dir: &Path) -> Result<()> {
     let name = draft_name(workspace, dir)?;
     std::fs::remove_dir_all(workspace.draft_dir(name))
@@ -176,7 +177,10 @@ pub(super) struct Draft {
 }
 
 pub(super) enum Promotion {
-    Cli { yes: bool },
+    Cli {
+        yes: bool,
+    },
+    #[cfg_attr(not(feature = "tui"), allow(dead_code))]
     Confirmed,
 }
 

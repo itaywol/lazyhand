@@ -27,22 +27,26 @@ fn missing_workspace_help_for_setup(path: &Path, configured: bool) -> String {
     } else {
         "  lazyhand init                 First-time provider and API key setup"
     };
-    format!(
+    let mut help = format!(
         "`{display}` has no Lazyhand workspace (`lazyhand.toml`) or harness (`manifest.yaml` and `harness.lua`).\n\
          \n\
          Next steps:\n\
-         {help_line}\n\
-         {init_line}\n\
-         {new_line}\n\
-         {open_line}\n\
-         {tui_line}\n\
-         {run_line}",
+         {help_line}\n",
         help_line = "  lazyhand --help               Learn more about commands and options",
-        new_line = "  lazyhand new <name>           Create a project (`--template`; see `lazyhand new --help`)",
-        open_line = "  cd <workspace> && lazyhand    Open an existing workspace",
-        tui_line = "  lazyhand tui <path>           Open a workspace or harness by path",
-        run_line = "  lazyhand run <path>           Run a harness by path",
-    )
+    );
+    if cfg!(feature = "setup") {
+        help.push_str(init_line);
+        help.push('\n');
+    }
+    help.push_str(
+        "  lazyhand new <name>           Create a project (`--template`; see `lazyhand new --help`)\n",
+    );
+    help.push_str("  cd <workspace> && lazyhand    Open an existing workspace\n");
+    if cfg!(feature = "tui") {
+        help.push_str("  lazyhand tui <path>           Open a workspace or harness by path\n");
+    }
+    help.push_str("  lazyhand run <path>           Run a harness by path");
+    help
 }
 
 pub(crate) fn missing_workspace_help_for(path: &Path) -> String {
@@ -76,24 +80,36 @@ mod tests {
             assert!(help.contains("manifest.yaml"), "{help}");
             assert!(help.contains("harness.lua"), "{help}");
             assert!(help.contains("lazyhand --help"), "{help}");
-            assert!(help.contains("lazyhand init"), "{help}");
+            assert_eq!(
+                help.contains("lazyhand init"),
+                cfg!(feature = "setup"),
+                "{help}"
+            );
             assert!(help.contains("lazyhand new <name>"), "{help}");
             assert!(help.contains("--template"), "{help}");
             assert!(help.contains("lazyhand new --help"), "{help}");
             assert!(help.contains("cd <workspace> && lazyhand"), "{help}");
-            assert!(help.contains("lazyhand tui <path>"), "{help}");
+            assert_eq!(
+                help.contains("lazyhand tui <path>"),
+                cfg!(feature = "tui"),
+                "{help}"
+            );
             assert!(!help.contains("no lazyhand.toml workspace found"), "{help}");
             let help_at = help.find("lazyhand --help").expect("help step");
-            let init_at = help.find("lazyhand init").expect("init step");
-            assert!(help_at < init_at, "{help}");
+            if cfg!(feature = "setup") {
+                let init_at = help.find("lazyhand init").expect("init step");
+                assert!(help_at < init_at, "{help}");
+            }
             if configured {
-                assert!(
+                assert_eq!(
                     help.contains("Review or change provider and API key setup"),
+                    cfg!(feature = "setup"),
                     "{help}"
                 );
             } else {
-                assert!(
+                assert_eq!(
                     help.contains("First-time provider and API key setup"),
+                    cfg!(feature = "setup"),
                     "{help}"
                 );
             }

@@ -1,3 +1,5 @@
+#![cfg_attr(not(feature = "setup"), allow(dead_code))]
+
 use anyhow::{Result, bail};
 use serde_json::Value;
 
@@ -113,14 +115,17 @@ impl Document {
         self.root.ensure_array_item(path, item, &indent)
     }
 
+    #[cfg(feature = "setup")]
     pub(crate) fn remove_path(&mut self, path: &[String]) -> bool {
         self.root.remove_path(path)
     }
 
+    #[cfg(feature = "setup")]
     pub(crate) fn remove_array_item(&mut self, path: &[String], item: &str) -> Result<bool> {
         self.root.remove_array_item(path, item)
     }
 
+    #[cfg(feature = "setup")]
     pub(crate) fn is_empty_container(&self, path: &[String]) -> bool {
         match self.root.get(path) {
             Some(Node::Object { entries, .. }) => entries.is_empty(),
@@ -271,6 +276,7 @@ impl Node {
         })
     }
 
+    #[cfg(feature = "setup")]
     fn remove_path(&mut self, path: &[String]) -> bool {
         if path.is_empty() {
             return false;
@@ -289,6 +295,7 @@ impl Node {
         member.value.remove_path(&path[1..])
     }
 
+    #[cfg(feature = "setup")]
     fn remove_array_item(&mut self, path: &[String], item: &str) -> Result<bool> {
         let Some(node) = self.get_mut(path) else {
             return Ok(false);
@@ -745,21 +752,24 @@ mod tests {
         assert!(!library.changed);
         assert_eq!(again.render(), rendered);
 
-        assert!(again.remove_path(&["yaml.schemas".into(), "manifest.schema.json".into()]));
-        assert!(
-            again
-                .remove_array_item(&["Lua.workspace.library".into()], "/lib")
-                .unwrap()
-        );
-        assert!(again.is_empty_container(&["Lua.workspace.library".into()]));
-        assert!(again.remove_path(&["Lua.workspace.library".into()]));
-        let removed = again.render();
-        assert!(removed.contains("// keep me"), "{removed}");
-        assert!(
-            removed.contains("\"other.json\": \"other.yaml\""),
-            "{removed}"
-        );
-        assert!(!removed.contains("manifest.schema.json"), "{removed}");
-        assert!(!removed.contains("Lua.workspace.library"), "{removed}");
+        #[cfg(feature = "setup")]
+        {
+            assert!(again.remove_path(&["yaml.schemas".into(), "manifest.schema.json".into()]));
+            assert!(
+                again
+                    .remove_array_item(&["Lua.workspace.library".into()], "/lib")
+                    .unwrap()
+            );
+            assert!(again.is_empty_container(&["Lua.workspace.library".into()]));
+            assert!(again.remove_path(&["Lua.workspace.library".into()]));
+            let removed = again.render();
+            assert!(removed.contains("// keep me"), "{removed}");
+            assert!(
+                removed.contains("\"other.json\": \"other.yaml\""),
+                "{removed}"
+            );
+            assert!(!removed.contains("manifest.schema.json"), "{removed}");
+            assert!(!removed.contains("Lua.workspace.library"), "{removed}");
+        }
     }
 }

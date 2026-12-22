@@ -224,7 +224,31 @@ fn push_onepassword(layers: &mut Vec<Box<dyn SecretProvider>>, cfg: &OnePassword
 
 #[cfg(not(feature = "onepassword"))]
 fn push_onepassword(layers: &mut Vec<Box<dyn SecretProvider>>, cfg: &OnePasswordProviderConfig) {
-    let _ = (layers, cfg);
+    let _ = cfg;
+    layers.push(Box::new(MissingOnePassword));
+}
+
+#[cfg(not(feature = "onepassword"))]
+struct MissingOnePassword;
+
+#[cfg(not(feature = "onepassword"))]
+#[async_trait]
+impl SecretProvider for MissingOnePassword {
+    fn id(&self) -> &str {
+        "1password"
+    }
+
+    async fn resolve(&self, name: &SecretName) -> Result<Secret, SecretError> {
+        Err(SecretError::Unavailable {
+            provider: self.id().to_string(),
+            name: name.0.clone(),
+            message: "1Password support is not compiled into this build".to_string(),
+        })
+    }
+
+    async fn is_present(&self, _name: &SecretName) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]
@@ -281,5 +305,16 @@ mod tests {
         assert_eq!(resolved.expose(), "from-env");
         assert_eq!(chain.locate(&name).await.as_deref(), Some("env"));
         unsafe { std::env::remove_var(name.as_str()) };
+
+        let missing = chain
+            .resolve(&SecretName::new("LAZYHAND_OP_COMPILE_OUT_MISSING"))
+            .await
+            .unwrap_err();
+        let shown = missing.to_string();
+        assert!(
+            shown.contains("1Password support is not compiled into this build"),
+            "{shown}"
+        );
+        assert!(!shown.contains("op://"), "{shown}");
     }
 }
