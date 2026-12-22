@@ -45,7 +45,7 @@ impl InteractionChannel for Channel {
         true
     }
 
-    async fn cancel(&self, request_id: &str, _resolution: &str) {
+    async fn finish(&self, request_id: &str, _end: lazyhand_policy::PromptEnd) {
         let _ = self.0.send(Update::Cancel(request_id.to_string()));
     }
 

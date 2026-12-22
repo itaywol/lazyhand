@@ -220,6 +220,8 @@ allowed_chat_ids = [123456789]
 
 Telegram is attached only for a terminal channel, including the built-in terminal channel used when `[approvals].channel` is unset. `--approve`, `channel = "deny"`, and a script channel stay on that one channel. With no terminal attached, the terminal leg reports unavailable and Telegram can still answer. Inside `lazyhand tui`, replacing the terminal prompt keeps the Telegram leg. Messages are the redacted prompt the runtime already shows locally. Approve once, approve for this run, and deny are inline buttons. `input.ask` text waits for a reply in an allowed chat; confirm and choice use buttons. A late or unknown button is answered `Expired`. A button that already settled is answered `Already resolved`.
 
+The runtime owns each prompt's deadline and tells every channel that showed it how the prompt ended: answered, including by another channel, expired, or cancelled. Telegram edits that message and removes the buttons. Cleanup uses one two-second budget. Ctrl-C cancels the run and exits 1. `SIGTERM` and `SIGHUP` do the same cleanup, then exit 143 and 129. A second stop signal exits immediately.
+
 A manifest channel loads a script relative to the harness directory:
 
 ```yaml

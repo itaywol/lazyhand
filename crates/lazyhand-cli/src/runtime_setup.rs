@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, Ordering};
 
 use anyhow::{Context, Result};
 use lazyhand_format::{
@@ -183,14 +184,46 @@ pub(crate) fn build_provider_registry(
     Ok(reg)
 }
 
+static SIGNAL_EXIT: AtomicI32 = AtomicI32::new(0);
+
+/// Exit status for SIGTERM or SIGHUP. Ctrl-C keeps the cancelled status (exit 1).
+pub(crate) fn signal_exit_code() -> Option<u8> {
+    match SIGNAL_EXIT.load(Ordering::SeqCst) {
+        code @ (129 | 143) => Some(code as u8),
+        _ => None,
+    }
+}
+
 pub(crate) fn spawn_ctrl_c_token() -> CancellationToken {
     let token = CancellationToken::new();
     let cloned = token.clone();
     tokio::spawn(async move {
-        let _ = tokio::signal::ctrl_c().await;
+        let code = wait_for_stop_signal().await;
+        SIGNAL_EXIT.store(code, Ordering::SeqCst);
         cloned.cancel();
+        let code = wait_for_stop_signal().await;
+        std::process::exit(code);
     });
     token
+}
+
+async fn wait_for_stop_signal() -> i32 {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = signal(SignalKind::terminate()).expect("SIGTERM handler");
+        let mut hup = signal(SignalKind::hangup()).expect("SIGHUP handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => 1,
+            _ = term.recv() => 143,
+            _ = hup.recv() => 129,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+        1
+    }
 }
 
 #[cfg(test)]

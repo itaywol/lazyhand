@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use tokio::sync::mpsc;
 
 use crate::interaction::{
-    InteractionChannel, InteractionPayload, InteractionRequest, InteractionResponse,
+    InteractionChannel, InteractionPayload, InteractionRequest, InteractionResponse, PromptEnd,
     interaction_resolution,
 };
 
@@ -87,13 +87,14 @@ impl InteractionChannel for CompositeInteractionChannel {
             }));
         }
         drop(tx);
+        let _abort = AbortOnDrop(tasks);
 
         let total = legs.len();
         let started = Instant::now();
         let mut finished = 0usize;
         let mut unavailable = 0usize;
         let mut timed_out = 0usize;
-        let outcome = loop {
+        loop {
             let left = deadline.saturating_sub(started.elapsed());
             if left.is_zero() {
                 break closed_for(&req, true);
@@ -102,9 +103,8 @@ impl InteractionChannel for CompositeInteractionChannel {
                 Ok(Some(item)) => {
                     finished += 1;
                     if is_decisive(&item.response) {
-                        let resolution = interaction_resolution(&item.response);
-                        cancel_except(&legs, Some(item.index), &req.request_id, resolution).await;
-                        abort_all(tasks);
+                        let end = PromptEnd::Answered(interaction_resolution(&item.response));
+                        finish_except(&legs, Some(item.index), &req.request_id, end).await;
                         return item.response;
                     }
                     if is_unavailable(&item.response) {
@@ -119,16 +119,12 @@ impl InteractionChannel for CompositeInteractionChannel {
                 Ok(None) => break closed_for(&req, timed_out > 0),
                 Err(_) => break closed_for(&req, true),
             }
-        };
-        let resolution = interaction_resolution(&outcome);
-        cancel_except(&legs, None, &req.request_id, resolution).await;
-        abort_all(tasks);
-        outcome
+        }
     }
 
-    async fn cancel(&self, request_id: &str, resolution: &str) {
+    async fn finish(&self, request_id: &str, end: PromptEnd) {
         let legs = self.legs.lock().unwrap().clone();
-        cancel_except(&legs, None, request_id, resolution).await;
+        finish_except(&legs, None, request_id, end).await;
     }
 }
 
@@ -165,23 +161,27 @@ fn is_unavailable(response: &InteractionResponse) -> bool {
     }
 }
 
-async fn cancel_except(
+async fn finish_except(
     legs: &[Arc<dyn InteractionChannel>],
     except: Option<usize>,
     request_id: &str,
-    resolution: &str,
+    end: PromptEnd,
 ) {
     for (index, channel) in legs.iter().enumerate() {
         if Some(index) == except {
             continue;
         }
-        channel.cancel(request_id, resolution).await;
+        channel.finish(request_id, end).await;
     }
 }
 
-fn abort_all(tasks: Vec<tokio::task::JoinHandle<()>>) {
-    for task in tasks {
-        task.abort();
+struct AbortOnDrop(Vec<tokio::task::JoinHandle<()>>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        for task in &self.0 {
+            task.abort();
+        }
     }
 }
 
@@ -189,6 +189,7 @@ fn abort_all(tasks: Vec<tokio::task::JoinHandle<()>>) {
 mod tests {
     use std::collections::HashMap;
     use std::path::Path;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
@@ -213,7 +214,7 @@ mod tests {
         release_at: usize,
         hold: bool,
         calls: AtomicUsize,
-        cancelled: AtomicUsize,
+        finished: Mutex<Vec<PromptEnd>>,
     }
 
     impl Probe {
@@ -233,7 +234,7 @@ mod tests {
                 release_at,
                 hold,
                 calls: AtomicUsize::new(0),
-                cancelled: AtomicUsize::new(0),
+                finished: Mutex::new(Vec::new()),
             })
         }
     }
@@ -259,7 +260,7 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
             if self.hold {
-                while self.cancelled.load(Ordering::SeqCst) == 0 {
+                while self.finished.lock().unwrap().is_empty() {
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
                 return closed_for(&req, false);
@@ -267,8 +268,8 @@ mod tests {
             self.response.clone()
         }
 
-        async fn cancel(&self, _request_id: &str, _resolution: &str) {
-            self.cancelled.fetch_add(1, Ordering::SeqCst);
+        async fn finish(&self, _request_id: &str, end: PromptEnd) {
+            self.finished.lock().unwrap().push(end);
         }
     }
 
@@ -343,8 +344,11 @@ mod tests {
         );
         assert_eq!(tui.calls.load(Ordering::SeqCst), 1);
         assert_eq!(telegram.calls.load(Ordering::SeqCst), 1);
-        assert_eq!(tui.cancelled.load(Ordering::SeqCst), 0);
-        assert_eq!(telegram.cancelled.load(Ordering::SeqCst), 1);
+        assert!(tui.finished.lock().unwrap().is_empty());
+        assert_eq!(
+            telegram.finished.lock().unwrap().as_slice(),
+            [PromptEnd::Answered("approved for this run")]
+        );
     }
 
     #[tokio::test]
@@ -367,8 +371,11 @@ mod tests {
         );
         assert_eq!(tui.calls.load(Ordering::SeqCst), 1);
         assert_eq!(telegram.calls.load(Ordering::SeqCst), 1);
-        assert_eq!(telegram.cancelled.load(Ordering::SeqCst), 0);
-        assert_eq!(tui.cancelled.load(Ordering::SeqCst), 1);
+        assert!(telegram.finished.lock().unwrap().is_empty());
+        assert_eq!(
+            tui.finished.lock().unwrap().as_slice(),
+            [PromptEnd::Answered("denied")]
+        );
     }
 
     #[tokio::test]
@@ -401,18 +408,25 @@ mod tests {
             false,
             false,
         );
-        let response = composite
-            .request(
-                approval_request(Duration::from_secs(2)),
-                Duration::from_secs(2),
-            )
-            .await;
+        let response = crate::await_prompt(
+            &composite,
+            approval_request(Duration::from_secs(2)),
+            Duration::from_secs(2),
+            None,
+        )
+        .await;
         assert_eq!(
             response,
             approval(ApprovalOutcome::Unavailable, ApprovalScope::Once)
         );
-        assert_eq!(tui.cancelled.load(Ordering::SeqCst), 1);
-        assert_eq!(telegram.cancelled.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            tui.finished.lock().unwrap().as_slice(),
+            [PromptEnd::Answered("unavailable")]
+        );
+        assert_eq!(
+            telegram.finished.lock().unwrap().as_slice(),
+            [PromptEnd::Answered("unavailable")]
+        );
     }
 
     #[tokio::test]
@@ -425,18 +439,25 @@ mod tests {
         );
         let tui_cancelled = Arc::clone(&_tui);
         let telegram_cancelled = Arc::clone(&_telegram);
-        let response = composite
-            .request(
-                approval_request(Duration::from_millis(80)),
-                Duration::from_millis(80),
-            )
-            .await;
+        let response = crate::await_prompt(
+            &composite,
+            approval_request(Duration::from_millis(80)),
+            Duration::from_millis(80),
+            None,
+        )
+        .await;
         assert_eq!(
             response,
             approval(ApprovalOutcome::Timeout, ApprovalScope::Once)
         );
-        assert_eq!(tui_cancelled.cancelled.load(Ordering::SeqCst), 1);
-        assert_eq!(telegram_cancelled.cancelled.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            tui_cancelled.finished.lock().unwrap().as_slice(),
+            [PromptEnd::Expired]
+        );
+        assert_eq!(
+            telegram_cancelled.finished.lock().unwrap().as_slice(),
+            [PromptEnd::Expired]
+        );
     }
 
     #[tokio::test]
@@ -561,7 +582,12 @@ mod tests {
         assert_eq!(terminal.calls.load(Ordering::SeqCst), 0);
         assert_eq!(tui.calls.load(Ordering::SeqCst), 1);
         assert_eq!(telegram.calls.load(Ordering::SeqCst), 1);
-        assert_eq!(telegram.cancelled.load(Ordering::SeqCst), 1);
-        assert_eq!(tui.cancelled.load(Ordering::SeqCst), 0);
+        assert!(
+            telegram
+                .finished
+                .lock()
+                .unwrap()
+                .contains(&PromptEnd::Answered("approved"))
+        );
     }
 }

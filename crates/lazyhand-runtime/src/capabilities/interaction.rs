@@ -47,8 +47,8 @@ impl InteractionChannel for ObservedChannel {
         self.channel.replace_terminal_leg(channel)
     }
 
-    async fn cancel(&self, request_id: &str, resolution: &str) {
-        self.channel.cancel(request_id, resolution).await;
+    async fn finish(&self, request_id: &str, end: lazyhand_policy::PromptEnd) {
+        self.channel.finish(request_id, end).await;
     }
 
     async fn request(
@@ -122,20 +122,19 @@ impl InteractionChannel for ObservedChannel {
             }
         );
         let mut pending = Pending::start(&self.trace, data, deadline);
-        let result = tokio::time::timeout(deadline, self.channel.request(req, deadline)).await;
+        let result = self.channel.request(req, deadline).await;
         let response = match (spec, result) {
-            (Some(input), Ok(InteractionResponse::UserInput { status, value })) => {
+            (Some(input), InteractionResponse::UserInput { status, value }) => {
                 resolve_input(redactor, &input, status, value)
             }
-            (Some(_), Err(_)) => InteractionResponse::unanswered(InputStatus::Timeout),
             (Some(_), _) => InteractionResponse::unanswered(InputStatus::Unavailable),
             (
                 None,
-                Ok(InteractionResponse::Approval {
+                InteractionResponse::Approval {
                     outcome,
                     scope,
                     persist,
-                }),
+                },
             ) => {
                 let save = outcome == ApprovalOutcome::Approved && allow_persist;
                 InteractionResponse::Approval {
@@ -144,7 +143,6 @@ impl InteractionChannel for ObservedChannel {
                     persist: persist.filter(|_| save),
                 }
             }
-            (None, Err(_)) => ApprovalDecision::once(ApprovalOutcome::Timeout).into(),
             (None, _) => ApprovalDecision::once(ApprovalOutcome::Unavailable).into(),
         };
         pending.finish(&response);

@@ -158,6 +158,8 @@ impl InteractionChannel for SaveChannel {
         "test-ui"
     }
 
+    async fn finish(&self, _: &str, _: lazyhand_policy::PromptEnd) {}
+
     async fn request(&self, req: InteractionRequest, _: Duration) -> InteractionResponse {
         self.requests.lock().unwrap().push(req.clone());
         match req.payload {
@@ -287,6 +289,90 @@ end"#,
     }
 }
 
+struct Recording {
+    ends: Mutex<Vec<lazyhand_policy::PromptEnd>>,
+}
+
+#[async_trait::async_trait]
+impl InteractionChannel for Recording {
+    fn id(&self) -> &str {
+        "recording"
+    }
+
+    async fn request(&self, _: InteractionRequest, _: Duration) -> InteractionResponse {
+        std::future::pending().await
+    }
+
+    async fn finish(&self, _: &str, end: lazyhand_policy::PromptEnd) {
+        self.ends.lock().unwrap().push(end);
+    }
+}
+
+#[tokio::test]
+async fn shared_prompt_lifecycle_finishes_expiry_and_cancel() {
+    let root = tempfile::tempdir().unwrap();
+    let pkg = write_harness(
+        root.path(),
+        BASE,
+        r#"
+function harness.main()
+  return input.ask {prompt="?", timeout="80ms"}
+end"#,
+        &[],
+        &[],
+    );
+    let expired = Arc::new(Recording {
+        ends: Mutex::new(Vec::new()),
+    });
+    let started = std::time::Instant::now();
+    let res = runtime()
+        .run(
+            &pkg,
+            RunOptions {
+                terminal_channel: Some(expired.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.outputs, json!({"status":"timeout"}));
+    assert_eq!(
+        expired.ends.lock().unwrap().as_slice(),
+        [lazyhand_policy::PromptEnd::Expired]
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(80) + Duration::from_millis(500),
+        "responsive expiry took {:?}",
+        started.elapsed()
+    );
+
+    let cancelled = Arc::new(Recording {
+        ends: Mutex::new(Vec::new()),
+    });
+    let token = CancellationToken::new();
+    let stop = token.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        stop.cancel();
+    });
+    let res = runtime()
+        .run(
+            &pkg,
+            RunOptions {
+                terminal_channel: Some(cancelled.clone()),
+                cancel: token,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status, RunStatus::Cancelled);
+    assert_eq!(
+        cancelled.ends.lock().unwrap().as_slice(),
+        [lazyhand_policy::PromptEnd::Cancelled]
+    );
+}
+
 struct Pending(CancellationToken, bool);
 
 #[async_trait::async_trait]
@@ -301,6 +387,8 @@ impl InteractionChannel for Pending {
         }
         std::future::pending().await
     }
+
+    async fn finish(&self, _: &str, _: lazyhand_policy::PromptEnd) {}
 }
 
 #[tokio::test]
@@ -355,6 +443,8 @@ impl InteractionChannel for ReasonLog {
     fn id(&self) -> &str {
         "reason-log"
     }
+
+    async fn finish(&self, _: &str, _: lazyhand_policy::PromptEnd) {}
 
     async fn request(&self, req: InteractionRequest, _: Duration) -> InteractionResponse {
         match req.payload {

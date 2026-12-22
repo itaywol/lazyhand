@@ -246,6 +246,7 @@ impl Runtime {
         )
         .map_err(RuntimeError::ApprovalScript)?;
         crate::capabilities::prepare_prompts(&mut engine, trace.clone());
+        engine.set_cancel(opts.cancel.clone());
         engine.set_allow_persist(opts.mode == RunMode::Normal);
         if let Some(channel) = &opts.companion_channel {
             engine.attach_companion(Arc::clone(channel));
@@ -292,10 +293,18 @@ impl Runtime {
         let run_cancel = enforcer_handle.cancel.clone();
 
         if !effective.strict {
+            let strict = authorize_disable_strict(&policy, &trace, &run_id);
+            tokio::pin!(strict);
             let result = tokio::select! {
-                biased;
-                _ = run_cancel.cancelled() => Err(RuntimeError::Cancelled),
-                result = authorize_disable_strict(&policy, &trace, &run_id) => result,
+                result = &mut strict => result,
+                _ = run_cancel.cancelled() => {
+                    let _ = tokio::time::timeout(
+                        lazyhand_policy::PROMPT_CLEANUP_CAP,
+                        &mut strict,
+                    )
+                    .await;
+                    Err(RuntimeError::Cancelled)
+                }
             };
             if let Err(e) = result {
                 run_span.set_status(if run_cancel.is_cancelled() {
@@ -434,10 +443,10 @@ impl Runtime {
 
         let lua_inputs = lua.to_value(&validated.resolved)?;
 
+        let call = main_fn.call_async::<LuaValue>(lua_inputs);
+        tokio::pin!(call);
         let exec_res = tokio::select! {
-            biased;
-            _ = run_cancel.cancelled() => Err(RuntimeError::Cancelled),
-            res = main_fn.call_async::<LuaValue>(lua_inputs) => match res {
+            res = &mut call => match res {
                 Ok(val) => match lua.from_value::<JsonValue>(val) {
                     Ok(outputs) => Ok(outputs),
                     Err(err) => Err(RuntimeError::Lua(trace.redactor().redact(&err.to_string()))),
@@ -449,6 +458,10 @@ impl Runtime {
                         Err(RuntimeError::Lua(trace.redactor().redact(&e.to_string())))
                     }
                 }
+            },
+            _ = run_cancel.cancelled() => {
+                let _ = tokio::time::timeout(lazyhand_policy::PROMPT_CLEANUP_CAP, &mut call).await;
+                Err(RuntimeError::Cancelled)
             }
         };
 

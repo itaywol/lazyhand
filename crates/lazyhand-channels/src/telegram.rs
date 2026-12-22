@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use lazyhand_policy::{
     ApprovalDecision, ApprovalOutcome, ApprovalScope, InputKind, InteractionChannel,
-    InteractionPayload, InteractionRequest, InteractionResponse, interaction_resolution,
+    InteractionPayload, InteractionRequest, InteractionResponse, PromptEnd, interaction_resolution,
 };
 use serde_json::Value;
 use teloxide_core::errors::ApiError;
@@ -364,6 +364,18 @@ impl Inner {
         self.edit_messages(&pending, "Expired").await;
     }
 
+    async fn close(&self, request_id: &str, status: &str) {
+        let Some(pending) = self.take(request_id) else {
+            return;
+        };
+        self.state
+            .lock()
+            .unwrap()
+            .resolved
+            .insert(pending.token.clone());
+        self.edit_messages(&pending, status).await;
+    }
+
     async fn edit_messages(&self, pending: &Pending, status: &str) {
         let text = truncate_chars(&format!("{}\n\n{status}", pending.text), MAX_TEXT_CHARS);
         for (chat_id, message_id) in &pending.messages {
@@ -620,7 +632,7 @@ impl InteractionChannel for TelegramInteractionChannel {
         "telegram"
     }
 
-    async fn request(&self, req: InteractionRequest, deadline: Duration) -> InteractionResponse {
+    async fn request(&self, req: InteractionRequest, _deadline: Duration) -> InteractionResponse {
         let token = new_token();
         let (kind, text, markup) = match &req.payload {
             InteractionPayload::Approval { request, .. } => {
@@ -706,28 +718,19 @@ impl InteractionChannel for TelegramInteractionChannel {
             rx.await
                 .unwrap_or_else(|_| InteractionResponse::closed(approval, false))
         };
-        tokio::select! {
-            _ = tokio::time::sleep(deadline) => {
-                self.inner.expire(&request_id).await;
-                InteractionResponse::closed(approval, true)
-            }
-            response = send => response,
-        }
+        send.await
     }
 
-    async fn cancel(&self, request_id: &str, resolution: &str) {
-        let Some(pending) = self.inner.take(request_id) else {
-            return;
-        };
-        self.inner
-            .state
-            .lock()
-            .unwrap()
-            .resolved
-            .insert(pending.token.clone());
-        self.inner
-            .edit_messages(&pending, &format!("Resolved: {resolution}"))
-            .await;
+    async fn finish(&self, request_id: &str, end: PromptEnd) {
+        match end {
+            PromptEnd::Expired => self.inner.expire(request_id).await,
+            PromptEnd::Cancelled => self.inner.close(request_id, "Cancelled").await,
+            PromptEnd::Answered(resolution) => {
+                self.inner
+                    .close(request_id, &format!("Resolved: {resolution}"))
+                    .await;
+            }
+        }
     }
 }
 
@@ -1195,9 +1198,19 @@ mod tests {
         let api = SharedApi::new();
         let server = mount(api.clone()).await;
         let channel = channel(&server, vec![100]).await;
-        let response = channel
-            .request(approval_req(), Duration::from_millis(150))
-            .await;
+        let started = Instant::now();
+        let response = lazyhand_policy::await_prompt(
+            channel.as_ref(),
+            approval_req(),
+            Duration::from_millis(150),
+            None,
+        )
+        .await;
+        assert!(
+            started.elapsed() < Duration::from_millis(150) + Duration::from_millis(500),
+            "responsive expiry took {:?}",
+            started.elapsed()
+        );
         assert!(matches!(
             response,
             InteractionResponse::Approval {
@@ -1240,7 +1253,12 @@ mod tests {
             async move { channel.request(req, Duration::from_secs(2)).await }
         });
         wait_until(|| !api.0.sends.lock().unwrap().is_empty()).await;
-        channel.cancel(&request_id, "approved").await;
+        channel
+            .finish(
+                &request_id,
+                lazyhand_policy::PromptEnd::Answered("approved"),
+            )
+            .await;
         wait_until(|| {
             api.0.edits.lock().unwrap().iter().any(|edit| {
                 edit.get("text")

@@ -378,6 +378,11 @@ impl CapabilityCx {
                 return Err(self.fail(fault));
             }
         };
+        if self.cancel.is_cancelled() {
+            span.set_status(SpanStatus::Cancelled);
+            span.finish();
+            return Err(mlua::Error::runtime("run cancelled"));
+        }
         Ok(OpenedCapability { span, auth })
     }
 

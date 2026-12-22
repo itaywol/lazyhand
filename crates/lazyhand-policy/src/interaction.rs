@@ -5,9 +5,23 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use tokio_util::sync::CancellationToken;
+
 use crate::approval::{ApprovalDecision, ApprovalOutcome, ApprovalRequest, ApprovalScope};
 
 pub const INTERACTION_VERSION: u32 = 1;
+
+/// One budget for showing a prompt's final outcome after it ends.
+pub const PROMPT_CLEANUP_CAP: Duration = Duration::from_secs(2);
+
+/// How a prompt ended. The shared layer decides this once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptEnd {
+    /// This channel or another leg answered. The label is [`interaction_resolution`].
+    Answered(&'static str),
+    Expired,
+    Cancelled,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InteractionRequest {
@@ -168,6 +182,15 @@ impl From<ApprovalDecision> for InteractionResponse {
     }
 }
 
+/// A destination that can show an approval or input prompt.
+///
+/// The shared layer owns the deadline, the single final outcome, and one
+/// [`PROMPT_CLEANUP_CAP`] budget. [`await_prompt`] calls [`InteractionChannel::request`],
+/// then [`InteractionChannel::finish`] with how that prompt ended: answered
+/// (including by another channel), expired, or cancelled. A channel implements
+/// `request` to show the prompt and `finish` to show that outcome. `finish` must
+/// be safe to call more than once for the same `request_id`; later calls do
+/// nothing. A channel with nothing to update returns immediately.
 #[async_trait]
 pub trait InteractionChannel: Send + Sync {
     fn id(&self) -> &str;
@@ -188,10 +211,13 @@ pub trait InteractionChannel: Send + Sync {
     }
     async fn request(&self, req: InteractionRequest, deadline: Duration) -> InteractionResponse;
 
-    /// The interaction was settled elsewhere. Default is a no-op.
-    async fn cancel(&self, _request_id: &str, _resolution: &str) {}
+    /// Show how the prompt for `request_id` ended.
+    async fn finish(&self, request_id: &str, end: PromptEnd);
 
-    async fn ask(&self, request: ApprovalRequest, deadline: Duration) -> ApprovalDecision {
+    async fn ask(&self, request: ApprovalRequest, deadline: Duration) -> ApprovalDecision
+    where
+        Self: Sized,
+    {
         let run_id = request.run_id.clone();
         let req = InteractionRequest::new(
             &run_id,
@@ -201,7 +227,7 @@ pub trait InteractionChannel: Send + Sync {
             },
             deadline,
         );
-        match self.request(req, deadline).await {
+        match await_prompt(self, req, deadline, None).await {
             InteractionResponse::Approval { outcome, scope, .. } => ApprovalDecision {
                 outcome,
                 scope,
@@ -209,5 +235,251 @@ pub trait InteractionChannel: Send + Sync {
             },
             _ => ApprovalDecision::once(ApprovalOutcome::Unavailable),
         }
+    }
+}
+
+/// Wait for a prompt, then tell the channel how it ended.
+///
+/// The deadline and an optional run cancellation are owned here. After the
+/// prompt ends, cleanup uses one [`PROMPT_CLEANUP_CAP`] budget. A responsive
+/// channel returns the timeout at the deadline; an unresponsive cleanup stops
+/// when that budget is gone.
+pub async fn await_prompt(
+    channel: &dyn InteractionChannel,
+    req: InteractionRequest,
+    deadline: Duration,
+    cancel: Option<&CancellationToken>,
+) -> InteractionResponse {
+    let request_id = req.request_id.clone();
+    let approval = matches!(req.payload, InteractionPayload::Approval { .. });
+    let stopped = {
+        let request = channel.request(req, deadline);
+        tokio::pin!(request);
+        if let Some(cancel) = cancel {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => None,
+                result = tokio::time::timeout(deadline, &mut request) => Some(result),
+            }
+        } else {
+            Some(tokio::time::timeout(deadline, &mut request).await)
+        }
+    };
+    let (response, end) = match stopped {
+        None => (
+            if approval {
+                InteractionResponse::closed(true, false)
+            } else {
+                InteractionResponse::unanswered(InputStatus::Cancelled)
+            },
+            PromptEnd::Cancelled,
+        ),
+        Some(Ok(response)) => {
+            let end = prompt_end(&response);
+            (response, end)
+        }
+        Some(Err(_)) => (
+            InteractionResponse::closed(approval, true),
+            PromptEnd::Expired,
+        ),
+    };
+    settle_prompt(channel, &request_id, end).await;
+    response
+}
+
+/// Tell `channel` how a prompt ended, waiting at most [`PROMPT_CLEANUP_CAP`].
+pub async fn settle_prompt(channel: &dyn InteractionChannel, request_id: &str, end: PromptEnd) {
+    let _ = tokio::time::timeout(PROMPT_CLEANUP_CAP, channel.finish(request_id, end)).await;
+}
+
+fn prompt_end(response: &InteractionResponse) -> PromptEnd {
+    match response {
+        InteractionResponse::Approval {
+            outcome: ApprovalOutcome::Timeout,
+            ..
+        }
+        | InteractionResponse::UserInput {
+            status: InputStatus::Timeout,
+            ..
+        } => PromptEnd::Expired,
+        InteractionResponse::UserInput {
+            status: InputStatus::Cancelled,
+            ..
+        } => PromptEnd::Cancelled,
+        other => PromptEnd::Answered(interaction_resolution(other)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+    use std::time::Instant;
+
+    use super::*;
+    use crate::{ApprovalDecision, ApprovalKind, ApprovalOutcome, ApprovalScope};
+
+    struct Fake {
+        ends: Mutex<Vec<PromptEnd>>,
+        hang: bool,
+        slow: bool,
+    }
+
+    impl Fake {
+        fn new(hang: bool, slow: bool) -> Self {
+            Self {
+                ends: Mutex::new(Vec::new()),
+                hang,
+                slow,
+            }
+        }
+    }
+
+    #[async_trait]
+    impl InteractionChannel for Fake {
+        fn id(&self) -> &str {
+            "fake"
+        }
+
+        async fn request(
+            &self,
+            _req: InteractionRequest,
+            _deadline: Duration,
+        ) -> InteractionResponse {
+            if self.hang {
+                std::future::pending::<()>().await;
+            }
+            ApprovalDecision::once(ApprovalOutcome::Denied).into()
+        }
+
+        async fn finish(&self, _request_id: &str, end: PromptEnd) {
+            if self.slow {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            }
+            self.ends.lock().unwrap().push(end);
+        }
+    }
+
+    fn approval_req(deadline: Duration) -> InteractionRequest {
+        InteractionRequest::new(
+            "run-1",
+            InteractionPayload::Approval {
+                request: ApprovalRequest {
+                    kind: ApprovalKind::Action,
+                    action: None,
+                    reason: "need access".into(),
+                    run_id: "run-1".into(),
+                    details: Value::Null,
+                },
+                allow_persist: false,
+            },
+            deadline,
+        )
+    }
+
+    #[tokio::test]
+    async fn expired_prompt_is_finished_at_the_deadline() {
+        let channel = Fake::new(true, false);
+        let deadline = Duration::from_millis(80);
+        let started = Instant::now();
+        let response = await_prompt(&channel, approval_req(deadline), deadline, None).await;
+        let elapsed = started.elapsed();
+        assert!(matches!(
+            response,
+            InteractionResponse::Approval {
+                outcome: ApprovalOutcome::Timeout,
+                ..
+            }
+        ));
+        assert_eq!(
+            channel.ends.lock().unwrap().as_slice(),
+            [PromptEnd::Expired]
+        );
+        assert!(elapsed >= deadline, "{elapsed:?}");
+        assert!(
+            elapsed < deadline + Duration::from_millis(400),
+            "{elapsed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn cancelled_prompt_is_finished() {
+        let channel = Fake::new(true, false);
+        let cancel = CancellationToken::new();
+        let token = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            token.cancel();
+        });
+        let response = await_prompt(
+            &channel,
+            approval_req(Duration::from_secs(2)),
+            Duration::from_secs(2),
+            Some(&cancel),
+        )
+        .await;
+        assert!(matches!(
+            response,
+            InteractionResponse::Approval {
+                outcome: ApprovalOutcome::Unavailable,
+                ..
+            }
+        ));
+        assert_eq!(
+            channel.ends.lock().unwrap().as_slice(),
+            [PromptEnd::Cancelled]
+        );
+    }
+
+    #[tokio::test]
+    async fn answer_elsewhere_finishes_the_other_leg() {
+        let local = Arc::new(Fake::new(false, false));
+        let remote = Arc::new(Fake::new(true, false));
+        let composite = crate::CompositeInteractionChannel::new(vec![
+            local.clone() as Arc<dyn InteractionChannel>,
+            remote.clone() as Arc<dyn InteractionChannel>,
+        ]);
+        let response = await_prompt(
+            &composite,
+            approval_req(Duration::from_secs(2)),
+            Duration::from_secs(2),
+            None,
+        )
+        .await;
+        assert!(matches!(
+            response,
+            InteractionResponse::Approval {
+                outcome: ApprovalOutcome::Denied,
+                scope: ApprovalScope::Once,
+                ..
+            }
+        ));
+        assert!(
+            remote
+                .ends
+                .lock()
+                .unwrap()
+                .contains(&PromptEnd::Answered("denied"))
+        );
+    }
+
+    #[tokio::test]
+    async fn slow_cleanup_stops_at_the_cap() {
+        let channel = Fake::new(true, true);
+        let deadline = Duration::from_millis(40);
+        let started = Instant::now();
+        let response = await_prompt(&channel, approval_req(deadline), deadline, None).await;
+        let elapsed = started.elapsed();
+        assert!(matches!(
+            response,
+            InteractionResponse::Approval {
+                outcome: ApprovalOutcome::Timeout,
+                ..
+            }
+        ));
+        assert!(
+            elapsed < deadline + PROMPT_CLEANUP_CAP + Duration::from_millis(400),
+            "{elapsed:?}"
+        );
+        assert!(channel.ends.lock().unwrap().is_empty());
     }
 }

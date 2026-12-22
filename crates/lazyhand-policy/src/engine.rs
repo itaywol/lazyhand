@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use tokio_util::sync::CancellationToken;
+
 use lazyhand_format::{
     ActionKind, ApprovalChannelSpec, ApprovalChannelType, ApprovalConfigSpec, EffectiveConfig,
     GrantDuration, GrantSpec, RuleEffect,
@@ -114,6 +116,7 @@ pub struct PolicyEngine {
     approved_once: Mutex<Vec<Action>>,
     approved_for_run: Mutex<Vec<Action>>,
     recorded: Mutex<Vec<RecordedGrant>>,
+    cancel: Mutex<CancellationToken>,
 }
 
 impl PolicyEngine {
@@ -198,7 +201,13 @@ impl PolicyEngine {
             approved_once: Mutex::new(Vec::new()),
             approved_for_run: Mutex::new(Vec::new()),
             recorded: Mutex::new(Vec::new()),
+            cancel: Mutex::new(CancellationToken::new()),
         })
+    }
+
+    /// Run cancellation. A prompt waiting on a channel ends as cancelled.
+    pub fn set_cancel(&self, cancel: CancellationToken) {
+        *self.cancel.lock().unwrap() = cancel;
     }
 
     pub fn set_identity(&mut self, name: impl Into<String>, dir: impl Into<String>, root: &Path) {
@@ -598,18 +607,18 @@ impl PolicyEngine {
             timeout,
         );
         let started = Instant::now();
-        let decision = match tokio::time::timeout(timeout, ch.request(req, timeout)).await {
-            Ok(InteractionResponse::Approval {
+        let cancel = self.cancel.lock().unwrap().clone();
+        let decision = match crate::await_prompt(ch.as_ref(), req, timeout, Some(&cancel)).await {
+            InteractionResponse::Approval {
                 outcome,
                 scope,
                 persist,
-            }) => ApprovalDecision {
+            } => ApprovalDecision {
                 outcome,
                 scope,
                 persist: if allow_persist { persist } else { None },
             },
-            Ok(_) => ApprovalDecision::once(ApprovalOutcome::Unavailable),
-            Err(_) => ApprovalDecision::once(ApprovalOutcome::Timeout),
+            _ => ApprovalDecision::once(ApprovalOutcome::Unavailable),
         };
         (
             ch.id().to_string(),

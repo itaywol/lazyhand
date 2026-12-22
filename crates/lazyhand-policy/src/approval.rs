@@ -158,6 +158,8 @@ impl InteractionChannel for UnavailableTerminalChannel {
         let approval = matches!(req.payload, InteractionPayload::Approval { .. });
         InteractionResponse::closed(approval, false)
     }
+
+    async fn finish(&self, _request_id: &str, _end: crate::PromptEnd) {}
 }
 
 #[async_trait]
@@ -173,6 +175,8 @@ impl InteractionChannel for TerminalChannel {
     async fn request(&self, req: InteractionRequest, deadline: Duration) -> InteractionResponse {
         crate::terminal::request(req.payload, deadline).await
     }
+
+    async fn finish(&self, _request_id: &str, _end: crate::PromptEnd) {}
 }
 
 /// Automatic channel: always returns a fixed decision (`--approve deny` or `--approve allow`).
@@ -219,6 +223,8 @@ impl InteractionChannel for AutoChannel {
             }
         }
     }
+
+    async fn finish(&self, _request_id: &str, _end: crate::PromptEnd) {}
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -373,4 +379,6 @@ impl InteractionChannel for ScriptedChannel {
         }
         ApprovalDecision::once(self.default).into()
     }
+
+    async fn finish(&self, _request_id: &str, _end: crate::PromptEnd) {}
 }

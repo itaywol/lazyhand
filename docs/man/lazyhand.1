@@ -186,6 +186,8 @@ optionally fans approval and input prompts out to a Telegram bot
 listed in
 .BR allowed_chat_ids .
 The bot token is a secret name, not a value stored in this file.
+When a prompt is answered, expires, or the run is cancelled, the
+Telegram message is edited and its buttons are removed.
 .TP
 .B [secrets]
 Optional table in

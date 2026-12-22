@@ -23,7 +23,8 @@ use tokio_util::sync::CancellationToken;
 use crate::commands::{grants, require_sole_input, resolve_run_invocation};
 use crate::inputs::parse_cli_inputs;
 use crate::runtime_setup::{
-    build_provider_registry, host_secrets, resolve_run_approval_channel, spawn_ctrl_c_token,
+    build_provider_registry, host_secrets, resolve_run_approval_channel, signal_exit_code,
+    spawn_ctrl_c_token,
 };
 use crate::trace_io::{default_last_trace_path, write_spans_jsonl};
 use crate::watch;
@@ -207,6 +208,8 @@ pub(crate) async fn execute(args: RunArgs) -> Result<ExitCode> {
     .await?;
     if res.status == RunStatus::Ok {
         Ok(ExitCode::SUCCESS)
+    } else if let Some(code) = signal_exit_code() {
+        Ok(ExitCode::from(code))
     } else {
         Ok(ExitCode::FAILURE)
     }
