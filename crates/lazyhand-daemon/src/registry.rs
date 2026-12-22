@@ -469,6 +469,14 @@ fn input_schema(pkg: &HarnessPackage) -> Value {
         if let Some(description) = &spec.description {
             property.insert("description".into(), json!(description));
         }
+        if spec.sensitive {
+            property.insert("sensitive".into(), json!(true));
+            if spec.default.is_some() {
+                property.insert("has_default".into(), json!(true));
+            }
+        } else if let Some(default) = &spec.default {
+            property.insert("default".into(), default.clone());
+        }
         if spec.required {
             required.push(Value::String(name.clone()));
         }
