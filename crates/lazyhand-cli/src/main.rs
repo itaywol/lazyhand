@@ -3,21 +3,24 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
-use lazyhand_cli::{
-    Cli, cwd_can_open_workspace, dispatch, maybe_print_help_mascot, missing_workspace_help_for_cwd,
-};
+use lazyhand_cli::{Cli, dispatch, maybe_print_help_mascot};
+
+#[cfg(not(feature = "tui"))]
+use lazyhand_cli::{cwd_can_open_workspace, missing_workspace_help_for_cwd};
 
 #[tokio::main]
 async fn main() -> ExitCode {
     if bare_terminal() {
-        if cwd_can_open_workspace() {
-            #[cfg(feature = "tui")]
-            {
-                return exit_from(parse_cli(["lazyhand", "tui"])).await;
+        #[cfg(feature = "tui")]
+        {
+            return exit_from(parse_cli(["lazyhand", "tui"])).await;
+        }
+        #[cfg(not(feature = "tui"))]
+        {
+            if !cwd_can_open_workspace() {
+                println!("{}", missing_workspace_help_for_cwd());
+                return ExitCode::SUCCESS;
             }
-        } else {
-            println!("{}", missing_workspace_help_for_cwd());
-            return ExitCode::SUCCESS;
         }
     }
     maybe_print_help_mascot();

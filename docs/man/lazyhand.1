@@ -19,12 +19,15 @@ On a terminal, bare
 .B lazyhand
 opens the interactive workspace when the
 .B tui
-feature is compiled in.
+feature is compiled in, including when no harness is loaded.
 Default builds include it.
 Piped or non-TTY invocations print command usage instead.
 A build without
 .B tui
 prints command usage instead of opening the workspace.
+When that build is used in a folder with no workspace or harness, bare
+.B lazyhand
+prints the next-step help.
 .SH COMMANDS
 .TP
 .B init

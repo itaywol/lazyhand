@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use camino::Utf8Path;
 use lazyhand_format::{HarnessPackage, Workspace, is_harness_dir};
 
@@ -56,12 +56,6 @@ impl Catalog {
             }));
             ws.root.as_std_path().to_path_buf()
         } else {
-            if !is_harness_dir(&start) {
-                bail!(
-                    "{}",
-                    crate::commands::onboard::missing_workspace_help(&start)
-                );
-            }
             start.clone()
         };
         if is_harness_dir(&start) && !items.iter().any(|i| i.dir == start) {
@@ -92,7 +86,7 @@ impl Catalog {
     pub fn selected(&self) -> Result<&Item> {
         self.items
             .get(self.index)
-            .context("Empty workspace · create a harness with lazyhand new")
+            .context("No harness loaded · create one with lazyhand new <name>, or open a workspace")
     }
 }
 
@@ -104,17 +98,21 @@ mod tests {
     fn walk_up_selects_deepest_member_or_draft_and_supports_standalone() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        let missing = match Catalog::discover(root) {
-            Ok(_) => panic!("expected missing workspace"),
+        let empty = Catalog::discover(root).unwrap();
+        assert!(empty.workspace.is_none());
+        assert!(empty.items.is_empty());
+        let missing = match empty.selected() {
+            Ok(_) => panic!("expected empty catalog"),
             Err(err) => err.to_string(),
         };
-        assert!(missing.contains("lazyhand --help"), "{missing}");
-        assert!(missing.contains("lazyhand init"), "{missing}");
+        assert!(missing.contains("No harness loaded"), "{missing}");
         assert!(missing.contains("lazyhand new <name>"), "{missing}");
-        assert!(
-            !missing.contains("no lazyhand.toml workspace found"),
-            "{missing}"
-        );
+        let absent = root.join("missing-path");
+        let err = match Catalog::discover(&absent) {
+            Ok(_) => panic!("expected missing path"),
+            Err(err) => err.to_string(),
+        };
+        assert!(err.contains("cannot open"), "{err}");
         for dir in [
             root.to_owned(),
             root.join("tools/demo"),

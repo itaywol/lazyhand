@@ -162,6 +162,14 @@ impl App {
                 self.select(next(self.catalog.index, self.catalog.items.len(), forward))
             }
             Reload => self.reload()?,
+            Harnesses | Promote | Discard | EditFile | Target | Review | Inspector | History
+            | Run
+                if self.catalog.items.is_empty() =>
+            {
+                self.notice =
+                    "No harness loaded · create one with lazyhand new <name>, or open a workspace"
+                        .into();
+            }
             Harnesses => {
                 self.catalog.selected()?;
                 let mut picker = super::Picker::new(Menu::Harnesses);
@@ -218,6 +226,12 @@ impl App {
     }
 
     fn choose(&mut self, menu: Menu, choice: usize) -> Result<Effect> {
+        if self.catalog.items.is_empty() {
+            self.notice =
+                "No harness loaded · create one with lazyhand new <name>, or open a workspace"
+                    .into();
+            return Ok(Effect::None);
+        }
         let item = self.catalog.selected()?;
         match menu {
             Menu::Harnesses => self.select(choice),

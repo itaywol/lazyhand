@@ -15,7 +15,7 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     let mut footer = hints(app, area.width, false);
     let width = app.view.content_width(
         area.width,
-        app.catalog.workspace.is_some() && app.doc().is_none(),
+        app.doc().is_none() && (app.catalog.workspace.is_some() || app.catalog.items.is_empty()),
         app.live.is_some(),
     );
     let graph = app.workflow.snapshot();

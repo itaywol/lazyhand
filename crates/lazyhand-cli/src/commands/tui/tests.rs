@@ -901,3 +901,58 @@ fn idle_overview_animates_the_braille_mascot_until_a_run_starts() {
         "{running}"
     );
 }
+
+#[test]
+fn empty_folder_opens_with_no_harness_and_reload_picks_up_a_new_one() {
+    use crossterm::event::KeyCode::*;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let before: Vec<_> = std::fs::read_dir(root).unwrap().collect();
+    assert!(before.is_empty());
+    let mut app = App::new(Catalog::discover(root).unwrap(), None);
+    assert!(app.catalog.items.is_empty());
+    assert!(app.pkg.is_none());
+    let screen = render(&mut app, 120, 30);
+    assert!(screen.contains("Harnesses"), "{screen}");
+    assert!(screen.contains("No harness loaded"), "{screen}");
+    assert!(screen.contains("lazyhand new <name>"), "{screen}");
+    assert!(!screen.contains("root"), "{screen}");
+    for key in [
+        Enter,
+        Char('w'),
+        Char('e'),
+        Char('i'),
+        Char('h'),
+        Char('x'),
+        Char('r'),
+        Char('d'),
+        Char('a'),
+        Char('n'),
+        Up,
+        Down,
+    ] {
+        press(&mut app, key);
+    }
+    app.dispatch(keymap::Action::Run).unwrap();
+    assert!(
+        app.notice.contains("No harness loaded") || app.catalog.items.is_empty(),
+        "{}",
+        app.notice
+    );
+    let harness = root.join("harnesses/demo");
+    std::fs::create_dir_all(&harness).unwrap();
+    std::fs::write(
+        root.join("lazyhand.toml"),
+        "[workspace]\nharnesses = ['harnesses/*']\n",
+    )
+    .unwrap();
+    std::fs::write(
+        harness.join("manifest.yaml"),
+        "schema: lazyhand/1\nname: demo\nversion: 1.0.0\n",
+    )
+    .unwrap();
+    std::fs::write(harness.join("harness.lua"), "function harness.main() end\n").unwrap();
+    app.reload().unwrap();
+    assert_eq!(app.catalog.selected().unwrap().name, "demo");
+    assert!(app.pkg.is_some());
+}

@@ -93,6 +93,9 @@ impl App {
         self.status = "Ready".into();
         self.pkg = None;
         self.workflow.reset(None);
+        if self.catalog.items.is_empty() {
+            return;
+        }
         match self.catalog.selected().and_then(|item| item.load()) {
             Ok(pkg) => {
                 self.inputs = Inputs::new(&pkg);

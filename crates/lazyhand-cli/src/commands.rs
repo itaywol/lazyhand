@@ -43,15 +43,23 @@ pub(crate) fn resolve_harness_dir(target: Option<PathBuf>) -> Result<PathBuf> {
 
 pub(crate) fn resolve_harness_dir_from(cwd: &Path, target: Option<PathBuf>) -> Result<PathBuf> {
     match target {
-        None => find_enclosing_harness(cwd).ok_or_else(|| {
-            anyhow::anyhow!(
-                "no harness found in `{}` (expected `manifest.yaml` and `harness.lua`); pass a harness path or run `lazyhand new`\n\n{}",
-                cwd.display(),
-                onboard::missing_workspace_help_for(cwd)
-            )
-        }),
+        None => find_enclosing_harness(cwd)
+            .or_else(|| sole_workspace_harness(cwd))
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "no harness found in `{}` (expected `manifest.yaml` and `harness.lua`); pass a harness path or run `lazyhand new`\n\n{}",
+                    cwd.display(),
+                    onboard::missing_workspace_help_for(cwd)
+                )
+            }),
         Some(raw) => resolve_named_harness(cwd, &raw),
     }
+}
+
+fn sole_workspace_harness(start: &Path) -> Option<PathBuf> {
+    let workspace = Workspace::discover(start)?;
+    let members = workspace.members().ok()?;
+    (members.len() == 1).then(|| members[0].dir.clone())
 }
 
 /// `lazyhand run [target] [value]`.
@@ -82,14 +90,18 @@ pub(crate) fn resolve_run_invocation(
                     positional_value: None,
                 });
             }
-            if !is_harness_dir(cwd) {
+            let dir = if is_harness_dir(cwd) {
+                cwd.to_path_buf()
+            } else if let Some(dir) = sole_workspace_harness(cwd) {
+                dir
+            } else {
                 bail!(
                     "`{}` is not a harness, so `{first}` is not an input (declared inputs: none). Pass a harness path or member, or `--input name=value` inside a harness that declares one input.",
                     cwd.display()
                 );
-            }
+            };
             Ok(RunInvocation {
-                dir: cwd.to_path_buf(),
+                dir,
                 positional_value: Some(first.to_string()),
             })
         }
@@ -129,6 +141,12 @@ fn try_resolve_harness_target(cwd: &Path, raw: &str) -> Result<Option<PathBuf>> 
 
 fn resolve_named_harness(cwd: &Path, raw: &Path) -> Result<PathBuf> {
     if let Some(found) = try_resolve_harness_target(cwd, &raw.to_string_lossy())? {
+        if is_harness_dir(&found) {
+            return Ok(found);
+        }
+        if let Some(dir) = sole_workspace_harness(&found) {
+            return Ok(dir);
+        }
         return Ok(found);
     }
     let name = raw.to_string_lossy();
@@ -266,6 +284,42 @@ mod tests {
         let cwd_only = resolve_run_invocation(&root, None, None).unwrap();
         assert!(same_dir(&cwd_only.dir, &root));
         assert!(cwd_only.positional_value.is_none());
+
+        let nested_only = tempfile::tempdir().unwrap();
+        std::fs::write(
+            nested_only.path().join("lazyhand.toml"),
+            "[workspace]\nharnesses = [\"harnesses/*\"]\n",
+        )
+        .unwrap();
+        write_harness(
+            &nested_only.path().join("harnesses/demo"),
+            "demo",
+            &["note"],
+        );
+        let sole = resolve_harness_dir_from(nested_only.path(), None).unwrap();
+        assert!(same_dir(&sole, &nested_only.path().join("harnesses/demo")));
+        let sole_run = resolve_run_invocation(nested_only.path(), None, None).unwrap();
+        assert!(same_dir(
+            &sole_run.dir,
+            &nested_only.path().join("harnesses/demo")
+        ));
+        let sole_value =
+            resolve_run_invocation(nested_only.path(), Some("check git status"), None).unwrap();
+        assert!(same_dir(
+            &sole_value.dir,
+            &nested_only.path().join("harnesses/demo")
+        ));
+        assert_eq!(
+            sole_value.positional_value.as_deref(),
+            Some("check git status")
+        );
+        let by_project =
+            resolve_harness_dir_from(nested_only.path(), Some(nested_only.path().to_path_buf()))
+                .unwrap();
+        assert!(same_dir(
+            &by_project,
+            &nested_only.path().join("harnesses/demo")
+        ));
 
         let by_name = resolve_run_invocation(&root, Some("demo"), None).unwrap();
         assert!(same_dir(&by_name.dir, &demo));

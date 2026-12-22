@@ -798,6 +798,15 @@ fn prepare_test_sandbox(harness_root: &Path) -> std::io::Result<tempfile::TempDi
     let tmp = tempfile::tempdir()?;
     std::fs::create_dir_all(tmp.path().join("work"))?;
     copy_sandbox_dir(harness_root, tmp.path(), true)?;
+    if let Some(workspace) = lazyhand_format::Workspace::discover(harness_root) {
+        let workspace_root = workspace.root.as_std_path();
+        if workspace_root != harness_root {
+            let toml = workspace.toml_path();
+            if toml.is_file() {
+                std::fs::copy(&toml, tmp.path().join("lazyhand.toml"))?;
+            }
+        }
+    }
     Ok(tmp)
 }
 
