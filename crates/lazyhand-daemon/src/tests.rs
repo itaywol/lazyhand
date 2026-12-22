@@ -1203,6 +1203,61 @@ async fn missing_required_input_emits_one_finished_event() {
     server.shutdown().await;
 }
 
+#[tokio::test]
+async fn invalid_harness_lua_sets_load_error_until_repaired() {
+    let tmp = tempfile::tempdir().unwrap();
+    let broken = tmp.path().join("broken");
+    let good = tmp.path().join("good");
+    write_harness(&broken, "broken", "broken", "function harness.main(\n");
+    write_harness(&good, "good", "good", RETURN_OK);
+    let server = TestServer::start(bearer_spec(
+        &[("broken", broken.as_path()), ("good", good.as_path())],
+        "",
+    ))
+    .await;
+    let listed: Value = server.get("/v1/harnesses").await.json().await.unwrap();
+    let entries = listed["harnesses"].as_array().unwrap();
+    let broken_entry = entries
+        .iter()
+        .find(|entry| entry["id"] == "broken/broken")
+        .unwrap();
+    let good_entry = entries
+        .iter()
+        .find(|entry| entry["id"] == "good/good")
+        .unwrap();
+    assert!(
+        broken_entry["load_error"]
+            .as_str()
+            .is_some_and(|error| !error.is_empty()),
+        "{broken_entry}"
+    );
+    assert!(good_entry.get("load_error").is_none(), "{good_entry}");
+
+    std::fs::write(broken.join("harness.lua"), RETURN_OK).unwrap();
+    assert!(
+        wait_for(|| {
+            let server = &server;
+            async move {
+                let listed: Value = server.get("/v1/harnesses").await.json().await.unwrap();
+                listed["harnesses"].as_array().unwrap().iter().any(|entry| {
+                    entry["id"] == "broken/broken" && entry.get("load_error").is_none()
+                })
+            }
+        })
+        .await,
+        "repaired harness.lua did not clear load_error"
+    );
+    let listed: Value = server.get("/v1/harnesses").await.json().await.unwrap();
+    assert!(
+        listed["harnesses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["id"] == "good/good" && entry.get("load_error").is_none())
+    );
+    server.shutdown().await;
+}
+
 #[cfg(unix)]
 fn process_alive(pid: i32) -> bool {
     std::process::Command::new("kill")

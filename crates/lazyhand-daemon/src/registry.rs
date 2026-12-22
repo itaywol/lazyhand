@@ -417,7 +417,11 @@ fn load_entry(root: &WatchedRoot, dir: &Path, name: &str) -> CatalogEntry {
     let id = format!("{}/{name}", root.id);
     match load_package(dir) {
         Ok(pkg) => {
-            let trust = if root.trust == TrustState::Quarantined {
+            let load_error = lazyhand_runtime::check_lua_syntax(&pkg)
+                .into_iter()
+                .find(|diag| diag.level == lazyhand_format::DiagnosticLevel::Error)
+                .map(|diag| diag.message);
+            let trust = if root.trust == TrustState::Quarantined || load_error.is_some() {
                 TrustState::Quarantined
             } else {
                 TrustState::Trusted
@@ -429,7 +433,7 @@ fn load_entry(root: &WatchedRoot, dir: &Path, name: &str) -> CatalogEntry {
                 description: pkg.manifest.description.clone(),
                 inputs: input_schema(&pkg),
                 trust,
-                load_error: None,
+                load_error,
                 content_hash: content_hash(dir),
                 dir: dir.to_path_buf(),
             }
