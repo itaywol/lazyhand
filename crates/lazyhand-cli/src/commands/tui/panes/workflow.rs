@@ -45,6 +45,7 @@ impl Workflow {
         self.cached = None;
     }
 
+    #[cfg(feature = "remote")]
     pub fn replay(&mut self) {
         let graph = self.graph.clone();
         self.reset(graph);

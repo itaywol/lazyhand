@@ -142,6 +142,7 @@ impl App {
             if let Some(description) = meta.description.filter(|text| !text.trim().is_empty()) {
                 self.notice = description;
             }
+            #[cfg(feature = "remote")]
             self.load_remote_graph(meta.id);
             return;
         }

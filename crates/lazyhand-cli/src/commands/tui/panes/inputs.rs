@@ -9,6 +9,7 @@ use serde_json::Value;
 struct FieldMeta {
     required: bool,
     sensitive: bool,
+    #[cfg_attr(not(feature = "remote"), allow(dead_code))]
     has_default: bool,
     hint: String,
 }

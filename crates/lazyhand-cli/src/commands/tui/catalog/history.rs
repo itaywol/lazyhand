@@ -13,6 +13,7 @@ pub struct Run {
     pub label: String,
     pub summary: String,
     pub error: Option<String>,
+    #[cfg_attr(not(feature = "remote"), allow(dead_code))]
     pub remote_id: Option<String>,
 }
 
