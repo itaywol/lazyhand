@@ -77,6 +77,7 @@ mod tests {
         for raw in [
             include_str!("../../templates/self-evolving-workflow/lazyhand.toml"),
             include_str!("../../templates/bare/lazyhand.toml"),
+            include_str!("../../templates/daemon/lazyhand.toml"),
             include_str!("../../templates/agent/lazyhand.toml"),
             include_str!("../../templates/judge/lazyhand.toml"),
             include_str!("../../../../examples/ci-issue-triage/lazyhand.toml"),

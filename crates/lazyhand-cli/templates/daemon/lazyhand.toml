@@ -1,0 +1,17 @@
+[workspace]
+harnesses = ["harnesses/*"]
+promote_to = "harnesses"
+
+[approvals]
+channel = "terminal"
+
+[daemon]
+bind = "127.0.0.1:7420"
+roots = [{ id = "local", path = "." }]
+
+# A non-loopback bind requires auth. token_secret is a secret name, not the token.
+# [daemon.auth]
+# methods = ["bearer"]
+#
+# [daemon.auth.bearer]
+# token_secret = "LAZYHAND_DAEMON_TOKEN"

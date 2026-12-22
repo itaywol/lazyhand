@@ -1803,6 +1803,7 @@ fn cli_init_noninteractive_show_and_new_inherits_the_global_default() {
         "best-of-n",
         "council",
         "guardrail",
+        "daemon",
     ] {
         let dir = tmp.path().join(format!("{template}-workflows"));
         AssertCommand::new(lazyhand_bin())
@@ -1823,6 +1824,12 @@ fn cli_init_noninteractive_show_and_new_inherits_the_global_default() {
         assert!(harness.join("harness.lua").is_file(), "{template}");
         assert!(harness.join("manifest.yaml").is_file(), "{template}");
         assert!(!dir.join("harness.lua").exists(), "{template}");
+        if template == "daemon" {
+            let toml = std::fs::read_to_string(dir.join("lazyhand.toml")).unwrap();
+            assert!(toml.contains("[daemon]"), "{toml}");
+            assert!(toml.contains("127.0.0.1:7420"), "{toml}");
+            assert!(toml.contains("token_secret"), "{toml}");
+        }
     }
 }
 

@@ -82,6 +82,33 @@ const BARE_FILES: &[(&str, &str)] = &[
     ),
 ];
 
+const DAEMON_FILES: &[(&str, &str)] = &[
+    (
+        "lazyhand.toml",
+        include_str!("../../templates/daemon/lazyhand.toml"),
+    ),
+    (
+        ".gitignore",
+        include_str!("../../templates/daemon/.gitignore"),
+    ),
+    (
+        "README.md",
+        include_str!("../../templates/daemon/README.md"),
+    ),
+    (
+        "manifest.yaml",
+        include_str!("../../templates/daemon/manifest.yaml"),
+    ),
+    (
+        "harness.lua",
+        include_str!("../../templates/daemon/harness.lua"),
+    ),
+    (
+        "tests/root.test.lua",
+        include_str!("../../templates/daemon/tests/root.test.lua"),
+    ),
+];
+
 const AGENT_FILES: &[(&str, &str)] = &[
     (
         "lazyhand.toml",
@@ -517,6 +544,7 @@ pub(crate) enum ProjectTemplate {
     Council,
     Guardrail,
     Bare,
+    Daemon,
 }
 
 struct Scaffold {
@@ -747,6 +775,11 @@ fn prompt_for_template() -> Result<ProjectTemplate> {
             "propose, then check policy",
         )
         .item(ProjectTemplate::Bare, "Bare", "one task in, one result out")
+        .item(
+            ProjectTemplate::Daemon,
+            "Daemon",
+            "minimal harness with a local daemon config",
+        )
         .initial_value(ProjectTemplate::SelfEvolvingWorkflow)
         .interact()?;
     cliclack::outro("Creating the project")?;
@@ -915,6 +948,7 @@ fn template_files(template: ProjectTemplate) -> &'static [(&'static str, &'stati
         ProjectTemplate::Council => COUNCIL_FILES,
         ProjectTemplate::Guardrail => GUARDRAIL_FILES,
         ProjectTemplate::Bare => BARE_FILES,
+        ProjectTemplate::Daemon => DAEMON_FILES,
     }
 }
 
@@ -934,6 +968,7 @@ fn template_name(template: ProjectTemplate) -> &'static str {
         ProjectTemplate::Council => "council",
         ProjectTemplate::Guardrail => "guardrail",
         ProjectTemplate::Bare => "bare",
+        ProjectTemplate::Daemon => "daemon",
     }
 }
 
