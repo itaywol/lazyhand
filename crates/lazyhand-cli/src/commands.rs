@@ -5,6 +5,7 @@ pub(crate) mod daemon;
 pub(crate) mod grants;
 pub(crate) mod graph;
 pub(crate) mod harness;
+#[cfg(feature = "setup")]
 pub(crate) mod init;
 pub(crate) mod init_lsp;
 pub(crate) mod mcp;
@@ -12,13 +13,16 @@ pub(crate) mod new;
 pub(crate) mod onboard;
 pub(crate) mod presets;
 pub(crate) mod providers;
+#[cfg(feature = "repl")]
 pub(crate) mod repl;
 pub(crate) mod run;
+#[cfg(feature = "setup")]
 pub(crate) mod setup;
 pub(crate) mod spec;
 pub(crate) mod telegram;
 pub(crate) mod test;
 pub(crate) mod trace;
+#[cfg(feature = "tui")]
 pub(crate) mod tui;
 
 use std::path::{Path, PathBuf};
@@ -172,20 +176,37 @@ fn find_enclosing_harness(start: &Path) -> Option<PathBuf> {
     }
 }
 
+#[cfg_attr(
+    all(
+        feature = "setup",
+        feature = "tui",
+        feature = "repl",
+        feature = "daemon"
+    ),
+    allow(dead_code)
+)]
+pub(crate) fn feature_excluded(command: &str, feature: &str) -> anyhow::Error {
+    anyhow::anyhow!("{command} is not included in this build (rebuild with --features {feature})")
+}
+
 pub(crate) async fn dispatch(command: Commands) -> Result<ExitCode> {
     match command {
+        #[cfg(feature = "setup")]
         Commands::Init(args) => init::execute(args).await,
         #[cfg(feature = "daemon")]
         Commands::Daemon(args) => daemon::execute(args).await,
         Commands::New(args) => new::execute(args).await,
         Commands::Completions(args) => completions::execute(args),
+        #[cfg(feature = "setup")]
         Commands::Setup(args) => setup::execute(args),
         Commands::Check(args) => check::execute(args).await,
         Commands::Graph(args) => graph::execute(args),
+        #[cfg(feature = "tui")]
         Commands::Tui(args) => tui::execute(args),
         Commands::Run(args) => run::execute(args).await,
         Commands::Test(args) => test::execute(args).await,
         Commands::Trace(args) => trace::execute(args),
+        #[cfg(feature = "repl")]
         Commands::Repl(args) => repl::execute(args).await,
         Commands::Providers(args) => providers::execute(args).await,
         Commands::InitLsp(args) => init_lsp::execute(args),
@@ -313,5 +334,29 @@ mod tests {
             two_unknown.to_string().contains("check git status"),
             "{two_unknown}"
         );
+    }
+
+    #[test]
+    fn compiled_out_commands_name_the_feature_to_rebuild_with() {
+        assert_eq!(
+            feature_excluded("init", "setup").to_string(),
+            "init is not included in this build (rebuild with --features setup)"
+        );
+        assert_eq!(
+            crate::cli::excluded_command_message("init").as_deref(),
+            (!cfg!(feature = "setup"))
+                .then_some("init is not included in this build (rebuild with --features setup)")
+        );
+        assert_eq!(
+            crate::cli::excluded_command_message("tui").as_deref(),
+            (!cfg!(feature = "tui"))
+                .then_some("tui is not included in this build (rebuild with --features tui)")
+        );
+        assert_eq!(
+            crate::cli::excluded_command_message("daemon").as_deref(),
+            (!cfg!(feature = "daemon"))
+                .then_some("daemon is not included in this build (rebuild with --features daemon)")
+        );
+        assert_eq!(crate::cli::excluded_command_message("check"), None);
     }
 }

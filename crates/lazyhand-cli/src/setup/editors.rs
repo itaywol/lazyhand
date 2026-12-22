@@ -1,3 +1,5 @@
+#![cfg_attr(not(feature = "setup"), allow(dead_code))]
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -114,6 +116,7 @@ pub(crate) fn apply_detected(
     Ok(report)
 }
 
+#[cfg(feature = "setup")]
 pub(crate) fn uninstall_editors(layout: &Layout, force: bool, dry_run: bool) -> Result<Report> {
     let mut receipt = load_receipt(layout)?;
     let mut report = Report::default();
@@ -179,6 +182,7 @@ pub(crate) fn write_workspace(
     Ok(report)
 }
 
+#[cfg(feature = "setup")]
 pub(crate) fn uninstall_workspace(
     layout: &Layout,
     dir: &Path,
@@ -225,6 +229,7 @@ pub(crate) fn uninstall_workspace(
     Ok(report)
 }
 
+#[cfg(feature = "setup")]
 pub(crate) fn snippets(lazyhand: &Path) -> String {
     format!(
         "{}\n\n{}\n\n{}\n\n{}",
@@ -407,6 +412,7 @@ fn remember_settings(
     save_receipt(layout, &receipt)
 }
 
+#[cfg(feature = "setup")]
 fn revert_settings(record: &EditorRecord, dry_run: bool) -> Result<Vec<String>> {
     let path = PathBuf::from(&record.settings_path);
     let mut lines = Vec::new();
@@ -459,6 +465,7 @@ fn revert_settings(record: &EditorRecord, dry_run: bool) -> Result<Vec<String>> 
     Ok(lines)
 }
 
+#[cfg(feature = "setup")]
 fn empty_object(text: &str) -> bool {
     matches!(text.trim(), "{}" | "{\n}")
 }
@@ -624,6 +631,7 @@ fn write_workspace_file(
     Ok(Some(sha256_hex(canonical.as_bytes())))
 }
 
+#[cfg(feature = "setup")]
 fn remove_workspace_file(
     path: &Path,
     receipt_hash: Option<&str>,
@@ -744,7 +752,7 @@ fn save_receipt(layout: &Layout, receipt: &EditorReceipt) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "setup"))]
 mod tests {
     use super::*;
 

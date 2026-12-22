@@ -17,8 +17,14 @@ Traces power the next evolution.
 .PP
 On a terminal, bare
 .B lazyhand
-opens the interactive workspace.
+opens the interactive workspace when the
+.B tui
+feature is compiled in.
+Default builds include it.
 Piped or non-TTY invocations print command usage instead.
+A build without
+.B tui
+prints command usage instead of opening the workspace.
 .SH COMMANDS
 .TP
 .B daemon
@@ -178,6 +184,62 @@ Validate and test a harness without a live model:
 .nf
 lazyhand check
 lazyhand test
+.fi
+.SH BUILD FEATURES
+Default builds, including
+.B cargo install
+and release binaries, enable
+.BR lua55 ,
+.BR tui ,
+.BR setup ,
+.BR repl ,
+.BR daemon ,
+.BR telegram ,
+and
+.BR onepassword .
+.B tui
+includes
+.BR tui ,
+the interactive view of
+.BR run ,
+and bare
+.B lazyhand
+on a terminal.
+.B setup
+includes
+.B setup
+and
+.BR init .
+.B repl
+includes
+.BR repl .
+.B daemon
+includes
+.BR daemon .
+.B telegram
+includes Telegram approval prompts.
+.B onepassword
+includes the 1Password secret backend.
+.B init\-lsp
+and the runner commands stay in every build.
+A build without
+.B telegram
+exits with an error when
+.B [approvals.telegram]
+is enabled.
+Use
+.B lua54
+instead of
+.B lua55
+for the Lua 5.4 runtime, and do not enable both.
+.PP
+Commands left out of a build are hidden from
+.B \-\-help
+and from shell completions.
+Invoking one exits with an error:
+.PP
+.nf
+init is not included in this build (rebuild with --features setup)
 .fi
 .SH ENVIRONMENT
 .TP
