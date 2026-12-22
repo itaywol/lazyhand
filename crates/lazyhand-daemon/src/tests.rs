@@ -1258,6 +1258,30 @@ async fn invalid_harness_lua_sets_load_error_until_repaired() {
     server.shutdown().await;
 }
 
+#[tokio::test]
+async fn cancelling_an_unknown_run_says_the_run_was_not_found() {
+    let tmp = tempfile::tempdir().unwrap();
+    let harness = tmp.path().join("harness");
+    write_harness(&harness, "demo", "demo", RETURN_OK);
+    let server = TestServer::start(bearer_spec(&[("local", harness.as_path())], "")).await;
+    let cancelled = server.post("/v1/runs/missing-run/cancel", &json!({})).await;
+    assert_eq!(cancelled.status(), 404);
+    let body: Value = cancelled.json().await.unwrap();
+    let message = body["message"].as_str().unwrap_or_default();
+    assert!(message.contains("run"), "{body}");
+    assert!(!message.contains("harness"), "{body}");
+    let missing = server.get("/v1/runs/missing-run").await;
+    assert_eq!(missing.status(), 404);
+    let missing_body: Value = missing.json().await.unwrap();
+    assert!(
+        missing_body["message"]
+            .as_str()
+            .is_some_and(|text| text.contains("run")),
+        "{missing_body}"
+    );
+    server.shutdown().await;
+}
+
 #[cfg(unix)]
 fn process_alive(pid: i32) -> bool {
     std::process::Command::new("kill")

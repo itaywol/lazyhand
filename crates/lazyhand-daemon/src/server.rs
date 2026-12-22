@@ -399,6 +399,7 @@ async fn cancel_run(
 ) -> Result<Json<RunRecord>, ApiError> {
     match app.runs.cancel(&id) {
         Ok(record) => Ok(Json(runs::redact_record(app.runs.redactor(), record))),
+        Err(StartError::NotFound) => Err(ApiError::not_found(format!("run `{id}` was not found"))),
         Err(err) => Err(map_start(err)),
     }
 }
