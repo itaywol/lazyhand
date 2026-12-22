@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use indexmap::IndexMap;
 use lazyhand_format::HarnessPackage;
-use lazyhand_policy::ApprovalChannel;
+use lazyhand_policy::{ApprovalChannel, InteractionChannel};
 use lazyhand_runtime::{RunOptions, RunStatus, Runtime};
 use lazyhand_secrets::Redactor;
 use lazyhand_telemetry::{EventSink, TelemetryError, WorkflowEvent, redact_json_value};
@@ -77,6 +77,7 @@ struct RunInner {
     registry: HarnessRegistry,
     events: Arc<EventLog>,
     approvals: Arc<ApprovalHub>,
+    terminal_channel: Arc<dyn InteractionChannel>,
     runtime: Runtime,
     approval_override: Option<Arc<dyn ApprovalChannel>>,
     redactor: Redactor,
@@ -98,6 +99,7 @@ pub struct RunDeps {
     pub registry: HarnessRegistry,
     pub events: Arc<EventLog>,
     pub approvals: Arc<ApprovalHub>,
+    pub terminal_channel: Arc<dyn InteractionChannel>,
     pub runtime: Runtime,
     pub approval_override: Option<Arc<dyn ApprovalChannel>>,
     pub redactor: Redactor,
@@ -118,6 +120,7 @@ impl RunService {
             registry,
             events,
             approvals,
+            terminal_channel,
             runtime,
             approval_override,
             redactor,
@@ -133,6 +136,7 @@ impl RunService {
                 registry,
                 events,
                 approvals,
+                terminal_channel,
                 runtime,
                 approval_override,
                 redactor,
@@ -237,7 +241,7 @@ impl RunService {
             self.inner.runtime.providers.clone(),
             Arc::clone(&self.inner.runtime.secrets),
         );
-        let approvals = Arc::clone(&self.inner.approvals);
+        let terminal_channel = Arc::clone(&self.inner.terminal_channel);
         let events = Arc::clone(&self.inner.events);
         let approval_override = self.inner.approval_override.clone();
         tokio::spawn(async move {
@@ -249,7 +253,7 @@ impl RunService {
                         cancel,
                         run_id: Some(run_id.clone()),
                         approval_channel: approval_override,
-                        terminal_channel: Some(approvals),
+                        terminal_channel: Some(terminal_channel),
                         event_sinks: vec![Arc::new(DaemonEventSink { events })],
                         ..Default::default()
                     },

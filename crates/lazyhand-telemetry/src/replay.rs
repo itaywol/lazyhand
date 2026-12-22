@@ -143,6 +143,9 @@ fn replay_event(span: &SpanRecord, finished: bool) -> Option<(EventKind, Value)>
             if finished {
                 data["outcome"] = json!(attrs.get("approval.outcome"));
                 data["wait_ms"] = json!(attrs.get("wait_ms"));
+                if let Some(source) = attrs.get("approval.source") {
+                    data["source"] = json!(source);
+                }
                 Some((EventKind::ApprovalResolved, data))
             } else {
                 Some((EventKind::ApprovalRequested, data))

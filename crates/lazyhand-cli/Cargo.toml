@@ -18,7 +18,7 @@ name = "lazyhand"
 path = "src/main.rs"
 
 [features]
-default = ["lua55", "daemon"]
+default = ["lua55", "daemon", "telegram", "onepassword"]
 lua55 = [
     "lazyhand-runtime/lua55",
     "lazyhand-testkit/lua55",
@@ -30,6 +30,8 @@ lua54 = [
     "lazyhand-daemon?/lua54",
 ]
 daemon = ["dep:lazyhand-daemon"]
+telegram = ["dep:lazyhand-channels", "lazyhand-daemon?/telegram"]
+onepassword = ["lazyhand-secrets/onepassword", "lazyhand-daemon?/onepassword"]
 
 [dependencies]
 anyhow.workspace = true
@@ -42,6 +44,7 @@ cliclack.workspace = true
 crossterm = "0.29.0"
 dirs.workspace = true
 indexmap.workspace = true
+lazyhand-channels = { workspace = true, optional = true }
 lazyhand-daemon = { workspace = true, optional = true, default-features = false }
 lazyhand-format.workspace = true
 lazyhand-mcp.workspace = true
@@ -69,3 +72,4 @@ lazyhand-testkit = { workspace = true, default-features = false }
 predicates.workspace = true
 tempfile.workspace = true
 toml.workspace = true
+wiremock.workspace = true

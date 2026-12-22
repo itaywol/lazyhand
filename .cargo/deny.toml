@@ -21,6 +21,8 @@ unused-allowed-license = "deny"
 exceptions = [
     # Weak file-level copyleft transitive dep of `dirs` -> `dirs-sys`; compatible with Apache-2.0 when unmodified.
     { allow = ["MPL-2.0"], crate = "option-ext" },
+    # Build-time dependency through stacker/psm, pulled in by teloxide-core.
+    { allow = ["Apache-2.0 WITH LLVM-exception"], crate = "ar_archive_writer" },
 ]
 
 [bans]
@@ -33,4 +35,4 @@ highlight = "all"
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = []
+allow-git = ["https://github.com/teloxide/teloxide"]

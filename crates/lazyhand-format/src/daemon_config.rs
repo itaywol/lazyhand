@@ -124,6 +124,9 @@ pub fn load_daemon_file(path: &Path) -> Result<LoadedDaemonFile, String> {
 
 /// Startup warning when daemon mode would wait on a terminal that is not attached.
 pub fn headless_approval_warning(approvals: &ApprovalsConfig) -> Option<String> {
+    if approvals.telegram.enabled {
+        return None;
+    }
     match approvals.channel {
         Some(ApprovalChannelSetting::Terminal) => Some(
             "warning: daemon is headless and [approvals].channel is \"terminal\" with no remote approval channel configured. Prompts wait on POST /v1/approvals/{request_id} until they time out. Set [approvals].channel to \"deny\" or a script for unattended runs, or configure a remote channel such as Telegram when one is available.".to_string(),

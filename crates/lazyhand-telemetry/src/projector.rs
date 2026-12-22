@@ -253,19 +253,86 @@ impl GraphProjector {
                     state.status = NodeStatus::Skipped;
                 }
             }
-        } else if let Some(id) = span.node {
+        } else if let Some(id) = span.node.clone() {
             let state = frame.states.get_mut(&id).unwrap();
             state.status = status;
             let elapsed = event.data["duration_ms"]
                 .as_u64()
                 .unwrap_or_else(|| event.ts_ms.saturating_sub(span.started));
             state.duration_ms = state.duration_ms.saturating_add(elapsed);
+            if let Some(source) = event.data["source"].as_str()
+                && !source.is_empty()
+            {
+                state.source = Some(source.to_owned());
+            }
             if span.kind == EventKind::ApprovalRequested
                 && frame.pending_call.as_deref() == Some(id.as_str())
                 && status == NodeStatus::Error
             {
                 frame.pending_call = None;
             }
+        }
+        if span.kind == EventKind::ApprovalRequested
+            && let Some(source) = event.data["source"].as_str()
+            && !source.is_empty()
+        {
+            self.attach_approval_source(&span, source);
+        }
+    }
+
+    fn attach_approval_source(&mut self, span: &Span, source: &str) {
+        let mut targets = Vec::new();
+        if let (Some(frame), Some(node)) = (span.frame, span.node.clone()) {
+            targets.push((frame, node));
+        }
+        if let Some(capability) =
+            ancestors(&self.active, span.parent.as_deref()).find_map(|parent| {
+                (parent.kind == EventKind::CapabilityStarted)
+                    .then(|| Some((parent.frame?, parent.node.clone()?)))
+                    .flatten()
+            })
+            && !targets.iter().any(|target| target == &capability)
+        {
+            targets.push(capability);
+        }
+        let mut frames = HashSet::new();
+        for (frame, node) in targets {
+            if let Some(state) = self.frames[frame].states.get_mut(&node) {
+                state.source = Some(source.to_owned());
+            }
+            frames.insert(frame);
+        }
+        for frame in frames {
+            self.refresh_step_sources(frame);
+        }
+    }
+
+    fn refresh_step_sources(&mut self, index: usize) {
+        let steps: Vec<_> = self.frames[index]
+            .graph
+            .nodes
+            .iter()
+            .filter(|node| node.kind == lazyhand_format::NodeKind::Step)
+            .map(|node| (node.id.clone(), node.line_start, node.line_end))
+            .collect();
+        for (step_id, start, end) in steps {
+            let mut found: Option<String> = None;
+            let mut mixed = false;
+            for node in &self.frames[index].graph.nodes {
+                if node.id == step_id || !(start..=end).contains(&node.line_start) {
+                    continue;
+                }
+                let Some(source) = self.frames[index].states[&node.id].source.as_deref() else {
+                    continue;
+                };
+                match &found {
+                    None => found = Some(source.to_owned()),
+                    Some(seen) if seen != source => mixed = true,
+                    _ => {}
+                }
+            }
+            self.frames[index].states.get_mut(&step_id).unwrap().source =
+                if mixed { None } else { found };
         }
     }
 
@@ -378,6 +445,7 @@ impl GraphProjector {
                     duration_ms,
                     usage: state.usage.value.clone(),
                     active_detail,
+                    source: state.source.clone(),
                     subgraph,
                 }
             })

@@ -14,9 +14,11 @@ categories.workspace = true
 workspace = true
 
 [features]
-default = ["lua55"]
+default = ["lua55", "telegram", "onepassword"]
 lua55 = ["lazyhand-runtime/lua55"]
 lua54 = ["lazyhand-runtime/lua54"]
+telegram = ["dep:lazyhand-channels"]
+onepassword = ["lazyhand-secrets/onepassword"]
 
 [dependencies]
 async-trait.workspace = true
@@ -24,6 +26,7 @@ axum = { version = "0.8", features = ["json"] }
 camino.workspace = true
 dirs.workspace = true
 indexmap.workspace = true
+lazyhand-channels = { workspace = true, optional = true }
 lazyhand-format.workspace = true
 lazyhand-policy.workspace = true
 lazyhand-providers.workspace = true
@@ -46,3 +49,4 @@ uuid.workspace = true
 [dev-dependencies]
 reqwest = { workspace = true, features = ["stream"] }
 tempfile.workspace = true
+wiremock.workspace = true

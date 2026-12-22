@@ -72,7 +72,12 @@ impl Activity {
             }
             EventKind::CheckRecorded => Some(Error(format!("✗  {}", d["name"]))),
             EventKind::ApprovalResolved => d["outcome"].as_str().map(|s| {
-                let text = format!("Approval · {s}");
+                let text = match d["source"].as_str() {
+                    Some(source) if !source.is_empty() => {
+                        format!("Approval · {s} via {source}")
+                    }
+                    _ => format!("Approval · {s}"),
+                };
                 if s == "approved" {
                     Detail(text)
                 } else {

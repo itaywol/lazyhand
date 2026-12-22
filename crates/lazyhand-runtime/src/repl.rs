@@ -110,6 +110,7 @@ impl Runtime {
             harness_dir: ".".into(),
             approval_channel,
             terminal_channel: None,
+            companion_channel: None,
             nested_grants: Mutex::new(Vec::new()),
             work_base: None,
             protected_roots: vec![pkg.root.as_std_path().to_path_buf()],
