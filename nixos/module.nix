@@ -111,10 +111,14 @@ in
   options.services.lazyhand = {
     enable = lib.mkEnableOption "the Lazyhand daemon";
 
-    package = lib.mkPackageOption pkgs "lazyhand" {
+    package = lib.mkPackageOption pkgs "lazyhand-managed" {
       extraDescription = ''
-        Apply `overlays.default` from the Lazyhand flake, or set this to
-        `inputs.lazyhand.packages.''${pkgs.stdenv.hostPlatform.system}.lazyhand`.
+        Defaults to the flake's `lazyhand-managed` package, which omits
+        host-modifying `setup` and `init`. Apply `overlays.default` from the
+        Lazyhand flake, or set this to
+        `inputs.lazyhand.packages.''${pkgs.stdenv.hostPlatform.system}.lazyhand-managed`.
+        Override with `packages.''${pkgs.stdenv.hostPlatform.system}.lazyhand`
+        to keep `setup` and `init`.
       '';
     };
 

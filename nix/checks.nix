@@ -74,6 +74,13 @@ let
       ];
     };
 
+  defaultPackage = evalNixos {
+    services.lazyhand = {
+      enable = true;
+      bind = "127.0.0.1:7420";
+    };
+  };
+
   loopback = evalNixos {
     services.lazyhand = {
       enable = true;
@@ -181,6 +188,15 @@ let
         lib.concatMapStringsSep " | " (item: item.message) (ourFailures loopback)
       }"
     )
+    (lib.optionalString (ourFailures defaultPackage != [ ])
+      "default package eval should be accepted: ${
+        lib.concatMapStringsSep " | " (item: item.message) (ourFailures defaultPackage)
+      }"
+    )
+    (lib.optionalString (
+      defaultPackage.config.services.lazyhand.package.outPath
+      != self.packages.${system}.lazyhand-managed.outPath
+    ) "services.lazyhand.package default is not lazyhand-managed")
     (lib.optionalString (ourFailures remoteAuth != [ ])
       "authenticated non-loopback should be accepted: ${
         lib.concatMapStringsSep " | " (item: item.message) (ourFailures remoteAuth)
@@ -360,6 +376,12 @@ let
       ++ modules;
     };
 
+  hmDefaultPackage = evalHm [
+    {
+      programs.lazyhand.enable = true;
+    }
+  ];
+
   hm = evalHm [
     hmModernVscode
     {
@@ -416,6 +438,10 @@ let
     (lib.optionalString (
       !(lib.elem stub.outPath (map (pkg: pkg.outPath) hm.config.home.packages))
     ) "package was not added to home.packages")
+    (lib.optionalString (
+      hmDefaultPackage.config.programs.lazyhand.package.outPath
+      != self.packages.${system}.lazyhand-managed.outPath
+    ) "programs.lazyhand.package default is not lazyhand-managed")
     (lib.optionalString (
       hmFiles."lazyhand/luarc.json".source != "${share}/luarc.json"
     ) "luarc.json is not the package store path")

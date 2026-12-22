@@ -55,12 +55,15 @@ in
   options.programs.lazyhand = {
     enable = lib.mkEnableOption "Lazyhand";
 
-    package = lib.mkPackageOption pkgs "lazyhand" {
+    package = lib.mkPackageOption pkgs "lazyhand-managed" {
       extraDescription = ''
-        Apply `overlays.default` from the Lazyhand flake, or set this to
-        `inputs.lazyhand.packages.''${pkgs.stdenv.hostPlatform.system}.lazyhand`.
-        Installing the package wires its bash, zsh, and fish completions into
-        the Home Manager profile.
+        Defaults to the flake's `lazyhand-managed` package, which omits
+        host-modifying `setup` and `init`. Apply `overlays.default` from the
+        Lazyhand flake, or set this to
+        `inputs.lazyhand.packages.''${pkgs.stdenv.hostPlatform.system}.lazyhand-managed`.
+        Override with `packages.''${pkgs.stdenv.hostPlatform.system}.lazyhand`
+        to keep `setup` and `init`. Installing the package wires its bash, zsh,
+        and fish completions into the Home Manager profile.
       '';
     };
 

@@ -51,7 +51,9 @@ jobs:
       - name: Check flake
         run: nix flake check --print-build-logs "https://github.com/${GITHUB_REPOSITORY}/archive/${GITHUB_SHA}.tar.gz"
       - name: Build
-        run: nix build --print-build-logs "https://github.com/${GITHUB_REPOSITORY}/archive/${GITHUB_SHA}.tar.gz#lazyhand"
+        run: |
+          nix build --print-build-logs "https://github.com/${GITHUB_REPOSITORY}/archive/${GITHUB_SHA}.tar.gz#lazyhand"
+          nix build --print-build-logs "https://github.com/${GITHUB_REPOSITORY}/archive/${GITHUB_SHA}.tar.gz#lazyhand-managed"
 
   check:
     name: Check (ubuntu-latest)

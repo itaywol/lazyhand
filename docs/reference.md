@@ -46,7 +46,7 @@ lazyhand.override {
 }
 ```
 
-That override selects the `lua54` feature and writes `Lua 5.4` into `luarc.json`. NixOS configurations can apply `overlays.default` or consume `packages.<system>.lazyhand`. `nix develop` opens a shell with the Rust toolchain, a C compiler, and `cargo-deny` when the host platform provides it. `nix flake check` builds `checks.<system>.package-contents`, which checks the binary, completions, both man pages, the editor assets, and that `luarc.json` is valid JSON. It also evaluates `checks.<system>.nixos-module` (Linux) and `checks.<system>.home-manager-module`.
+That override selects the `lua54` feature and writes `Lua 5.4` into `luarc.json`. `packages.<system>.lazyhand-managed` keeps the default features and leaves out `setup`. NixOS and Home Manager modules default to that package. Standalone installs use `packages.<system>.lazyhand`. Configurations can apply `overlays.default` (`pkgs.lazyhand` and `pkgs.lazyhand-managed`) or consume the flake packages directly. `nix develop` opens a shell with the Rust toolchain, a C compiler, and `cargo-deny` when the host platform provides it. `nix flake check` builds `checks.<system>.package-contents` and `checks.<system>.managed-package-contents`, which check the binary, completions, both man pages, the editor assets, and that `luarc.json` is valid JSON. The managed check also asserts that `setup` and `init` are omitted and that `new`, `daemon`, and `tui` remain. It also evaluates `checks.<system>.nixos-module` (Linux) and `checks.<system>.home-manager-module`.
 
 NixOS (`services.lazyhand`) and Home Manager (`programs.lazyhand`, including editor assets under `share/lazyhand/`) are documented in [NixOS and Home Manager](nix.md). The flake exports `nixosModules.lazyhand`, `nixosModules.default`, `homeManagerModules.lazyhand`, `homeManagerModules.default`, and the same Home Manager module as `homeModules`.
 
@@ -100,7 +100,7 @@ lazyhand providers doctor
 
 ## Build features
 
-`cargo build`, `cargo install`, Nix, and the release binaries use the default features: `lua55`, `tui`, `setup`, `repl`, `daemon`, `remote`, `telegram`, and `onepassword`. That is the full CLI. A smaller binary can omit optional pieces:
+`cargo build`, `cargo install`, the default Nix package (`#lazyhand`), and the release binaries use the default features: `lua55`, `tui`, `setup`, `repl`, `daemon`, `remote`, `telegram`, and `onepassword`. That is the full CLI. The NixOS and Home Manager modules default to `#lazyhand-managed`, which keeps those features except `setup`. A smaller binary can omit optional pieces:
 
 ```bash
 cargo build -p lazyhand-cli --no-default-features --features lua55

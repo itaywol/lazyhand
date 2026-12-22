@@ -126,9 +126,21 @@
               };
             }
           ) { };
+          lazyhand-managed = lazyhand.override {
+            buildNoDefaultFeatures = true;
+            buildFeatures = [
+              "lua55"
+              "tui"
+              "repl"
+              "daemon"
+              "remote"
+              "telegram"
+              "onepassword"
+            ];
+          };
         in
         {
-          inherit lazyhand;
+          inherit lazyhand lazyhand-managed;
           default = lazyhand;
         }
       );
@@ -139,6 +151,7 @@
           pkgs = pkgsFor system;
           inherit (pkgs) stdenv lib;
           lazyhand = self.packages.${system}.lazyhand;
+          lazyhand-managed = self.packages.${system}.lazyhand-managed;
           canExecute = stdenv.buildPlatform.canExecute stdenv.hostPlatform;
           moduleChecks = import ./nix/checks.nix {
             inherit
@@ -149,70 +162,100 @@
               ;
             nixpkgs = if system == "x86_64-darwin" then nixpkgs-darwin else nixpkgs;
           };
+          packageContents =
+            name: pkg: extra:
+            pkgs.runCommand name {
+              nativeBuildInputs = [ pkgs.jq ];
+              inherit canExecute;
+            } ''
+              set -euo pipefail
+              pkg="${pkg}"
+
+              require_file() {
+                local path
+                for path in "$@"; do
+                  if [[ -s "$path" ]]; then
+                    return 0
+                  fi
+                done
+                echo "missing non-empty file, tried: $*" >&2
+                exit 1
+              }
+
+              if [[ ! -e "$pkg/bin/lazyhand" ]]; then
+                echo "missing $pkg/bin/lazyhand" >&2
+                exit 1
+              fi
+
+              # Completions and executing the binary require a host the builder can run.
+              if [[ "''${canExecute:-}" == 1 ]]; then
+                test -x "$pkg/bin/lazyhand"
+                "$pkg/bin/lazyhand" --version >/dev/null
+                require_file "$pkg/share/bash-completion/completions/lazyhand.bash"
+                require_file "$pkg/share/zsh/site-functions/_lazyhand"
+                require_file "$pkg/share/fish/vendor_completions.d/lazyhand.fish"
+                grep -q lazyhand "$pkg/share/bash-completion/completions/lazyhand.bash"
+                grep -q lazyhand "$pkg/share/zsh/site-functions/_lazyhand"
+                grep -q lazyhand "$pkg/share/fish/vendor_completions.d/lazyhand.fish"
+                ${extra}
+              fi
+
+              require_file \
+                "$pkg/share/man/man1/lazyhand.1.gz" \
+                "$pkg/share/man/man1/lazyhand.1"
+              require_file \
+                "$pkg/share/man/man7/lazyhand-lua.7.gz" \
+                "$pkg/share/man/man7/lazyhand-lua.7"
+
+              require_file "$pkg/share/lazyhand/lua/lazyhand.d.lua"
+              require_file "$pkg/share/lazyhand/lua/lazyhand/test.lua"
+              require_file "$pkg/share/lazyhand/schemas/manifest.schema.json"
+              require_file "$pkg/share/lazyhand/schemas/lazyhand.toml.schema.json"
+              require_file "$pkg/share/lazyhand/luarc.json"
+
+              jq -e . "$pkg/share/lazyhand/schemas/manifest.schema.json" >/dev/null
+              jq -e . "$pkg/share/lazyhand/schemas/lazyhand.toml.schema.json" >/dev/null
+              jq -e \
+                --arg version "Lua 5.5" \
+                --arg library "$pkg/share/lazyhand/lua" \
+                '
+                  .["Lua.runtime.version"] == $version
+                  and .["Lua.workspace.library"] == [$library]
+                ' \
+                "$pkg/share/lazyhand/luarc.json" >/dev/null
+
+              touch "$out"
+            '';
         in
         moduleChecks
         // {
-          package-contents = pkgs.runCommand "lazyhand-package-contents" {
-            nativeBuildInputs = [ pkgs.jq ];
-            inherit canExecute;
-          } ''
-            set -euo pipefail
-            pkg="${lazyhand}"
-
-            require_file() {
-              local path
-              for path in "$@"; do
-                if [[ -s "$path" ]]; then
-                  return 0
-                fi
-              done
-              echo "missing non-empty file, tried: $*" >&2
-              exit 1
-            }
-
-            if [[ ! -e "$pkg/bin/lazyhand" ]]; then
-              echo "missing $pkg/bin/lazyhand" >&2
-              exit 1
-            fi
-
-            # Completions and executing the binary require a host the builder can run.
-            if [[ "''${canExecute:-}" == 1 ]]; then
-              test -x "$pkg/bin/lazyhand"
-              "$pkg/bin/lazyhand" --version >/dev/null
-              require_file "$pkg/share/bash-completion/completions/lazyhand.bash"
-              require_file "$pkg/share/zsh/site-functions/_lazyhand"
-              require_file "$pkg/share/fish/vendor_completions.d/lazyhand.fish"
-              grep -q lazyhand "$pkg/share/bash-completion/completions/lazyhand.bash"
-              grep -q lazyhand "$pkg/share/zsh/site-functions/_lazyhand"
-              grep -q lazyhand "$pkg/share/fish/vendor_completions.d/lazyhand.fish"
-            fi
-
-            require_file \
-              "$pkg/share/man/man1/lazyhand.1.gz" \
-              "$pkg/share/man/man1/lazyhand.1"
-            require_file \
-              "$pkg/share/man/man7/lazyhand-lua.7.gz" \
-              "$pkg/share/man/man7/lazyhand-lua.7"
-
-            require_file "$pkg/share/lazyhand/lua/lazyhand.d.lua"
-            require_file "$pkg/share/lazyhand/lua/lazyhand/test.lua"
-            require_file "$pkg/share/lazyhand/schemas/manifest.schema.json"
-            require_file "$pkg/share/lazyhand/schemas/lazyhand.toml.schema.json"
-            require_file "$pkg/share/lazyhand/luarc.json"
-
-            jq -e . "$pkg/share/lazyhand/schemas/manifest.schema.json" >/dev/null
-            jq -e . "$pkg/share/lazyhand/schemas/lazyhand.toml.schema.json" >/dev/null
-            jq -e \
-              --arg version "Lua 5.5" \
-              --arg library "$pkg/share/lazyhand/lua" \
-              '
-                .["Lua.runtime.version"] == $version
-                and .["Lua.workspace.library"] == [$library]
-              ' \
-              "$pkg/share/lazyhand/luarc.json" >/dev/null
-
-            touch "$out"
+          package-contents = packageContents "lazyhand-package-contents" lazyhand ''
+            "$pkg/bin/lazyhand" setup --help >/dev/null
+            "$pkg/bin/lazyhand" init --help >/dev/null
           '';
+          managed-package-contents =
+            packageContents "lazyhand-managed-package-contents" lazyhand-managed
+              ''
+                help="$("$pkg/bin/lazyhand" --help)"
+                if printf '%s\n' "$help" | grep -E '^[[:space:]]+(setup|init)[[:space:]]'; then
+                  echo "managed package still lists setup or init" >&2
+                  exit 1
+                fi
+                printf '%s\n' "$help" | grep -E '^[[:space:]]+new[[:space:]]'
+                printf '%s\n' "$help" | grep -E '^[[:space:]]+daemon[[:space:]]'
+                printf '%s\n' "$help" | grep -E '^[[:space:]]+tui[[:space:]]'
+                if "$pkg/bin/lazyhand" setup --flag >/dev/null 2>setup.err; then
+                  echo "managed package still runs setup" >&2
+                  exit 1
+                fi
+                grep -q 'setup is not included in this build' setup.err
+                if "$pkg/bin/lazyhand" init --flag >/dev/null 2>init.err; then
+                  echo "managed package still runs init" >&2
+                  exit 1
+                fi
+                grep -q 'init is not included in this build' init.err
+                "$pkg/bin/lazyhand" new --help >/dev/null
+              '';
         }
       );
 
@@ -225,12 +268,26 @@
       });
 
       nixosModules = {
-        lazyhand = ./nixos/module.nix;
+        lazyhand =
+          { pkgs, lib, ... }:
+          {
+            imports = [ ./nixos/module.nix ];
+            services.lazyhand.package =
+              lib.mkDefault
+                self.packages.${pkgs.stdenv.hostPlatform.system}.lazyhand-managed;
+          };
         default = self.nixosModules.lazyhand;
       };
 
       homeManagerModules = {
-        lazyhand = ./nix/hm-module.nix;
+        lazyhand =
+          { pkgs, lib, ... }:
+          {
+            imports = [ ./nix/hm-module.nix ];
+            programs.lazyhand.package =
+              lib.mkDefault
+                self.packages.${pkgs.stdenv.hostPlatform.system}.lazyhand-managed;
+          };
         default = self.homeManagerModules.lazyhand;
       };
 
@@ -240,6 +297,7 @@
 
       overlays.default = final: _prev: {
         lazyhand = self.packages.${final.system}.lazyhand;
+        lazyhand-managed = self.packages.${final.system}.lazyhand-managed;
       };
 
       devShells = forAllSystems (

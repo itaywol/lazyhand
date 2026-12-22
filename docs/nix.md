@@ -2,7 +2,9 @@
 
 The flake exports `nixosModules.lazyhand` (`nixosModules.default`) and `homeManagerModules.lazyhand` (`homeManagerModules.default`). The same Home Manager module is also `homeModules.lazyhand`, which is the name Nix's flake schema checks. Package install, completions, man pages, and the `share/lazyhand/` editor assets are described in the [Nix section](reference.md#nix) of the reference.
 
-The repository uses SHA-256 git objects, which the `github:` flake fetcher rejects. Use the archive URL below, or `archive/refs/tags/<tag>.tar.gz` to pin a release. Apply `overlays.default` so `pkgs.lazyhand` is the flake package. Do not follow `inputs.nixpkgs` from this flake if you want the Cachix path.
+`packages.<system>.lazyhand` (also `packages.<system>.default`) is the full CLI, including host-modifying `lazyhand setup` and `lazyhand init`. Standalone installs (`nix profile add`, `nix run`) use that package. `packages.<system>.lazyhand-managed` is the same runtime, daemon, TUI, REPL, remote client, Telegram, and 1Password build without the `setup` Cargo feature. NixOS and Home Manager write `lazyhand.toml` and editor files themselves, so those modules default `package` to `lazyhand-managed`. `lazyhand new` still scaffolds a project. Override `package` if a host should keep `setup` and `init`.
+
+The repository uses SHA-256 git objects, which the `github:` flake fetcher rejects. Use the archive URL below, or `archive/refs/tags/<tag>.tar.gz` to pin a release. Apply `overlays.default` so `pkgs.lazyhand` is the full CLI and `pkgs.lazyhand-managed` is the setup-free build. Do not follow `inputs.nixpkgs` from this flake if you want the Cachix path.
 
 Secret values never belong in `settings` or anywhere else that Nix copies into `/nix/store`. `lazyhand.toml` names a secret (`daemon.auth.bearer.token_secret`, or a provider `api_key.secret`) or uses an `op://` reference. The value itself comes from a systemd `EnvironmentFile` or the user environment at runtime.
 
@@ -30,7 +32,6 @@ Secret values never belong in `settings` or anywhere else that Nix copies into `
               nixpkgs.overlays = [ lazyhand.overlays.default ];
               services.lazyhand = {
                 enable = true;
-                package = pkgs.lazyhand;
                 bind = "100.64.0.10:7420";
                 openFirewall = true;
                 environmentFile = "/run/secrets/lazyhand.env";
@@ -60,7 +61,7 @@ Secret values never belong in `settings` or anywhere else that Nix copies into `
 }
 ```
 
-`services.lazyhand.settings` is freeform TOML. The module writes `/etc/lazyhand/lazyhand.toml` and fills `daemon.bind`, `daemon.state_dir`, and `daemon.roots` from `bind`, `stateDir`, and `roots`. Bearer auth uses `methods = [ "bearer" ]` and `daemon.auth.bearer.token_secret`. The secret name is not a field of `daemon.auth` itself.
+Importing `nixosModules.lazyhand` sets `services.lazyhand.package` to `lazyhand-managed` unless you override it. `services.lazyhand.settings` is freeform TOML. The module writes `/etc/lazyhand/lazyhand.toml` and fills `daemon.bind`, `daemon.state_dir`, and `daemon.roots` from `bind`, `stateDir`, and `roots`. Bearer auth uses `methods = [ "bearer" ]` and `daemon.auth.bearer.token_secret`. The secret name is not a field of `daemon.auth` itself.
 
 The unit needs a `lazyhand` package that provides the `daemon` subcommand. It runs:
 
@@ -101,7 +102,7 @@ By default the unit uses a dedicated `lazyhand` system user and group, `StateDir
 }
 ```
 
-`enable` adds the package to `home.packages` and writes `~/.config/lazyhand/lazyhand.toml`. `remote.tokenSecret` becomes `daemon.auth.bearer.token_secret` and sets `daemon.auth.methods` to `[ "bearer" ]` unless `settings` already sets those keys. It is a secret name such as `LAZYHAND_DAEMON_TOKEN`, or an `op://` reference such as `op://example.1password.com/vault/item/credential`, not the token.
+Importing `homeManagerModules.lazyhand` sets `programs.lazyhand.package` to `lazyhand-managed` unless you override it. `enable` adds the package to `home.packages` and writes `~/.config/lazyhand/lazyhand.toml`. Host setup belongs in the Home Manager configuration, so this package omits `lazyhand setup` and `lazyhand init`. `lazyhand new` still creates a project. `remote.tokenSecret` becomes `daemon.auth.bearer.token_secret` and sets `daemon.auth.methods` to `[ "bearer" ]` unless `settings` already sets those keys. It is a secret name such as `LAZYHAND_DAEMON_TOKEN`, or an `op://` reference such as `op://example.1password.com/vault/item/credential`, not the token.
 
 The client has no `[remote]` table. Pass the daemon URL on the command line:
 
