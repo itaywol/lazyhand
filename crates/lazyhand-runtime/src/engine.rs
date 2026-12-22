@@ -98,6 +98,8 @@ pub struct RunOptions {
     pub step_mode: bool,
     pub step_lines: bool,
     pub cancel: CancellationToken,
+    /// When set, the run uses this id instead of generating one.
+    pub run_id: Option<String>,
     pub approval_channel: Option<Arc<dyn ApprovalChannel>>,
     /// Replace terminal prompts without overriding automated or scripted channels.
     pub terminal_channel: Option<Arc<dyn lazyhand_policy::InteractionChannel>>,
@@ -180,7 +182,10 @@ impl Runtime {
         pkg: &HarnessPackage,
         opts: RunOptions,
     ) -> Result<RunResult, RuntimeError> {
-        let run_id = Uuid::new_v4().simple().to_string()[..12].to_string();
+        let run_id = opts.run_id.clone().unwrap_or_else(|| {
+            let generated = Uuid::new_v4().simple().to_string();
+            generated[..12.min(generated.len())].to_string()
+        });
         let trace = match opts.shared_trace.clone() {
             Some(trace) => trace,
             None => {

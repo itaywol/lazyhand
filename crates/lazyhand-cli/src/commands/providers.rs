@@ -5,7 +5,9 @@ use clap::{Args, Subcommand};
 use lazyhand_providers::{UserConfig, run_providers_doctor};
 use lazyhand_secrets::diagnose_onepassword;
 
-use crate::runtime_setup::{host_secrets, load_secrets_config, onepassword_provider_config};
+use lazyhand_format::onepassword_provider_config;
+
+use crate::runtime_setup::{host_secrets, load_secrets_config};
 
 #[derive(Args)]
 pub(crate) struct ProvidersArgs {

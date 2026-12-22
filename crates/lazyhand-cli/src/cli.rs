@@ -2,6 +2,8 @@ use clap::{Parser, Subcommand};
 
 use crate::commands::check::CheckArgs;
 use crate::commands::completions::CompletionsArgs;
+#[cfg(feature = "daemon")]
+use crate::commands::daemon::DaemonArgs;
 use crate::commands::grants::GrantsArgs;
 use crate::commands::graph::GraphArgs;
 use crate::commands::harness::HarnessArgs;
@@ -38,6 +40,10 @@ pub(crate) enum Commands {
     /// Configure the model provider, API key, and editor hints for this machine.
     #[cfg(feature = "setup")]
     Init(InitArgs),
+
+    /// Serve harness roots over HTTP.
+    #[cfg(feature = "daemon")]
+    Daemon(DaemonArgs),
 
     /// Create a project from a built-in template.
     New(NewArgs),
@@ -103,6 +109,8 @@ pub(crate) fn excluded_feature(command: &str) -> Option<&'static str> {
         "tui" => Some("tui"),
         #[cfg(not(feature = "repl"))]
         "repl" => Some("repl"),
+        #[cfg(not(feature = "daemon"))]
+        "daemon" => Some("daemon"),
         _ => None,
     }
 }

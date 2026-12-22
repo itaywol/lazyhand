@@ -67,6 +67,105 @@ fn cli_version_reports_crate_version() {
         )));
 }
 
+#[cfg(feature = "daemon")]
+#[test]
+fn daemon_help_lists_bind_and_config() {
+    AssertCommand::new(lazyhand_bin())
+        .args(["daemon", "--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("--bind"))
+        .stdout(predicate::str::contains("--config"))
+        .stdout(predicate::str::contains("lazyhand.toml"));
+}
+
+#[cfg(feature = "daemon")]
+#[test]
+fn daemon_starts_with_no_config_in_an_empty_folder() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let mut child = Command::new(lazyhand_bin())
+        .current_dir(cwd.path())
+        .env("HOME", home.path())
+        .env("LAZYHAND_CONFIG_DIR", home.path().join("config"))
+        .env("XDG_STATE_HOME", home.path().join("state"))
+        .env("XDG_CONFIG_HOME", home.path().join("config"))
+        .args(["daemon", "--bind", "127.0.0.1:0"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let log = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let log_thread = std::sync::Arc::clone(&log);
+    std::thread::spawn(move || {
+        let mut stderr = stderr;
+        let mut buf = [0u8; 512];
+        while let Ok(n) = stderr.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            log_thread
+                .lock()
+                .unwrap()
+                .push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut addr = None;
+    while std::time::Instant::now() < deadline {
+        let snapshot = log.lock().unwrap().clone();
+        if let Some(line) = snapshot
+            .lines()
+            .find(|line| line.starts_with("lazyhand daemon listening on "))
+        {
+            addr = Some(
+                line.trim_start_matches("lazyhand daemon listening on ")
+                    .to_string(),
+            );
+            break;
+        }
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let log = log.lock().unwrap().clone();
+    let addr = addr.unwrap_or_else(|| {
+        let _ = child.kill();
+        panic!("daemon did not start: {log}");
+    });
+    assert!(
+        log.contains("no harnesses configured; add a root with POST /v1/registry/roots"),
+        "{log}"
+    );
+    let body = http_get(&addr, "/v1/harnesses");
+    assert!(
+        body.contains("\"harnesses\":[]") || body.contains("\"harnesses\": []"),
+        "{body}"
+    );
+    let roots = http_get(&addr, "/v1/registry/roots");
+    assert!(
+        roots.contains("\"roots\":[]") || roots.contains("\"roots\": []"),
+        "{roots}"
+    );
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(feature = "daemon")]
+fn http_get(addr: &str, path: &str) -> String {
+    let mut stream = std::net::TcpStream::connect(addr).unwrap();
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut body = String::new();
+    stream.read_to_string(&mut body).unwrap();
+    body
+}
+
 #[test]
 fn piped_help_stays_free_of_ansi_art() {
     for flag in ["--help", "-h"] {

@@ -109,6 +109,7 @@ pub(super) async fn run_cli_agent(run: CliRun<'_>) -> Result<CliOutcome, String>
         schema,
         model: cli.model.as_str(),
     })?;
+    let mut group = crate::process::ProcessGroupGuard::arm(&child);
     let stdout = child
         .stdout
         .take()
@@ -129,12 +130,14 @@ pub(super) async fn run_cli_agent(run: CliRun<'_>) -> Result<CliOutcome, String>
     let mut stderr = child.stderr.take();
     loop {
         if cx.cancel.is_cancelled() {
-            let _ = child.kill().await;
+            crate::process::terminate_child(&mut child).await;
+            group.disarm();
             outcome.stop_reason = "cancelled".into();
             break;
         }
         if Instant::now() >= deadline {
-            let _ = child.kill().await;
+            crate::process::terminate_child(&mut child).await;
+            group.disarm();
             outcome.stop_reason = "timeout".into();
             break;
         }
@@ -142,7 +145,8 @@ pub(super) async fn run_cli_agent(run: CliRun<'_>) -> Result<CliOutcome, String>
         tokio::select! {
             biased;
             _ = cx.cancel.cancelled() => {
-                let _ = child.kill().await;
+                crate::process::terminate_child(&mut child).await;
+            group.disarm();
                 outcome.stop_reason = "cancelled".into();
                 break;
             }
@@ -156,7 +160,8 @@ pub(super) async fn run_cli_agent(run: CliRun<'_>) -> Result<CliOutcome, String>
                     Ok(Some(line)) => apply_stream_event(cx, prompt_id, provider_alias, &cli.model, &line, &mut outcome),
                     Ok(None) => break,
                     Err(err) => {
-                        let _ = child.kill().await;
+                        crate::process::terminate_child(&mut child).await;
+            group.disarm();
                         return Err(format!("grok stream failed: {err}"));
                     }
                 }
@@ -176,17 +181,20 @@ pub(super) async fn run_cli_agent(run: CliRun<'_>) -> Result<CliOutcome, String>
             _ = tokio::time::sleep(remaining.min(Duration::from_millis(200))) => {}
         }
         if outcome.turns_used > limits.max_steps {
-            let _ = child.kill().await;
+            crate::process::terminate_child(&mut child).await;
+            group.disarm();
             outcome.stop_reason = "max_steps".into();
             break;
         }
         if token_total(&outcome.usage) > limits.max_tokens {
-            let _ = child.kill().await;
+            crate::process::terminate_child(&mut child).await;
+            group.disarm();
             outcome.stop_reason = "max_tokens".into();
             break;
         }
     }
-    let _ = child.kill().await;
+    crate::process::terminate_child(&mut child).await;
+    group.disarm();
     while let Ok(Some(request)) =
         tokio::time::timeout(Duration::from_millis(10), bridge.recv()).await
     {
@@ -279,6 +287,7 @@ fn spawn_grok(spawn: SpawnGrok<'_>) -> Result<tokio::process::Child, String> {
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .env_clear();
+    crate::process::isolate_process_group(&mut cmd);
     if !model.is_empty() && model != "grok" {
         cmd.arg("-m").arg(model);
     }

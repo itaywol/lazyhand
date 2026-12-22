@@ -23,24 +23,8 @@ pub fn is_watched_path(harness_root: &Path, extra_configs: &[PathBuf], changed: 
         return false;
     };
 
-    if let Some(fname) = rel.file_name().and_then(|s| s.to_str())
-        && (fname.ends_with(".swp")
-            || fname.ends_with(".swo")
-            || fname.ends_with('~')
-            || fname.starts_with(".#")
-            || fname.ends_with(".tmp")
-            || fname.ends_with(".trace.jsonl")
-            || fname.ends_with(".jsonl"))
-    {
+    if is_ignored_watch_path(rel) {
         return false;
-    }
-
-    for comp in rel.components() {
-        if let Some(s) = comp.as_os_str().to_str()
-            && matches!(s, "work" | ".lazyhand" | "target" | ".git" | "node_modules")
-        {
-            return false;
-        }
     }
 
     let first = rel
@@ -59,6 +43,27 @@ pub fn is_watched_path(harness_root: &Path, extra_configs: &[PathBuf], changed: 
     }
 
     rel.extension().and_then(|e| e.to_str()) == Some("lua")
+}
+
+/// Editor swap files, traces, and generated directories that should not retrigger a watch.
+pub fn is_ignored_watch_path(path: &Path) -> bool {
+    if let Some(fname) = path.file_name().and_then(|s| s.to_str())
+        && (fname.ends_with(".swp")
+            || fname.ends_with(".swo")
+            || fname.ends_with('~')
+            || fname.starts_with(".#")
+            || fname.ends_with(".tmp")
+            || fname.ends_with(".trace.jsonl")
+            || fname.ends_with(".jsonl"))
+    {
+        return true;
+    }
+    path.components().any(|comp| {
+        matches!(
+            comp.as_os_str().to_str(),
+            Some("work" | ".lazyhand" | "target" | ".git" | "node_modules")
+        )
+    })
 }
 
 /// Canonicalizes the longest existing prefix, so deleted paths under a symlinked root still match it.

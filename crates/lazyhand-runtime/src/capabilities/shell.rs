@@ -146,6 +146,7 @@ impl Capability for ShellCapability {
                         .stdout(Stdio::piped())
                         .stderr(Stdio::piped())
                         .kill_on_drop(true);
+                    crate::process::isolate_process_group(&mut cmd);
                     cmd.envs(plain_env);
                     cmd.envs(resolved_secret_env);
 
@@ -157,6 +158,7 @@ impl Capability for ShellCapability {
                             resolved_cwd.display()
                         ))
                     })?;
+                    let mut group = crate::process::ProcessGroupGuard::arm(&child);
 
                     let max_bytes = cx.policy.enforcer().max_output_bytes() as usize;
                     let read_stdout = spawn_bounded_reader(child.stdout.take(), max_bytes);
@@ -164,8 +166,8 @@ impl Capability for ShellCapability {
 
                     let wait_res = tokio::select! {
                         _ = cx.cancel.cancelled() => {
-                            let _ = child.kill().await;
-                            let _ = child.wait().await;
+                            crate::process::terminate_child(&mut child).await;
+                            group.disarm();
                             span.set_status(SpanStatus::Cancelled);
                             return Err(mlua::Error::RuntimeError("shell.run cancelled".into()));
                         }
@@ -175,8 +177,8 @@ impl Capability for ShellCapability {
                                 None => std::future::pending::<()>().await,
                             }
                         } => {
-                            let _ = child.kill().await;
-                            let _ = child.wait().await;
+                            crate::process::terminate_child(&mut child).await;
+                            group.disarm();
                             span.set_status(SpanStatus::Error);
                             return Err(mlua::Error::RuntimeError(format!(
                                 "shell.run timed out after {:?}",
@@ -205,6 +207,9 @@ impl Capability for ShellCapability {
                         .redactor()
                         .redact(&String::from_utf8_lossy(&err_bytes));
                     let exit_code = status.code().unwrap_or(-1);
+                    if status.success() {
+                        group.disarm();
+                    }
 
                     span.set_attr("exit_code", json!(exit_code));
                     span.finish();
