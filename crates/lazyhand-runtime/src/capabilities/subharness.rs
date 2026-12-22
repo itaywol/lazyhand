@@ -414,18 +414,23 @@ fn check_harness_run_path(cx: &CapabilityCx, child_dir: &Path) -> Result<(), Str
             .map_err(|err| err.to_string());
     };
     let child = dunce::canonicalize(child_dir).unwrap_or_else(|_| child_dir.to_path_buf());
-    for root in [workspace.harnesses_dir(), workspace.drafts_dir()] {
-        let root = dunce::canonicalize(&root).unwrap_or(root);
-        if child.starts_with(&root) {
+    let workspace_root = dunce::canonicalize(workspace.root.as_std_path())
+        .unwrap_or_else(|_| workspace.root.as_std_path().to_path_buf());
+    if child.starts_with(&workspace_root) {
+        for root in [workspace.harnesses_dir(), workspace.drafts_dir()] {
+            let root = dunce::canonicalize(&root).unwrap_or(root);
+            if root.starts_with(&workspace_root) && child.starts_with(&root) {
+                return Ok(());
+            }
+        }
+        if workspace.members().ok().is_some_and(|members| {
+            members.iter().any(|member| {
+                let dir = dunce::canonicalize(&member.dir).unwrap_or_else(|_| member.dir.clone());
+                dir == child && dir.starts_with(&workspace_root)
+            })
+        }) {
             return Ok(());
         }
-    }
-    if workspace.members().ok().is_some_and(|members| {
-        members.iter().any(|member| {
-            dunce::canonicalize(&member.dir).unwrap_or_else(|_| member.dir.clone()) == child
-        })
-    }) {
-        return Ok(());
     }
     cx.policy
         .enforcer()

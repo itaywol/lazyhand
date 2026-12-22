@@ -49,8 +49,8 @@ pub(crate) fn resolve_harness_dir_from(cwd: &Path, target: Option<PathBuf>) -> R
             if let Some(dir) = find_enclosing_harness(cwd) {
                 return Ok(dir);
             }
-            if Workspace::discover(cwd).is_some() {
-                return default_workspace_harness(cwd);
+            if let Some(workspace) = Workspace::discover(cwd) {
+                return default_workspace_harness(&workspace);
             }
             bail!(
                 "no harness found in `{}` (expected `manifest.yaml` and `harness.lua`); pass a harness path or run `lazyhand new`\n\n{}",
@@ -62,13 +62,7 @@ pub(crate) fn resolve_harness_dir_from(cwd: &Path, target: Option<PathBuf>) -> R
     }
 }
 
-fn default_workspace_harness(start: &Path) -> Result<PathBuf> {
-    let workspace = Workspace::discover(start).ok_or_else(|| {
-        anyhow::anyhow!(
-            "no harness found in `{}` (expected `manifest.yaml` and `harness.lua`); pass a harness path or run `lazyhand new`",
-            start.display()
-        )
-    })?;
+fn default_workspace_harness(workspace: &Workspace) -> Result<PathBuf> {
     let members = workspace.members().map_err(anyhow::Error::msg)?;
     let default = workspace.config().map_err(anyhow::Error::msg)?.default;
     if let Some(name) = default
@@ -147,8 +141,10 @@ pub(crate) fn resolve_run_invocation(
             }
             let dir = if is_harness_dir(cwd) {
                 cwd.to_path_buf()
-            } else if is_workspace_root(cwd) {
-                default_workspace_harness(cwd)?
+            } else if let Some(workspace) =
+                Workspace::discover(cwd).filter(|_| is_workspace_root(cwd))
+            {
+                default_workspace_harness(&workspace)?
             } else {
                 bail!(
                     "`{}` is not a harness, so `{first}` is not an input (declared inputs: none). Pass a harness path or member, or `--input name=value` inside a harness that declares one input.",
@@ -198,8 +194,8 @@ fn resolve_existing_target(found: PathBuf) -> Result<PathBuf> {
     if is_harness_dir(&found) {
         return Ok(found);
     }
-    if is_workspace_root(&found) {
-        return default_workspace_harness(&found);
+    if let Some(workspace) = Workspace::discover(&found).filter(|_| is_workspace_root(&found)) {
+        return default_workspace_harness(&workspace);
     }
     Ok(found)
 }
