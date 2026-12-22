@@ -317,6 +317,29 @@ mod tests {
         ));
     }
 
+    struct TuiDeny;
+
+    #[async_trait::async_trait]
+    impl ApprovalChannel for TuiDeny {
+        fn id(&self) -> &str {
+            "tui"
+        }
+
+        fn records_answer(&self) -> bool {
+            true
+        }
+
+        async fn request(
+            &self,
+            _req: InteractionRequest,
+            _deadline: std::time::Duration,
+        ) -> InteractionResponse {
+            ApprovalDecision::once(ApprovalOutcome::Denied).into()
+        }
+
+        async fn finish(&self, _request_id: &str, _end: PromptEnd) {}
+    }
+
     struct CountingChannel {
         decision: ApprovalDecision,
         asks: std::sync::atomic::AtomicU32,
@@ -583,7 +606,7 @@ rules:
             .await
             .unwrap();
         assert_eq!(echo.approval_outcome, Some(ApprovalOutcome::Approved));
-        assert_eq!(echo.channel_used.as_deref(), Some("sim"));
+        assert!(echo.channel_used.is_none());
 
         let denied = engine
             .authorize(shell_action("rm"), "run", "shell")
@@ -652,6 +675,92 @@ rules:
             }
             other => panic!("expected the override deny, got {other}"),
         }
+    }
+
+    #[tokio::test]
+    async fn scripted_channel_is_not_recorded_as_an_answerer() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("approvals.yaml"), "default: denied\n").unwrap();
+        let approvals = scripted_approvals(Some("approvals.yaml"), true);
+        let engine = engine_with(tmp.path(), &approvals, None).unwrap();
+        let err = engine
+            .authorize(shell_action("rm"), "run", "shell")
+            .await
+            .unwrap_err();
+        match &err {
+            PermissionError::ApprovalRejected {
+                outcome,
+                answer_source,
+                ..
+            } => {
+                assert_eq!(*outcome, ApprovalOutcome::Denied);
+                assert!(answer_source.is_none());
+            }
+            other => panic!("expected a scripted deny, got {other}"),
+        }
+        let text = err.to_string();
+        assert!(text.contains("approval denied"), "{text}");
+        assert!(!text.contains("via channel"), "{text}");
+        assert!(!text.contains("scripted"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn denied_approval_names_the_answering_channel() {
+        let tmp = tempfile::tempdir().unwrap();
+        let approvals = ApprovalConfigSpec {
+            default_channel: Some("terminal".into()),
+            channels: Default::default(),
+            rules: vec![ApprovalRuleSpec {
+                id: Some("ask-shell".into()),
+                action: ActionKind::ShellRun,
+                when: WhenSpec::default(),
+                channel: Some("terminal".into()),
+                effect: RuleEffect::Ask,
+                reason: None,
+            }],
+        };
+        let engine = engine_with(tmp.path(), &approvals, Some(Arc::new(TuiDeny))).unwrap();
+        let err = engine
+            .authorize(shell_action("echo"), "run", "shell")
+            .await
+            .unwrap_err();
+        let text = err.to_string();
+        assert!(text.contains("via channel `tui`"), "{text}");
+        assert!(!text.contains("composite"), "{text}");
+        assert!(!text.contains("counting"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn timed_out_approval_does_not_credit_a_channel() {
+        let tmp = tempfile::tempdir().unwrap();
+        let approvals = ApprovalConfigSpec {
+            default_channel: Some("terminal".into()),
+            channels: Default::default(),
+            rules: vec![ApprovalRuleSpec {
+                id: Some("ask-shell".into()),
+                action: ActionKind::ShellRun,
+                when: WhenSpec::default(),
+                channel: Some("terminal".into()),
+                effect: RuleEffect::Ask,
+                reason: None,
+            }],
+        };
+        let engine = engine_with(
+            tmp.path(),
+            &approvals,
+            Some(Arc::new(CountingChannel {
+                decision: ApprovalDecision::once(ApprovalOutcome::Timeout),
+                asks: std::sync::atomic::AtomicU32::new(0),
+            })),
+        )
+        .unwrap();
+        let err = engine
+            .authorize(shell_action("echo"), "run", "shell")
+            .await
+            .unwrap_err();
+        let text = err.to_string();
+        assert!(text.contains("approval timeout"), "{text}");
+        assert!(!text.contains("via channel"), "{text}");
     }
 
     #[test]

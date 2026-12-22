@@ -291,6 +291,35 @@ end"#,
     }
 }
 
+struct AnswerChannel;
+
+#[async_trait::async_trait]
+impl InteractionChannel for AnswerChannel {
+    fn id(&self) -> &str {
+        "tui"
+    }
+
+    fn records_answer(&self) -> bool {
+        true
+    }
+
+    async fn finish(&self, _: &str, _: lazyhand_policy::PromptEnd) {}
+
+    async fn request(&self, req: InteractionRequest, _: Duration) -> InteractionResponse {
+        match req.payload {
+            InteractionPayload::Approval { .. } => {
+                lazyhand_policy::ApprovalDecision::once(lazyhand_policy::ApprovalOutcome::Approved)
+                    .into()
+            }
+            InteractionPayload::UserInput { .. } => InteractionResponse::UserInput {
+                status: InputStatus::Answered,
+                value: json!("north"),
+                source: None,
+            },
+        }
+    }
+}
+
 struct Recording {
     ends: Mutex<Vec<lazyhand_policy::PromptEnd>>,
 }
@@ -550,14 +579,35 @@ end"#,
         .find(|e| e.event == EventKind::ApprovalResolved)
         .unwrap();
     assert_eq!(approval.data["outcome"], "denied");
-    assert_eq!(approval.data["source"], "scripted");
+    assert!(approval.data.get("source").is_none());
     let input = events
         .iter()
         .find(|e| e.event == EventKind::InteractionResolved && e.data["kind"] == "user_input")
         .unwrap();
     assert_eq!(input.data["status"], "answered");
-    assert_eq!(input.data["source"], "scripted");
+    assert!(input.data.get("source").is_none());
     assert!(input.data.get("value").is_none());
+
+    let answered = MemoryEventSink::new();
+    let approved = runtime()
+        .run(
+            &pkg,
+            RunOptions {
+                approval_channel: Some(Arc::new(AnswerChannel)),
+                terminal_channel: Some(Arc::new(AnswerChannel)),
+                event_sinks: vec![Arc::new(answered.clone())],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(approved.outputs["permission"], "approved");
+    let approved_event = answered
+        .snapshot()
+        .into_iter()
+        .find(|e| e.event == EventKind::ApprovalResolved)
+        .unwrap();
+    assert_eq!(approved_event.data["source"], "tui");
 
     let auto = MemoryEventSink::new();
     let _ = runtime()

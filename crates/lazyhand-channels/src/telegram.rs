@@ -649,6 +649,10 @@ impl InteractionChannel for TelegramInteractionChannel {
         "telegram"
     }
 
+    fn records_answer(&self) -> bool {
+        true
+    }
+
     async fn request(&self, req: InteractionRequest, _deadline: Duration) -> InteractionResponse {
         let token = new_token();
         let (kind, text, markup) = match &req.payload {

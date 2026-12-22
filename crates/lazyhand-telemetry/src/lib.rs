@@ -288,4 +288,87 @@ mod tests {
             Some("approval approved via telegram (12ms)")
         );
     }
+
+    #[test]
+    fn replayed_harness_approval_projects_source_onto_the_capability() {
+        let rec = TraceRecorder::new(Redactor::new());
+        rec.set_run_id("run-1");
+        let run = rec.start_span(
+            "lazyhand.run",
+            BTreeMap::from([("harness.name".into(), Value::String("demo".into()))]),
+        );
+        let step = rec.start_span(
+            "lazyhand.step",
+            BTreeMap::from([("step.name".into(), Value::String("work".into()))]),
+        );
+        let cap = rec.start_span(
+            "lazyhand.capability",
+            BTreeMap::from([
+                ("action.kind".into(), Value::String("fs.read".into())),
+                ("target".into(), Value::String("./note.txt".into())),
+            ]),
+        );
+        let mut approval = rec.start_span(
+            "lazyhand.approval",
+            BTreeMap::from([
+                ("approval.kind".into(), Value::String("fs.read".into())),
+                ("approval.channel".into(), Value::String("terminal".into())),
+                ("target".into(), Value::String("./note.txt".into())),
+            ]),
+        );
+        approval.set_attr("approval.outcome", Value::String("approved".into()));
+        approval.set_attr("approval.source", Value::String("telegram".into()));
+        approval.set_attr("wait_ms", serde_json::json!(8));
+        approval.finish();
+        cap.finish();
+        step.finish();
+        run.finish();
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("trace.jsonl");
+        rec.write_jsonl(&path).unwrap();
+        let events = read_events(&path).unwrap();
+        let approval = events
+            .iter()
+            .find(|event| event.event == EventKind::ApprovalRequested)
+            .unwrap();
+        let capability = events
+            .iter()
+            .find(|event| event.event == EventKind::CapabilityStarted)
+            .unwrap();
+        assert_eq!(
+            approval.parent_span_id.as_deref(),
+            Some(capability.span_id.as_str())
+        );
+
+        let graph = serde_json::from_value(serde_json::json!({
+            "v": 1,
+            "harness": "demo",
+            "version": "0.1.0",
+            "nodes": [
+                {"id":"n0","kind":"step","label":"work","file":"harness.lua","line_start":1,"line_end":10,"meta":{"id":"work"}},
+                {"id":"n1","kind":"capability","label":"fs.read","file":"harness.lua","line_start":2,"line_end":2,"meta":{"action":"fs.read"}}
+            ],
+            "edges": []
+        }))
+        .unwrap();
+        let mut projector = GraphProjector::new(graph);
+        for event in &events {
+            projector.apply(event);
+        }
+        let detailed = projector.snapshot(lazyhand_format::GraphView::Detailed);
+        let read = detailed
+            .nodes
+            .iter()
+            .find(|node| node.node.kind == lazyhand_format::NodeKind::Capability)
+            .unwrap();
+        assert_eq!(read.source.as_deref(), Some("telegram"));
+        let step = projector
+            .snapshot(lazyhand_format::GraphView::Steps)
+            .nodes
+            .into_iter()
+            .find(|node| node.node.kind == lazyhand_format::NodeKind::Step)
+            .unwrap();
+        assert_eq!(step.source.as_deref(), Some("telegram"));
+    }
 }

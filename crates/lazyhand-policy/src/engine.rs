@@ -62,12 +62,25 @@ pub struct AuthRecord {
     pub recorded: Option<RecordedGrant>,
 }
 
+fn approval_rejected_message(
+    outcome: &ApprovalOutcome,
+    action: &str,
+    answer_source: Option<&str>,
+) -> String {
+    match answer_source.filter(|source| !source.is_empty()) {
+        Some(channel) if matches!(outcome, ApprovalOutcome::Approved | ApprovalOutcome::Denied) => {
+            format!("approval {outcome} for {action} via channel `{channel}`")
+        }
+        _ => format!("approval {outcome} for {action}"),
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum PermissionError {
     #[error("permission denied for {action}: {reason}")]
     Denied { action: String, reason: String },
 
-    #[error("approval {outcome} for {action} via channel `{channel}`")]
+    #[error("{}", approval_rejected_message(.outcome, .action, .answer_source.as_deref()))]
     ApprovalRejected {
         action: String,
         channel: String,

@@ -262,6 +262,10 @@ mod tests {
             self.terminal
         }
 
+        fn records_answer(&self) -> bool {
+            true
+        }
+
         async fn request(
             &self,
             req: InteractionRequest,

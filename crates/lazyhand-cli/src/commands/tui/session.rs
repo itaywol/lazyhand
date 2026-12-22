@@ -45,6 +45,10 @@ impl InteractionChannel for Channel {
         true
     }
 
+    fn records_answer(&self) -> bool {
+        true
+    }
+
     async fn finish(&self, request_id: &str, _end: lazyhand_policy::PromptEnd) {
         let _ = self.0.send(Update::Cancel(request_id.to_string()));
     }

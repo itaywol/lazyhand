@@ -176,6 +176,10 @@ impl InteractionChannel for TerminalChannel {
         true
     }
 
+    fn records_answer(&self) -> bool {
+        true
+    }
+
     async fn request(&self, req: InteractionRequest, deadline: Duration) -> InteractionResponse {
         crate::terminal::request(req.payload, deadline).await
     }

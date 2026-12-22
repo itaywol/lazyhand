@@ -243,9 +243,9 @@ pub trait InteractionChannel: Send + Sync {
         false
     }
     /// Whether a decisive response from this channel names it as the answerer.
-    /// Automatic channels return false.
+    /// Automated and test channels leave the default, which records no answerer.
     fn records_answer(&self) -> bool {
-        true
+        false
     }
     /// Swap a nested terminal leg and keep every other leg. Returns false when
     /// this channel has no terminal leg, so the caller replaces it wholesale.
@@ -404,6 +404,10 @@ mod tests {
     impl InteractionChannel for Fake {
         fn id(&self) -> &str {
             "fake"
+        }
+
+        fn records_answer(&self) -> bool {
+            true
         }
 
         async fn request(
@@ -573,6 +577,10 @@ mod tests {
     impl InteractionChannel for Gate {
         fn id(&self) -> &str {
             "gate"
+        }
+
+        fn records_answer(&self) -> bool {
+            true
         }
 
         async fn request(

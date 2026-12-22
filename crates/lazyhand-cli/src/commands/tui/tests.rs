@@ -752,6 +752,88 @@ end"#,
 }
 
 #[test]
+fn harness_graph_shows_the_answering_channel_on_the_action() {
+    use KeyCode::*;
+    use lazyhand_telemetry::{EventKind::*, WorkflowEvent};
+    let (_tmp, mut app) = fixture();
+    press(&mut app, Char('z'));
+    let apply = |app: &mut App, event, span: &str, parent: Option<&str>, data| {
+        app.workflow.apply(&WorkflowEvent {
+            v: 1,
+            seq: 1,
+            trace_id: "trace".into(),
+            ts_ms: 1,
+            run_id: "run".into(),
+            event,
+            span_id: span.into(),
+            parent_span_id: parent.map(str::to_owned),
+            data,
+        });
+    };
+    apply(&mut app, RunStarted, "root", None, json!({}));
+    apply(
+        &mut app,
+        StepStarted,
+        "step",
+        Some("root"),
+        json!({"name":"collect"}),
+    );
+    apply(
+        &mut app,
+        CapabilityStarted,
+        "read",
+        Some("step"),
+        json!({"action":"fs.read","target":"data.txt"}),
+    );
+    apply(
+        &mut app,
+        ApprovalRequested,
+        "approve",
+        Some("read"),
+        json!({"action":"fs.read","target":"data.txt"}),
+    );
+    apply(
+        &mut app,
+        ApprovalResolved,
+        "approve",
+        Some("read"),
+        json!({"outcome":"approved","source":"telegram"}),
+    );
+    apply(
+        &mut app,
+        CapabilityFinished,
+        "read",
+        Some("step"),
+        json!({"status":"ok","duration_ms":137}),
+    );
+    apply(
+        &mut app,
+        StepFinished,
+        "step",
+        Some("root"),
+        json!({"status":"ok","duration_ms":137}),
+    );
+
+    let steps = render(&mut app, 110, 40);
+    assert!(steps.contains("via telegram"), "{steps}");
+    press(&mut app, Char('g'));
+    let detailed = render(&mut app, 110, 40);
+    assert!(
+        detailed.contains("via telegram")
+            && (detailed.contains("read") || detailed.contains("fs.read")),
+        "{detailed}"
+    );
+    press(&mut app, Char('c'));
+    let list = render(&mut app, 110, 40);
+    assert!(list.contains("via telegram"), "{list}");
+    let narrow = render(&mut app, 36, 24);
+    assert!(
+        narrow.contains("via") || narrow.contains("tele") || narrow.contains('…'),
+        "{narrow}"
+    );
+}
+
+#[test]
 fn approval_activity_shows_the_answering_channel() {
     use lazyhand_telemetry::{EventKind::*, WorkflowEvent};
     let (_tmp, mut app) = fixture();
