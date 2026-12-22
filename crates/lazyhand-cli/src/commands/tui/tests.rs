@@ -84,7 +84,7 @@ fn workspace_views_and_neutral_runner_picker() {
     use KeyCode::*;
     let (_tmp, mut app) = fixture();
     let wide = render(&mut app, 120, 30);
-    for text in ["Workflows", "◇ demo", "Collect data", "Steps", "Ctrl+P"] {
+    for text in ["Workspaces", "◇ demo", "Collect data", "Steps", "Ctrl+P"] {
         assert!(wide.contains(text), "{wide}");
     }
     assert!(!wide.contains('☕') && !wide.contains('≋'), "{wide}");
@@ -150,7 +150,7 @@ fn overview_keeps_configuration_in_the_inspector_and_inputs_in_the_form() {
     app.overlay = Some(app::Overlay::Document(panes::Document::inspector(pages)));
     let overview = render(&mut app, 120, 24);
     assert!(overview.contains("Workspace") && !overview.contains("Selected provider:"));
-    assert!(!overview.contains("Workflows") && !overview.contains("Graph ·"));
+    assert!(!overview.contains("Workspaces") && !overview.contains("Graph ·"));
     press(&mut app, Tab);
     let models = render(&mut app, 52, 20);
     assert!(models.contains("Selected provider: local") && models.contains("Configured providers"));
@@ -205,7 +205,7 @@ fn run_details_reveal_diagnostics_and_full_output_without_hiding_failures() {
         for visible in ["Report ready", "March", "validation failed", "run details"] {
             assert!(summary.contains(visible), "{summary}");
         }
-        assert_eq!(summary.contains("Workflows"), !replay);
+        assert_eq!(summary.contains("Workspaces"), !replay);
         for hidden in ["diagnostic", "report.md", "row-123"] {
             assert!(!summary.contains(hidden));
         }
@@ -284,7 +284,7 @@ fn split_resizes_in_both_orientations_and_survives_zoom() {
     press(&mut app, Esc);
     assert_eq!(split(&mut app, 140), resized);
     press(&mut app, Char('b'));
-    assert!(!render(&mut app, 140, 32).contains("Workflows"));
+    assert!(!render(&mut app, 140, 32).contains("Workspaces"));
 }
 
 #[test]
@@ -915,7 +915,7 @@ fn empty_folder_opens_with_no_workflow_and_reload_picks_up_a_new_one() {
     assert!(app.catalog().items.is_empty());
     assert!(app.pkg.is_none());
     let screen = render(&mut app, 120, 30);
-    assert!(screen.contains("Workflows"), "{screen}");
+    assert!(screen.contains("Workspaces"), "{screen}");
     assert!(screen.contains("No workflow loaded"), "{screen}");
     assert!(screen.contains("lazyhand new <name>"), "{screen}");
     assert!(!screen.contains("root"), "{screen}");
@@ -1511,7 +1511,7 @@ fn remote_reset_does_not_reapply_activity() {
 fn empty_remote_catalog_opens_with_an_overview_hint() {
     let mut app = App::new(Catalog::remote(Vec::new()), None);
     let shown = render(&mut app, 120, 30);
-    assert!(shown.contains("Workflows"), "{shown}");
+    assert!(shown.contains("Workspaces"), "{shown}");
     assert!(shown.contains("Empty catalog"), "{shown}");
     assert!(shown.contains("Add a workflow to the daemon."), "{shown}");
     assert!(!shown.contains("Empty workspace"), "{shown}");

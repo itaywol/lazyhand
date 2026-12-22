@@ -68,7 +68,7 @@ Plug new features into these extension points. Later work should implement the s
 | Secrets | `SecretProvider` (`crates/lazyhand-secrets/src/provider.rs`) | `[secrets]` in `lazyhand.toml` |
 | Approvals and prompts | `InteractionChannel` (`crates/lazyhand-policy/src/interaction.rs`); TUI, Telegram, and later channels implement it | `[approvals]`, `[approvals.telegram]`, manifest `approvals` |
 | Permissions | `PolicyEngine`, grants, and deny verdicts in `lazyhand-policy` | manifest grants, limits, and approvals |
-| Lua host APIs | `Capability` (`crates/lazyhand-runtime/src/capabilities.rs`) | harness manifest |
+| Lua host APIs | `Capability` (`crates/lazyhand-runtime/src/capabilities.rs`) | workflow manifest |
 | Model backends | `DecisionProvider` / `AgentBackend` (`lazyhand-providers`) | `[providers.<alias>]` |
 | Daemon auth | `DaemonAuthenticator` (`crates/lazyhand-daemon/src/auth.rs`) | `[daemon.auth]` |
 | Local vs remote | in-process runtime, or `RemoteClient` (`crates/lazyhand-cli/src/remote/`) against the daemon `/v1` HTTP/SSE API | `[daemon]` |

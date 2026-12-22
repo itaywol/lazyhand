@@ -54,6 +54,7 @@ pub(super) struct App {
     pub history_loading: Option<oneshot::Receiver<Result<Vec<Run>>>>,
     pub live: Option<Live>,
     pub link: Link,
+    pub collapsed: Vec<bool>,
     pub status: String,
     pub notice: String,
     pub clock: Instant,
@@ -68,14 +69,28 @@ impl App {
         if catalogs.is_empty() {
             catalogs.push(Catalog::default());
         }
-        if catalogs.len() > 1 {
-            for catalog in &mut catalogs {
-                if !catalog.is_remote() && catalog.workspace.is_none() {
-                    catalog.standalone_trace =
-                        Some(catalog.root.join(".lazyhand/tui-last-trace.jsonl"));
-                }
+        let multiple = catalogs.len() > 1;
+        for catalog in &mut catalogs {
+            if catalog.alias.is_empty() {
+                catalog.alias = catalog
+                    .root
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| {
+                        if catalog.is_remote() {
+                            "remote".into()
+                        } else {
+                            "workspace".into()
+                        }
+                    });
+            }
+            if multiple && !catalog.is_remote() && catalog.workspace.is_none() {
+                catalog.standalone_trace =
+                    Some(catalog.root.join(".lazyhand/tui-last-trace.jsonl"));
             }
         }
+        let collapsed = vec![false; catalogs.len()];
         let focus = args.is_some();
         let mut app = Self {
             current: catalogs
@@ -100,6 +115,7 @@ impl App {
             history_loading: None,
             live: None,
             link: Link::Local,
+            collapsed,
             status: String::new(),
             notice: String::new(),
             clock: Instant::now(),
@@ -144,11 +160,22 @@ impl App {
         for (workspace, catalog) in self.catalogs.iter().enumerate() {
             if index < catalog.items.len() {
                 self.current = workspace;
+                self.expand_current();
                 self.select(index);
                 return;
             }
             index -= catalog.items.len();
         }
+    }
+
+    pub(super) fn set_group_collapsed(&mut self, collapsed: bool) {
+        if let Some(flag) = self.collapsed.get_mut(self.current) {
+            *flag = collapsed;
+        }
+    }
+
+    fn expand_current(&mut self) {
+        self.set_group_collapsed(false);
     }
 
     pub(super) fn select(&mut self, index: usize) {
