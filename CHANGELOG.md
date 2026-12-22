@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0](https://github.com/itaywol/lazyhand/compare/v0.2.2...v0.3.0) (2026-12-22)
+
+
+### Features
+
+* add a daemon project template ([#87](https://github.com/itaywol/lazyhand/issues/87)) ([c20b041](https://github.com/itaywol/lazyhand/commit/c20b041ff3bc784c4ca9ac0858ac561c6a851840771a69f531a02210024f0482))
+* add Grok CLI agent provider and live tool-call subgraphs ([#73](https://github.com/itaywol/lazyhand/issues/73)) ([cbd55fd](https://github.com/itaywol/lazyhand/commit/cbd55fde46ad1110691ad7a89b0beb40dee0c70747425ef2f6220a950e5bfeee))
+* add hot-loadable harness registry and lazyhand daemon ([#77](https://github.com/itaywol/lazyhand/issues/77)) ([884235e](https://github.com/itaywol/lazyhand/commit/884235ebff4e375872e94b6adaf7fc7fc17c44bf586fd91e7d57f42cdf51573d))
+* add optional tui, setup, and repl CLI features ([#78](https://github.com/itaywol/lazyhand/issues/78)) ([ffa29dd](https://github.com/itaywol/lazyhand/commit/ffa29dd12e351c0b59e70508013ce3eaa3c3716384efcacf1634c2fccf6d5e48))
+* add remote TUI and daemon client commands ([#80](https://github.com/itaywol/lazyhand/issues/80)) ([b7ad013](https://github.com/itaywol/lazyhand/commit/b7ad013035530fce1ef8925d3fbd9fbae40e332ef0d90b16a83838ca43294a94))
+* add Telegram approvals beside the terminal ([#76](https://github.com/itaywol/lazyhand/issues/76)) ([a76b129](https://github.com/itaywol/lazyhand/commit/a76b12955b2691e6b1b431b899f26f67dccd884e9bd40ad3526cd9adf8d21183))
+* **nix:** add NixOS and Home Manager modules ([#82](https://github.com/itaywol/lazyhand/issues/82)) ([04acf87](https://github.com/itaywol/lazyhand/commit/04acf8726cb0640ddbf5a35d0c0c3c47c57cd13df3a4584c3c3247db41f27adb))
+* **nix:** install completions, man pages, and editor assets ([#79](https://github.com/itaywol/lazyhand/issues/79)) ([2ed505d](https://github.com/itaywol/lazyhand/commit/2ed505d541ce5f780847a99395b62dbdb61ddb5a8db68d2cf81ad994d1a4610d))
+* open local and remote workspaces in one TUI ([#86](https://github.com/itaywol/lazyhand/issues/86)) ([4da81ab](https://github.com/itaywol/lazyhand/commit/4da81ab781bc5d17acac9062fb8ecd94afbe9de888d18d598547ad0424904ed0))
+* open with no harnesses and stop scaffolding a root harness ([#85](https://github.com/itaywol/lazyhand/issues/85)) ([2a78a73](https://github.com/itaywol/lazyhand/commit/2a78a7366e922ff13a4e221cbcb5998052b2e698e1ef45e5d9cb6c92d45b4d40))
+* **secrets:** resolve secrets with the 1Password CLI ([#75](https://github.com/itaywol/lazyhand/issues/75)) ([c5b652f](https://github.com/itaywol/lazyhand/commit/c5b652f1cec91934b42734411bedbfd0b11011a6607f69a3fc7ac7543df8ce70))
+
+
+### Bug Fixes
+
+* **nix:** create missing daemon roots and drop unused module options ([#84](https://github.com/itaywol/lazyhand/issues/84)) ([9e128dc](https://github.com/itaywol/lazyhand/commit/9e128dc0f3feb52fb28a5aad9c64f8450c697147e4e12a8b04270915742f8891))
+
 ## [0.2.2](https://github.com/itaywol/lazyhand/compare/v0.2.1...v0.2.2) (2026-12-20)
 
 
