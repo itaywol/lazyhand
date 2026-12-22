@@ -2,6 +2,7 @@ pub(crate) mod check;
 pub(crate) mod completions;
 #[cfg(feature = "daemon")]
 pub(crate) mod daemon;
+pub(crate) mod drafts;
 pub(crate) mod grants;
 pub(crate) mod graph;
 #[cfg(feature = "setup")]
@@ -200,6 +201,36 @@ fn resolve_existing_target(found: PathBuf) -> Result<PathBuf> {
         return default_workspace_workflow(&workspace);
     }
     Ok(found)
+}
+
+pub(crate) fn resolve_check_target(target: Option<PathBuf>) -> Result<PathBuf> {
+    let Some(raw) = target else {
+        return resolve_workflow_dir(None);
+    };
+    let start = std::env::current_dir()?;
+    let candidate = candidate_path(&start, &raw);
+    if candidate.exists() {
+        return resolve_existing_target(candidate);
+    }
+    if let Some(workspace) = Workspace::discover(&start) {
+        workspace.members().map_err(anyhow::Error::msg)?;
+        if let Some(utf8) = camino::Utf8Path::from_path(&raw) {
+            let joined = workspace.root.join(utf8);
+            if joined.exists() {
+                return resolve_existing_target(joined.into_std_path_buf());
+            }
+        }
+        let raw_str = raw.to_string_lossy();
+        let draft_name = raw_str
+            .trim()
+            .trim_start_matches("./")
+            .trim_start_matches("_drafts/");
+        let draft = workspace.draft_dir(draft_name);
+        if draft.is_dir() {
+            return Ok(draft);
+        }
+    }
+    resolve_workflow_dir(Some(raw))
 }
 
 fn resolve_named_workflow(cwd: &Path, raw: &Path) -> Result<PathBuf> {

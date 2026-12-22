@@ -92,10 +92,7 @@ fn completion_command(cmd: &clap::Command) -> clap::Command {
         built = built.arg(arg.clone());
     }
     for sub in cmd.get_subcommands() {
-        if sub.is_hide_set() {
-            continue;
-        }
-        built = built.subcommand(completion_command(sub));
+        built = built.subcommand(completion_command(sub).hide(false));
     }
     built
 }

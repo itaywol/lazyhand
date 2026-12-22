@@ -712,6 +712,22 @@ fn cli_grants_apply_writes_overrides_and_manifest() {
         .arg(tmp.path())
         .arg("--from-events")
         .arg(&events)
+        .arg("--dry-run")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "would persist grants to overrides/001-save-reports.yaml (overrides)",
+        ))
+        .stdout(predicate::str::contains("fs.write"))
+        .stdout(predicate::str::contains("path_within=./reports"));
+    assert!(!tmp.path().join("overrides").exists());
+
+    AssertCommand::new(lazyhand_bin())
+        .arg("grants")
+        .arg("apply")
+        .arg(tmp.path())
+        .arg("--from-events")
+        .arg(&events)
         .assert()
         .success()
         .stdout(predicate::str::contains("001-save-reports.yaml"));
@@ -724,6 +740,26 @@ fn cli_grants_apply_writes_overrides_and_manifest() {
     let text = std::fs::read_to_string(overlay.path()).unwrap();
     assert!(text.contains("fs.write"), "{text}");
     assert!(text.contains("save reports"), "{text}");
+
+    let before = std::fs::read_to_string(tmp.path().join("manifest.yaml")).unwrap();
+    AssertCommand::new(lazyhand_bin())
+        .arg("grants")
+        .arg("apply")
+        .arg(tmp.path())
+        .arg("--from-events")
+        .arg(&events)
+        .arg("--mode")
+        .arg("manifest")
+        .arg("--dry-run")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "would persist grants to manifest.yaml (manifest)",
+        ));
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("manifest.yaml")).unwrap(),
+        before
+    );
 
     AssertCommand::new(lazyhand_bin())
         .arg("grants")
@@ -818,6 +854,62 @@ fn cli_spec_and_workflow_promote() {
 
     AssertCommand::new(lazyhand_bin())
         .current_dir(tmp.path())
+        .args(["check", "demo"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("OK"));
+
+    AssertCommand::new(lazyhand_bin())
+        .current_dir(tmp.path())
+        .args(["workflow", "diff", "demo"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Draft dependencies: (none)"))
+        .stdout(predicate::str::contains(
+            "permissions for new workflow `demo`",
+        ))
+        .stdout(predicate::str::contains("+ fs.read"))
+        .stdout(predicate::str::contains("+++ _drafts/demo/workflow.lua"));
+
+    AssertCommand::new(lazyhand_bin())
+        .current_dir(tmp.path())
+        .args(["workflow", "diff", "missing"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "`missing` is not a draft or a workspace member",
+        ));
+
+    let quiet = tmp.path().join("_drafts").join("quiet");
+    std::fs::create_dir_all(quiet.join("tests")).unwrap();
+    std::fs::write(
+        quiet.join("manifest.yaml"),
+        "schema: lazyhand/1\nname: quiet\nversion: 0.1.0\ngrants:\n  - action: fs.read\n",
+    )
+    .unwrap();
+    std::fs::write(
+        quiet.join("workflow.lua"),
+        "function workflow.main()\n  return { ok = true }\nend\n",
+    )
+    .unwrap();
+    std::fs::write(
+        quiet.join("tests").join("quiet.test.lua"),
+        "local t = require(\"lazyhand.test\")\nt.test(\"returns ok\", function()\n  local out = t.run({})\n  t.expect(out.ok):equals(true)\nend)\n",
+    )
+    .unwrap();
+    AssertCommand::new(lazyhand_bin())
+        .current_dir(tmp.path())
+        .args(["workflow", "promote", "quiet", "--yes", "--no-diff"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "promoted `_drafts/quiet` -> `workflows/quiet`",
+        ))
+        .stdout(predicate::str::contains("+++ _drafts/quiet/workflow.lua").not())
+        .stdout(predicate::str::contains("permissions for new workflow `quiet`").not());
+
+    AssertCommand::new(lazyhand_bin())
+        .current_dir(tmp.path())
         .args(["workflow", "promote", "demo", "--yes"])
         .assert()
         .success()
@@ -825,6 +917,7 @@ fn cli_spec_and_workflow_promote() {
             "permissions for new workflow `demo`",
         ))
         .stdout(predicate::str::contains("+ fs.read"))
+        .stdout(predicate::str::contains("+++ _drafts/demo/workflow.lua"))
         .stdout(predicate::str::contains(
             "promoted `_drafts/demo` -> `workflows/demo`",
         ));

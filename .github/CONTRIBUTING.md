@@ -39,8 +39,8 @@ New features should implement an existing extension point so later work can reus
 | --- | --- | --- |
 | Secret resolution | `SecretProvider` in `crates/lazyhand-secrets/src/provider.rs` | `[secrets]` |
 | Approvals and input prompts | `InteractionChannel` in `crates/lazyhand-policy/src/interaction.rs` (TUI, Telegram, and future channels) | `[approvals]`, `[approvals.telegram]`, manifest `approvals` |
-| Permissions | grants, limits, and deny paths in `lazyhand-policy` | harness manifest |
-| Lua capabilities | `Capability` in `crates/lazyhand-runtime/src/capabilities.rs` | harness manifest |
+| Permissions | grants, limits, and deny paths in `lazyhand-policy` | workflow manifest |
+| Lua capabilities | `Capability` in `crates/lazyhand-runtime/src/capabilities.rs` | workflow manifest |
 | Model providers | `DecisionProvider` / `AgentBackend` in `lazyhand-providers` | `[providers.<alias>]` |
 | Daemon authentication | `DaemonAuthenticator` in `crates/lazyhand-daemon/src/auth.rs` | `[daemon.auth]` |
 | Local vs remote workspace | in-process runtime, or the CLI remote client against `lazyhand daemon` | `[daemon]` |
