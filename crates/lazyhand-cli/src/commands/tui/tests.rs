@@ -1283,7 +1283,7 @@ fn remote_history_attaches_without_cancelling_on_leave() {
         .unwrap();
         std::fs::write(
             dir.join("harness.lua"),
-            "function harness.main()\n  step(\"run\", function()\n    local n = 0\n    while n < 1000000000 do n = n + 1 end\n    return n\n  end)\nend\n",
+            "function harness.main()\n  local reply = input.ask { prompt = \"Approve deploy?\", timeout = \"30s\" }\n  return { status = reply.status, value = reply.value }\nend\n",
         )
         .unwrap();
     }
@@ -1334,11 +1334,13 @@ fn remote_history_attaches_without_cancelling_on_leave() {
         )
         .unwrap();
         let started = client.start("local/ask", Default::default()).await.unwrap();
-        assert_eq!(
-            client.run(&started.id).await.unwrap().status,
-            "running",
-            "sleeping run finished before attach"
-        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        while client.approvals().await.unwrap().is_empty() {
+            if std::time::Instant::now() >= deadline {
+                panic!("prompt did not open");
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
         let harnesses = client.harnesses().await.unwrap();
         let metas: Vec<RemoteMeta> = harnesses
             .into_iter()
@@ -1360,23 +1362,8 @@ fn remote_history_attaches_without_cancelling_on_leave() {
         press(&mut app, KeyCode::Char('h'));
         wait_for(&mut app, |app| app.picker().is_some()).await;
         press(&mut app, KeyCode::Enter);
-        wait_for(&mut app, |app| app.live.is_some()).await;
-        let deadline = std::time::Instant::now() + Duration::from_secs(8);
-        loop {
-            app.tick();
-            if app.workflow.snapshot().is_some_and(|snapshot| {
-                snapshot
-                    .nodes
-                    .iter()
-                    .any(|node| node.status == lazyhand_telemetry::NodeStatus::Running)
-            }) {
-                break;
-            }
-            if std::time::Instant::now() >= deadline {
-                panic!("attached run never showed a running node");
-            }
-            tokio::time::sleep(Duration::from_millis(30)).await;
-        }
+        wait_for(&mut app, |app| app.prompt().is_some()).await;
+        assert!(app.live.is_some());
         let footer = render(&mut app, 120, 30);
         assert!(footer.contains("^C leave"), "{footer}");
         assert!(!footer.contains("^C cancel"), "{footer}");
@@ -1420,13 +1407,6 @@ fn remote_history_attaches_without_cancelling_on_leave() {
             }),
             "{snapshot:?}"
         );
-        let first = render(&mut app, 120, 30);
-        app.clock = std::time::Instant::now() - Duration::from_millis(400);
-        let second = render(&mut app, 120, 30);
-        for frame in ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧'] {
-            assert!(!first.contains(frame), "{first}");
-            assert!(!second.contains(frame), "{second}");
-        }
         daemon.shutdown().await.unwrap();
     });
 }
@@ -1563,6 +1543,69 @@ fn cancelled_and_interrupted_runs_settle_the_workflow_graph() {
             .nodes
             .iter()
             .any(|node| node.status == NodeStatus::Running),
+        "{snapshot:?}"
+    );
+}
+
+#[cfg(feature = "remote")]
+#[test]
+fn freezing_a_left_run_stops_the_graph_spinner() {
+    use lazyhand_telemetry::{EventKind, NodeStatus, WorkflowEvent};
+
+    let (_tmp, mut app) = fixture();
+    app.workflow.apply(&WorkflowEvent {
+        v: 1,
+        seq: 1,
+        ts_ms: 1,
+        trace_id: "trace".into(),
+        run_id: "run".into(),
+        span_id: "root".into(),
+        parent_span_id: None,
+        event: EventKind::RunStarted,
+        data: json!({}),
+    });
+    app.workflow.apply(&WorkflowEvent {
+        v: 1,
+        seq: 2,
+        ts_ms: 2,
+        trace_id: "trace".into(),
+        run_id: "run".into(),
+        span_id: "step".into(),
+        parent_span_id: Some("root".into()),
+        event: EventKind::StepStarted,
+        data: json!({"name":"collect"}),
+    });
+    let mark = |shown: &str| {
+        let idx = shown
+            .find("Collect data")
+            .unwrap_or_else(|| panic!("{shown}"));
+        shown[..idx]
+            .chars()
+            .rev()
+            .find(|ch| !ch.is_whitespace() && *ch != '│')
+            .unwrap_or_else(|| panic!("{shown}"))
+    };
+    let spinning = render(&mut app, 120, 30);
+    assert!(
+        ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧'].contains(&mark(&spinning)),
+        "{spinning}"
+    );
+    app.workflow.freeze();
+    let frozen = render(&mut app, 120, 30);
+    assert_eq!(mark(&frozen), '○', "{frozen}");
+    let snapshot = app.workflow.snapshot().expect("snapshot");
+    assert!(
+        snapshot
+            .nodes
+            .iter()
+            .any(|node| node.status == NodeStatus::Running),
+        "{snapshot:?}"
+    );
+    assert!(
+        snapshot
+            .nodes
+            .iter()
+            .all(|node| node.status != NodeStatus::Error),
         "{snapshot:?}"
     );
 }
