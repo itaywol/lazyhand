@@ -1371,3 +1371,37 @@ fn remote_history_attaches_without_cancelling_on_leave() {
         daemon.shutdown().await.unwrap();
     });
 }
+
+#[cfg(feature = "remote")]
+#[test]
+fn remote_reset_does_not_reapply_activity() {
+    use lazyhand_telemetry::{EventKind, WorkflowEvent};
+
+    let catalog = Catalog::remote(vec![super::catalog::RemoteMeta {
+        id: "local/demo".into(),
+        name: "demo".into(),
+        description: None,
+        quarantined: false,
+        load_error: None,
+        inputs: json!({}),
+    }]);
+    let mut app = App::new(catalog, None);
+    let event = WorkflowEvent {
+        event: EventKind::OutputMessage,
+        data: json!({"message": "once-only"}),
+        v: 1,
+        seq: 1,
+        ts_ms: 1,
+        parent_span_id: None,
+        run_id: "run".into(),
+        trace_id: "trace".into(),
+        span_id: "span".into(),
+    };
+    app.workflow.apply(&event);
+    app.activity.event(&event);
+    app.apply_remote_reset();
+    app.workflow.apply(&event);
+    app.activity.event(&event);
+    let shown = render(&mut app, 100, 30);
+    assert_eq!(shown.matches("once-only").count(), 1, "{shown}");
+}

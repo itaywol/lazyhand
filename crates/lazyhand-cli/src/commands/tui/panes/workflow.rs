@@ -45,6 +45,11 @@ impl Workflow {
         self.cached = None;
     }
 
+    pub fn replay(&mut self) {
+        let graph = self.graph.clone();
+        self.reset(graph);
+    }
+
     pub fn apply(&mut self, event: &WorkflowEvent) {
         if let Some(projector) = &mut self.projector {
             projector.apply(event);

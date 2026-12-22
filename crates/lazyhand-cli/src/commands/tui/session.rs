@@ -45,6 +45,8 @@ pub(super) enum Update {
     Notice(String),
     #[cfg(feature = "remote")]
     Graph(lazyhand_format::WorkflowGraph),
+    #[cfg(feature = "remote")]
+    Reset,
     Prompt(
         Box<InteractionRequest>,
         oneshot::Sender<InteractionResponse>,
@@ -272,7 +274,9 @@ async fn drive_remote(
                         }
                     });
                 }
-                DaemonEvent::Reset { .. } => {}
+                DaemonEvent::Reset { .. } => {
+                    let _ = tx.send(Update::Reset);
+                }
             },
             Err(err) => {
                 let _ = tx.send(Update::Done(Err(err)));

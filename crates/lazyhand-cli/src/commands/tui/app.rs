@@ -295,6 +295,8 @@ impl App {
                 Ok(Update::Notice(text)) => self.notice = text,
                 #[cfg(feature = "remote")]
                 Ok(Update::Graph(graph)) => self.workflow.reset(Some(graph)),
+                #[cfg(feature = "remote")]
+                Ok(Update::Reset) => self.apply_remote_reset(),
                 Ok(Update::Prompt(request, reply)) => {
                     if !reply.is_closed() && !live.cancel.is_cancelled() {
                         self.overlay =
@@ -361,6 +363,12 @@ impl App {
             self.status = event.data["status"].as_str().unwrap_or("Finished").into();
         }
         self.activity.event(event);
+    }
+
+    #[cfg(feature = "remote")]
+    pub(super) fn apply_remote_reset(&mut self) {
+        self.workflow.replay();
+        self.activity = Activity::default();
     }
 
     #[cfg(feature = "remote")]
