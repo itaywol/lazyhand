@@ -2266,6 +2266,53 @@ end
     }
 
     #[tokio::test]
+    async fn nested_harness_can_run_a_promoted_sibling() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("lazyhand.toml"),
+            "[workspace]\nharnesses = [\"harnesses/*\"]\npromote_to = \"harnesses\"\ndefault = \"project\"\n",
+        )
+        .unwrap();
+        let child = root.join("harnesses/specialist");
+        std::fs::create_dir_all(&child).unwrap();
+        write_harness(
+            &child,
+            "schema: lazyhand/1\nname: specialist\nversion: 0.1.0\n",
+            "function harness.main()\n  return { ok = true }\nend\n",
+            &[],
+            &[],
+        );
+        let parent = root.join("harnesses/project");
+        std::fs::create_dir_all(&parent).unwrap();
+        let parent_pkg = write_harness(
+            &parent,
+            r#"
+schema: lazyhand/1
+name: project
+version: 0.1.0
+limits:
+  folders:
+    read: ["./"]
+grants:
+  - action: harness.run
+"#,
+            r#"
+function harness.main()
+  local child = harness.run("specialist", {})
+  return { status = child.status, ok = child.output and child.output.ok or false }
+end
+"#,
+            &[],
+            &[],
+        );
+        let rt = Runtime::new(ProviderRegistry::new(), Arc::new(MapSecretProvider::new()));
+        let res = rt.run(&parent_pkg, RunOptions::default()).await.unwrap();
+        assert_eq!(res.outputs["status"], json!("ok"));
+        assert_eq!(res.outputs["ok"], json!(true));
+    }
+
+    #[tokio::test]
     async fn mock_introspect_is_redacted() {
         let tmp = tempfile::tempdir().unwrap();
         let manifest = r#"

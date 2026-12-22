@@ -45,23 +45,76 @@ pub(crate) fn resolve_harness_dir(target: Option<PathBuf>) -> Result<PathBuf> {
 
 pub(crate) fn resolve_harness_dir_from(cwd: &Path, target: Option<PathBuf>) -> Result<PathBuf> {
     match target {
-        None => find_enclosing_harness(cwd)
-            .or_else(|| sole_workspace_harness(cwd))
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "no harness found in `{}` (expected `manifest.yaml` and `harness.lua`); pass a harness path or run `lazyhand new`\n\n{}",
-                    cwd.display(),
-                    onboard::missing_workspace_help_for(cwd)
-                )
-            }),
+        None => {
+            if let Some(dir) = find_enclosing_harness(cwd) {
+                return Ok(dir);
+            }
+            if Workspace::discover(cwd).is_some() {
+                return default_workspace_harness(cwd);
+            }
+            bail!(
+                "no harness found in `{}` (expected `manifest.yaml` and `harness.lua`); pass a harness path or run `lazyhand new`\n\n{}",
+                cwd.display(),
+                onboard::missing_workspace_help_for(cwd)
+            )
+        }
         Some(raw) => resolve_named_harness(cwd, &raw),
     }
 }
 
-fn sole_workspace_harness(start: &Path) -> Option<PathBuf> {
-    let workspace = Workspace::discover(start)?;
-    let members = workspace.members().ok()?;
-    (members.len() == 1).then(|| members[0].dir.clone())
+fn default_workspace_harness(start: &Path) -> Result<PathBuf> {
+    let workspace = Workspace::discover(start).ok_or_else(|| {
+        anyhow::anyhow!(
+            "no harness found in `{}` (expected `manifest.yaml` and `harness.lua`); pass a harness path or run `lazyhand new`",
+            start.display()
+        )
+    })?;
+    let members = workspace.members().map_err(anyhow::Error::msg)?;
+    let default = workspace.config().map_err(anyhow::Error::msg)?.default;
+    if let Some(name) = default
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        lazyhand_format::validate_harness_name(name).map_err(anyhow::Error::msg)?;
+        if let Some(member) = members.iter().find(|member| member.name == name) {
+            return Ok(member.dir.clone());
+        }
+        let known: Vec<&str> = members.iter().map(|member| member.name.as_str()).collect();
+        bail!(
+            "workspace default harness `{name}` was not found (known workspace harnesses: {})",
+            if known.is_empty() {
+                "none".to_string()
+            } else {
+                known.join(", ")
+            }
+        );
+    }
+    match members.as_slice() {
+        [member] => Ok(member.dir.clone()),
+        [] => bail!(
+            "no harnesses registered in workspace `{}`; pass a harness path or run `lazyhand new`",
+            workspace.root
+        ),
+        _ => {
+            let known: Vec<&str> = members.iter().map(|member| member.name.as_str()).collect();
+            bail!(
+                "several harnesses in workspace `{}`: {}. Pass a harness name, for example `lazyhand check {}`, or set `[workspace].default`",
+                workspace.root,
+                known.join(", "),
+                known[0]
+            )
+        }
+    }
+}
+
+fn is_workspace_root(path: &Path) -> bool {
+    let Ok(path) = path.canonicalize() else {
+        return false;
+    };
+    Workspace::discover(&path).is_some_and(|workspace| {
+        workspace.root.as_std_path().canonicalize().ok().as_ref() == Some(&path)
+    })
 }
 
 /// `lazyhand run [target] [value]`.
@@ -86,16 +139,16 @@ pub(crate) fn resolve_run_invocation(
             positional_value: Some(second.to_string()),
         }),
         (Some(first), None) => {
-            if let Some(dir) = try_resolve_harness_target(cwd, first)? {
+            if let Some(found) = try_resolve_harness_target(cwd, first)? {
                 return Ok(RunInvocation {
-                    dir,
+                    dir: resolve_existing_target(found)?,
                     positional_value: None,
                 });
             }
             let dir = if is_harness_dir(cwd) {
                 cwd.to_path_buf()
-            } else if let Some(dir) = sole_workspace_harness(cwd) {
-                dir
+            } else if is_workspace_root(cwd) {
+                default_workspace_harness(cwd)?
             } else {
                 bail!(
                     "`{}` is not a harness, so `{first}` is not an input (declared inputs: none). Pass a harness path or member, or `--input name=value` inside a harness that declares one input.",
@@ -141,15 +194,19 @@ fn try_resolve_harness_target(cwd: &Path, raw: &str) -> Result<Option<PathBuf>> 
     Ok(None)
 }
 
+fn resolve_existing_target(found: PathBuf) -> Result<PathBuf> {
+    if is_harness_dir(&found) {
+        return Ok(found);
+    }
+    if is_workspace_root(&found) {
+        return default_workspace_harness(&found);
+    }
+    Ok(found)
+}
+
 fn resolve_named_harness(cwd: &Path, raw: &Path) -> Result<PathBuf> {
     if let Some(found) = try_resolve_harness_target(cwd, &raw.to_string_lossy())? {
-        if is_harness_dir(&found) {
-            return Ok(found);
-        }
-        if let Some(dir) = sole_workspace_harness(&found) {
-            return Ok(dir);
-        }
-        return Ok(found);
+        return resolve_existing_target(found);
     }
     let name = raw.to_string_lossy();
     let trimmed = name.trim();
@@ -329,6 +386,53 @@ mod tests {
             &by_project,
             &nested_only.path().join("harnesses/demo")
         ));
+        std::fs::write(nested_only.path().join("notes"), "x").unwrap();
+        let explicit =
+            resolve_harness_dir_from(nested_only.path(), Some(nested_only.path().join("notes")))
+                .unwrap();
+        assert!(same_dir(&explicit, &nested_only.path().join("notes")));
+        let dotted =
+            resolve_run_invocation(nested_only.path(), Some("."), Some("check git status"))
+                .unwrap();
+        assert!(same_dir(
+            &dotted.dir,
+            &nested_only.path().join("harnesses/demo")
+        ));
+
+        write_harness(&nested_only.path().join("harnesses/other"), "other", &[]);
+        let several = resolve_harness_dir_from(nested_only.path(), None).unwrap_err();
+        assert!(
+            several.to_string().contains("several harnesses"),
+            "{several}"
+        );
+        assert!(several.to_string().contains("demo"), "{several}");
+        assert!(several.to_string().contains("other"), "{several}");
+        assert!(
+            !several.to_string().contains("no Lazyhand workspace"),
+            "{several}"
+        );
+        std::fs::write(
+            nested_only.path().join("lazyhand.toml"),
+            "[workspace]\nharnesses = [\"harnesses/*\"]\ndefault = \"demo\"\n",
+        )
+        .unwrap();
+        let chosen = resolve_harness_dir_from(nested_only.path(), None).unwrap();
+        assert!(same_dir(
+            &chosen,
+            &nested_only.path().join("harnesses/demo")
+        ));
+        std::fs::write(
+            nested_only.path().join("lazyhand.toml"),
+            "[workspace]\nharnesses = [\"harnesses/*\"]\ndefault = \"missing\"\n",
+        )
+        .unwrap();
+        let unknown = resolve_harness_dir_from(nested_only.path(), None).unwrap_err();
+        assert!(
+            unknown
+                .to_string()
+                .contains("workspace default harness `missing` was not found"),
+            "{unknown}"
+        );
 
         let by_name = resolve_run_invocation(&root, Some("demo"), None).unwrap();
         assert!(same_dir(&by_name.dir, &demo));

@@ -998,7 +998,8 @@ fn cli_new_scaffolds_project_harness_and_passes_check_test_and_overwrite_guard()
         .stdout(predicate::str::contains("13 passed, 0 failed"))
         .stdout(predicate::str::contains(
             "lazyhand run \"check git status\"",
-        ));
+        ))
+        .stdout(predicate::str::contains("harness: workspace"));
 
     assert!(ws.join("lazyhand.toml").is_file());
     let init_toml = std::fs::read_to_string(ws.join("lazyhand.toml")).unwrap();
@@ -1010,6 +1011,7 @@ fn cli_new_scaffolds_project_harness_and_passes_check_test_and_overwrite_guard()
         init_toml.contains("harnesses = [\"harnesses/*\"]"),
         "{init_toml}"
     );
+    assert!(init_toml.contains("default = \"workspace\""), "{init_toml}");
     assert!(!init_toml.contains("\".\""), "{init_toml}");
     let harness = ws.join("harnesses/workspace");
     assert!(harness.join("manifest.yaml").is_file());
@@ -1070,6 +1072,18 @@ fn cli_new_scaffolds_project_harness_and_passes_check_test_and_overwrite_guard()
         "{manifest}"
     );
     assert!(manifest.contains("name: workspace"), "{manifest}");
+    assert!(
+        manifest.contains("$schema=../../manifest.schema.json"),
+        "{manifest}"
+    );
+    assert!(
+        harness
+            .join("../../manifest.schema.json")
+            .canonicalize()
+            .unwrap()
+            .ends_with("manifest.schema.json")
+    );
+    assert!(ws.join("manifest.schema.json").is_file());
     assert!(manifest.contains("default: ollama"), "{manifest}");
 
     AssertCommand::new(lazyhand_bin())
@@ -1186,8 +1200,28 @@ fn cli_cwd_resolution_nested_subfolder_root_and_outside_error() {
         .current_dir(&ws)
         .args(["check"])
         .assert()
-        .failure()
-        .stderr(predicate::str::contains("manifest.yaml"));
+        .success()
+        .stdout(predicate::str::contains("OK (0 errors, 0 warnings)"));
+    AssertCommand::new(lazyhand_bin())
+        .current_dir(&ws)
+        .args(["check", "."])
+        .assert()
+        .success();
+    std::fs::write(ws.join("notes"), "x").unwrap();
+    for args in [
+        ["check", "notes"].as_slice(),
+        ["test", "notes"].as_slice(),
+        ["check", "lazyhand.toml"].as_slice(),
+        ["graph", "notes"].as_slice(),
+        ["check", "runs"].as_slice(),
+        ["check", "harnesses"].as_slice(),
+    ] {
+        AssertCommand::new(lazyhand_bin())
+            .current_dir(&ws)
+            .args(args)
+            .assert()
+            .failure();
+    }
 
     for dir in [&project_harness, &root_sub, &nested, &nested_sub] {
         AssertCommand::new(lazyhand_bin())
@@ -1929,6 +1963,34 @@ fn cli_new_rejects_unusable_project_names_and_sanitizes_others() {
     let manifest =
         std::fs::read_to_string(spaced.join("harnesses/My-Project/manifest.yaml")).unwrap();
     assert!(manifest.contains("name: My-Project"), "{manifest}");
+
+    let cafe = tmp.path().join("café");
+    AssertCommand::new(lazyhand_bin())
+        .env("LAZYHAND_CONFIG_DIR", &config)
+        .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
+        .args([
+            "new",
+            cafe.to_str().unwrap(),
+            "--template",
+            "bare",
+            "--no-lsp",
+            "--non-interactive",
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("harness: caf"));
+    assert!(cafe.join("harnesses/caf/manifest.yaml").is_file());
+
+    let hebrew = tmp.path().join("שלום");
+    AssertCommand::new(lazyhand_bin())
+        .env("LAZYHAND_CONFIG_DIR", &config)
+        .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
+        .args(["new", hebrew.to_str().unwrap(), "--no-lsp"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "cannot derive a valid harness name",
+        ));
 }
 
 #[test]
@@ -1975,6 +2037,12 @@ fn cli_legacy_top_level_root_harness_still_checks_and_lists() {
         .assert()
         .success()
         .stdout(predicate::str::contains("root"));
+    std::fs::write(ws.join("notes"), "x").unwrap();
+    AssertCommand::new(lazyhand_bin())
+        .current_dir(&ws)
+        .args(["check", "notes"])
+        .assert()
+        .failure();
 }
 
 #[test]
@@ -2018,4 +2086,68 @@ fn cli_new_project_runs_the_single_harness_by_name_and_from_the_project_folder()
         .args(["run", "bare-run", "--no-tui", "--input", "task=hi"])
         .assert()
         .success();
+}
+
+#[test]
+fn cli_promoted_draft_can_be_run_from_the_project_harness() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let ws = tmp.path().join("evolve");
+    AssertCommand::new(lazyhand_bin())
+        .env("LAZYHAND_CONFIG_DIR", &config)
+        .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
+        .args(["new", ws.to_str().unwrap(), "--no-lsp", "--non-interactive"])
+        .assert()
+        .success();
+
+    write_simple_harness(&ws.join("_drafts/specialist"), "specialist");
+    AssertCommand::new(lazyhand_bin())
+        .current_dir(&ws)
+        .args(["harness", "promote", "specialist", "--yes"])
+        .assert()
+        .success();
+
+    AssertCommand::new(lazyhand_bin())
+        .current_dir(&ws)
+        .args(["check"])
+        .assert()
+        .success();
+    AssertCommand::new(lazyhand_bin())
+        .current_dir(&ws)
+        .args(["test"])
+        .assert()
+        .success();
+    AssertCommand::new(lazyhand_bin())
+        .current_dir(&ws)
+        .args(["graph"])
+        .assert()
+        .success();
+
+    let parent = ws.join("harnesses/evolve");
+    std::fs::write(
+        parent.join("harness.lua"),
+        "function harness.main()\n  local child = harness.run(\"specialist\", {})\n  return { result = child.output, delegated_to = \"specialist\", draft_created = \"\", next_step = child.status }\nend\n",
+    )
+    .unwrap();
+
+    let output = AssertCommand::new(lazyhand_bin())
+        .current_dir(&ws)
+        .args(["run", "--no-tui", "--input", "task=delegate"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let stdout = String::from_utf8(output).unwrap();
+    assert!(stdout.contains("specialist"), "{stdout}");
+    assert!(!stdout.contains("outside allowed folders"), "{stdout}");
+
+    let promoted = std::fs::read_to_string(ws.join("harnesses/specialist/manifest.yaml")).unwrap();
+    if promoted.contains("$schema=") {
+        assert!(
+            ws.join("harnesses/specialist/../../manifest.schema.json")
+                .is_file()
+        );
+    }
 }

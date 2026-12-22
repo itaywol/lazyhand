@@ -368,6 +368,62 @@ async fn ambiguous_names_return_conflict_and_canonical_ids_run() {
 }
 
 #[tokio::test]
+async fn nested_harness_run_sees_the_workspace() {
+    let tmp = tempfile::tempdir().unwrap();
+    let workspace = tmp.path().join("ws");
+    std::fs::create_dir_all(workspace.join("harnesses")).unwrap();
+    std::fs::write(
+        workspace.join("lazyhand.toml"),
+        "[workspace]\nharnesses = [\"harnesses/*\"]\n",
+    )
+    .unwrap();
+    let project = workspace.join("harnesses/project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(
+        project.join("manifest.yaml"),
+        "schema: lazyhand/1\nname: project\nversion: 0.1.0\ngrants:\n  - action: introspect.workspace\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("harness.lua"),
+        "function harness.main()\n  local ws = introspect.workspace()\n  return { count = #ws.harnesses }\nend\n",
+    )
+    .unwrap();
+    let server = TestServer::start(bearer_spec(&[("local", workspace.as_path())], "")).await;
+    let started = server
+        .post("/v1/runs", &json!({"harness": "project", "inputs": {}}))
+        .await;
+    assert_eq!(started.status(), 202);
+    let started: Value = started.json().await.unwrap();
+    let id = started["id"].as_str().unwrap().to_string();
+    assert!(
+        wait_for(|| {
+            let server = &server;
+            let id = id.clone();
+            async move {
+                server
+                    .get(&format!("/v1/runs/{id}"))
+                    .await
+                    .json::<Value>()
+                    .await
+                    .unwrap()["status"]
+                    == "succeeded"
+            }
+        })
+        .await,
+        "nested harness run did not succeed"
+    );
+    let finished: Value = server
+        .get(&format!("/v1/runs/{id}"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(finished["outputs"]["count"], 1);
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn hot_reload_picks_up_added_and_edited_harnesses() {
     let tmp = tempfile::tempdir().unwrap();
     let workspace = tmp.path().join("ws");

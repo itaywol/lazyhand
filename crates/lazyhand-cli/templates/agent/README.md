@@ -4,5 +4,5 @@ This harness runs one `agent.run` on `task`. It may read files under `./`. Appro
 
 ```bash
 lazyhand check && lazyhand test
-lazyhand run "summarize README.md"
+lazyhand run "summarize the task"
 ```

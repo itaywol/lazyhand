@@ -625,10 +625,11 @@ pub(crate) async fn execute(args: NewArgs) -> Result<ExitCode> {
     }
 
     println!(
-        "Created {} project in `{}` (provider: {})",
+        "Created {} project in `{}` (provider: {}, harness: {})",
         template_name(template),
         args.dir.display(),
-        scaffold.alias
+        scaffold.alias,
+        harness_name
     );
 
     let harness_dir = args.dir.join(&harness_rel);
@@ -966,6 +967,13 @@ fn apply_harness_name(rel: &str, content: String, name: &str) -> String {
             "$schema=../../manifest.schema.json",
         );
     }
+    if rel == "lazyhand.toml" && !content.contains("\ndefault = ") {
+        content = content.replacen(
+            "promote_to = \"harnesses\"",
+            &format!("promote_to = \"harnesses\"\ndefault = \"{name}\""),
+            1,
+        );
+    }
     if rel == "harness.lua" {
         content = content.replace("item.name ~= \"root\"", &format!("item.name ~= \"{name}\""));
     }
@@ -1006,15 +1014,21 @@ fn sanitize_harness_name(raw: &str) -> Result<String> {
     let mut out = String::new();
     let mut pending_dash = false;
     for c in raw.chars() {
-        if c.is_ascii_alphanumeric() || c == '_' {
-            if pending_dash && !out.is_empty() {
+        if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+            if pending_dash && !out.is_empty() && !out.ends_with('-') {
                 out.push('-');
             }
             out.push(c);
             pending_dash = false;
-        } else if !out.is_empty() {
+        } else {
             pending_dash = true;
         }
+    }
+    while out.starts_with('-') {
+        out.remove(0);
+    }
+    while out.ends_with('-') {
+        out.pop();
     }
     if out.len() > 128 {
         out.truncate(128);
@@ -1148,6 +1162,13 @@ mod tests {
         );
         assert_eq!(sanitize_harness_name("My Project").unwrap(), "My-Project");
         assert_eq!(sanitize_harness_name("a__b").unwrap(), "a__b");
+        assert_eq!(sanitize_harness_name("café").unwrap(), "caf");
+        assert_eq!(sanitize_harness_name("root").unwrap(), "root");
+        let hebrew = sanitize_harness_name("שלום").unwrap_err().to_string();
+        assert!(
+            hebrew.contains("cannot derive a valid harness name"),
+            "{hebrew}"
+        );
         let err = sanitize_harness_name("!!!").unwrap_err().to_string();
         assert!(err.contains("cannot derive a valid harness name"), "{err}");
         assert!(err.contains("!!!"), "{err}");

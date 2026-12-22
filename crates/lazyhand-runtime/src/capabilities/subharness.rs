@@ -130,11 +130,7 @@ async fn run_child(
                 return result_table(lua, "denied", JsonValue::Null, "", &[], Some(err));
             }
         };
-    if let Err(err) = cx
-        .policy
-        .enforcer()
-        .check_path(&child_dir, AccessMode::Read)
-    {
+    if let Err(err) = check_harness_run_path(cx, &child_dir) {
         span.set_status(SpanStatus::Error);
         return result_table(
             lua,
@@ -399,6 +395,42 @@ fn parse_timeout(opts: Option<&Table>) -> mlua::Result<Option<DurationSpec>> {
     };
     let secs = opts.get::<Option<u64>>("timeout_sec")?;
     Ok(secs.map(|secs| DurationSpec(Duration::from_secs(secs))))
+}
+
+fn check_harness_run_path(cx: &CapabilityCx, child_dir: &Path) -> Result<(), String> {
+    if cx
+        .policy
+        .enforcer()
+        .check_path(child_dir, AccessMode::Read)
+        .is_ok()
+    {
+        return Ok(());
+    }
+    let Some(workspace) = cx.workspace.as_ref() else {
+        return cx
+            .policy
+            .enforcer()
+            .check_path(child_dir, AccessMode::Read)
+            .map_err(|err| err.to_string());
+    };
+    let child = dunce::canonicalize(child_dir).unwrap_or_else(|_| child_dir.to_path_buf());
+    for root in [workspace.harnesses_dir(), workspace.drafts_dir()] {
+        let root = dunce::canonicalize(&root).unwrap_or(root);
+        if child.starts_with(&root) {
+            return Ok(());
+        }
+    }
+    if workspace.members().ok().is_some_and(|members| {
+        members.iter().any(|member| {
+            dunce::canonicalize(&member.dir).unwrap_or_else(|_| member.dir.clone()) == child
+        })
+    }) {
+        return Ok(());
+    }
+    cx.policy
+        .enforcer()
+        .check_path(child_dir, AccessMode::Read)
+        .map_err(|err| err.to_string())
 }
 
 pub(crate) fn resolve_harness_target(

@@ -53,6 +53,18 @@ Configure the model provider, API key, and editor hints for this machine.
 .TP
 .B new
 Create a project.
+The harness is written under
+.I harnesses/
+and named from the project directory.
+Other characters become
+.BR \- ,
+then leading and trailing
+.B \-
+are removed.
+.B new
+prints the harness name.
+.B [workspace].default
+selects that harness from the project folder.
 .TP
 .B completions
 Print or install shell completions.
