@@ -5,17 +5,21 @@ use crate::commands::completions::CompletionsArgs;
 use crate::commands::grants::GrantsArgs;
 use crate::commands::graph::GraphArgs;
 use crate::commands::harness::HarnessArgs;
+#[cfg(feature = "setup")]
 use crate::commands::init::InitArgs;
 use crate::commands::init_lsp::InitLspArgs;
 use crate::commands::mcp::McpArgs;
 use crate::commands::new::NewArgs;
 use crate::commands::providers::ProvidersArgs;
+#[cfg(feature = "repl")]
 use crate::commands::repl::ReplArgs;
 use crate::commands::run::RunArgs;
+#[cfg(feature = "setup")]
 use crate::commands::setup::SetupArgs;
 use crate::commands::spec::SpecArgs;
 use crate::commands::test::TestArgs;
 use crate::commands::trace::TraceArgs;
+#[cfg(feature = "tui")]
 use crate::commands::tui::TuiArgs;
 
 #[derive(Parser)]
@@ -32,6 +36,7 @@ pub struct Cli {
 #[derive(Subcommand)]
 pub(crate) enum Commands {
     /// Configure the model provider, API key, and editor hints for this machine.
+    #[cfg(feature = "setup")]
     Init(InitArgs),
 
     /// Create a project from a built-in template.
@@ -41,12 +46,14 @@ pub(crate) enum Commands {
     Completions(CompletionsArgs),
 
     /// Install editor support, or report what is already set up.
+    #[cfg(feature = "setup")]
     Setup(SetupArgs),
 
     /// Validate manifest.yaml, prompts, require() modules, and Lua syntax without executing the harness.
     Check(CheckArgs),
 
     /// Explore workspace harnesses, run workflows, and review drafts and traces.
+    #[cfg(feature = "tui")]
     Tui(TuiArgs),
 
     /// Write a workflow graph, optionally projected from a recorded run.
@@ -62,6 +69,7 @@ pub(crate) enum Commands {
     Trace(TraceArgs),
 
     /// Interactive Lua REPL loaded with the harness environment in dry-run mode.
+    #[cfg(feature = "repl")]
     Repl(ReplArgs),
 
     /// Inspect and diagnose configured model providers.
@@ -84,4 +92,22 @@ pub(crate) enum Commands {
 
     /// Pin or inspect MCP tool contracts.
     Mcp(McpArgs),
+}
+
+/// Feature that must be enabled to include `command`, when this build left it out.
+pub(crate) fn excluded_feature(command: &str) -> Option<&'static str> {
+    match command {
+        #[cfg(not(feature = "setup"))]
+        "init" | "setup" => Some("setup"),
+        #[cfg(not(feature = "tui"))]
+        "tui" => Some("tui"),
+        #[cfg(not(feature = "repl"))]
+        "repl" => Some("repl"),
+        _ => None,
+    }
+}
+
+pub fn excluded_command_message(command: &str) -> Option<String> {
+    excluded_feature(command)
+        .map(|feature| crate::commands::feature_excluded(command, feature).to_string())
 }

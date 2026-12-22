@@ -17,6 +17,7 @@ fn isolated(root: &std::path::Path) -> AssertCommand {
     cmd
 }
 
+#[cfg(feature = "setup")]
 fn vscode_settings(root: &std::path::Path) -> PathBuf {
     let config = if cfg!(target_os = "macos") {
         root.join("home/Library/Application Support")
@@ -75,14 +76,17 @@ fn completions_print_install_protect_and_uninstall() {
         .stdout(predicate::str::contains("fpath=("));
     assert!(zsh.is_file());
     assert!(root.join("xdg/lazyhand/completions-receipt.json").is_file());
-    isolated(root)
-        .args(["setup", "status"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("zsh: installed"))
-        .stdout(predicate::str::contains("editors:"))
-        .stdout(predicate::str::contains("lua-language-server:"))
-        .stdout(predicate::str::contains("schemas:"));
+    #[cfg(feature = "setup")]
+    {
+        isolated(root)
+            .args(["setup", "status"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("zsh: installed"))
+            .stdout(predicate::str::contains("editors:"))
+            .stdout(predicate::str::contains("lua-language-server:"))
+            .stdout(predicate::str::contains("schemas:"));
+    }
 
     std::fs::write(&zsh, "user changed this file\n").unwrap();
     isolated(root)
@@ -138,6 +142,7 @@ fn powershell_install_keeps_profile_lines_outside_the_block() {
     assert!(!root.join("xdg/lazyhand/lazyhand.ps1").exists());
 }
 
+#[cfg(feature = "setup")]
 #[test]
 fn setup_editors_merge_jsonc_and_uninstall_only_managed_keys() {
     let tmp = tempfile::tempdir().unwrap();
@@ -265,6 +270,7 @@ fn setup_editors_merge_jsonc_and_uninstall_only_managed_keys() {
     assert!(!restored.contains("evenBetterToml"), "{restored}");
 }
 
+#[cfg(feature = "setup")]
 #[test]
 fn setup_print_lsp_workspace_and_noninteractive_init_new() {
     let tmp = tempfile::tempdir().unwrap();
@@ -388,6 +394,7 @@ fn setup_print_lsp_workspace_and_noninteractive_init_new() {
     assert!(!vscode_settings(root).exists());
 }
 
+#[cfg(feature = "setup")]
 fn spawn_ok() -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();

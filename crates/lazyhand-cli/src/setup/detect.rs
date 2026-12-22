@@ -1,3 +1,5 @@
+#![cfg_attr(not(feature = "setup"), allow(dead_code))]
+
 use std::path::{Path, PathBuf};
 
 use clap::ValueEnum;
@@ -12,6 +14,7 @@ pub(crate) enum ShellKind {
 }
 
 impl ShellKind {
+    #[cfg(feature = "setup")]
     pub(crate) const ALL: [Self; 4] = [Self::Bash, Self::Zsh, Self::Fish, Self::Powershell];
 
     pub(crate) fn as_str(self) -> &'static str {

@@ -1,8 +1,10 @@
 use std::ffi::OsStr;
 use std::io::IsTerminal;
-use std::sync::OnceLock;
 
+#[cfg(feature = "tui")]
 use ratatui::text::{Line, Text};
+#[cfg(feature = "tui")]
+use std::sync::OnceLock;
 
 const FRAMES: [&str; 4] = [
     include_str!("../../../assets/brand/ascii/frame1.txt"),
@@ -12,13 +14,17 @@ const FRAMES: [&str; 4] = [
 ];
 
 pub(crate) const WIDTH: u16 = 40;
+#[cfg(feature = "tui")]
 pub(crate) const HEIGHT: u16 = 17;
+#[cfg(feature = "tui")]
 pub(crate) const FRAME_MS: u128 = 330;
 
+#[cfg(feature = "tui")]
 pub(crate) fn frame_index(elapsed_ms: u128) -> usize {
     ((elapsed_ms / FRAME_MS) as usize) % FRAMES.len()
 }
 
+#[cfg(feature = "tui")]
 pub(crate) fn idle_mascot(width: u16, height: u16, elapsed_ms: u128) -> Option<Text<'static>> {
     if width >= WIDTH && height >= HEIGHT {
         Some(frame_text(frame_index(elapsed_ms)).clone())
@@ -59,8 +65,7 @@ pub fn maybe_print_help_mascot() {
         return;
     }
     let tty = std::io::stdout().is_terminal();
-    let width = crossterm::terminal::size().ok().map(|(cols, _)| cols);
-    if let Some(art) = help_mascot(tty, width) {
+    if let Some(art) = help_mascot(tty, terminal_columns()) {
         print!("{art}");
         if !art.ends_with('\n') {
             println!();
@@ -69,10 +74,24 @@ pub fn maybe_print_help_mascot() {
     }
 }
 
+#[cfg(feature = "tui")]
+fn terminal_columns() -> Option<u16> {
+    crossterm::terminal::size().ok().map(|(cols, _)| cols)
+}
+
+#[cfg(not(feature = "tui"))]
+fn terminal_columns() -> Option<u16> {
+    std::env::var("COLUMNS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+}
+
+#[cfg(feature = "tui")]
 fn parse_plain(art: &'static str) -> Text<'static> {
     Text::from(art.lines().map(Line::from).collect::<Vec<_>>())
 }
 
+#[cfg(feature = "tui")]
 fn frame_text(index: usize) -> &'static Text<'static> {
     static TEXT: [OnceLock<Text<'static>>; 4] = [
         OnceLock::new(),
@@ -87,6 +106,7 @@ fn frame_text(index: usize) -> &'static Text<'static> {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "tui")]
     fn assert_frame_dimensions(art: &'static str) {
         let lines: Vec<_> = art.lines().collect();
         assert_eq!(lines.len(), usize::from(HEIGHT));
@@ -105,6 +125,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "tui")]
     #[test]
     fn frames_keep_declared_dimensions() {
         for frame in FRAMES {
@@ -112,6 +133,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "tui")]
     #[test]
     fn frame_index_advances_and_wraps() {
         assert_eq!(frame_index(0), 0);
@@ -123,6 +145,7 @@ mod tests {
         assert_eq!(frame_index(FRAME_MS * 5), 1);
     }
 
+    #[cfg(feature = "tui")]
     #[test]
     fn idle_mascot_requires_a_40_by_17_pane() {
         assert!(idle_mascot(WIDTH, HEIGHT, 0).is_some());
