@@ -13,6 +13,8 @@ use crate::commands::init_lsp::InitLspArgs;
 use crate::commands::mcp::McpArgs;
 use crate::commands::new::NewArgs;
 use crate::commands::providers::ProvidersArgs;
+#[cfg(feature = "remote")]
+use crate::commands::remote::RemoteArgs;
 #[cfg(feature = "repl")]
 use crate::commands::repl::ReplArgs;
 use crate::commands::run::RunArgs;
@@ -68,6 +70,10 @@ pub(crate) enum Commands {
     /// Run a harness package.
     Run(RunArgs),
 
+    /// Call a running `lazyhand daemon`.
+    #[cfg(feature = "remote")]
+    Remote(RemoteArgs),
+
     /// Run tests/*.test.lua inside the embedded runtime with mocked capabilities.
     Test(TestArgs),
 
@@ -111,6 +117,8 @@ pub(crate) fn excluded_feature(command: &str) -> Option<&'static str> {
         "repl" => Some("repl"),
         #[cfg(not(feature = "daemon"))]
         "daemon" => Some("daemon"),
+        #[cfg(not(feature = "remote"))]
+        "remote" => Some("remote"),
         _ => None,
     }
 }

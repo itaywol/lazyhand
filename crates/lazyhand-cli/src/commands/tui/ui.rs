@@ -3,6 +3,7 @@ use super::{
     keymap::{self, Action},
     layout::{Focus, Regions},
     panes,
+    session::Link,
     theme::*,
 };
 use lazyhand_telemetry::GraphSnapshot;
@@ -11,11 +12,15 @@ use ratatui::widgets::{Paragraph, Wrap};
 
 pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
-    let spin = SPINNER[(app.clock.elapsed().as_millis() / 90) as usize % SPINNER.len()];
+    let spin = if app.workflow.frozen() {
+        '○'
+    } else {
+        SPINNER[(app.clock.elapsed().as_millis() / 90) as usize % SPINNER.len()]
+    };
     let mut footer = hints(app, area.width, false);
     let width = app.view.content_width(
         area.width,
-        app.catalog.workspace.is_some() && app.doc().is_none(),
+        app.catalog.shows_sidebar() && app.doc().is_none(),
         app.live.is_some(),
     );
     let graph = app.workflow.snapshot();
@@ -56,10 +61,13 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
         doc.draw(frame, regions.main);
     } else {
         if regions.activity.width > 0 {
+            let overview = app.overview_label();
             app.activity.draw(
                 frame,
                 regions.activity,
-                app.pkg.as_ref(),
+                overview
+                    .as_ref()
+                    .map(|(name, description)| (name.as_str(), description.as_deref())),
                 focus == Focus::Activity,
                 app.view.showing_details(),
                 app.clock.elapsed().as_millis(),
@@ -91,10 +99,8 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
         {
             footer = hints(app, area.width, true);
         }
-    } else if regions.dock.height > 0
-        && let Some(pkg) = &app.pkg
-    {
-        app.inputs.draw(frame, regions.dock, pkg);
+    } else if regions.dock.height > 0 && app.inputs.has_fields() {
+        app.inputs.draw(frame, regions.dock);
     }
     frame.render_widget(footer, regions.hints);
 }
@@ -107,8 +113,12 @@ fn hints(app: &App, width: u16, prompt_scrollable: bool) -> Paragraph<'static> {
     }
     let prompt = app.prompt().is_some();
     let mut line = Line::default();
-    if app.live.is_some() && !prompt {
-        line.spans.push(" ^C cancel  ".fg(ATTENTION));
+    if let Some(live) = &app.live {
+        line.spans.push(if live.owned {
+            " ^C cancel  ".fg(ATTENTION)
+        } else {
+            " ^C leave  ".fg(ATTENTION)
+        });
     }
     for binding in keymap::hints(app) {
         if (prompt || matches!(app.overlay, Some(super::app::Overlay::Node(_))))
@@ -164,10 +174,19 @@ fn header(
     if app.view.replay {
         head.push("  REPLAY".fg(ATTENTION));
     }
+    match app.link {
+        #[cfg(feature = "remote")]
+        Link::Connected => head.push("  connected".fg(ACCENT)),
+        #[cfg(feature = "remote")]
+        Link::Reconnecting => head.push("  reconnecting".fg(ATTENTION)),
+        Link::Local => {}
+    }
     let status = if app.loading.is_some() {
         format!("{spin} Loading")
     } else if let Some(live) = &app.live {
-        let state = if app.prompt().is_some() {
+        let state = if app.link.reconnecting() {
+            "reconnecting"
+        } else if app.prompt().is_some() {
             "Waiting"
         } else {
             &app.status
@@ -179,7 +198,7 @@ fn header(
     } else {
         app.status.clone()
     };
-    let color = if app.prompt().is_some() {
+    let color = if app.prompt().is_some() || app.link.reconnecting() {
         ATTENTION
     } else if status.to_lowercase().contains("error") {
         ERROR

@@ -232,7 +232,7 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
     }
     if canvas {
         keys.push(bind(Enter, InspectNode, "inspect node"));
-    } else if browse && app.pkg.is_some() && app.view.focus != Focus::Workflow {
+    } else if browse && app.runnable() && app.view.focus != Focus::Workflow {
         keys.push(bind(
             Enter,
             Run,
@@ -280,7 +280,7 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
     if browse && app.pkg.is_some() {
         keys.push(bind(Char('i'), Inspector, "inspector"));
     }
-    if !live && app.pkg.is_some() {
+    if !live && (app.pkg.is_some() || app.remote_selected()) {
         keys.push(bind(Char('h'), History, "run history"));
     }
     keys.extend(pages);
@@ -335,7 +335,19 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
         if app.catalog.items.len() > 1 {
             keys.push(bind(Char('x'), Target, "run another harness"));
         }
-        keys.push(bind(Char('r'), Reload, "reload workspace"));
+        if app.remote_selected() {
+            keys.push(bind(
+                Char('r'),
+                Run,
+                if app.inputs.has_fields() {
+                    "edit inputs"
+                } else {
+                    "run"
+                },
+            ));
+        } else {
+            keys.push(bind(Char('r'), Reload, "reload workspace"));
+        }
         if draft {
             keys.push(bind(Char('n'), Discard, "discard draft"));
         }

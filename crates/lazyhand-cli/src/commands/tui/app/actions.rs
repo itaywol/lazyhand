@@ -33,7 +33,11 @@ impl App {
             {
                 live.cancel.cancel();
                 self.overlay = None;
-                self.status = "Cancelling".into();
+                self.status = if live.owned {
+                    "Cancelling".into()
+                } else {
+                    "Leaving".into()
+                };
                 return Ok(Effect::None);
             }
             return Ok(Effect::Quit);
@@ -109,6 +113,15 @@ impl App {
 
     fn navigate(&mut self, action: Action) -> Result<Effect> {
         use Action::*;
+        if self.catalog.items.iter().any(|item| item.remote.is_some())
+            && matches!(
+                action,
+                Inspector | EditFile | Review | Promote | Discard | Target
+            )
+        {
+            self.notice = "Not available while connected to a daemon".into();
+            return Ok(Effect::None);
+        }
         match action {
             Back if self.doc().is_some() => self.overlay = None,
             Next | Previous if self.doc().is_some() => {
@@ -193,6 +206,37 @@ impl App {
                 });
             }
             Inspector | History => {
+                #[cfg(feature = "remote")]
+                if action == History
+                    && let Some(client) = self.remote.clone()
+                {
+                    let harness = self
+                        .catalog
+                        .selected()?
+                        .remote
+                        .as_ref()
+                        .context("not a remote harness")?
+                        .id
+                        .clone();
+                    self.load_async(async move {
+                        let mut runs = Vec::new();
+                        for record in client.runs().await? {
+                            if record.harness != harness {
+                                continue;
+                            }
+                            runs.push(catalog::Run {
+                                path: Default::default(),
+                                label: format!("{}  {}", record.status, record.id),
+                                summary: record.id.clone(),
+                                error: record.error,
+                                remote_id: Some(record.id),
+                            });
+                        }
+                        ensure!(!runs.is_empty(), "No daemon runs for {harness}");
+                        Ok(Loaded::Runs(runs))
+                    });
+                    return Ok(Effect::None);
+                }
                 let pkg = self.catalog.selected()?.load()?;
                 let catalog = Catalog::discover(pkg.root.as_std_path())?;
                 let provider = self.args.provider.clone();
@@ -270,6 +314,10 @@ impl App {
             }
             Menu::Runs(runs) => {
                 let run = &runs[choice];
+                #[cfg(feature = "remote")]
+                if let Some(id) = run.remote_id.clone() {
+                    return self.follow_remote(id).map(|()| Effect::None);
+                }
                 let events = read_events(&run.path)?;
                 self.workflow
                     .reset(Some(graph::load_graph(&item.load()?, true)?));

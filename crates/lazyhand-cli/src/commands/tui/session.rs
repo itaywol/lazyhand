@@ -9,6 +9,8 @@ use lazyhand_policy::{
     InteractionChannel, InteractionPayload, InteractionRequest, InteractionResponse,
 };
 use lazyhand_runtime::RunStatus;
+#[cfg(feature = "remote")]
+use lazyhand_telemetry::EventKind;
 use lazyhand_telemetry::{EventSink, TelemetryError, WorkflowEvent};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
@@ -16,14 +18,63 @@ use tokio_util::sync::CancellationToken;
 
 use crate::commands::run::{self, RunArgs};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Link {
+    Local,
+    #[cfg(feature = "remote")]
+    Connected,
+    #[cfg(feature = "remote")]
+    Reconnecting,
+}
+
+impl Link {
+    pub(super) fn reconnecting(self) -> bool {
+        match self {
+            #[cfg(feature = "remote")]
+            Self::Reconnecting => true,
+            _ => false,
+        }
+    }
+}
+
 pub(super) enum Update {
     Event(WorkflowEvent),
+    #[cfg(feature = "remote")]
+    Link(Link),
+    #[cfg(feature = "remote")]
+    Notice(String),
+    #[cfg(feature = "remote")]
+    Graph(lazyhand_format::WorkflowGraph),
+    #[cfg(feature = "remote")]
+    Reset,
     Prompt(
         Box<InteractionRequest>,
         oneshot::Sender<InteractionResponse>,
     ),
     Cancel(String),
-    Done(Result<(RunStatus, Option<String>)>),
+    #[cfg(feature = "remote")]
+    Left {
+        run_id: String,
+        still_running: bool,
+    },
+    Done(Result<RunDone>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RunDone {
+    pub status: RunStatus,
+    pub error: Option<String>,
+    pub interrupted: bool,
+}
+
+impl RunDone {
+    pub(super) fn local(status: RunStatus, error: Option<String>) -> Self {
+        Self {
+            status,
+            error,
+            interrupted: false,
+        }
+    }
 }
 
 struct Channel(mpsc::UnboundedSender<Update>);
@@ -69,6 +120,7 @@ pub(super) struct Live {
     pub cancel: CancellationToken,
     pub started: Instant,
     pub updates: mpsc::UnboundedReceiver<Update>,
+    pub owned: bool,
 }
 
 impl Live {
@@ -80,14 +132,254 @@ impl Live {
         tokio::spawn(async move {
             let result = run::interactive_run(&args, &pkg, inputs, token, channel.clone(), channel)
                 .await
-                .map(|r| (r.status, r.error));
+                .map(|r| RunDone::local(r.status, r.error));
             let _ = tx.send(Update::Done(result));
         });
         Self {
             cancel,
             started: Instant::now(),
             updates,
+            owned: true,
         }
+    }
+
+    #[cfg(feature = "remote")]
+    pub fn attach(
+        client: Arc<crate::remote::RemoteClient>,
+        harness: String,
+        inputs: IndexMap<String, Value>,
+    ) -> Self {
+        Self::drive(client, Some((harness, inputs)), None, true)
+    }
+
+    #[cfg(feature = "remote")]
+    pub fn follow(client: Arc<crate::remote::RemoteClient>, run_id: String) -> Self {
+        Self::drive(client, None, Some(run_id), false)
+    }
+
+    #[cfg(feature = "remote")]
+    fn drive(
+        client: Arc<crate::remote::RemoteClient>,
+        start: Option<(String, IndexMap<String, Value>)>,
+        run_id: Option<String>,
+        owned: bool,
+    ) -> Self {
+        let (tx, updates) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let token = cancel.clone();
+        tokio::spawn(async move {
+            drive_remote(client, start, run_id, owned, token, tx).await;
+        });
+        Self {
+            cancel,
+            started: Instant::now(),
+            updates,
+            owned,
+        }
+    }
+}
+
+#[cfg(feature = "remote")]
+async fn drive_remote(
+    client: Arc<crate::remote::RemoteClient>,
+    start: Option<(String, IndexMap<String, Value>)>,
+    existing: Option<String>,
+    owned: bool,
+    cancel: CancellationToken,
+    tx: mpsc::UnboundedSender<Update>,
+) {
+    use std::collections::HashSet;
+
+    use crate::remote::{DaemonEvent, FollowItem, response_body};
+
+    let (run_id, harness) = if let Some(run_id) = existing {
+        let harness = client
+            .run(&run_id)
+            .await
+            .ok()
+            .map(|record| record.harness)
+            .unwrap_or_default();
+        (run_id, harness)
+    } else {
+        let Some((harness, inputs)) = start else {
+            let _ = tx.send(Update::Done(Err(anyhow::anyhow!("missing remote run"))));
+            return;
+        };
+        let record = match client.start(&harness, inputs).await {
+            Ok(record) => record,
+            Err(err) => {
+                let _ = tx.send(Update::Done(Err(err)));
+                return;
+            }
+        };
+        (record.id, harness)
+    };
+    if !harness.is_empty() {
+        match client.graph(&harness).await {
+            Ok(graph) => {
+                let _ = tx.send(Update::Graph(graph));
+            }
+            Err(err) => {
+                let _ = tx.send(Update::Notice(format!(
+                    "workflow graph unavailable: {err:#}"
+                )));
+            }
+        }
+    }
+    let mut follow = client.follow(&run_id, cancel.clone());
+    let mut prompted = HashSet::new();
+    let mut open_prompt: Option<(String, bool)> = None;
+    loop {
+        if cancel.is_cancelled() {
+            finish_follow(&client, &run_id, owned, &tx).await;
+            return;
+        }
+        match follow.next().await {
+            Ok(None) => {
+                if cancel.is_cancelled() {
+                    finish_follow(&client, &run_id, owned, &tx).await;
+                    return;
+                }
+                let _ = tx.send(Update::Done(finish_from_record(&client, &run_id).await));
+                return;
+            }
+            Ok(Some(FollowItem::Connected)) => {
+                let _ = tx.send(Update::Link(Link::Connected));
+            }
+            Ok(Some(FollowItem::Reconnecting)) => {
+                let _ = tx.send(Update::Link(Link::Reconnecting));
+            }
+            Ok(Some(FollowItem::Event(event))) => match *event {
+                DaemonEvent::Workflow { event, .. } => {
+                    if let Some(request_id) = resolved_prompt_id(&event, open_prompt.as_ref()) {
+                        open_prompt = None;
+                        let _ = tx.send(Update::Cancel(request_id));
+                    }
+                    let finished = event.event == lazyhand_telemetry::EventKind::RunFinished
+                        && event.parent_span_id.is_none();
+                    let status = event
+                        .data
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or("failed")
+                        .to_string();
+                    let error = event
+                        .data
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .filter(|text| !text.is_empty())
+                        .map(str::to_string);
+                    let _ = tx.send(Update::Event(event));
+                    if finished {
+                        let _ = tx.send(Update::Done(Ok(finish_status(&status, error))));
+                        return;
+                    }
+                }
+                DaemonEvent::Interaction { data, .. } => {
+                    let Ok(request) = serde_json::from_value::<InteractionRequest>(data) else {
+                        continue;
+                    };
+                    let request_id = request.request_id.clone();
+                    if !prompted.insert(request_id.clone()) {
+                        continue;
+                    }
+                    let is_approval =
+                        matches!(request.payload, InteractionPayload::Approval { .. });
+                    open_prompt = Some((request_id.clone(), is_approval));
+                    let (reply_tx, reply_rx) = oneshot::channel();
+                    if tx
+                        .send(Update::Prompt(Box::new(request), reply_tx))
+                        .is_err()
+                    {
+                        return;
+                    }
+                    let client = Arc::clone(&client);
+                    let updates = tx.clone();
+                    tokio::spawn(async move {
+                        if let Ok(answer) = reply_rx.await
+                            && let Err(err) =
+                                client.answer(&request_id, &response_body(&answer)).await
+                        {
+                            let _ =
+                                updates.send(Update::Notice(format!("approval failed: {err:#}")));
+                        }
+                    });
+                }
+                DaemonEvent::Reset { .. } => {
+                    let _ = tx.send(Update::Reset);
+                }
+            },
+            Err(err) => {
+                let _ = tx.send(Update::Done(Err(err)));
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(feature = "remote")]
+fn resolved_prompt_id(event: &WorkflowEvent, open: Option<&(String, bool)>) -> Option<String> {
+    let (request_id, is_approval) = open?;
+    match event.event {
+        EventKind::InteractionResolved
+            if event.data.get("request_id").and_then(Value::as_str) == Some(request_id) =>
+        {
+            Some(request_id.clone())
+        }
+        EventKind::ApprovalResolved if *is_approval => Some(request_id.clone()),
+        EventKind::RunFinished if event.parent_span_id.is_none() => Some(request_id.clone()),
+        _ => None,
+    }
+}
+
+#[cfg(feature = "remote")]
+async fn finish_follow(
+    client: &crate::remote::RemoteClient,
+    run_id: &str,
+    owned: bool,
+    tx: &mpsc::UnboundedSender<Update>,
+) {
+    if owned {
+        finish_cancel(client, run_id).await;
+        let _ = tx.send(Update::Done(Ok(RunDone::local(RunStatus::Cancelled, None))));
+        return;
+    }
+    let still_running = client
+        .run(run_id)
+        .await
+        .map(|record| record.status == "running")
+        .unwrap_or(true);
+    let _ = tx.send(Update::Left {
+        run_id: run_id.to_string(),
+        still_running,
+    });
+}
+
+#[cfg(feature = "remote")]
+async fn finish_cancel(client: &crate::remote::RemoteClient, run_id: &str) {
+    let _ = tokio::time::timeout(Duration::from_secs(2), client.cancel(run_id)).await;
+}
+
+#[cfg(feature = "remote")]
+async fn finish_from_record(client: &crate::remote::RemoteClient, run_id: &str) -> Result<RunDone> {
+    match client.run(run_id).await {
+        Ok(record) => Ok(finish_status(&record.status, record.error)),
+        Err(err) => Err(err),
+    }
+}
+
+#[cfg(feature = "remote")]
+fn finish_status(status: &str, error: Option<String>) -> RunDone {
+    match status {
+        "succeeded" => RunDone::local(RunStatus::Ok, None),
+        "cancelled" => RunDone::local(RunStatus::Cancelled, error),
+        "interrupted" => RunDone {
+            status: RunStatus::Error,
+            error: error.or_else(|| Some("interrupted".into())),
+            interrupted: true,
+        },
+        "failed" => RunDone::local(RunStatus::Error, error.or_else(|| Some("failed".into()))),
+        other => RunDone::local(RunStatus::Error, error.or_else(|| Some(other.to_string()))),
     }
 }
 

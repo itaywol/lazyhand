@@ -1,4 +1,3 @@
-use lazyhand_format::HarnessPackage;
 use lazyhand_telemetry::{EventKind, WorkflowEvent};
 use ratatui::prelude::*;
 use serde_json::Value;
@@ -95,18 +94,17 @@ impl Activity {
         &mut self,
         frame: &mut Frame,
         area: Rect,
-        pkg: Option<&HarnessPackage>,
+        overview: Option<(&str, Option<&str>)>,
         focused: bool,
         detailed: bool,
         elapsed_ms: u128,
     ) {
         let mut lines = vec![];
         let title = if !self.has_run() {
-            if let Some(pkg) = pkg {
-                let manifest = &pkg.manifest;
-                lines.push(Line::from(manifest.name.as_str()).fg(ACCENT).bold());
-                if let Some(desc) = &pkg.manifest.description {
-                    lines.push(Line::from(desc.as_str()));
+            if let Some((name, description)) = overview {
+                lines.push(Line::from(name).fg(ACCENT).bold());
+                if let Some(description) = description {
+                    lines.push(Line::from(description));
                 }
             } else {
                 lines.push(Line::from("No harness loaded").fg(ATTENTION));

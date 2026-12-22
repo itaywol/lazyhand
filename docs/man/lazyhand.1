@@ -66,6 +66,17 @@ modules, and Lua syntax without executing the harness.
 .TP
 .B tui
 Explore workspace harnesses, run workflows, and review drafts and traces.
+.B \-\-connect \fIurl\fR
+attaches to a running
+.B lazyhand daemon
+instead of a local workspace.
+An empty catalog opens with an empty Harnesses pane.
+.B h
+follows an existing daemon run.
+Leaving an attached run does not cancel it.
+Ctrl-C on an attached run stops following.
+.B \-\-token \fIsecret\fR
+selects the bearer-token secret name.
 .TP
 .B graph
 Write a workflow graph, optionally projected from a recorded run.
@@ -75,6 +86,34 @@ tool calls appear as a nested subgraph.
 .TP
 .B run
 Run a harness package.
+.B \-\-remote \fIurl\fR
+runs
+.I harness_id
+on a daemon.
+A failed, cancelled, or interrupted run prints the error and exits nonzero.
+If the daemon stays unreachable, the client exits and prints
+.B lazyhand remote logs
+for that run.
+.B \-\-detach
+prints the run id without streaming.
+.B \-\-token \fIsecret\fR
+selects the bearer-token secret name.
+.TP
+.B remote
+Call a running daemon:
+.BR health ,
+.BR harnesses ,
+.BR runs ,
+.BR logs ,
+.BR cancel ,
+.BR approve ,
+and
+.B roots
+(list, add, remove, reload).
+.B logs
+stops when the run has finished, or after a prolonged daemon outage.
+.B \-\-url
+is the daemon base URL.
 .TP
 .B test
 Run
@@ -195,6 +234,7 @@ and release binaries, enable
 .BR setup ,
 .BR repl ,
 .BR daemon ,
+.BR remote ,
 .BR telegram ,
 and
 .BR onepassword .
@@ -217,6 +257,12 @@ includes
 .B daemon
 includes
 .BR daemon .
+.B remote
+includes
+.BR remote ,
+.BR run\ \-\-remote ,
+and
+.BR tui\ \-\-connect .
 .B telegram
 includes Telegram approval prompts.
 .B onepassword
@@ -249,6 +295,13 @@ Override the user config directory.
 .TP
 .B LAZYHAND_DISABLE_KEYCHAIN
 Skip the OS keychain and use the credentials file.
+.TP
+.B LAZYHAND_DAEMON_TOKEN
+Default secret name for the daemon bearer token used by
+.B \-\-connect
+and
+.BR \-\-remote .
+The value is never printed.
 .TP
 .B OP_SERVICE_ACCOUNT_TOKEN
 Headless credential for the

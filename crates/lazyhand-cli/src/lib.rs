@@ -2,6 +2,8 @@ mod brand;
 mod cli;
 mod commands;
 mod inputs;
+#[cfg(feature = "remote")]
+mod remote;
 mod runtime_setup;
 mod setup;
 mod trace_io;

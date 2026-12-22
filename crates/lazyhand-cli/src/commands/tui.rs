@@ -27,10 +27,45 @@ use catalog::Catalog;
 pub(crate) struct TuiArgs {
     /// Workspace, member, draft, or standalone harness directory.
     path: Option<PathBuf>,
+
+    /// Attach to a running `lazyhand daemon` and browse its harness catalog.
+    #[cfg(feature = "remote")]
+    #[arg(long, value_name = "URL", conflicts_with = "path")]
+    connect: Option<String>,
+
+    /// Secret name for the daemon bearer token. Used with `--connect`.
+    #[cfg(feature = "remote")]
+    #[arg(long, value_name = "SECRET", requires = "connect")]
+    token: Option<String>,
 }
 
-pub(super) fn execute(args: TuiArgs) -> Result<ExitCode> {
+pub(super) async fn execute(args: TuiArgs) -> Result<ExitCode> {
+    #[cfg(feature = "remote")]
+    if let Some(url) = args.connect.as_deref() {
+        return open_remote(url, args.token.as_deref()).await;
+    }
     open(args.path.as_deref().unwrap_or(Path::new(".")), None)
+}
+
+#[cfg(feature = "remote")]
+async fn open_remote(url: &str, token: Option<&str>) -> Result<ExitCode> {
+    let client = super::remote::connect(url, token).await?;
+    let harnesses = client.harnesses().await?;
+    let catalog = Catalog::remote(harnesses.iter().map(remote_meta).collect());
+    terminal::run(App::remote(catalog, std::sync::Arc::new(client)))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(feature = "remote")]
+fn remote_meta(harness: &crate::remote::RemoteHarness) -> catalog::RemoteMeta {
+    catalog::RemoteMeta {
+        id: harness.id.clone(),
+        name: harness.name.clone(),
+        description: harness.description.clone(),
+        quarantined: harness.trust == "quarantined",
+        load_error: harness.load_error.clone(),
+        inputs: harness.inputs.clone(),
+    }
 }
 
 pub(super) fn open(path: &Path, args: Option<RunArgs>) -> Result<ExitCode> {

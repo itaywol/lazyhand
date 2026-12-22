@@ -901,3 +901,753 @@ fn idle_overview_animates_the_braille_mascot_until_a_run_starts() {
         "{running}"
     );
 }
+
+#[cfg(all(feature = "remote", feature = "daemon"))]
+#[test]
+fn enter_and_r_launch_a_remote_harness_without_a_local_package() {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use lazyhand_daemon::DaemonOptions;
+    use lazyhand_secrets::{MapSecretProvider, Secret};
+
+    use super::catalog::RemoteMeta;
+    use super::keymap::{self, Action};
+
+    fn write_harness(dir: &Path, name: &str, inputs: &str, lua: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(
+            dir.join("manifest.yaml"),
+            format!(
+                "schema: lazyhand/1\nname: {name}\nversion: 0.1.0\ndescription: {name}\n{inputs}"
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.join("harness.lua"), lua).unwrap();
+    }
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        write_harness(
+            &root.join("quick"),
+            "quick",
+            "",
+            "function harness.main()\n  return { ok = true }\nend\n",
+        );
+        write_harness(
+            &root.join("ask"),
+            "ask",
+            "inputs:\n  note:\n    type: string\n    required: false\n",
+            "function harness.main()\n  return { ok = true }\nend\n",
+        );
+        let state = tmp.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let config = tmp.path().join("lazyhand.toml");
+        std::fs::write(
+            &config,
+            format!(
+                "[daemon]\nbind = \"127.0.0.1:0\"\nstate_dir = \"{}\"\nroots = [{{ id = \"local\", path = \"{}\" }}]\n",
+                state.display(),
+                root.display()
+            ),
+        )
+        .unwrap();
+        let daemon = lazyhand_daemon::serve(DaemonOptions {
+            config: Some(config),
+            bind: Some("127.0.0.1:0".into()),
+            secrets: Arc::new(MapSecretProvider::new()),
+            authenticators: Vec::new(),
+        })
+        .await
+        .unwrap();
+        let client = crate::remote::RemoteClient::new(
+            &format!("http://{}", daemon.addr()),
+            Some(Secret::new("unused")),
+        )
+        .unwrap();
+        let harnesses = client.harnesses().await.unwrap();
+        let metas: Vec<RemoteMeta> = harnesses
+            .into_iter()
+            .map(|harness| RemoteMeta {
+                id: harness.id,
+                name: harness.name,
+                description: harness.description,
+                quarantined: harness.trust == "quarantined",
+                load_error: harness.load_error,
+                inputs: harness.inputs,
+            })
+            .collect();
+        let quick = metas
+            .iter()
+            .find(|meta| meta.id == "local/quick")
+            .unwrap()
+            .clone();
+        let ask = metas
+            .iter()
+            .find(|meta| meta.id == "local/ask")
+            .unwrap()
+            .clone();
+        let ordered = vec![quick, ask];
+
+        let mut launched = App::remote(Catalog::remote(ordered.clone()), Arc::new(client.clone()));
+        assert!(launched.pkg.is_none());
+        let shown = render(&mut launched, 120, 30);
+        assert!(shown.contains("local/quick"), "{shown}");
+        assert!(!shown.contains("No harness loaded"), "{shown}");
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        assert_eq!(
+            keymap::resolve(&launched, key(KeyCode::Char('r'))),
+            Some(Action::Run)
+        );
+        assert_eq!(
+            keymap::resolve(&launched, key(KeyCode::Enter)),
+            Some(Action::Run)
+        );
+        press(&mut launched, KeyCode::Char('r'));
+        assert!(launched.live.is_some(), "r did not start the remote run");
+        assert_eq!(launched.status, "Running");
+
+        let mut by_enter = App::remote(Catalog::remote(ordered.clone()), Arc::new(client.clone()));
+        assert!(by_enter.pkg.is_none());
+        press(&mut by_enter, KeyCode::Enter);
+        assert!(
+            by_enter.live.is_some(),
+            "Enter did not start the remote run"
+        );
+
+        let mut form = App::remote(Catalog::remote(ordered), Arc::new(client));
+        press(&mut form, KeyCode::Down);
+        assert!(form.pkg.is_none());
+        assert!(form.inputs.has_fields());
+        press(&mut form, KeyCode::Enter);
+        assert!(
+            form.inputs.editing(),
+            "Enter should open the remote input form"
+        );
+        assert!(form.live.is_none());
+        daemon.shutdown().await.unwrap();
+    });
+}
+
+#[cfg(all(feature = "remote", feature = "daemon"))]
+#[test]
+fn remote_prompt_closes_when_answered_elsewhere_or_expired() {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use lazyhand_daemon::DaemonOptions;
+    use lazyhand_secrets::{MapSecretProvider, Secret};
+
+    use super::catalog::RemoteMeta;
+
+    fn write_harness(dir: &Path, name: &str, lua: &str, extra: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(
+            dir.join("manifest.yaml"),
+            format!(
+                "schema: lazyhand/1\nname: {name}\nversion: 0.1.0\ndescription: {name}\n{extra}"
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.join("harness.lua"), lua).unwrap();
+    }
+
+    async fn wait_for(app: &mut App, pred: impl Fn(&App) -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        while std::time::Instant::now() < deadline {
+            app.tick();
+            if pred(app) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        panic!("timed out waiting for remote TUI state: {}", app.notice);
+    }
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        write_harness(
+            &root.join("permit"),
+            "permit",
+            "function harness.main()\n  local access = permissions.request { action = \"fs.read\", path = \".\", reason = \"inspect\" }\n  return { status = access.status }\nend\n",
+            "approvals:\n  rules:\n    - action: fs.read\n      effect: ask\n",
+        );
+        write_harness(
+            &root.join("expire"),
+            "expire",
+            "function harness.main()\n  local reply = input.ask { prompt = \"Approve deploy?\", timeout = \"1s\" }\n  return { status = reply.status }\nend\n",
+            "",
+        );
+        let state = tmp.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let config = tmp.path().join("lazyhand.toml");
+        std::fs::write(
+            &config,
+            format!(
+                "[daemon]\nbind = \"127.0.0.1:0\"\nstate_dir = \"{}\"\nroots = [{{ id = \"local\", path = \"{}\" }}]\n",
+                state.display(),
+                root.display()
+            ),
+        )
+        .unwrap();
+        let daemon = lazyhand_daemon::serve(DaemonOptions {
+            config: Some(config),
+            bind: Some("127.0.0.1:0".into()),
+            secrets: Arc::new(MapSecretProvider::new()),
+            authenticators: Vec::new(),
+        })
+        .await
+        .unwrap();
+        let client = crate::remote::RemoteClient::new(
+            &format!("http://{}", daemon.addr()),
+            Some(Secret::new("unused")),
+        )
+        .unwrap();
+        let harnesses = client.harnesses().await.unwrap();
+        let metas: Vec<RemoteMeta> = harnesses
+            .into_iter()
+            .map(|harness| RemoteMeta {
+                id: harness.id,
+                name: harness.name,
+                description: harness.description,
+                quarantined: harness.trust == "quarantined",
+                load_error: harness.load_error,
+                inputs: harness.inputs,
+            })
+            .collect();
+
+        let mut answered = App::remote(Catalog::remote(metas.clone()), Arc::new(client.clone()));
+        let permit = answered
+            .catalog
+            .items
+            .iter()
+            .position(|item| item.name == "local/permit")
+            .expect("permit harness");
+        answered.select(permit);
+        press(&mut answered, KeyCode::Char('r'));
+        wait_for(&mut answered, |app| app.prompt().is_some()).await;
+        let pending = client.approvals().await.unwrap();
+        let request_id = pending[0].request_id.clone();
+        client
+            .answer(
+                &request_id,
+                &json!({"outcome":"approved","scope":"once"}),
+            )
+            .await
+            .unwrap();
+        wait_for(&mut answered, |app| app.prompt().is_none()).await;
+        press(&mut answered, KeyCode::Char('v'));
+        let shown = render(&mut answered, 110, 40);
+        assert!(shown.contains("via daemon"), "{shown}");
+
+        let mut expired = App::remote(Catalog::remote(metas), Arc::new(client));
+        let expire = expired
+            .catalog
+            .items
+            .iter()
+            .position(|item| item.name == "local/expire")
+            .expect("expire harness");
+        expired.select(expire);
+        press(&mut expired, KeyCode::Char('r'));
+        wait_for(&mut expired, |app| app.prompt().is_some()).await;
+        wait_for(&mut expired, |app| app.prompt().is_none()).await;
+        daemon.shutdown().await.unwrap();
+    });
+}
+
+#[cfg(all(feature = "remote", feature = "daemon"))]
+#[test]
+fn remote_harness_loads_the_daemon_workflow_graph() {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use lazyhand_daemon::DaemonOptions;
+    use lazyhand_secrets::{MapSecretProvider, Secret};
+
+    use super::catalog::RemoteMeta;
+
+    fn write_harness(dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(
+            dir.join("manifest.yaml"),
+            "schema: lazyhand/1\nname: graphy\nversion: 0.1.0\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("harness.lua"),
+            "function harness.main()\n  step(\"collect_data\", function() return true end)\nend\n",
+        )
+        .unwrap();
+    }
+
+    async fn wait_for(app: &mut App, mut pred: impl FnMut(&mut App) -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        while std::time::Instant::now() < deadline {
+            app.tick();
+            if pred(app) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        panic!("timed out waiting for remote graph: {}", app.notice);
+    }
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        write_harness(&root.join("graphy"));
+        let state = tmp.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let config = tmp.path().join("lazyhand.toml");
+        std::fs::write(
+            &config,
+            format!(
+                "[daemon]\nbind = \"127.0.0.1:0\"\nstate_dir = \"{}\"\nroots = [{{ id = \"local\", path = \"{}\" }}]\n",
+                state.display(),
+                root.display()
+            ),
+        )
+        .unwrap();
+        let daemon = lazyhand_daemon::serve(DaemonOptions {
+            config: Some(config),
+            bind: Some("127.0.0.1:0".into()),
+            secrets: Arc::new(MapSecretProvider::new()),
+            authenticators: Vec::new(),
+        })
+        .await
+        .unwrap();
+        let client = crate::remote::RemoteClient::new(
+            &format!("http://{}", daemon.addr()),
+            Some(Secret::new("unused")),
+        )
+        .unwrap();
+        let harnesses = client.harnesses().await.unwrap();
+        let metas: Vec<RemoteMeta> = harnesses
+            .into_iter()
+            .map(|harness| RemoteMeta {
+                id: harness.id,
+                name: harness.name,
+                description: harness.description,
+                quarantined: harness.trust == "quarantined",
+                load_error: harness.load_error,
+                inputs: harness.inputs,
+            })
+            .collect();
+        let mut app = App::remote(Catalog::remote(metas), Arc::new(client));
+        wait_for(&mut app, |app| {
+            app.workflow.snapshot().is_some_and(|snap| {
+                snap.nodes
+                    .iter()
+                    .any(|node| node.node.label.to_ascii_lowercase().contains("collect"))
+            })
+        })
+        .await;
+        daemon.shutdown().await.unwrap();
+    });
+}
+
+#[cfg(all(feature = "remote", feature = "daemon"))]
+#[test]
+fn remote_history_attaches_without_cancelling_on_leave() {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use crossterm::event::KeyCode;
+    use lazyhand_daemon::DaemonOptions;
+    use lazyhand_secrets::{MapSecretProvider, Secret};
+
+    use super::catalog::RemoteMeta;
+    use super::keymap::{self, Action};
+
+    fn write_harness(dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(
+            dir.join("manifest.yaml"),
+            "schema: lazyhand/1\nname: ask\nversion: 0.1.0\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("harness.lua"),
+            "function harness.main()\n  local reply = input.ask { prompt = \"Approve deploy?\", timeout = \"30s\" }\n  return { status = reply.status, value = reply.value }\nend\n",
+        )
+        .unwrap();
+    }
+
+    async fn wait_for(app: &mut App, pred: impl Fn(&App) -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        while std::time::Instant::now() < deadline {
+            app.tick();
+            if pred(app) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        panic!("timed out waiting for attached run: {}", app.notice);
+    }
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        write_harness(&root.join("ask"));
+        let state = tmp.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let config = tmp.path().join("lazyhand.toml");
+        std::fs::write(
+            &config,
+            format!(
+                "[daemon]\nbind = \"127.0.0.1:0\"\nstate_dir = \"{}\"\nroots = [{{ id = \"local\", path = \"{}\" }}]\n",
+                state.display(),
+                root.display()
+            ),
+        )
+        .unwrap();
+        let daemon = lazyhand_daemon::serve(DaemonOptions {
+            config: Some(config),
+            bind: Some("127.0.0.1:0".into()),
+            secrets: Arc::new(MapSecretProvider::new()),
+            authenticators: Vec::new(),
+        })
+        .await
+        .unwrap();
+        let client = crate::remote::RemoteClient::new(
+            &format!("http://{}", daemon.addr()),
+            Some(Secret::new("unused")),
+        )
+        .unwrap();
+        let started = client.start("local/ask", Default::default()).await.unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        while client.approvals().await.unwrap().is_empty() {
+            if std::time::Instant::now() >= deadline {
+                panic!("prompt did not open");
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        let harnesses = client.harnesses().await.unwrap();
+        let metas: Vec<RemoteMeta> = harnesses
+            .into_iter()
+            .map(|harness| RemoteMeta {
+                id: harness.id,
+                name: harness.name,
+                description: harness.description,
+                quarantined: harness.trust == "quarantined",
+                load_error: harness.load_error,
+                inputs: harness.inputs,
+            })
+            .collect();
+        let mut app = App::remote(Catalog::remote(metas), Arc::new(client.clone()));
+        let key = crossterm::event::KeyEvent::new(
+            KeyCode::Char('h'),
+            crossterm::event::KeyModifiers::NONE,
+        );
+        assert_eq!(keymap::resolve(&app, key), Some(Action::History));
+        press(&mut app, KeyCode::Char('h'));
+        wait_for(&mut app, |app| app.picker().is_some()).await;
+        press(&mut app, KeyCode::Enter);
+        wait_for(&mut app, |app| app.prompt().is_some()).await;
+        assert!(app.live.is_some());
+        let footer = render(&mut app, 120, 30);
+        assert!(footer.contains("^C leave"), "{footer}");
+        assert!(!footer.contains("^C cancel"), "{footer}");
+        send(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('c'), crossterm::event::KeyModifiers::CONTROL),
+        );
+        wait_for(&mut app, |app| app.live.is_none()).await;
+        assert_eq!(app.status, "Left run");
+        assert!(
+            app.notice.contains("Stopped following") && app.notice.contains("still running"),
+            "{}",
+            app.notice
+        );
+        let record = client.run(&started.id).await.unwrap();
+        assert_eq!(record.status, "running", "{record:?}");
+        assert!(app.workflow.frozen());
+        let snapshot = app.workflow.snapshot().expect("snapshot");
+        assert!(
+            snapshot.nodes.iter().any(|node| {
+                matches!(
+                    node.status,
+                    lazyhand_telemetry::NodeStatus::Running
+                        | lazyhand_telemetry::NodeStatus::WaitingInput
+                        | lazyhand_telemetry::NodeStatus::WaitingApproval
+                )
+            }),
+            "{snapshot:?}"
+        );
+        assert!(
+            snapshot
+                .nodes
+                .iter()
+                .all(|node| node.status != lazyhand_telemetry::NodeStatus::Error),
+            "{snapshot:?}"
+        );
+        assert!(
+            snapshot.nodes.iter().all(|node| {
+                node.node.kind != lazyhand_format::NodeKind::Exit
+                    || node.status != lazyhand_telemetry::NodeStatus::Ok
+            }),
+            "{snapshot:?}"
+        );
+        daemon.shutdown().await.unwrap();
+    });
+}
+
+#[cfg(feature = "remote")]
+#[test]
+fn remote_reset_does_not_reapply_activity() {
+    use lazyhand_telemetry::{EventKind, WorkflowEvent};
+
+    let catalog = Catalog::remote(vec![super::catalog::RemoteMeta {
+        id: "local/demo".into(),
+        name: "demo".into(),
+        description: None,
+        quarantined: false,
+        load_error: None,
+        inputs: json!({}),
+    }]);
+    let mut app = App::new(catalog, None);
+    let event = WorkflowEvent {
+        event: EventKind::OutputMessage,
+        data: json!({"message": "once-only"}),
+        v: 1,
+        seq: 1,
+        ts_ms: 1,
+        parent_span_id: None,
+        run_id: "run".into(),
+        trace_id: "trace".into(),
+        span_id: "span".into(),
+    };
+    app.workflow.apply(&event);
+    app.activity.event(&event);
+    app.apply_remote_reset();
+    app.workflow.apply(&event);
+    app.activity.event(&event);
+    let shown = render(&mut app, 100, 30);
+    assert_eq!(shown.matches("once-only").count(), 1, "{shown}");
+}
+
+#[cfg(feature = "remote")]
+#[test]
+fn empty_remote_catalog_opens_with_an_overview_hint() {
+    let mut app = App::new(Catalog::remote(Vec::new()), None);
+    let shown = render(&mut app, 120, 30);
+    assert!(shown.contains("Harnesses"), "{shown}");
+    assert!(shown.contains("Empty catalog"), "{shown}");
+    assert!(
+        shown.contains("Add a harness root, then reload."),
+        "{shown}"
+    );
+    assert!(!shown.contains("Empty workspace"), "{shown}");
+    assert!(!shown.contains("No harness loaded"), "{shown}");
+    assert_eq!(app.status, "Empty catalog");
+}
+
+#[test]
+fn cancelled_and_interrupted_runs_settle_the_workflow_graph() {
+    use lazyhand_telemetry::{EventKind, NodeStatus, WorkflowEvent};
+
+    fn started(app: &mut App) {
+        app.workflow.apply(&WorkflowEvent {
+            v: 1,
+            seq: 1,
+            ts_ms: 1,
+            trace_id: "trace".into(),
+            run_id: "run".into(),
+            span_id: "root".into(),
+            parent_span_id: None,
+            event: EventKind::RunStarted,
+            data: json!({}),
+        });
+        app.workflow.apply(&WorkflowEvent {
+            v: 1,
+            seq: 2,
+            ts_ms: 2,
+            trace_id: "trace".into(),
+            run_id: "run".into(),
+            span_id: "step".into(),
+            parent_span_id: Some("root".into()),
+            event: EventKind::StepStarted,
+            data: json!({"name":"collect"}),
+        });
+    }
+
+    fn assert_settled(app: &mut App, label: &str) {
+        let snapshot = app.workflow.snapshot().expect("snapshot");
+        let step = snapshot
+            .nodes
+            .iter()
+            .find(|node| node.node.kind == lazyhand_format::NodeKind::Step)
+            .unwrap_or_else(|| panic!("{label}: missing collect node {snapshot:?}"));
+        let exit = snapshot
+            .nodes
+            .iter()
+            .find(|node| node.node.kind == lazyhand_format::NodeKind::Exit)
+            .unwrap();
+        assert_eq!(step.status, NodeStatus::Error, "{label}: {snapshot:?}");
+        assert_eq!(exit.status, NodeStatus::Error, "{label}: {snapshot:?}");
+        assert!(
+            snapshot
+                .nodes
+                .iter()
+                .all(|node| node.status != NodeStatus::Running),
+            "{label}: {snapshot:?}"
+        );
+        let shown = render(app, 120, 30);
+        assert!(shown.contains('✗'), "{label}: {shown}");
+    }
+
+    let (_tmp, mut cancelled) = fixture();
+    started(&mut cancelled);
+    cancelled.workflow.finish_root("cancelled");
+    assert_settled(&mut cancelled, "cancelled");
+
+    let (_tmp, mut interrupted) = fixture();
+    started(&mut interrupted);
+    interrupted.workflow.apply(&WorkflowEvent {
+        v: 1,
+        seq: 3,
+        ts_ms: 3,
+        trace_id: "trace".into(),
+        run_id: "run".into(),
+        span_id: "root".into(),
+        parent_span_id: None,
+        event: EventKind::RunFinished,
+        data: json!({"status":"interrupted","error":"interrupted by daemon restart"}),
+    });
+    assert_settled(&mut interrupted, "interrupted");
+
+    let (_tmp, mut left) = fixture();
+    started(&mut left);
+    let snapshot = left.workflow.snapshot().expect("snapshot");
+    assert!(
+        snapshot
+            .nodes
+            .iter()
+            .any(|node| node.status == NodeStatus::Running),
+        "{snapshot:?}"
+    );
+}
+
+#[cfg(feature = "remote")]
+#[test]
+fn freezing_a_left_run_stops_the_graph_spinner() {
+    use lazyhand_telemetry::{EventKind, NodeStatus, WorkflowEvent};
+
+    let (_tmp, mut app) = fixture();
+    app.workflow.apply(&WorkflowEvent {
+        v: 1,
+        seq: 1,
+        ts_ms: 1,
+        trace_id: "trace".into(),
+        run_id: "run".into(),
+        span_id: "root".into(),
+        parent_span_id: None,
+        event: EventKind::RunStarted,
+        data: json!({}),
+    });
+    app.workflow.apply(&WorkflowEvent {
+        v: 1,
+        seq: 2,
+        ts_ms: 2,
+        trace_id: "trace".into(),
+        run_id: "run".into(),
+        span_id: "step".into(),
+        parent_span_id: Some("root".into()),
+        event: EventKind::StepStarted,
+        data: json!({"name":"collect"}),
+    });
+    let mark = |shown: &str| {
+        let idx = shown
+            .find("Collect data")
+            .unwrap_or_else(|| panic!("{shown}"));
+        shown[..idx]
+            .chars()
+            .rev()
+            .find(|ch| !ch.is_whitespace() && *ch != '│')
+            .unwrap_or_else(|| panic!("{shown}"))
+    };
+    let spinning = render(&mut app, 120, 30);
+    assert!(
+        ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧'].contains(&mark(&spinning)),
+        "{spinning}"
+    );
+    app.workflow.freeze();
+    let frozen = render(&mut app, 120, 30);
+    assert_eq!(mark(&frozen), '○', "{frozen}");
+    let snapshot = app.workflow.snapshot().expect("snapshot");
+    assert!(
+        snapshot
+            .nodes
+            .iter()
+            .any(|node| node.status == NodeStatus::Running),
+        "{snapshot:?}"
+    );
+    assert!(
+        snapshot
+            .nodes
+            .iter()
+            .all(|node| node.status != NodeStatus::Error),
+        "{snapshot:?}"
+    );
+}
+
+#[test]
+fn failed_run_with_interrupted_in_the_error_is_not_labeled_interrupted() {
+    use lazyhand_runtime::RunStatus;
+    use tokio::sync::mpsc;
+
+    use super::session::{Live, RunDone, Update};
+
+    let (_tmp, mut app) = fixture();
+    let (tx, updates) = mpsc::unbounded_channel();
+    app.live = Some(Live {
+        cancel: tokio_util::sync::CancellationToken::new(),
+        started: std::time::Instant::now(),
+        updates,
+        owned: true,
+    });
+    tx.send(Update::Done(Ok(RunDone {
+        status: RunStatus::Error,
+        error: Some("lua error: interrupted by user callback".into()),
+        interrupted: false,
+    })))
+    .unwrap();
+    app.tick();
+    assert_eq!(app.status, "Error");
+    assert_ne!(app.status, "Interrupted");
+
+    let (tx, updates) = mpsc::unbounded_channel();
+    app.live = Some(Live {
+        cancel: tokio_util::sync::CancellationToken::new(),
+        started: std::time::Instant::now(),
+        updates,
+        owned: true,
+    });
+    tx.send(Update::Done(Ok(RunDone {
+        status: RunStatus::Error,
+        error: Some("interrupted by daemon restart".into()),
+        interrupted: true,
+    })))
+    .unwrap();
+    app.tick();
+    assert_eq!(app.status, "Interrupted");
+}
