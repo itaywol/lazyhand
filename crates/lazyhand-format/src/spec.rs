@@ -95,7 +95,7 @@ questions:
 ---
 Review: {{ text }}"#
             .into(),
-        "Tool-free agent.run example (prompts/pick.md, manifest.yaml, harness.lua; see test_api for tests). Set providers.default to the workspace alias from introspect.policy().".into(),
+        "Tool-free agent.run example (prompts/pick.md, manifest.yaml, workflow.lua; see test_api for tests). Set providers.default to the workspace alias from introspect.policy().".into(),
         r#"---
 name: pick
 inputs: { notes: { type: array, required: true } }
@@ -116,7 +116,7 @@ providers: { default: alias, allow: [alias] }
 inputs: { notes: { type: array, required: true } }
 outputs: { urgent: { type: array }, reason: { type: string } }"#
             .into(),
-        r#"function harness.main(inputs)
+        r#"function workflow.main(inputs)
   local result = agent.run("pick", { inputs = { notes = inputs.notes } })
   if result.stop_reason ~= "finished" then error("pick: " .. tostring(result.stop_reason)) end
   return result.artifact
@@ -130,14 +130,14 @@ pub fn lazyhand_test_lines() -> Vec<String> {
     vec![
         "Use json.array() for [] in inputs and mock content; {} encodes as an object.".into(),
         "t.test(name, fn) — register a test case (do not use global test() or assert.equal)".into(),
-        "t.run(inputs?) -> outputs — runs harness.main in sandboxed test mode and populates t.calls, t.trace, t.checks, and t.history; a failed run still records them, then raises".into(),
+        "t.run(inputs?) -> outputs — runs workflow.main in sandboxed test mode and populates t.calls, t.trace, t.checks, and t.history; a failed run still records them, then raises".into(),
         "t.expect(actual):equals(v) | :not_equals(v) | :contains(s) | :is_true() | :is_false() | :is_nil() | :not_nil() | t.expect(fn):fails_with(substr?)".into(),
         "t.spans(name) -> spans from the last t.run with that name, in trace order".into(),
-        "t.calls.agent and t.calls.harness count those calls. t.history is { capability, target?, args?, inputs?, prompt? } after permission checks, redacted".into(),
+        "t.calls.agent and t.calls.workflow count those calls. t.history is { capability, target?, args?, inputs?, prompt? } after permission checks, redacted".into(),
         "t.mock.input(answer) — queue a string, boolean, { status, value? }, or list of answers for input.ask. Each t.run replays the queue in order; missing answers return unavailable. t.calls.input counts requests.".into(),
         "t.mock.judge(prompt, answers) — a question map is sticky; a list of maps is consumed one call at a time and the last repeats. Unknown question keys error when the prompt exists. noul value must be boolean true/false (not \"yes\"/\"no\")".into(),
         "t.mock.http({ method?, url? }, { status?, headers?, body? }) | t.mock.shell({ program, args? }, { exit_code?, stdout?, stderr? }) | t.mock.allow_real(\"shell\"|\"http\", enabled?) — unmocked shell and http fail unless allow_real".into(),
-        "t.mock.harness({ target? }, result) | t.mock.agent(prompt, { turns = { { content?, tool_calls?, finish? = \"stop\"|\"length\", error? } } }) — unknown prompt errors; finish \"length\" is the max_tokens limit fault | t.mock.introspect({ run?, spec?, workspace? }) | t.mock.mcp({ tools?, calls? }) | t.mock.drafts({ check?, test? }) | t.mock.approvals({ default = ..., [action] = ... })".into(),
+        "t.mock.workflow({ target? }, result) | t.mock.agent(prompt, { turns = { { content?, tool_calls?, finish? = \"stop\"|\"length\", error? } } }) — unknown prompt errors; finish \"length\" is the max_tokens limit fault | t.mock.introspect({ run?, spec?, workspace? }) | t.mock.mcp({ tools?, calls? }) | t.mock.drafts({ check?, test? }) | t.mock.approvals({ default = ..., [action] = ... })".into(),
         "json.validate(value, schema) -> true | false, errors — same conversion as json.encode; raises only when schema is invalid".into(),
         "t.fixture(rel_path) -> string | t.fs.read(path) -> string | t.fs.exists(path) -> boolean".into(),
         r#"-- tests/pick.test.lua (see prompt section)
@@ -397,7 +397,7 @@ fn required_set(obj: &Value) -> HashSet<&str> {
 
 fn workspace_layout() -> Value {
     json!({
-        "harnesses": "harnesses/<name>/",
+        "workflows": "workflows/<name>/",
         "drafts": "_drafts/<name>/",
         "runs": "runs/<run_id>.jsonl",
     })
@@ -420,8 +420,8 @@ pub fn api_spec_markdown() -> String {
     out.push_str(&API_SPEC_VERSION.to_string());
     out.push_str(").\n\n");
     out.push_str("## Workspace\n\n");
-    out.push_str("- `harnesses/<name>/` promoted harnesses\n");
-    out.push_str("- `_drafts/<name>/` staged harnesses\n");
+    out.push_str("- `workflows/<name>/` promoted workflows\n");
+    out.push_str("- `_drafts/<name>/` staged workflows\n");
     out.push_str("- `runs/<run_id>.jsonl` run traces\n\n");
     out.push_str("## Capabilities\n\n");
     out.push_str("| name | signature | notes |\n");

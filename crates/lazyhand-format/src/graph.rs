@@ -1,4 +1,4 @@
-//! Static control-flow graph of `harness.main`.
+//! Static control-flow graph of `workflow.main`.
 
 mod ast;
 mod build;
@@ -9,7 +9,5 @@ mod model;
 #[cfg(test)]
 mod tests;
 
-pub use build::{build_expanded_workflow_graph, build_workflow_graph};
-pub use model::{
-    EdgeKind, GraphEdge, GraphNode, GraphView, NodeKind, WORKFLOW_GRAPH_VERSION, WorkflowGraph,
-};
+pub use build::{build_expanded_graph, build_graph};
+pub use model::{EdgeKind, GRAPH_VERSION, Graph, GraphEdge, GraphNode, GraphView, NodeKind};

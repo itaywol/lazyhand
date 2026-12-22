@@ -253,7 +253,7 @@ fn summarize_span(span: &SpanRecord) -> String {
 
     match span.name.as_str() {
         "lazyhand.run" => {
-            push_kv(&mut parts, attrs, "harness.name", "harness");
+            push_kv(&mut parts, attrs, "workflow.name", "workflow");
             push_kv(&mut parts, attrs, "run.mode", "mode");
             push_kv(&mut parts, attrs, "strict_mode", "strict");
         }
@@ -372,7 +372,7 @@ mod tests {
         let run = span(
             "lazyhand.run",
             1200,
-            BTreeMap::from([("harness.name".into(), json!("root"))]),
+            BTreeMap::from([("workflow.name".into(), json!("root"))]),
         );
         let judge = span(
             "lazyhand.judge",

@@ -4,10 +4,10 @@ Guidance for coding agents working in this repo. Humans: see [CONTRIBUTING.md](.
 
 ## Repo map
 
-- `crates/lazyhand-cli` — `lazyhand` binary and commands (`init`, `new`, `check`, `test`, `run`, `tui`, `graph`, `harness`, `completions`, `setup`, `daemon`, …). `new` templates live in `templates/` and are embedded with `include_str!`. The workspace TUI is in `src/commands/tui/`. `daemon` is behind the `daemon` Cargo feature (on by default). A build without it hides the command and reports `daemon is not included in this build (rebuild with --features daemon)`.
-- `crates/lazyhand-daemon` — hot-loaded harness registry and the `lazyhand daemon` HTTP/SSE API.
+- `crates/lazyhand-cli` — `lazyhand` binary and commands (`init`, `new`, `check`, `test`, `run`, `tui`, `graph`, `workflow`, `completions`, `setup`, `daemon`, …). `new` templates live in `templates/` and are embedded with `include_str!`. The workspace TUI is in `src/commands/tui/`. `daemon` is behind the `daemon` Cargo feature (on by default). A build without it hides the command and reports `daemon is not included in this build (rebuild with --features daemon)`.
+- `crates/lazyhand-daemon` — hot-loaded workflow registry and the `lazyhand daemon` HTTP/SSE API.
 - `crates/lazyhand-runtime` — embedded Lua runtime (Lua 5.5 by default, `lua54` feature), capabilities, REPL, test runner
-- `crates/lazyhand-format` — `manifest.yaml`, `lazyhand.toml` workspace, prompts, overlays, workflow graph, `lazyhand spec`
+- `crates/lazyhand-format` — `manifest.yaml`, `lazyhand.toml` workspace, prompts, overlays, graph, `lazyhand spec`
 - `crates/lazyhand-policy` — permissions, grants, approvals, interactions, limits
 - `crates/lazyhand-channels` — remote approval channels (Telegram). Optional; the CLI `telegram` feature is on by default
 - `crates/lazyhand-providers` — model providers
@@ -15,7 +15,7 @@ Guidance for coding agents working in this repo. Humans: see [CONTRIBUTING.md](.
 - `crates/lazyhand-secrets` — secret resolution, keychain/file store, redaction
 - `crates/lazyhand-telemetry` — traces, events, graph projector, OpenTelemetry export
 - `crates/lazyhand-testkit` — helpers for Rust tests
-- `examples/ci-issue-triage` — recommendation-only GitHub issue triage workspace; the harness lives under `harnesses/ci-issue-triage/` and is run by `.github/workflows/issue-triage.yml`
+- `examples/ci-issue-triage` — recommendation-only GitHub issue triage workspace; the workflow lives under `workflows/ci-issue-triage/` and is run by `.github/workflows/issue-triage.yml`
 - `examples/templates` — symlink to `crates/lazyhand-cli/templates`
 - `lua/lazyhand.d.lua` — LuaLS typings; `lua/lazyhand/test.lua` — `require("lazyhand.test")`
 - `schema/manifest.schema.json`, `schema/lazyhand.toml.schema.json` — schemas copied by `init`, `new`, `init-lsp`, and `setup`
@@ -53,7 +53,7 @@ nix flake check
 
 - CLI flags and subcommands: `crates/lazyhand-cli/src/cli.rs` and `src/commands/`.
 - TUI: start in `crates/lazyhand-cli/src/commands/tui/`. Layout is `layout.rs` / `ui.rs`, keys are `keymap.rs`, behavior is `app/actions.rs`, panes are `panes/`. See [CONTRIBUTING.md](.github/CONTRIBUTING.md).
-- Templates: edit `crates/lazyhand-cli/templates/<name>/` and the matching `include_str!` lists in `src/commands/new.rs`. Harness files live under `harnesses/root/`; `lazyhand.toml`, `.gitignore`, and `README.md` stay at the template root. The default template is `self-evolving-workflow`.
+- Templates: edit `crates/lazyhand-cli/templates/<name>/` and the matching `include_str!` lists in `src/commands/new.rs`. Workflow files live under `workflows/root/`; `lazyhand.toml`, `.gitignore`, and `README.md` stay at the template root. The default template is `self-evolving-workflow`.
 - Manifest schema: keep `schema/manifest.schema.json` in sync with `generate_manifest_schema()` (`committed_manifest_schema_matches_generator`).
 - Lua API: update `lua/lazyhand.d.lua` with capability changes.
 - User-facing CLI or Lua behavior: update `docs/reference.md` and the matching man page in `docs/man/`.

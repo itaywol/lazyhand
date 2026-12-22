@@ -13,9 +13,9 @@ const SKIP_DIRS: &[&str] = &[
     "_drafts",
 ];
 
-/// Copy harness sources into `dest` and return a content hash of that snapshot.
+/// Copy workflow sources into `dest` and return a content hash of that snapshot.
 /// Symbolic links are skipped so a link inside a root cannot pull in files from outside it.
-pub fn snapshot_harness(src: &Path, dest: &Path) -> Result<String, String> {
+pub fn snapshot_workflow(src: &Path, dest: &Path) -> Result<String, String> {
     if dest.exists() {
         fs::remove_dir_all(dest)
             .map_err(|err| format!("failed to clear snapshot {}: {err}", dest.display()))?;
@@ -126,18 +126,18 @@ mod tests {
     #[test]
     fn snapshot_skips_symlinks_that_point_outside_the_root() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("harness");
+        let root = tmp.path().join("workflow");
         let outside = tmp.path().join("outside.txt");
         std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("harness.lua"), "ok").unwrap();
+        std::fs::write(root.join("workflow.lua"), "ok").unwrap();
         std::fs::write(&outside, "secret-from-outside").unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(&outside, root.join("leak.txt")).unwrap();
         #[cfg(windows)]
         std::os::windows::fs::symlink_file(&outside, root.join("leak.txt")).unwrap();
         let dest = tmp.path().join("snap");
-        snapshot_harness(&root, &dest).unwrap();
-        assert!(dest.join("harness.lua").is_file());
+        snapshot_workflow(&root, &dest).unwrap();
+        assert!(dest.join("workflow.lua").is_file());
         assert!(!dest.join("leak.txt").exists());
         let hashed = content_hash(&dest);
         assert!(!hashed.is_empty());

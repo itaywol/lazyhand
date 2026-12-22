@@ -10,7 +10,7 @@ use lazyhand_format::{
 };
 use lazyhand_policy::RecordedGrant;
 
-use crate::commands::resolve_harness_dir;
+use crate::commands::resolve_workflow_dir;
 
 #[derive(Args)]
 pub(crate) struct GrantsArgs {
@@ -26,10 +26,10 @@ pub(crate) enum GrantsCommand {
 
 #[derive(Args)]
 pub(crate) struct ApplyArgs {
-    /// Harness directory that receives the grants (defaults to the current directory if it is a harness).
+    /// Workflow directory that receives the grants (defaults to the current directory if it is a workflow).
     pub(crate) dir: Option<PathBuf>,
 
-    /// NDJSON workflow log containing `grant.proposed` events.
+    /// NDJSON graph log containing `grant.proposed` events.
     #[arg(long)]
     pub(crate) from_events: PathBuf,
 
@@ -61,7 +61,7 @@ pub(crate) fn execute(args: GrantsArgs) -> Result<std::process::ExitCode> {
 }
 
 fn apply(args: ApplyArgs) -> Result<std::process::ExitCode> {
-    let base_dir = resolve_harness_dir(args.dir)?;
+    let base_dir = resolve_workflow_dir(args.dir)?;
     let text = std::fs::read_to_string(&args.from_events)
         .with_context(|| format!("read {}", args.from_events.display()))?;
     let proposed = proposed_grants_from_jsonl(&text)?;
@@ -72,12 +72,12 @@ fn apply(args: ApplyArgs) -> Result<std::process::ExitCode> {
     let mut grouped: IndexMap<String, Vec<(GrantSpec, String, String)>> = IndexMap::new();
     for item in proposed {
         grouped
-            .entry(item.harness_dir)
+            .entry(item.workflow_dir)
             .or_default()
             .push((item.grant, item.reason, item.run_id));
     }
     for (dir, items) in grouped {
-        let root = harness_root(&base_dir, &dir);
+        let root = workflow_root(&base_dir, &dir);
         let mut grants = Vec::new();
         let mut reasons = Vec::new();
         let mut run_id = None;
@@ -114,11 +114,11 @@ fn apply(args: ApplyArgs) -> Result<std::process::ExitCode> {
     Ok(std::process::ExitCode::SUCCESS)
 }
 
-fn harness_root(top: &Path, harness_dir: &str) -> PathBuf {
-    if harness_dir.is_empty() || harness_dir == "." {
+fn workflow_root(top: &Path, workflow_dir: &str) -> PathBuf {
+    if workflow_dir.is_empty() || workflow_dir == "." {
         top.to_path_buf()
     } else {
-        top.join(harness_dir)
+        top.join(workflow_dir)
     }
 }
 
@@ -138,7 +138,7 @@ pub(crate) fn choose_persisted(grants: &[RecordedGrant]) -> Vec<GrantPersistRequ
             err,
             "  [{}] {} {} ({}) {}",
             idx + 1,
-            grant.harness,
+            grant.workflow,
             summarize_grant(grant),
             grant_source(grant),
             grant.reason
@@ -190,7 +190,7 @@ fn individual(grants: &[RecordedGrant]) -> Vec<GrantPersistRequest> {
         let _ = write!(
             err,
             "  {} {} — [k]eep / [o]verrides / [m]anifest: ",
-            grant.harness,
+            grant.workflow,
             summarize_grant(grant)
         );
         let _ = err.flush();
@@ -212,10 +212,10 @@ fn individual(grants: &[RecordedGrant]) -> Vec<GrantPersistRequest> {
 fn batches(grants: &[RecordedGrant], mode: GrantPersistMode) -> Vec<GrantPersistRequest> {
     let mut grouped: IndexMap<PathBuf, Vec<RecordedGrant>> = IndexMap::new();
     for grant in grants {
-        let root = if grant.harness_root.as_os_str().is_empty() {
+        let root = if grant.workflow_root.as_os_str().is_empty() {
             PathBuf::from(".")
         } else {
-            grant.harness_root.clone()
+            grant.workflow_root.clone()
         };
         grouped.entry(root).or_default().push(grant.clone());
     }

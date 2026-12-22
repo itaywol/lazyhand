@@ -33,7 +33,7 @@ fn help_lists_core_commands_and_only_compiled_optional_commands() {
         "completions",
         "init-lsp",
         "graph",
-        "harness",
+        "workflow",
     ] {
         assert!(help_lists(&help, name), "missing `{name}` in:\n{help}");
     }

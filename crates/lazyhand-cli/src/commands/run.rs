@@ -7,14 +7,14 @@ use anyhow::{Context, Result, bail};
 use camino::Utf8Path;
 use clap::{Args, ValueEnum};
 use indexmap::IndexMap;
-use lazyhand_format::{ApprovalsConfig, HarnessPackage, Workspace};
+use lazyhand_format::{ApprovalsConfig, WorkflowPackage, Workspace};
 use lazyhand_runtime::{
     DEFAULT_DEBOUNCE_MS, DryRunStubs, GrantPersistCallback, RunMode, RunOptions, RunResult,
     RunStatus, Runtime, start_debounced_watcher,
 };
 use lazyhand_telemetry::{
-    EventKind, EventSink, EventsTarget, JsonlEventSink, OtelGuard, TelemetryError, TraceTarget,
-    TtyProgressSink, WorkflowEvent, format_trace_summary_line, format_trace_tree, init_otlp_tracer,
+    EventKind, EventSink, EventsTarget, GraphEvent, JsonlEventSink, OtelGuard, TelemetryError,
+    TraceTarget, TtyProgressSink, format_trace_summary_line, format_trace_tree, init_otlp_tracer,
     init_stdout_otel_tracer,
 };
 use serde_json::Value;
@@ -40,13 +40,13 @@ pub(crate) struct RunArgs {
     #[arg(long)]
     pub(crate) no_tui: bool,
 
-    /// Harness path, workspace member, or the value for a harness with exactly one input.
-    /// An existing path or member name selects that harness. Otherwise the value fills that
-    /// input when the current directory is a harness that declares one (`lazyhand run "check git status"`).
+    /// Workflow path, workspace member, or the value for a workflow with exactly one input.
+    /// An existing path or member name selects that workflow. Otherwise the value fills that
+    /// input when the current directory is a workflow that declares one (`lazyhand run "check git status"`).
     #[arg(value_name = "TARGET_OR_VALUE")]
     pub(crate) target: Option<String>,
 
-    /// Value for the target harness when it declares exactly one input (`lazyhand run <target> <value>`).
+    /// Value for the target workflow when it declares exactly one input (`lazyhand run <target> <value>`).
     #[arg(value_name = "VALUE")]
     pub(crate) value: Option<String>,
 
@@ -86,7 +86,7 @@ pub(crate) struct RunArgs {
     #[arg(long, default_value = "none")]
     pub(crate) trace: String,
 
-    /// How to print the harness outputs. `text` is the run summary. `json` prints only the outputs object.
+    /// How to print the workflow outputs. `text` is the run summary. `json` prints only the outputs object.
     #[arg(long, value_enum, default_value_t = RunOutput::Text)]
     pub(crate) output: RunOutput,
 
@@ -102,7 +102,7 @@ pub(crate) struct RunArgs {
     #[arg(long)]
     pub(crate) no_strict: bool,
 
-    /// Reload and re-run whenever watched harness files change (cancels in-flight runs).
+    /// Reload and re-run whenever watched workflow files change (cancels in-flight runs).
     #[arg(long)]
     pub(crate) hot: bool,
 
@@ -110,7 +110,7 @@ pub(crate) struct RunArgs {
     #[arg(long)]
     pub(crate) no_clear: bool,
 
-    /// Workflow event stream: `none`, `jsonl` (stdout NDJSON), or `file:<path>`.
+    /// Graph event stream: `none`, `jsonl` (stdout NDJSON), or `file:<path>`.
     #[arg(long, default_value = "none")]
     pub(crate) events: String,
 
@@ -122,7 +122,7 @@ pub(crate) struct RunArgs {
     #[arg(long)]
     pub(crate) events_locals: bool,
 
-    /// Run a harness on a `lazyhand daemon` instead of this machine.
+    /// Run a workflow on a `lazyhand daemon` instead of this machine.
     #[cfg(feature = "remote")]
     #[arg(
         long,
@@ -225,8 +225,8 @@ pub(crate) async fn execute(args: RunArgs) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    let utf8 = Utf8Path::from_path(&dir).context("harness path is not UTF-8")?;
-    let pkg = HarnessPackage::load(utf8)?;
+    let utf8 = Utf8Path::from_path(&dir).context("workflow path is not UTF-8")?;
+    let pkg = WorkflowPackage::load(utf8)?;
     let cancel = spawn_ctrl_c_token();
 
     let res = execute_single_run(
@@ -250,7 +250,7 @@ pub(crate) async fn execute(args: RunArgs) -> Result<ExitCode> {
 pub(super) struct PlainOutput;
 
 impl EventSink for PlainOutput {
-    fn emit(&self, event: &WorkflowEvent) -> Result<(), TelemetryError> {
+    fn emit(&self, event: &GraphEvent) -> Result<(), TelemetryError> {
         if event.event == EventKind::OutputMessage
             && let Some(text) = event.data["message"].as_str()
         {
@@ -294,7 +294,7 @@ fn event_run_config(args: &RunArgs, plain: bool) -> Result<EventRunConfig> {
 async fn execute_single_run(
     args: &RunArgs,
     positional_value: Option<&str>,
-    pkg: HarnessPackage,
+    pkg: WorkflowPackage,
     cancel: CancellationToken,
     trace_target: &TraceTarget,
     events: &EventRunConfig,
@@ -335,7 +335,7 @@ async fn execute_single_run(
 #[cfg(feature = "tui")]
 pub(super) async fn interactive_run(
     args: &RunArgs,
-    pkg: &HarnessPackage,
+    pkg: &WorkflowPackage,
     inputs: IndexMap<String, Value>,
     cancel: CancellationToken,
     sink: Arc<dyn EventSink>,
@@ -353,7 +353,7 @@ pub(super) async fn interactive_run(
 
 async fn run_package(
     args: &RunArgs,
-    pkg: &HarnessPackage,
+    pkg: &WorkflowPackage,
     inputs: IndexMap<String, Value>,
     cancel: CancellationToken,
     events: &EventRunConfig,
@@ -470,7 +470,7 @@ fn configured_approvals(dir: &Path) -> Result<(ApprovalsConfig, PathBuf)> {
 fn assemble_inputs(
     raw_inputs: &[String],
     positional_value: Option<&str>,
-    pkg: &HarnessPackage,
+    pkg: &WorkflowPackage,
 ) -> Result<IndexMap<String, Value>> {
     let Some(value) = positional_value else {
         return parse_cli_inputs(raw_inputs, pkg);
@@ -562,7 +562,7 @@ fn write_run_summary(result: &RunResult, to_stderr: bool, output: RunOutput) -> 
 mod tests {
     use super::*;
 
-    fn package(name: &str, inputs: &str) -> (tempfile::TempDir, HarnessPackage) {
+    fn package(name: &str, inputs: &str) -> (tempfile::TempDir, WorkflowPackage) {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
             tmp.path().join("manifest.yaml"),
@@ -570,11 +570,11 @@ mod tests {
         )
         .unwrap();
         std::fs::write(
-            tmp.path().join("harness.lua"),
-            "function harness.main() return {} end\n",
+            tmp.path().join("workflow.lua"),
+            "function workflow.main() return {} end\n",
         )
         .unwrap();
-        let pkg = HarnessPackage::load(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
+        let pkg = WorkflowPackage::load(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
         (tmp, pkg)
     }
 

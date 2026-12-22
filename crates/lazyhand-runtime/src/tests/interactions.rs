@@ -18,11 +18,11 @@ fn runtime() -> Runtime {
 #[tokio::test]
 async fn input_mock_queues_typed_answers_and_resets_between_cases() {
     let root = tempfile::tempdir().unwrap();
-    let pkg = write_harness(
+    let pkg = write_workflow(
         root.path(),
         BASE,
         r#"
-function harness.main()
+function workflow.main()
   assert(io == nil)
   assert(not pcall(input.ask, { prompt = "invalid", type = "choice" }))
   assert(not pcall(input.ask, { prompt = "invalid", type = "confirm", default = "yes" }))
@@ -69,11 +69,11 @@ end)"#,
 #[tokio::test]
 async fn input_ui_is_independent_of_approval_routes_and_observes_nested_step_names() {
     let root = tempfile::tempdir().unwrap();
-    let pkg = write_harness(
+    let pkg = write_workflow(
         root.path(),
         &format!("{BASE}approvals:\n  rules:\n    - {{ action: fs.read, effect: ask }}\n"),
         r#"
-function harness.main()
+function workflow.main()
   return step("outer", function()
     local text = step("inner", function()
       return input.ask { prompt = "Who?", type = "text", secret = true }
@@ -183,15 +183,15 @@ async fn child_uses_redacted_ui_and_persists_only_its_approved_grant() {
     for target in [PersistTarget::Manifest, PersistTarget::Overrides] {
         let root = tempfile::tempdir().unwrap();
         let manifest = format!(
-            "{BASE}limits:\n  folders:\n    read: ['./']\ngrants:\n  - action: harness.run\n"
+            "{BASE}limits:\n  folders:\n    read: ['./']\ngrants:\n  - action: workflow.run\n"
         );
-        let pkg = write_harness(
+        let pkg = write_workflow(
             root.path(),
             &manifest,
             r#"
-function harness.main()
+function workflow.main()
   permissions.propose({action="fs.write"})
-  return harness.run("./child")
+  return workflow.run("./child")
 end"#,
             &[],
             &[
@@ -209,9 +209,9 @@ approvals:
 "#,
                 ),
                 (
-                    "child/harness.lua",
+                    "child/workflow.lua",
                     r#"
-function harness.main()
+function workflow.main()
   return step("review", function()
     local s = input.ask { prompt="Password", default="hidden answer", secret=true }
     assert(s.value == "hidden answer")
@@ -235,7 +235,7 @@ end"#,
                     event_sinks: vec![Arc::new(sink.clone())],
                     on_pending_grants: Some(Arc::new(|pending| {
                         assert_eq!(pending.len(), 1);
-                        assert_eq!(pending[0].harness, "interact");
+                        assert_eq!(pending[0].workflow, "interact");
                         vec![]
                     })),
                     ..Default::default()
@@ -342,11 +342,11 @@ impl InteractionChannel for Recording {
 #[tokio::test]
 async fn shared_prompt_lifecycle_finishes_expiry_and_cancel() {
     let root = tempfile::tempdir().unwrap();
-    let pkg = write_harness(
+    let pkg = write_workflow(
         root.path(),
         BASE,
         r#"
-function harness.main()
+function workflow.main()
   return input.ask {prompt="?", timeout="80ms"}
 end"#,
         &[],
@@ -425,11 +425,11 @@ impl InteractionChannel for Pending {
 #[tokio::test]
 async fn timeout_and_cancellation_close_interactions_without_using_default() {
     let root = tempfile::tempdir().unwrap();
-    let pkg = write_harness(
+    let pkg = write_workflow(
         root.path(),
         BASE,
         r#"
-function harness.main()
+function workflow.main()
   return input.ask {prompt="?", timeout="10ms", default="fallback", fallback_default=true}
 end"#,
         &[],
@@ -495,11 +495,11 @@ impl InteractionChannel for ReasonLog {
 #[tokio::test]
 async fn composite_channel_receives_the_redacted_request() {
     let root = tempfile::tempdir().unwrap();
-    let pkg = write_harness(
+    let pkg = write_workflow(
         root.path(),
         &format!("{BASE}approvals:\n  rules:\n    - {{ action: fs.read, effect: ask }}\n"),
         r#"
-function harness.main()
+function workflow.main()
   local text = input.ask { prompt = "Who?", type = "text", secret = true }
   local access = permissions.request { action = "fs.read", path = ".", reason = text.value }
   return { permission = access.status }
@@ -539,13 +539,13 @@ end"#,
 #[tokio::test]
 async fn resolved_events_name_the_answering_channel() {
     let root = tempfile::tempdir().unwrap();
-    let pkg = write_harness(
+    let pkg = write_workflow(
         root.path(),
         &format!(
             "{BASE}approvals:\n  default_channel: terminal\n  channels:\n    terminal:\n      type: terminal\n      timeout: 40ms\n  rules:\n    - {{ action: fs.read, effect: ask }}\n"
         ),
         r#"
-function harness.main()
+function workflow.main()
   local access = permissions.request { action="fs.read", path=".", reason="need" }
   local reply = input.ask { prompt="Ship?", type="choice", options={"north","south"}, timeout="200ms" }
   return { permission=access.status, choice=reply.value }

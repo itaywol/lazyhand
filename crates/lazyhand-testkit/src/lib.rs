@@ -2,31 +2,31 @@ use std::path::Path;
 use std::sync::Arc;
 
 use camino::Utf8Path;
-use lazyhand_format::HarnessPackage;
+use lazyhand_format::WorkflowPackage;
 use lazyhand_providers::ProviderRegistry;
 use lazyhand_runtime::{RunOptions, RunResult, Runtime};
 use lazyhand_secrets::MapSecretProvider;
 use lazyhand_telemetry::SpanRecord;
 use serde_json::Value;
 
-/// Builder for temporary on-disk harness packages in Rust integration tests.
+/// Builder for temporary on-disk workflow packages in Rust integration tests.
 #[derive(Default)]
-pub struct TempHarnessBuilder {
+pub struct TempWorkflowBuilder {
     manifest: String,
     lua: String,
     prompts: Vec<(String, String)>,
     files: Vec<(String, String)>,
 }
 
-pub struct TempHarness {
+pub struct TempWorkflow {
     dir: tempfile::TempDir,
 }
 
-impl TempHarness {
-    pub fn builder() -> TempHarnessBuilder {
-        TempHarnessBuilder {
-            manifest: "schema: lazyhand/1\nname: test-harness\nversion: 0.1.0\n".into(),
-            lua: "function harness.main(inputs)\n  return { ok = true }\nend\n".into(),
+impl TempWorkflow {
+    pub fn builder() -> TempWorkflowBuilder {
+        TempWorkflowBuilder {
+            manifest: "schema: lazyhand/1\nname: test-workflow\nversion: 0.1.0\n".into(),
+            lua: "function workflow.main(inputs)\n  return { ok = true }\nend\n".into(),
             prompts: Vec::new(),
             files: Vec::new(),
         }
@@ -36,13 +36,13 @@ impl TempHarness {
         self.dir.path()
     }
 
-    pub fn load(&self) -> HarnessPackage {
+    pub fn load(&self) -> WorkflowPackage {
         let p = Utf8Path::from_path(self.dir.path()).expect("tempdir is valid UTF-8");
-        HarnessPackage::load(p).expect("TempHarness should load cleanly")
+        WorkflowPackage::load(p).expect("TempWorkflow should load cleanly")
     }
 }
 
-impl TempHarnessBuilder {
+impl TempWorkflowBuilder {
     pub fn manifest(mut self, yaml: impl Into<String>) -> Self {
         self.manifest = yaml.into();
         self
@@ -63,10 +63,10 @@ impl TempHarnessBuilder {
         self
     }
 
-    pub fn build(self) -> TempHarness {
+    pub fn build(self) -> TempWorkflow {
         let dir = tempfile::tempdir().expect("create tempdir");
         std::fs::write(dir.path().join("manifest.yaml"), &self.manifest).unwrap();
-        std::fs::write(dir.path().join("harness.lua"), &self.lua).unwrap();
+        std::fs::write(dir.path().join("workflow.lua"), &self.lua).unwrap();
         if !self.prompts.is_empty() {
             std::fs::create_dir_all(dir.path().join("prompts")).unwrap();
             for (name, body) in &self.prompts {
@@ -80,7 +80,7 @@ impl TempHarnessBuilder {
             }
             std::fs::write(full, body).unwrap();
         }
-        TempHarness { dir }
+        TempWorkflow { dir }
     }
 }
 
@@ -148,16 +148,16 @@ impl<'a> SpanAssertion<'a> {
     }
 }
 
-/// Helper to run a `TempHarness` quickly with a provider registry and fake secrets.
-pub async fn run_temp_harness(
-    harness: &TempHarness,
+/// Helper to run a `TempWorkflow` quickly with a provider registry and fake secrets.
+pub async fn run_temp_workflow(
+    workflow: &TempWorkflow,
     providers: ProviderRegistry,
     secrets: FakeSecrets,
     opts: RunOptions,
 ) -> RunResult {
-    let pkg = harness.load();
+    let pkg = workflow.load();
     let rt = Runtime::new(providers, Arc::new(secrets));
-    rt.run(&pkg, opts).await.expect("harness run failed")
+    rt.run(&pkg, opts).await.expect("workflow run failed")
 }
 
 #[cfg(test)]
@@ -165,9 +165,9 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn empty_harness_runs_and_records_run_span() {
-        let h = TempHarness::builder().build();
-        let res = run_temp_harness(
+    async fn empty_workflow_runs_and_records_run_span() {
+        let h = TempWorkflow::builder().build();
+        let res = run_temp_workflow(
             &h,
             ProviderRegistry::new(),
             FakeSecrets::new(),
@@ -176,7 +176,7 @@ mod tests {
         .await;
         InMemoryTrace::from_result(&res)
             .assert_span("lazyhand.run")
-            .attr("harness.name", "test-harness")
+            .attr("workflow.name", "test-workflow")
             .attr("strict_mode", true)
             .count(1);
     }

@@ -6,16 +6,16 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use camino::Utf8Path;
 use clap::Args;
-use lazyhand_format::HarnessPackage;
+use lazyhand_format::WorkflowPackage;
 use lazyhand_runtime::Runtime;
 use lazyhand_telemetry::format_trace_tree;
 
-use crate::commands::resolve_harness_dir;
+use crate::commands::resolve_workflow_dir;
 use crate::runtime_setup::{build_provider_registry, host_secrets, parse_approval_channel};
 
 #[derive(Args)]
 pub(crate) struct ReplArgs {
-    /// Path to the harness folder (defaults to the current directory if it is a harness).
+    /// Path to the workflow folder (defaults to the current directory if it is a workflow).
     pub(crate) dir: Option<PathBuf>,
 
     /// Provider alias override.
@@ -32,9 +32,9 @@ pub(crate) struct ReplArgs {
 }
 
 pub(crate) async fn execute(args: ReplArgs) -> Result<ExitCode> {
-    let dir = resolve_harness_dir(args.dir)?;
-    let utf8 = Utf8Path::from_path(&dir).context("harness path is not UTF-8")?;
-    let pkg = HarnessPackage::load(utf8)?;
+    let dir = resolve_workflow_dir(args.dir)?;
+    let utf8 = Utf8Path::from_path(&dir).context("workflow path is not UTF-8")?;
+    let pkg = WorkflowPackage::load(utf8)?;
     let approval_channel = parse_approval_channel(&args.approve)?;
     let secrets = host_secrets()?;
     let providers = build_provider_registry(

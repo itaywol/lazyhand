@@ -33,8 +33,8 @@ pub(crate) struct RemoteArgs {
 enum RemoteCommand {
     /// Check `GET /v1/health`.
     Health,
-    /// List harnesses from `GET /v1/harnesses`.
-    Harnesses,
+    /// List workflows from `GET /v1/workflows`.
+    Workflows,
     /// List runs from `GET /v1/runs`.
     Runs,
     /// Stream events for one run.
@@ -67,7 +67,7 @@ enum RemoteCommand {
         #[arg(long)]
         value: Option<String>,
     },
-    /// List, add, remove, or reload harness roots.
+    /// List, add, remove, or reload workflow roots.
     Roots(RootsArgs),
 }
 
@@ -79,13 +79,13 @@ struct RootsArgs {
 
 #[derive(Subcommand)]
 enum RootsCommand {
-    /// List harness roots.
+    /// List workflow roots.
     List,
-    /// Add a runtime root and reload its harnesses.
+    /// Add a runtime root and reload its workflows.
     Add {
         /// Root id. Letters, numbers, `-`, and `_`.
         id: String,
-        /// Directory to watch. A workspace, a harness, or a directory of harnesses.
+        /// Directory to watch. A workspace, a workflow, or a directory of workflows.
         path: String,
         /// `trusted` or `quarantined`. Defaults to `trusted`.
         #[arg(long, value_enum)]
@@ -187,7 +187,7 @@ pub(crate) async fn execute(args: RemoteArgs) -> Result<ExitCode> {
     let client = connect(&args.url, args.token.as_deref()).await?;
     match args.command {
         RemoteCommand::Health => print_json(&client.health().await?)?,
-        RemoteCommand::Harnesses => print_json(&json!({ "harnesses": client.harnesses().await? }))?,
+        RemoteCommand::Workflows => print_json(&json!({ "workflows": client.workflows().await? }))?,
         RemoteCommand::Runs => print_json(&json!({ "runs": client.runs().await? }))?,
         RemoteCommand::Logs { run_id } => return logs(&client, &run_id).await,
         RemoteCommand::Cancel { run_id } => print_json(&client.cancel(&run_id).await?)?,
@@ -244,12 +244,12 @@ pub(crate) async fn execute_run(args: RunArgs) -> Result<ExitCode> {
         .remote
         .as_deref()
         .context("--remote requires a daemon url")?;
-    let harness = args
+    let workflow = args
         .target
         .as_deref()
-        .context("--remote requires a harness id")?;
+        .context("--remote requires a workflow id")?;
     let client = connect(url, args.token.as_deref()).await?;
-    let record = client.start(harness, parse_inputs(&args.inputs)?).await?;
+    let record = client.start(workflow, parse_inputs(&args.inputs)?).await?;
     if args.detach {
         println!("{}", record.id);
         return Ok(ExitCode::SUCCESS);
@@ -419,43 +419,34 @@ fn print_event(args: &RunArgs, event: &DaemonEvent) -> Result<()> {
         return Ok(());
     }
     match event {
-        DaemonEvent::Workflow {
-            event: workflow, ..
-        } => {
-            if workflow.event == EventKind::InteractionRequested {
-                let request_id = workflow
+        DaemonEvent::Workflow { event: graph, .. } => {
+            if graph.event == EventKind::InteractionRequested {
+                let request_id = graph
                     .data
                     .get("request_id")
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                println!("{} interaction.requested {request_id}", workflow.seq);
+                println!("{} interaction.requested {request_id}", graph.seq);
                 return Ok(());
             }
-            if let Some(line) = resolved_line(workflow) {
+            if let Some(line) = resolved_line(graph) {
                 println!("{line}");
                 return Ok(());
             }
-            let action = workflow
+            let action = graph
                 .data
                 .get("action")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            let status = workflow
+            let status = graph
                 .data
                 .get("status")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            println!(
-                "{} {} {action} {status}",
-                workflow.seq,
-                workflow.event.as_str()
-            );
-            if workflow.event == EventKind::RunFinished
-                && workflow.parent_span_id.is_none()
-                && let Some(outputs) = workflow
-                    .data
-                    .get("outputs")
-                    .filter(|value| !value.is_null())
+            println!("{} {} {action} {status}", graph.seq, graph.event.as_str());
+            if graph.event == EventKind::RunFinished
+                && graph.parent_span_id.is_none()
+                && let Some(outputs) = graph.data.get("outputs").filter(|value| !value.is_null())
             {
                 println!("{}", serde_json::to_string_pretty(outputs)?);
             }
@@ -473,19 +464,19 @@ fn print_event(args: &RunArgs, event: &DaemonEvent) -> Result<()> {
     Ok(())
 }
 
-fn resolved_line(workflow: &lazyhand_telemetry::WorkflowEvent) -> Option<String> {
-    let source = workflow
+fn resolved_line(graph: &lazyhand_telemetry::GraphEvent) -> Option<String> {
+    let source = graph
         .data
         .get("source")
         .and_then(Value::as_str)
         .filter(|source| !source.is_empty());
-    let label = match workflow.event {
-        EventKind::ApprovalResolved => workflow
+    let label = match graph.event {
+        EventKind::ApprovalResolved => graph
             .data
             .get("outcome")
             .and_then(Value::as_str)
             .unwrap_or("done"),
-        EventKind::InteractionResolved => workflow
+        EventKind::InteractionResolved => graph
             .data
             .get("status")
             .and_then(Value::as_str)
@@ -495,18 +486,16 @@ fn resolved_line(workflow: &lazyhand_telemetry::WorkflowEvent) -> Option<String>
     Some(match source {
         Some(source) => format!(
             "{} {} {label} via {source}",
-            workflow.seq,
-            workflow.event.as_str()
+            graph.seq,
+            graph.event.as_str()
         ),
-        None => format!("{} {} {label}", workflow.seq, workflow.event.as_str()),
+        None => format!("{} {} {label}", graph.seq, graph.event.as_str()),
     })
 }
 
 fn event_value(event: &DaemonEvent) -> Result<Value> {
     match event {
-        DaemonEvent::Workflow {
-            event: workflow, ..
-        } => Ok(serde_json::to_value(workflow)?),
+        DaemonEvent::Workflow { event: graph, .. } => Ok(serde_json::to_value(graph)?),
         DaemonEvent::Interaction { sse_id, data } => Ok(json!({
             "event": "interaction",
             "id": sse_id,
@@ -526,13 +515,13 @@ fn print_json(value: &impl serde::Serialize) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use lazyhand_telemetry::{EventKind, WorkflowEvent};
+    use lazyhand_telemetry::{EventKind, GraphEvent};
     use serde_json::json;
 
     use super::resolved_line;
 
-    fn event(kind: EventKind, data: serde_json::Value) -> WorkflowEvent {
-        WorkflowEvent {
+    fn event(kind: EventKind, data: serde_json::Value) -> GraphEvent {
+        GraphEvent {
             v: 1,
             seq: 4,
             trace_id: "trace".into(),

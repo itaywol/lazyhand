@@ -3,7 +3,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use lazyhand_telemetry::{EventKind, TelemetryError, WorkflowEvent};
+use lazyhand_telemetry::{EventKind, GraphEvent, TelemetryError};
 use serde_json::Value;
 use tokio::sync::broadcast;
 
@@ -24,9 +24,9 @@ pub struct LiveEvent {
     pub payload: Value,
 }
 
-/// Workflow event `seq` and a separate interaction frame must not share an SSE id.
+/// Graph event `seq` and a separate interaction frame must not share an SSE id.
 /// Interaction frames use `2*seq - 1` and the workflow frame uses `2*seq`.
-pub fn frames_for(event: &WorkflowEvent) -> Vec<LiveEvent> {
+pub fn frames_for(event: &GraphEvent) -> Vec<LiveEvent> {
     let workflow_id = event.seq.saturating_mul(2);
     let mut frames = Vec::new();
     if event.event == EventKind::InteractionRequested && workflow_id > 0 {
@@ -58,7 +58,7 @@ impl EventLog {
         }
     }
 
-    pub fn append(&self, event: &WorkflowEvent) -> Result<(), TelemetryError> {
+    pub fn append(&self, event: &GraphEvent) -> Result<(), TelemetryError> {
         let path = self.path(&event.run_id);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
@@ -75,7 +75,7 @@ impl EventLog {
         Ok(())
     }
 
-    pub fn read(&self, run_id: &str) -> Vec<WorkflowEvent> {
+    pub fn read(&self, run_id: &str) -> Vec<GraphEvent> {
         let Ok(text) = fs::read_to_string(self.path(run_id)) else {
             return Vec::new();
         };
@@ -137,7 +137,7 @@ mod tests {
 
     #[test]
     fn interaction_frames_do_not_reuse_the_workflow_id() {
-        let event = WorkflowEvent {
+        let event = GraphEvent {
             v: 1,
             seq: 4,
             ts_ms: 1,
@@ -156,7 +156,7 @@ mod tests {
         assert_eq!(frames[1].kind, LiveKind::Workflow);
         assert!(frames[0].id < frames[1].id);
 
-        let plain = WorkflowEvent {
+        let plain = GraphEvent {
             event: EventKind::RunStarted,
             seq: 1,
             data: json!({}),

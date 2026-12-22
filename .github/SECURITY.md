@@ -14,4 +14,4 @@ Lazyhand is pre-1.0. Only the latest `main` is supported.
 
 ## Scope
 
-Of particular interest: escapes from the permission, approval, or resource-limit model; secret leakage into traces or logs; and unsafe handling of harness or MCP input.
+Of particular interest: escapes from the permission, approval, or resource-limit model; secret leakage into traces or logs; and unsafe handling of workflow or MCP input.

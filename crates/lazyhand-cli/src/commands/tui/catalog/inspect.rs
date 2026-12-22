@@ -1,7 +1,7 @@
 use std::fmt::Write;
 
 use anyhow::Result;
-use lazyhand_format::{HarnessPackage, format_grant};
+use lazyhand_format::{WorkflowPackage, format_grant};
 use lazyhand_providers::UserConfig;
 use serde_json::Value;
 
@@ -24,13 +24,13 @@ fn settings(settings: &impl serde::Serialize) -> Result<String> {
 }
 
 pub fn inspect(
-    pkg: &HarnessPackage,
+    pkg: &WorkflowPackage,
     catalog: &Catalog,
     provider: Option<&str>,
 ) -> Result<Vec<(&'static str, String)>> {
     let m = &pkg.manifest;
     let overview = format!(
-        "{}  v{}\n{}\n\nHarness    {}\nWorkspace  {}\nLazyhand   v{}\n\nInputs     {}\nOutputs    {}\nStrict     {}",
+        "{}  v{}\n{}\n\nWorkflow    {}\nWorkspace  {}\nLazyhand   v{}\n\nInputs     {}\nOutputs    {}\nStrict     {}",
         m.name,
         m.version,
         m.description.as_deref().unwrap_or_default(),

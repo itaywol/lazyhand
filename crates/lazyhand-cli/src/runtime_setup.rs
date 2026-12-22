@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 
 use anyhow::{Context, Result};
 use lazyhand_format::{
-    ApprovalChannelSetting, HarnessPackage, SecretsConfig, Workspace, secret_chain_plan,
+    ApprovalChannelSetting, SecretsConfig, WorkflowPackage, Workspace, secret_chain_plan,
     secrets_from_toml,
 };
 use lazyhand_policy::{
@@ -135,14 +135,14 @@ fn read_secrets_file(path: &Path) -> Result<Option<SecretsConfig>> {
 }
 
 pub(crate) fn build_provider_registry(
-    harness_dir: &Path,
-    pkg: &HarnessPackage,
+    workflow_dir: &Path,
+    pkg: &WorkflowPackage,
     judge_fixtures: &Option<PathBuf>,
     record_judge: &Option<PathBuf>,
     secrets: Arc<dyn SecretProvider>,
 ) -> Result<ProviderRegistry> {
     let (user_cfg, _paths) =
-        UserConfig::load_with_defaults(Some(harness_dir)).map_err(|e| anyhow::anyhow!(e))?;
+        UserConfig::load_with_defaults(Some(workflow_dir)).map_err(|e| anyhow::anyhow!(e))?;
     let mut reg = ProviderRegistry::from_user_config(&user_cfg, secrets);
     if let Some(fix_dir) = judge_fixtures {
         let mut aliases = pkg.manifest.providers.allow.clone();

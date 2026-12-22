@@ -8,7 +8,7 @@ fn lazyhand_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_lazyhand"))
 }
 
-fn write_harness(dir: &Path) {
+fn write_workflow(dir: &Path) {
     std::fs::create_dir_all(dir).unwrap();
     std::fs::write(
         dir.join("manifest.yaml"),
@@ -16,8 +16,8 @@ fn write_harness(dir: &Path) {
     )
     .unwrap();
     std::fs::write(
-        dir.join("harness.lua"),
-        "function harness.main()\n  local reply = input.ask { prompt = \"Approve deploy?\", timeout = \"60s\" }\n  return { status = reply.status, value = reply.value }\nend\n",
+        dir.join("workflow.lua"),
+        "function workflow.main()\n  local reply = input.ask { prompt = \"Approve deploy?\", timeout = \"60s\" }\n  return { status = reply.status, value = reply.value }\nend\n",
     )
     .unwrap();
 }
@@ -82,7 +82,7 @@ fn runs_json(port: u16) -> String {
 fn run_remote_ends_interrupted_after_daemon_kill_and_restart() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("root");
-    write_harness(&root.join("ask"));
+    write_workflow(&root.join("ask"));
     let state = tmp.path().join("state");
     std::fs::create_dir_all(&state).unwrap();
     let port = {
@@ -213,8 +213,8 @@ fn run_remote_and_logs_stop_on_failed_and_lua_error_runs() {
     )
     .unwrap();
     std::fs::write(
-        need.join("harness.lua"),
-        "function harness.main()\n  return { ok = true }\nend\n",
+        need.join("workflow.lua"),
+        "function workflow.main()\n  return { ok = true }\nend\n",
     )
     .unwrap();
     let boom = root.join("boom");
@@ -225,8 +225,8 @@ fn run_remote_and_logs_stop_on_failed_and_lua_error_runs() {
     )
     .unwrap();
     std::fs::write(
-        boom.join("harness.lua"),
-        "function harness.main()\n  error(\"lua exploded\")\nend\n",
+        boom.join("workflow.lua"),
+        "function workflow.main()\n  error(\"lua exploded\")\nend\n",
     )
     .unwrap();
     let state = tmp.path().join("state");

@@ -1,4 +1,4 @@
-# Council harness
+# Council workflow
 
 Collect independent answers from three perspectives, then synthesize one verdict.
 

@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use eventsource_stream::Eventsource;
 use futures_util::StreamExt;
-use lazyhand_telemetry::{EventKind, WorkflowEvent};
+use lazyhand_telemetry::{EventKind, GraphEvent};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
@@ -22,12 +22,12 @@ pub(crate) const CLI_OUTAGE_LIMIT: Duration = Duration::from_secs(120);
 
 /// Parsed daemon stream event.
 ///
-/// Workflow frames are the same `WorkflowEvent` values the local TUI projects.
+/// Workflow frames are the same `GraphEvent` values the local TUI projects.
 /// `interaction` carries the prompt payload announced beside that frame.
 /// `reset` means the retained log no longer contains `Last-Event-ID`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum DaemonEvent {
-    Workflow { sse_id: u64, event: WorkflowEvent },
+    Workflow { sse_id: u64, event: GraphEvent },
     Interaction { sse_id: u64, data: Value },
     Reset { reason: String },
 }

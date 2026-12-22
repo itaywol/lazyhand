@@ -4,7 +4,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use assert_cmd::Command as AssertCommand;
-use lazyhand_testkit::TempHarness;
+use lazyhand_testkit::TempWorkflow;
 use predicates::prelude::*;
 
 fn lazyhand_bin() -> PathBuf {
@@ -13,14 +13,14 @@ fn lazyhand_bin() -> PathBuf {
 
 #[test]
 fn cli_run_output_json_prints_only_the_outputs_object() {
-    let h = TempHarness::builder()
+    let h = TempWorkflow::builder()
         .manifest(
             r#"schema: lazyhand/1
 name: sample
 version: 0.1.0
 "#,
         )
-        .lua("function harness.main() return { ok = true, n = 2 } end\n")
+        .lua("function workflow.main() return { ok = true, n = 2 } end\n")
         .build();
 
     let json = AssertCommand::new(lazyhand_bin())
@@ -136,12 +136,12 @@ fn daemon_starts_with_no_config_in_an_empty_folder() {
         panic!("daemon did not start: {log}");
     });
     assert!(
-        log.contains("no harnesses configured; add a root with POST /v1/registry/roots"),
+        log.contains("no workflows configured; add a root with POST /v1/registry/roots"),
         "{log}"
     );
-    let body = http_get(&addr, "/v1/harnesses");
+    let body = http_get(&addr, "/v1/workflows");
     assert!(
-        body.contains("\"harnesses\":[]") || body.contains("\"harnesses\": []"),
+        body.contains("\"workflows\":[]") || body.contains("\"workflows\": []"),
         "{body}"
     );
     let roots = http_get(&addr, "/v1/registry/roots");
@@ -198,7 +198,7 @@ questions:
 ---
 Item {{ item }}.
 "#;
-    let h = TempHarness::builder()
+    let h = TempWorkflow::builder()
         .manifest(
             r#"schema: lazyhand/1
 name: sample
@@ -217,7 +217,7 @@ providers:
 "#,
         )
         .lua(
-            r#"function harness.main()
+            r#"function workflow.main()
   local ran = shell.run { program = "echo", args = { "ping" } }
   local v = judge { prompt = "rank", inputs = { item = "a" } }
   return { stdout = ran.stdout, ok = v.ok.value, probability = v.ok.probability }
@@ -311,8 +311,8 @@ fn cli_init_lsp_writes_typings_luarc_and_schema() {
 
 #[test]
 fn cli_check_watch_reacts_to_edits_without_executing() {
-    let h = TempHarness::builder()
-        .lua("function harness.main() error('must never execute during check') end\n")
+    let h = TempWorkflow::builder()
+        .lua("function workflow.main() error('must never execute during check') end\n")
         .build();
 
     let mut child = Command::new(lazyhand_bin())
@@ -327,12 +327,12 @@ fn cli_check_watch_reacts_to_edits_without_executing() {
 
     std::thread::sleep(Duration::from_millis(350));
 
-    std::fs::write(h.root().join("harness.lua"), "function broken(\n").unwrap();
+    std::fs::write(h.root().join("workflow.lua"), "function broken(\n").unwrap();
     std::thread::sleep(Duration::from_millis(550));
 
     std::fs::write(
-        h.root().join("harness.lua"),
-        "function harness.main() return { ok = true } end\n",
+        h.root().join("workflow.lua"),
+        "function workflow.main() return { ok = true } end\n",
     )
     .unwrap();
     std::thread::sleep(Duration::from_millis(550));
@@ -359,16 +359,16 @@ fn cli_check_watch_reacts_to_edits_without_executing() {
     );
     assert!(
         !stdout.contains("must never execute") && !stderr.contains("must never execute"),
-        "check --watch must never execute the harness"
+        "check --watch must never execute the workflow"
     );
 }
 
 #[test]
 fn cli_run_events_jsonl_stdout_is_pure_ndjson() {
-    let h = lazyhand_testkit::TempHarness::builder()
+    let h = lazyhand_testkit::TempWorkflow::builder()
         .lua(
             r#"
-function harness.main()
+function workflow.main()
   local n = 0
   if true then
     n = n + 1
@@ -433,7 +433,7 @@ end
                         value["data"]["file"]
                             .as_str()
                             .unwrap_or("")
-                            .ends_with("harness.lua")
+                            .ends_with("workflow.lua")
                     );
                 }
             }
@@ -459,10 +459,10 @@ end
 
 #[test]
 fn cli_events_flow_coexists_with_step_lines() {
-    let h = lazyhand_testkit::TempHarness::builder()
+    let h = lazyhand_testkit::TempWorkflow::builder()
         .lua(
             r#"
-function harness.main()
+function workflow.main()
   local n = 1
   if n > 0 then
     n = n + 1
@@ -515,10 +515,10 @@ end
 
 #[test]
 fn cli_graph_json_and_mermaid() {
-    let h = TempHarness::builder()
+    let h = TempWorkflow::builder()
         .manifest("schema: lazyhand/1\nname: sample\nversion: 0.1.0\n")
         .lua(
-            r#"function harness.main()
+            r#"function workflow.main()
   if ready then
     shell.run { program = "echo" }
   end
@@ -544,9 +544,9 @@ end
     let json = String::from_utf8(json).unwrap();
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(value["v"], 1);
-    assert_eq!(value["harness"], "sample");
+    assert_eq!(value["workflow"], "sample");
     assert_eq!(value["version"], "0.1.0");
-    assert!(json.contains("\"file\": \"harness.lua\""));
+    assert!(json.contains("\"file\": \"workflow.lua\""));
     assert!(json.contains("shell.run echo"));
     assert!(json.contains("judge rank"));
     assert!(json.contains("\"kind\": \"entry\""));
@@ -563,7 +563,7 @@ end
         .clone();
     let mermaid = String::from_utf8(mermaid).unwrap();
     assert!(mermaid.starts_with("flowchart TD\n"), "{mermaid}");
-    assert!(mermaid.contains("harness.main"));
+    assert!(mermaid.contains("workflow.main"));
     assert!(mermaid.contains("|loop_body|"));
     assert!(mermaid.contains("|true|") || mermaid.contains("|false|"));
 
@@ -585,7 +585,7 @@ end
 
 #[test]
 fn cli_graph_expands_nested_events_and_saved_spans() {
-    let h = TempHarness::builder()
+    let h = TempWorkflow::builder()
         .manifest(
             r#"schema: lazyhand/1
 name: parent
@@ -596,16 +596,16 @@ limits:
   folders:
     read: ["./"]
 grants:
-  - action: harness.run
+  - action: workflow.run
     when: { target: ["./sub"] }
 "#,
         )
         .lua(
             r#"print("loading")
-function harness.main(inputs)
+function workflow.main(inputs)
   return step("run_child", function()
     print("token", inputs.token)
-    local answer = harness.run("./sub", {})
+    local answer = workflow.run("./sub", {})
     assert(answer.status == "ok", answer.error)
     return { ok = answer.status == "ok" }
   end)
@@ -617,8 +617,8 @@ end
             "schema: lazyhand/1\nname: sub\nversion: 0.1.0\n",
         )
         .file(
-            "sub/harness.lua",
-            "function harness.main()\n  return step('inner', function() return {} end)\nend\n",
+            "sub/workflow.lua",
+            "function workflow.main()\n  return step('inner', function() return {} end)\nend\n",
         )
         .build();
     let cli = |args: &[&str]| {
@@ -651,7 +651,7 @@ end
     assert_eq!(printed, ["loading", "token\t[sensitive]"]);
     let child_run = stream
         .iter()
-        .find(|e| e.event == "run.started" && e.data["harness"] == "sub")
+        .find(|e| e.event == "run.started" && e.data["workflow"] == "sub")
         .unwrap();
     assert!(
         stream
@@ -661,7 +661,7 @@ end
     let graph: serde_json::Value =
         serde_json::from_str(&cli(&["graph", "--expand", "--view", "steps"])).unwrap();
     assert!(graph.get("schema").is_none());
-    assert_eq!(graph["nodes"][2]["subgraph"]["harness"], "sub");
+    assert_eq!(graph["nodes"][2]["subgraph"]["workflow"], "sub");
     for trace in ["events.jsonl", "last"] {
         let mut args = vec![
             "graph",
@@ -675,7 +675,7 @@ end
         assert_eq!(graph["schema"], "lazyhand.graph/1");
         assert_eq!(graph["nodes"][1]["status"], "ok");
         let caller = &graph["nodes"][2];
-        assert_eq!(caller["kind"], "subharness");
+        assert_eq!(caller["kind"], "subworkflow");
         assert_eq!(caller["status"], "ok");
         assert_eq!(caller["subgraph"]["nodes"][1]["status"], "ok");
         args.extend(["--format", "mermaid"]);
@@ -694,14 +694,14 @@ fn cli_grants_apply_writes_overrides_and_manifest() {
     )
     .unwrap();
     std::fs::write(
-        tmp.path().join("harness.lua"),
-        "function harness.main() return {} end\n",
+        tmp.path().join("workflow.lua"),
+        "function workflow.main() return {} end\n",
     )
     .unwrap();
     let events = tmp.path().join("events.jsonl");
     std::fs::write(
         &events,
-        r#"{"v":1,"seq":1,"ts_ms":1,"trace_id":"t","run_id":"run-9","span_id":"s","event":"grant.proposed","data":{"reason":"save reports","harness_dir":".","source":"proposal","grant":{"action":"fs.write","when":{"path_within":["./reports"]},"duration":"ongoing"}}}
+        r#"{"v":1,"seq":1,"ts_ms":1,"trace_id":"t","run_id":"run-9","span_id":"s","event":"grant.proposed","data":{"reason":"save reports","workflow_dir":".","source":"proposal","grant":{"action":"fs.write","when":{"path_within":["./reports"]},"duration":"ongoing"}}}
 "#,
     )
     .unwrap();
@@ -780,7 +780,7 @@ fn wait_child(child: &mut std::process::Child, limit: Duration) -> Captured {
 }
 
 #[test]
-fn cli_spec_and_harness_promote() {
+fn cli_spec_and_workflow_promote() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(tmp.path().join("lazyhand.toml"), "").unwrap();
     let draft = tmp.path().join("_drafts").join("demo");
@@ -791,8 +791,8 @@ fn cli_spec_and_harness_promote() {
     )
     .unwrap();
     std::fs::write(
-        draft.join("harness.lua"),
-        "function harness.main()\n  return { ok = true }\nend\n",
+        draft.join("workflow.lua"),
+        "function workflow.main()\n  return { ok = true }\nend\n",
     )
     .unwrap();
     std::fs::write(
@@ -811,27 +811,27 @@ fn cli_spec_and_harness_promote() {
 
     AssertCommand::new(lazyhand_bin())
         .current_dir(tmp.path())
-        .args(["harness", "check", "_drafts/demo"])
+        .args(["workflow", "check", "_drafts/demo"])
         .assert()
         .success()
         .stdout(predicate::str::contains("OK"));
 
     AssertCommand::new(lazyhand_bin())
         .current_dir(tmp.path())
-        .args(["harness", "promote", "demo", "--yes"])
+        .args(["workflow", "promote", "demo", "--yes"])
         .assert()
         .success()
         .stdout(predicate::str::contains(
-            "permissions for new harness `demo`",
+            "permissions for new workflow `demo`",
         ))
         .stdout(predicate::str::contains("+ fs.read"))
         .stdout(predicate::str::contains(
-            "promoted `_drafts/demo` -> `harnesses/demo`",
+            "promoted `_drafts/demo` -> `workflows/demo`",
         ));
 
     assert!(
         tmp.path()
-            .join("harnesses")
+            .join("workflows")
             .join("demo")
             .join("manifest.yaml")
             .is_file()
@@ -839,7 +839,7 @@ fn cli_spec_and_harness_promote() {
     assert!(!draft.exists());
 }
 
-fn write_simple_harness(dir: &std::path::Path, name: &str) {
+fn write_simple_workflow(dir: &std::path::Path, name: &str) {
     std::fs::create_dir_all(dir.join("tests")).unwrap();
     std::fs::write(
         dir.join("manifest.yaml"),
@@ -847,8 +847,8 @@ fn write_simple_harness(dir: &std::path::Path, name: &str) {
     )
     .unwrap();
     std::fs::write(
-        dir.join("harness.lua"),
-        format!("function harness.main()\n  return {{ who = \"{name}\" }}\nend\n"),
+        dir.join("workflow.lua"),
+        format!("function workflow.main()\n  return {{ who = \"{name}\" }}\nend\n"),
     )
     .unwrap();
     std::fs::write(
@@ -872,14 +872,14 @@ fn self_evolving_workflow_recovers_only_the_interrupted_pass_writes() {
         .arg(tmp.path())
         .assert()
         .success();
-    let harness = std::fs::read_dir(tmp.path().join("harnesses"))
+    let workflow = std::fs::read_dir(tmp.path().join("workflows"))
         .unwrap()
         .next()
         .unwrap()
         .unwrap()
         .path();
     std::fs::write(
-        harness.join("tests/recovery.test.lua"),
+        workflow.join("tests/recovery.test.lua"),
         r#"
 local t = require("lazyhand.test")
 local function mock_review()
@@ -944,14 +944,14 @@ local function invalid_summary(write)
   }
   if write then
     table.insert(turns, { tool_calls = { { name = "drafts.write", arguments = {
-      name = "report", path = "harness.lua", content = "function harness.main() return {} end",
+      name = "report", path = "workflow.lua", content = "function workflow.main() return {} end",
     } } } })
   end
   table.insert(turns, invalid)
   table.insert(turns, invalid)
   t.mock.agent("evolve", { turns = turns })
   t.mock.drafts({
-    check = { { ok = false, loadable = false, errors = { "missing harness" } }, { ok = true } },
+    check = { { ok = false, loadable = false, errors = { "missing workflow" } }, { ok = true } },
     test = { ok = true, passed = 1, failed = 0 },
   })
   return t.run({ task = "build a report workflow" })
@@ -982,7 +982,7 @@ end)
 }
 
 #[test]
-fn cli_new_scaffolds_project_harness_and_passes_check_test_and_overwrite_guard() {
+fn cli_new_scaffolds_project_workflow_and_passes_check_test_and_overwrite_guard() {
     let tmp = tempfile::tempdir().unwrap();
     let config = tmp.path().join("config");
     std::fs::create_dir_all(&config).unwrap();
@@ -999,7 +999,7 @@ fn cli_new_scaffolds_project_harness_and_passes_check_test_and_overwrite_guard()
         .stdout(predicate::str::contains(
             "lazyhand run \"check git status\"",
         ))
-        .stdout(predicate::str::contains("harness: workspace"));
+        .stdout(predicate::str::contains("workflow: workspace"));
 
     assert!(ws.join("lazyhand.toml").is_file());
     let init_toml = std::fs::read_to_string(ws.join("lazyhand.toml")).unwrap();
@@ -1008,18 +1008,18 @@ fn cli_new_scaffolds_project_harness_and_passes_check_test_and_overwrite_guard()
         "{init_toml}"
     );
     assert!(
-        init_toml.contains("harnesses = [\"harnesses/*\"]"),
+        init_toml.contains("workflows = [\"workflows/*\"]"),
         "{init_toml}"
     );
     assert!(init_toml.contains("default = \"workspace\""), "{init_toml}");
     assert!(!init_toml.contains("\".\""), "{init_toml}");
-    let harness = ws.join("harnesses/workspace");
-    assert!(harness.join("manifest.yaml").is_file());
-    assert!(harness.join("harness.lua").is_file());
-    assert!(harness.join("prompts/route.md").is_file());
-    assert!(harness.join("tests/root.test.lua").is_file());
+    let workflow = ws.join("workflows/workspace");
+    assert!(workflow.join("manifest.yaml").is_file());
+    assert!(workflow.join("workflow.lua").is_file());
+    assert!(workflow.join("prompts/route.md").is_file());
+    assert!(workflow.join("tests/root.test.lua").is_file());
     assert!(!ws.join("manifest.yaml").exists());
-    assert!(!ws.join("harness.lua").exists());
+    assert!(!ws.join("workflow.lua").exists());
     assert!(ws.join(".gitignore").is_file());
     assert!(ws.join("README.md").is_file());
     assert!(ws.join("_drafts").is_dir());
@@ -1036,20 +1036,20 @@ fn cli_new_scaffolds_project_harness_and_passes_check_test_and_overwrite_guard()
 
     AssertCommand::new(lazyhand_bin())
         .current_dir(&ws)
-        .args(["harness", "list"])
+        .args(["workflow", "list"])
         .assert()
         .success()
         .stdout(predicate::str::contains("workspace"))
-        .stdout(predicate::str::contains("harnesses/workspace"));
+        .stdout(predicate::str::contains("workflows/workspace"));
 
     AssertCommand::new(lazyhand_bin())
         .current_dir(&ws)
-        .args(["harness", "list", "--format", "json"])
+        .args(["workflow", "list", "--format", "json"])
         .assert()
         .success()
         .stdout(predicate::str::contains("\"name\": \"workspace\""))
         .stdout(predicate::str::contains(
-            "\"path\": \"harnesses/workspace\"",
+            "\"path\": \"workflows/workspace\"",
         ));
 
     AssertCommand::new(lazyhand_bin())
@@ -1066,7 +1066,7 @@ fn cli_new_scaffolds_project_harness_and_passes_check_test_and_overwrite_guard()
         .success()
         .stdout(predicate::str::contains("13 passed, 0 failed"));
 
-    let manifest = std::fs::read_to_string(harness.join("manifest.yaml")).unwrap();
+    let manifest = std::fs::read_to_string(workflow.join("manifest.yaml")).unwrap();
     assert!(
         manifest.starts_with("# yaml-language-server: $schema=../../manifest.schema.json\n"),
         "{manifest}"
@@ -1077,7 +1077,7 @@ fn cli_new_scaffolds_project_harness_and_passes_check_test_and_overwrite_guard()
         "{manifest}"
     );
     assert!(
-        harness
+        workflow
             .join("../../manifest.schema.json")
             .canonicalize()
             .unwrap()
@@ -1143,7 +1143,7 @@ fn cli_new_scaffolds_project_harness_and_passes_check_test_and_overwrite_guard()
         .success()
         .stdout(predicate::str::contains("1 passed, 0 failed"));
     assert!(no_lsp.join("lazyhand.toml").is_file());
-    assert!(no_lsp.join("harnesses/no-lsp/manifest.yaml").is_file());
+    assert!(no_lsp.join("workflows/no-lsp/manifest.yaml").is_file());
     assert!(!no_lsp.join("manifest.yaml").exists());
     assert!(!no_lsp.join("lazyhand.d.lua").exists());
     assert!(!no_lsp.join(".luarc.json").exists());
@@ -1181,20 +1181,20 @@ fn cli_cwd_resolution_nested_subfolder_root_and_outside_error() {
         .success()
         .stdout(predicate::str::contains("OK (0 errors, 0 warnings)"));
 
-    write_simple_harness(&ws.join("_drafts/echo-task"), "echo-task");
+    write_simple_workflow(&ws.join("_drafts/echo-task"), "echo-task");
     AssertCommand::new(lazyhand_bin())
-        .current_dir(ws.join("harnesses/workspace/prompts"))
-        .args(["harness", "promote", "echo-task", "--yes"])
+        .current_dir(ws.join("workflows/workspace/prompts"))
+        .args(["workflow", "promote", "echo-task", "--yes"])
         .assert()
         .success()
         .stdout(predicate::str::contains(
-            "promoted `_drafts/echo-task` -> `harnesses/echo-task`",
+            "promoted `_drafts/echo-task` -> `workflows/echo-task`",
         ));
 
-    let nested = ws.join("harnesses/echo-task");
+    let nested = ws.join("workflows/echo-task");
     let nested_sub = nested.join("tests");
-    let project_harness = ws.join("harnesses/workspace");
-    let root_sub = project_harness.join("prompts");
+    let project_workflow = ws.join("workflows/workspace");
+    let root_sub = project_workflow.join("prompts");
 
     AssertCommand::new(lazyhand_bin())
         .current_dir(&ws)
@@ -1214,7 +1214,7 @@ fn cli_cwd_resolution_nested_subfolder_root_and_outside_error() {
         ["check", "lazyhand.toml"].as_slice(),
         ["graph", "notes"].as_slice(),
         ["check", "runs"].as_slice(),
-        ["check", "harnesses"].as_slice(),
+        ["check", "workflows"].as_slice(),
     ] {
         AssertCommand::new(lazyhand_bin())
             .current_dir(&ws)
@@ -1223,7 +1223,7 @@ fn cli_cwd_resolution_nested_subfolder_root_and_outside_error() {
             .failure();
     }
 
-    for dir in [&project_harness, &root_sub, &nested, &nested_sub] {
+    for dir in [&project_workflow, &root_sub, &nested, &nested_sub] {
         AssertCommand::new(lazyhand_bin())
             .current_dir(dir)
             .args(["check"])
@@ -1240,13 +1240,13 @@ fn cli_cwd_resolution_nested_subfolder_root_and_outside_error() {
 
     AssertCommand::new(lazyhand_bin())
         .current_dir(&nested)
-        .args(["harness", "check"])
+        .args(["workflow", "check"])
         .assert()
         .success()
         .stdout(predicate::str::contains("OK (0 errors, 0 warnings)"));
 
-    let solo = tmp.path().join("solo-harness");
-    write_simple_harness(&solo, "solo");
+    let solo = tmp.path().join("solo-workflow");
+    write_simple_workflow(&solo, "solo");
     AssertCommand::new(lazyhand_bin())
         .current_dir(solo.join("tests"))
         .args(["test"])
@@ -1254,7 +1254,7 @@ fn cli_cwd_resolution_nested_subfolder_root_and_outside_error() {
         .success()
         .stdout(predicate::str::contains("1 passed, 0 failed"));
 
-    let empty = tmp.path().join("non-harness");
+    let empty = tmp.path().join("non-workflow");
     std::fs::create_dir_all(&empty).unwrap();
     for args in [&["check"][..], &["test"][..]] {
         AssertCommand::new(lazyhand_bin())
@@ -1263,15 +1263,15 @@ fn cli_cwd_resolution_nested_subfolder_root_and_outside_error() {
             .assert()
             .failure()
             .stderr(predicate::str::contains("manifest.yaml"))
-            .stderr(predicate::str::contains("harness.lua"))
+            .stderr(predicate::str::contains("workflow.lua"))
             .stderr(predicate::str::contains("lazyhand new"))
-            .stderr(predicate::str::contains("pass a harness path"));
+            .stderr(predicate::str::contains("pass a workflow path"));
     }
 
     let ws_no_root = tmp.path().join("ws-no-root");
     std::fs::create_dir_all(&ws_no_root).unwrap();
     std::fs::write(ws_no_root.join("lazyhand.toml"), "").unwrap();
-    write_simple_harness(&ws_no_root.join("harnesses/only"), "only");
+    write_simple_workflow(&ws_no_root.join("workflows/only"), "only");
     AssertCommand::new(lazyhand_bin())
         .current_dir(&ws_no_root)
         .args(["check"])
@@ -1287,11 +1287,11 @@ fn cli_workspace_flat_layout_name_resolution_promote_append_and_duplicates() {
     std::fs::create_dir_all(&ws).unwrap();
     std::fs::write(
         ws.join("lazyhand.toml"),
-        "# keep comment\n[workspace]\nharnesses = [\".\", \"scraper\"]\npromote_to = \".\"\n\n[providers.ollama]\nkind = \"ollama\"\n",
+        "# keep comment\n[workspace]\nworkflows = [\".\", \"scraper\"]\npromote_to = \".\"\n\n[providers.ollama]\nkind = \"ollama\"\n",
     )
     .unwrap();
-    write_simple_harness(&ws, "root");
-    write_simple_harness(&ws.join("scraper"), "scraper");
+    write_simple_workflow(&ws, "root");
+    write_simple_workflow(&ws.join("scraper"), "scraper");
 
     AssertCommand::new(lazyhand_bin())
         .current_dir(ws.join("scraper"))
@@ -1315,10 +1315,10 @@ fn cli_workspace_flat_layout_name_resolution_promote_append_and_duplicates() {
         .stderr(predicate::str::contains("root"))
         .stderr(predicate::str::contains("scraper"));
 
-    write_simple_harness(&ws.join("_drafts/triage"), "triage");
+    write_simple_workflow(&ws.join("_drafts/triage"), "triage");
     AssertCommand::new(lazyhand_bin())
         .current_dir(ws.join("scraper"))
-        .args(["harness", "promote", "triage", "--yes"])
+        .args(["workflow", "promote", "triage", "--yes"])
         .assert()
         .success()
         .stdout(predicate::str::contains("added `triage` to lazyhand.toml"))
@@ -1341,28 +1341,28 @@ fn cli_workspace_flat_layout_name_resolution_promote_append_and_duplicates() {
 
     AssertCommand::new(lazyhand_bin())
         .current_dir(&ws)
-        .args(["harness", "list"])
+        .args(["workflow", "list"])
         .assert()
         .success()
         .stdout(predicate::str::contains("root"))
         .stdout(predicate::str::contains("scraper"))
         .stdout(predicate::str::contains("triage"));
 
-    write_simple_harness(&ws.join("triage-dup"), "triage");
+    write_simple_workflow(&ws.join("triage-dup"), "triage");
     std::fs::write(
         ws.join("lazyhand.toml"),
-        "[workspace]\nharnesses = [\".\", \"triage\", \"triage-dup\"]\n",
+        "[workspace]\nworkflows = [\".\", \"triage\", \"triage-dup\"]\n",
     )
     .unwrap();
     AssertCommand::new(lazyhand_bin())
         .current_dir(&ws)
-        .args(["harness", "check"])
+        .args(["workflow", "check"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("duplicate harness name `triage`"));
+        .stderr(predicate::str::contains("duplicate workflow name `triage`"));
 }
 
-fn write_task_shell_harness(dir: &std::path::Path, name: &str) {
+fn write_task_shell_workflow(dir: &std::path::Path, name: &str) {
     std::fs::create_dir_all(dir).unwrap();
     std::fs::write(
         dir.join("manifest.yaml"),
@@ -1372,8 +1372,8 @@ fn write_task_shell_harness(dir: &std::path::Path, name: &str) {
     )
     .unwrap();
     std::fs::write(
-        dir.join("harness.lua"),
-        "function harness.main(inputs)\n  local sh = shell.run { program = \"echo\", args = { inputs.task } }\n  return { task = inputs.task, echoed = sh.stdout }\nend\n",
+        dir.join("workflow.lua"),
+        "function workflow.main(inputs)\n  local sh = shell.run { program = \"echo\", args = { inputs.task } }\n  return { task = inputs.task, echoed = sh.stdout }\nend\n",
     )
     .unwrap();
 }
@@ -1419,11 +1419,11 @@ fn positional_task_and_config_approval_channel() {
     let ws = tmp.path().to_path_buf();
     std::fs::write(
         ws.join("lazyhand.toml"),
-        "[workspace]\nharnesses = [\".\", \"harnesses/*\"]\n\n[approvals]\nchannel = \"terminal\"\n",
+        "[workspace]\nworkflows = [\".\", \"workflows/*\"]\n\n[approvals]\nchannel = \"terminal\"\n",
     )
     .unwrap();
-    write_task_shell_harness(&ws, "root");
-    write_simple_harness(&ws.join("harnesses/demo"), "demo");
+    write_task_shell_workflow(&ws, "root");
+    write_simple_workflow(&ws.join("workflows/demo"), "demo");
 
     let denied = AssertCommand::new(lazyhand_bin())
         .current_dir(&ws)
@@ -1568,8 +1568,8 @@ fn cli_run_lua_error_persists_trace_and_exits_nonzero() {
     )
     .unwrap();
     std::fs::write(
-        tmp.path().join("harness.lua"),
-        "function harness.main()\n  error(\"lua-trace-boom\")\nend\n",
+        tmp.path().join("workflow.lua"),
+        "function workflow.main()\n  error(\"lua-trace-boom\")\nend\n",
     )
     .unwrap();
 
@@ -1726,7 +1726,7 @@ fn cli_init_noninteractive_show_and_new_inherits_the_global_default() {
     );
     assert!(project_toml.contains("[approvals]"), "{project_toml}");
     let manifest =
-        std::fs::read_to_string(starter.join("harnesses/my-workflows/manifest.yaml")).unwrap();
+        std::fs::read_to_string(starter.join("workflows/my-workflows/manifest.yaml")).unwrap();
     assert!(
         manifest.starts_with("# yaml-language-server: $schema=../../manifest.schema.json\n"),
         "{manifest}"
@@ -1742,16 +1742,16 @@ fn cli_init_noninteractive_show_and_new_inherits_the_global_default() {
         .assert()
         .success()
         .stdout(predicate::str::contains("1 passed, 0 failed"));
-    let bare_harness = bare.join("harnesses/bare-workflows");
-    let bare_manifest = std::fs::read_to_string(bare_harness.join("manifest.yaml")).unwrap();
+    let bare_workflow = bare.join("workflows/bare-workflows");
+    let bare_manifest = std::fs::read_to_string(bare_workflow.join("manifest.yaml")).unwrap();
     assert!(
         bare_manifest.starts_with("# yaml-language-server: $schema=../../manifest.schema.json\n"),
         "{bare_manifest}"
     );
     assert!(bare_manifest.contains("default: openai"), "{bare_manifest}");
-    let bare_lua = std::fs::read_to_string(bare_harness.join("harness.lua")).unwrap();
+    let bare_lua = std::fs::read_to_string(bare_workflow.join("workflow.lua")).unwrap();
     assert!(!bare_lua.contains("evolve"), "{bare_lua}");
-    assert!(!bare_harness.join("prompts").exists());
+    assert!(!bare_workflow.join("prompts").exists());
 
     let agent = tmp.path().join("agent-workflows");
     AssertCommand::new(lazyhand_bin())
@@ -1764,11 +1764,11 @@ fn cli_init_noninteractive_show_and_new_inherits_the_global_default() {
         .stdout(predicate::str::contains(
             "lazyhand run \"check git status\"",
         ));
-    let agent_harness = agent.join("harnesses/agent-workflows");
-    let agent_lua = std::fs::read_to_string(agent_harness.join("harness.lua")).unwrap();
+    let agent_workflow = agent.join("workflows/agent-workflows");
+    let agent_lua = std::fs::read_to_string(agent_workflow.join("workflow.lua")).unwrap();
     assert!(agent_lua.contains("agent.run"), "{agent_lua}");
     assert!(agent_lua.contains("step(\"run_agent\""), "{agent_lua}");
-    let agent_manifest = std::fs::read_to_string(agent_harness.join("manifest.yaml")).unwrap();
+    let agent_manifest = std::fs::read_to_string(agent_workflow.join("manifest.yaml")).unwrap();
     assert!(agent_manifest.contains("fs.read"), "{agent_manifest}");
     assert!(
         agent_manifest.contains("default: openai"),
@@ -1784,11 +1784,11 @@ fn cli_init_noninteractive_show_and_new_inherits_the_global_default() {
         .success()
         .stdout(predicate::str::contains("1 passed, 0 failed"))
         .stdout(predicate::str::contains("--input candidate="));
-    let judge_harness = judge.join("harnesses/judge-workflows");
-    let judge_lua = std::fs::read_to_string(judge_harness.join("harness.lua")).unwrap();
+    let judge_workflow = judge.join("workflows/judge-workflows");
+    let judge_lua = std::fs::read_to_string(judge_workflow.join("workflow.lua")).unwrap();
     assert!(judge_lua.contains("agent.run"), "{judge_lua}");
     assert!(judge_lua.contains("verdict"), "{judge_lua}");
-    let judge_manifest = std::fs::read_to_string(judge_harness.join("manifest.yaml")).unwrap();
+    let judge_manifest = std::fs::read_to_string(judge_workflow.join("manifest.yaml")).unwrap();
     assert!(judge_manifest.contains("criteria:"), "{judge_manifest}");
     assert!(judge_manifest.contains("grants: []"), "{judge_manifest}");
 
@@ -1820,10 +1820,10 @@ fn cli_init_noninteractive_show_and_new_inherits_the_global_default() {
             .assert()
             .success()
             .stdout(predicate::str::contains("0 failed"));
-        let harness = dir.join(format!("harnesses/{template}-workflows"));
-        assert!(harness.join("harness.lua").is_file(), "{template}");
-        assert!(harness.join("manifest.yaml").is_file(), "{template}");
-        assert!(!dir.join("harness.lua").exists(), "{template}");
+        let workflow = dir.join(format!("workflows/{template}-workflows"));
+        assert!(workflow.join("workflow.lua").is_file(), "{template}");
+        assert!(workflow.join("manifest.yaml").is_file(), "{template}");
+        assert!(!dir.join("workflow.lua").exists(), "{template}");
         if template == "daemon" {
             let toml = std::fs::read_to_string(dir.join("lazyhand.toml")).unwrap();
             assert!(toml.contains("[daemon]"), "{toml}");
@@ -1860,7 +1860,7 @@ fn cli_missing_workspace_opens_tui_or_prints_help() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("lazyhand new"))
-        .stderr(predicate::str::contains("pass a harness path"));
+        .stderr(predicate::str::contains("pass a workflow path"));
 
     AssertCommand::new(lazyhand_bin())
         .current_dir(&empty)
@@ -1887,8 +1887,8 @@ fn cli_run_provider_error_prints_init_or_doctor_hint() {
     )
     .unwrap();
     std::fs::write(
-        missing.join("harness.lua"),
-        "function harness.main()\n  return judge({ prompt = \"rank\", inputs = { item = \"a\" } })\nend\n",
+        missing.join("workflow.lua"),
+        "function workflow.main()\n  return judge({ prompt = \"rank\", inputs = { item = \"a\" } })\nend\n",
     )
     .unwrap();
     AssertCommand::new(lazyhand_bin())
@@ -1920,8 +1920,8 @@ fn cli_run_provider_error_prints_init_or_doctor_hint() {
     )
     .unwrap();
     std::fs::write(
-        down.join("harness.lua"),
-        "function harness.main()\n  return judge({ prompt = \"rank\", inputs = { item = \"a\" } })\nend\n",
+        down.join("workflow.lua"),
+        "function workflow.main()\n  return judge({ prompt = \"rank\", inputs = { item = \"a\" } })\nend\n",
     )
     .unwrap();
     AssertCommand::new(lazyhand_bin())
@@ -1949,7 +1949,7 @@ fn cli_new_rejects_unusable_project_names_and_sanitizes_others() {
         .assert()
         .failure()
         .stderr(predicate::str::contains(
-            "cannot derive a valid harness name",
+            "cannot derive a valid workflow name",
         ));
     assert!(!tmp.path().join("!!!").exists());
 
@@ -1968,7 +1968,7 @@ fn cli_new_rejects_unusable_project_names_and_sanitizes_others() {
         .assert()
         .success();
     let manifest =
-        std::fs::read_to_string(spaced.join("harnesses/My-Project/manifest.yaml")).unwrap();
+        std::fs::read_to_string(spaced.join("workflows/My-Project/manifest.yaml")).unwrap();
     assert!(manifest.contains("name: My-Project"), "{manifest}");
 
     let cafe = tmp.path().join("café");
@@ -1985,8 +1985,8 @@ fn cli_new_rejects_unusable_project_names_and_sanitizes_others() {
         ])
         .assert()
         .success()
-        .stdout(predicate::str::contains("harness: caf"));
-    assert!(cafe.join("harnesses/caf/manifest.yaml").is_file());
+        .stdout(predicate::str::contains("workflow: caf"));
+    assert!(cafe.join("workflows/caf/manifest.yaml").is_file());
 
     let hebrew = tmp.path().join("שלום");
     AssertCommand::new(lazyhand_bin())
@@ -1996,18 +1996,18 @@ fn cli_new_rejects_unusable_project_names_and_sanitizes_others() {
         .assert()
         .failure()
         .stderr(predicate::str::contains(
-            "cannot derive a valid harness name",
+            "cannot derive a valid workflow name",
         ));
 }
 
 #[test]
-fn cli_legacy_top_level_root_harness_still_checks_and_lists() {
+fn cli_legacy_top_level_root_workflow_still_checks_and_lists() {
     let tmp = tempfile::tempdir().unwrap();
     let ws = tmp.path().join("legacy");
     std::fs::create_dir_all(&ws).unwrap();
     std::fs::write(
         ws.join("lazyhand.toml"),
-        "[workspace]\nharnesses = [\".\", \"harnesses/*\"]\n",
+        "[workspace]\nworkflows = [\".\", \"workflows/*\"]\n",
     )
     .unwrap();
     std::fs::write(
@@ -2016,8 +2016,8 @@ fn cli_legacy_top_level_root_harness_still_checks_and_lists() {
     )
     .unwrap();
     std::fs::write(
-        ws.join("harness.lua"),
-        "function harness.main() return {} end\n",
+        ws.join("workflow.lua"),
+        "function workflow.main() return {} end\n",
     )
     .unwrap();
     std::fs::create_dir_all(ws.join("tests")).unwrap();
@@ -2040,7 +2040,7 @@ fn cli_legacy_top_level_root_harness_still_checks_and_lists() {
         .stdout(predicate::str::contains("1 passed, 0 failed"));
     AssertCommand::new(lazyhand_bin())
         .current_dir(&ws)
-        .args(["harness", "list"])
+        .args(["workflow", "list"])
         .assert()
         .success()
         .stdout(predicate::str::contains("root"));
@@ -2053,7 +2053,7 @@ fn cli_legacy_top_level_root_harness_still_checks_and_lists() {
 }
 
 #[test]
-fn cli_new_project_runs_the_single_harness_by_name_and_from_the_project_folder() {
+fn cli_new_project_runs_the_single_workflow_by_name_and_from_the_project_folder() {
     let tmp = tempfile::tempdir().unwrap();
     let config = tmp.path().join("config");
     std::fs::create_dir_all(&config).unwrap();
@@ -2096,7 +2096,7 @@ fn cli_new_project_runs_the_single_harness_by_name_and_from_the_project_folder()
 }
 
 #[test]
-fn cli_promoted_draft_can_be_run_from_the_project_harness() {
+fn cli_promoted_draft_can_be_run_from_the_project_workflow() {
     let tmp = tempfile::tempdir().unwrap();
     let config = tmp.path().join("config");
     std::fs::create_dir_all(&config).unwrap();
@@ -2108,10 +2108,10 @@ fn cli_promoted_draft_can_be_run_from_the_project_harness() {
         .assert()
         .success();
 
-    write_simple_harness(&ws.join("_drafts/specialist"), "specialist");
+    write_simple_workflow(&ws.join("_drafts/specialist"), "specialist");
     AssertCommand::new(lazyhand_bin())
         .current_dir(&ws)
-        .args(["harness", "promote", "specialist", "--yes"])
+        .args(["workflow", "promote", "specialist", "--yes"])
         .assert()
         .success();
 
@@ -2131,10 +2131,10 @@ fn cli_promoted_draft_can_be_run_from_the_project_harness() {
         .assert()
         .success();
 
-    let parent = ws.join("harnesses/evolve");
+    let parent = ws.join("workflows/evolve");
     std::fs::write(
-        parent.join("harness.lua"),
-        "function harness.main()\n  local child = harness.run(\"specialist\", {})\n  return { result = child.output, delegated_to = \"specialist\", draft_created = \"\", next_step = child.status }\nend\n",
+        parent.join("workflow.lua"),
+        "function workflow.main()\n  local child = workflow.run(\"specialist\", {})\n  return { result = child.output, delegated_to = \"specialist\", draft_created = \"\", next_step = child.status }\nend\n",
     )
     .unwrap();
 
@@ -2150,10 +2150,10 @@ fn cli_promoted_draft_can_be_run_from_the_project_harness() {
     assert!(stdout.contains("specialist"), "{stdout}");
     assert!(!stdout.contains("outside allowed folders"), "{stdout}");
 
-    let promoted = std::fs::read_to_string(ws.join("harnesses/specialist/manifest.yaml")).unwrap();
+    let promoted = std::fs::read_to_string(ws.join("workflows/specialist/manifest.yaml")).unwrap();
     if promoted.contains("$schema=") {
         assert!(
-            ws.join("harnesses/specialist/../../manifest.schema.json")
+            ws.join("workflows/specialist/../../manifest.schema.json")
                 .is_file()
         );
     }

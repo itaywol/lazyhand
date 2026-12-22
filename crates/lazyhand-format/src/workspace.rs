@@ -9,14 +9,14 @@ use serde::de::{self, Deserializer};
 use crate::manifest::{DurationSpec, GrantDuration, GrantSpec};
 use crate::secrets_config::{SecretsConfig, secrets_from_toml};
 
-pub const HARNESSES_DIR: &str = "harnesses";
+pub const WORKFLOWS_DIR: &str = "workflows";
 pub const DRAFTS_DIR: &str = "_drafts";
 pub const RUNS_DIR: &str = "runs";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct WorkspaceConfig {
     #[serde(default)]
-    pub harnesses: Option<Vec<String>>,
+    pub workflows: Option<Vec<String>>,
     #[serde(default)]
     pub promote_to: Option<String>,
     #[serde(default)]
@@ -108,9 +108,8 @@ struct ManifestNameOnly {
     name: Option<String>,
 }
 
-pub fn is_harness_dir(dir: &Path) -> bool {
-    dir.join("manifest.yaml").is_file()
-        && (dir.join("harness.lua").is_file() || dir.join("workflow.lua").is_file())
+pub fn is_workflow_dir(dir: &Path) -> bool {
+    dir.join("manifest.yaml").is_file() && dir.join("workflow.lua").is_file()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,15 +177,15 @@ impl Workspace {
     pub fn member_patterns(&self) -> Result<Vec<String>, String> {
         Ok(self
             .config()?
-            .harnesses
-            .unwrap_or_else(|| vec![format!("{HARNESSES_DIR}/*")]))
+            .workflows
+            .unwrap_or_else(|| vec![format!("{WORKFLOWS_DIR}/*")]))
     }
 
     pub fn promote_to_rel(&self) -> Result<String, String> {
         let raw = self
             .config()?
             .promote_to
-            .unwrap_or_else(|| HARNESSES_DIR.to_string());
+            .unwrap_or_else(|| WORKFLOWS_DIR.to_string());
         let segs = normalize_rel_segments(&raw, false)?;
         if segs.is_empty() {
             Ok(".".to_string())
@@ -196,7 +195,7 @@ impl Workspace {
     }
 
     pub fn promote_dest(&self, name: &str) -> Result<(String, PathBuf), String> {
-        validate_harness_name(name)?;
+        validate_workflow_name(name)?;
         let base = self.promote_to_rel()?;
         let rel = if base == "." {
             name.to_string()
@@ -219,7 +218,7 @@ impl Workspace {
                 let name = read_member_name(&dir);
                 if let Some(prev) = by_name.get(&name) {
                     return Err(format!(
-                        "duplicate harness name `{name}` in workspace `{}`: `{}` and `{}`",
+                        "duplicate workflow name `{name}` in workspace `{}`: `{}` and `{}`",
                         self.root, prev.rel_path, rel_path
                     ));
                 }
@@ -267,7 +266,7 @@ impl Workspace {
         } else {
             String::new()
         };
-        let updated = insert_workspace_harness(&existing, rel)?;
+        let updated = insert_workspace_workflow(&existing, rel)?;
         toml::from_str::<toml::Value>(&updated)
             .map_err(|e| format!("failed to update {}: {e}", path.display()))?;
         std::fs::write(&path, updated)
@@ -275,8 +274,8 @@ impl Workspace {
         Ok(true)
     }
 
-    pub fn harnesses_dir(&self) -> PathBuf {
-        self.root.join(HARNESSES_DIR).into()
+    pub fn workflows_dir(&self) -> PathBuf {
+        self.root.join(WORKFLOWS_DIR).into()
     }
 
     pub fn drafts_dir(&self) -> PathBuf {
@@ -287,11 +286,11 @@ impl Workspace {
         self.root.join(RUNS_DIR).into()
     }
 
-    pub fn harness_dir(&self, name: &str) -> PathBuf {
+    pub fn workflow_dir(&self, name: &str) -> PathBuf {
         if let Ok(Some(member)) = self.find_member(name) {
             return member.dir;
         }
-        self.harnesses_dir().join(name)
+        self.workflows_dir().join(name)
     }
 
     pub fn draft_dir(&self, name: &str) -> PathBuf {
@@ -305,7 +304,7 @@ impl Workspace {
     pub fn promoted_names(&self) -> Vec<String> {
         match self.members() {
             Ok(members) => members.into_iter().map(|m| m.name).collect(),
-            Err(_) => child_dir_names(&self.harnesses_dir()),
+            Err(_) => child_dir_names(&self.workflows_dir()),
         }
     }
 
@@ -359,7 +358,7 @@ fn expand_pattern(root: &Path, pattern: &str) -> Result<Vec<(String, PathBuf)>, 
     let segs = normalize_rel_segments(pattern, true)?;
     let mut out = Vec::new();
     if segs.is_empty() {
-        if is_harness_dir(root) && !path_is_drafts(root) {
+        if is_workflow_dir(root) && !path_is_drafts(root) {
             out.push((".".to_string(), root.to_path_buf()));
         }
         return Ok(out);
@@ -377,7 +376,7 @@ fn walk_segments(
     out: &mut Vec<(String, PathBuf)>,
 ) {
     if idx == segs.len() {
-        if is_harness_dir(cur) && !path_is_drafts(cur) {
+        if is_workflow_dir(cur) && !path_is_drafts(cur) {
             out.push((rel_parts.join("/"), cur.to_path_buf()));
         }
         return;
@@ -436,11 +435,11 @@ fn read_member_name(dir: &Path) -> String {
     dir.file_name()
         .and_then(|s| s.to_str())
         .filter(|s| !s.is_empty())
-        .unwrap_or("harness")
+        .unwrap_or("workflow")
         .to_string()
 }
 
-fn insert_workspace_harness(text: &str, rel: &str) -> Result<String, String> {
+fn insert_workspace_workflow(text: &str, rel: &str) -> Result<String, String> {
     let escaped = toml_string_literal(rel);
     let mut section_start: Option<usize> = None;
     let mut section_end = text.len();
@@ -468,13 +467,13 @@ fn insert_workspace_harness(text: &str, rel: &str) -> Result<String, String> {
             out.push('\n');
         }
         out.push_str(&format!(
-            "[workspace]\nharnesses = [\"{HARNESSES_DIR}/*\", {escaped}]\n"
+            "[workspace]\nworkflows = [\"{WORKFLOWS_DIR}/*\", {escaped}]\n"
         ));
         return Ok(out);
     };
 
     let section = &text[body_start..section_end];
-    if let Some((open_rel, close_rel)) = find_harnesses_array(section) {
+    if let Some((open_rel, close_rel)) = find_workflows_array(section) {
         let open_abs = body_start + open_rel;
         let close_abs = body_start + close_rel;
         let inner = &text[open_abs + 1..close_abs];
@@ -535,7 +534,7 @@ fn insert_workspace_harness(text: &str, rel: &str) -> Result<String, String> {
     if !out.ends_with('\n') {
         out.push('\n');
     }
-    out.push_str(&format!("harnesses = [\"{HARNESSES_DIR}/*\", {escaped}]\n"));
+    out.push_str(&format!("workflows = [\"{WORKFLOWS_DIR}/*\", {escaped}]\n"));
     out.push_str(&text[body_start..]);
     Ok(out)
 }
@@ -548,11 +547,11 @@ fn is_workspace_header(trimmed: &str) -> bool {
     rest.is_empty() || rest.starts_with('#')
 }
 
-fn find_harnesses_array(section: &str) -> Option<(usize, usize)> {
+fn find_workflows_array(section: &str) -> Option<(usize, usize)> {
     let mut offset = 0;
     for raw_line in section.split_inclusive('\n') {
         let trimmed = raw_line.trim_start();
-        if let Some(after_key) = trimmed.strip_prefix("harnesses") {
+        if let Some(after_key) = trimmed.strip_prefix("workflows") {
             let after_ws = after_key.trim_start();
             if let Some(after_eq) = after_ws.strip_prefix('=') {
                 let line_start = offset + (raw_line.len() - trimmed.len());
@@ -766,7 +765,7 @@ fn child_dir_names(dir: &Path) -> Vec<String> {
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-        if validate_harness_name(&name).is_ok() {
+        if validate_workflow_name(&name).is_ok() {
             names.push(name);
         }
     }
@@ -774,20 +773,20 @@ fn child_dir_names(dir: &Path) -> Vec<String> {
     names
 }
 
-pub fn validate_harness_name(name: &str) -> Result<(), String> {
+pub fn validate_workflow_name(name: &str) -> Result<(), String> {
     if name.is_empty()
         || name.len() > 128
         || !name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
-        return Err(format!("invalid harness name `{name}`"));
+        return Err(format!("invalid workflow name `{name}`"));
     }
     Ok(())
 }
 
-pub fn is_logical_harness_name(target: &str) -> bool {
-    validate_harness_name(target.trim()).is_ok()
+pub fn is_logical_workflow_name(target: &str) -> bool {
+    validate_workflow_name(target.trim()).is_ok()
 }
 
 pub fn mentions_drafts(target: &str) -> bool {
@@ -804,12 +803,11 @@ pub fn path_is_drafts(path: &Path) -> bool {
         .any(|component| matches!(component, Component::Normal(name) if name == DRAFTS_DIR))
 }
 
-pub fn is_harness_source_rel(rel: &Path) -> bool {
+pub fn is_workflow_source_rel(rel: &Path) -> bool {
     let mut comps = rel.components().filter(|c| !matches!(c, Component::CurDir));
     match comps.next() {
         Some(Component::Normal(name))
-            if (name == "manifest.yaml" || name == "harness.lua" || name == "workflow.lua")
-                && comps.next().is_none() =>
+            if (name == "manifest.yaml" || name == "workflow.lua") && comps.next().is_none() =>
         {
             true
         }
@@ -827,13 +825,13 @@ pub fn blocks_promoted_source(workspace: &Workspace, resolved: &Path) -> bool {
         for member in &members {
             if let Ok(rel) = resolved.strip_prefix(&member.dir)
                 && !rel.as_os_str().is_empty()
-                && is_harness_source_rel(rel)
+                && is_workflow_source_rel(rel)
             {
                 return true;
             }
         }
     }
-    let Ok(rel) = resolved.strip_prefix(workspace.harnesses_dir()) else {
+    let Ok(rel) = resolved.strip_prefix(workspace.workflows_dir()) else {
         return false;
     };
     let mut comps = rel.components();
@@ -841,15 +839,15 @@ pub fn blocks_promoted_source(workspace: &Workspace, resolved: &Path) -> bool {
         return false;
     }
     let rest: PathBuf = comps.collect();
-    !rest.as_os_str().is_empty() && is_harness_source_rel(&rest)
+    !rest.as_os_str().is_empty() && is_workflow_source_rel(&rest)
 }
 
 pub fn resolve_draft_file(workspace: &Workspace, name: &str, rel: &str) -> Result<PathBuf, String> {
-    validate_harness_name(name)?;
+    validate_workflow_name(name)?;
     let clean = clean_draft_rel(rel)?;
     if !allowed_draft_rel(&clean) {
         return Err(format!(
-            "drafts.write only allows manifest.yaml, workflow.lua, harness.lua, prompts/*.md, and tests/*.lua (got `{}`)",
+            "drafts.write only allows manifest.yaml, workflow.lua, prompts/*.md, and tests/*.lua (got `{}`)",
             clean.display()
         ));
     }
@@ -890,7 +888,7 @@ fn allowed_draft_rel(rel: &Path) -> bool {
     let mut comps = rel.components();
     match (comps.next(), comps.next(), comps.next()) {
         (Some(Component::Normal(name)), None, None) => {
-            name == "manifest.yaml" || name == "workflow.lua" || name == "harness.lua"
+            name == "manifest.yaml" || name == "workflow.lua"
         }
         (Some(Component::Normal(dir)), Some(Component::Normal(file)), None) => {
             let file = file.to_string_lossy();
@@ -976,7 +974,7 @@ fn push_when(parts: &mut Vec<String>, key: &str, values: Option<&Vec<String>>) {
 mod tests {
     use super::*;
 
-    fn write_minimal_harness(dir: &Path, name: &str) {
+    fn write_minimal_workflow(dir: &Path, name: &str) {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(
             dir.join("manifest.yaml"),
@@ -984,27 +982,27 @@ mod tests {
         )
         .unwrap();
         std::fs::write(
-            dir.join("harness.lua"),
-            "function harness.main()\n  return {}\nend\n",
+            dir.join("workflow.lua"),
+            "function workflow.main()\n  return {}\nend\n",
         )
         .unwrap();
     }
 
     #[test]
     fn logical_names_and_draft_paths() {
-        assert!(is_logical_harness_name("sample-harness"));
-        assert!(!is_logical_harness_name("./child"));
-        assert!(!is_logical_harness_name("../child"));
-        assert!(!is_logical_harness_name("a/b"));
+        assert!(is_logical_workflow_name("sample-workflow"));
+        assert!(!is_logical_workflow_name("./child"));
+        assert!(!is_logical_workflow_name("../child"));
+        assert!(!is_logical_workflow_name("a/b"));
         assert!(mentions_drafts("_drafts/proposed"));
         assert!(mentions_drafts("./_drafts/proposed"));
         assert!(path_is_drafts(Path::new("/ws/_drafts/proposed")));
-        assert!(!path_is_drafts(Path::new("/ws/harnesses/proposed")));
+        assert!(!path_is_drafts(Path::new("/ws/workflows/proposed")));
 
         let tmp = tempfile::tempdir().unwrap();
         let root = Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).unwrap();
         std::fs::write(root.join("lazyhand.toml"), "").unwrap();
-        let nested = root.join("harnesses").join("demo");
+        let nested = root.join("workflows").join("demo");
         std::fs::create_dir_all(&nested).unwrap();
         let found = Workspace::discover(nested.as_std_path()).unwrap();
         assert_eq!(found.root, root);
@@ -1012,15 +1010,15 @@ mod tests {
         let ws = Workspace::at(&root);
         let ok = resolve_draft_file(&ws, "proposed", "prompts/triage.md").unwrap();
         assert!(ok.ends_with("_drafts/proposed/prompts/triage.md"));
-        assert!(resolve_draft_file(&ws, "proposed", "../harnesses/demo/manifest.yaml").is_err());
+        assert!(resolve_draft_file(&ws, "proposed", "../workflows/demo/manifest.yaml").is_err());
         assert!(resolve_draft_file(&ws, "proposed", "prompts/../../manifest.yaml").is_err());
         assert!(resolve_draft_file(&ws, "proposed", "src/main.rs").is_err());
         assert!(resolve_draft_file(&ws, "proposed", "workflow.lua").is_ok());
         assert!(resolve_draft_file(&ws, "..", "manifest.yaml").is_err());
 
-        let live = ws.harness_dir("demo").join("manifest.yaml");
+        let live = ws.workflow_dir("demo").join("manifest.yaml");
         assert!(blocks_promoted_source(&ws, &live));
-        let work = ws.harness_dir("demo").join("work").join("out.md");
+        let work = ws.workflow_dir("demo").join("work").join("out.md");
         assert!(!blocks_promoted_source(&ws, &work));
     }
 
@@ -1030,17 +1028,17 @@ mod tests {
         let root = Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).unwrap();
         std::fs::write(
             root.join("lazyhand.toml"),
-            "[workspace]\nharnesses = [\".\", \"*\"]\npromote_to = \".\"\n",
+            "[workspace]\nworkflows = [\".\", \"*\"]\npromote_to = \".\"\n",
         )
         .unwrap();
 
-        write_minimal_harness(tmp.path(), "root");
-        write_minimal_harness(&tmp.path().join("scraper"), "scraper");
-        write_minimal_harness(&tmp.path().join("triage"), "triage");
-        write_minimal_harness(&tmp.path().join("_drafts/staged"), "staged");
-        write_minimal_harness(&tmp.path().join("runs/trace"), "trace");
-        write_minimal_harness(&tmp.path().join(".hidden"), "hidden");
-        std::fs::create_dir_all(tmp.path().join("not-a-harness")).unwrap();
+        write_minimal_workflow(tmp.path(), "root");
+        write_minimal_workflow(&tmp.path().join("scraper"), "scraper");
+        write_minimal_workflow(&tmp.path().join("triage"), "triage");
+        write_minimal_workflow(&tmp.path().join("_drafts/staged"), "staged");
+        write_minimal_workflow(&tmp.path().join("runs/trace"), "trace");
+        write_minimal_workflow(&tmp.path().join(".hidden"), "hidden");
+        std::fs::create_dir_all(tmp.path().join("not-a-workflow")).unwrap();
 
         let ws = Workspace::at(&root);
         let members = ws.members().unwrap();
@@ -1056,7 +1054,10 @@ mod tests {
             &ws,
             &tmp.path().join("scraper/manifest.yaml")
         ));
-        assert!(blocks_promoted_source(&ws, &tmp.path().join("harness.lua")));
+        assert!(blocks_promoted_source(
+            &ws,
+            &tmp.path().join("workflow.lua")
+        ));
         assert!(!blocks_promoted_source(
             &ws,
             &tmp.path().join("work/out.md")
@@ -1069,15 +1070,15 @@ mod tests {
         let root = Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).unwrap();
         std::fs::write(
             root.join("lazyhand.toml"),
-            "[workspace]\nharnesses = [\"a\", \"b\"]\n",
+            "[workspace]\nworkflows = [\"a\", \"b\"]\n",
         )
         .unwrap();
-        write_minimal_harness(&tmp.path().join("a"), "dup");
-        write_minimal_harness(&tmp.path().join("b"), "dup");
+        write_minimal_workflow(&tmp.path().join("a"), "dup");
+        write_minimal_workflow(&tmp.path().join("b"), "dup");
 
         let ws = Workspace::at(&root);
         let err = ws.members().unwrap_err();
-        assert!(err.contains("duplicate harness name `dup`"), "{err}");
+        assert!(err.contains("duplicate workflow name `dup`"), "{err}");
         assert!(err.contains("`a`") && err.contains("`b`"), "{err}");
     }
 
@@ -1085,7 +1086,7 @@ mod tests {
     fn append_member_to_toml_preserves_comments_and_other_sections() {
         let tmp = tempfile::tempdir().unwrap();
         let root = Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).unwrap();
-        let original = "# keep me\n[workspace]\nharnesses = [\".\", \"scraper\"] # inline\npromote_to = \".\"\n\n[providers.ollama]\nkind = \"ollama\"\n";
+        let original = "# keep me\n[workspace]\nworkflows = [\".\", \"scraper\"] # inline\npromote_to = \".\"\n\n[providers.ollama]\nkind = \"ollama\"\n";
         std::fs::write(root.join("lazyhand.toml"), original).unwrap();
 
         let ws = Workspace::at(&root);
@@ -1104,7 +1105,7 @@ mod tests {
         let root = Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).unwrap();
         std::fs::write(
             root.join("lazyhand.toml"),
-            "[workspace]\nharnesses = [\".\"]\n\n[approvals]\nchannel = \"terminal\"\n",
+            "[workspace]\nworkflows = [\".\"]\n\n[approvals]\nchannel = \"terminal\"\n",
         )
         .unwrap();
         let ws = Workspace::at(&root);
@@ -1112,7 +1113,7 @@ mod tests {
             ws.approvals().unwrap().channel,
             Some(ApprovalChannelSetting::Terminal)
         );
-        assert_eq!(ws.config().unwrap().harnesses.unwrap(), vec!["."]);
+        assert_eq!(ws.config().unwrap().workflows.unwrap(), vec!["."]);
 
         std::fs::write(
             root.join("lazyhand.toml"),
@@ -1126,7 +1127,7 @@ mod tests {
 
         std::fs::write(
             root.join("lazyhand.toml"),
-            "[workspace]\nharnesses = [\".\"]\n",
+            "[workspace]\nworkflows = [\".\"]\n",
         )
         .unwrap();
         assert_eq!(ws.approvals().unwrap().channel, None);

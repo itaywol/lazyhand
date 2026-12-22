@@ -26,7 +26,7 @@ use catalog::Catalog;
 
 #[derive(Args)]
 pub(crate) struct TuiArgs {
-    /// Local directories (projects, members, drafts, or standalone harnesses).
+    /// Local directories (projects, members, drafts, or standalone workflows).
     #[arg(value_name = "[ALIAS=]PATH")]
     paths: Vec<PathBuf>,
 
@@ -51,8 +51,8 @@ pub(super) fn open(path: &Path, args: Option<RunArgs>) -> Result<ExitCode> {
     let catalog = Catalog::discover(path)?;
     if args.is_some() {
         ensure!(
-            lazyhand_format::is_harness_dir(path),
-            "{} is not a harness",
+            lazyhand_format::is_workflow_dir(path),
+            "{} is not a workflow",
             path.display()
         );
     }

@@ -84,7 +84,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use camino::Utf8Path;
-    use lazyhand_format::HarnessPackage;
+    use lazyhand_format::WorkflowPackage;
     use lazyhand_providers::ProviderRegistry;
     use lazyhand_secrets::MapSecretProvider;
     use tokio_util::sync::CancellationToken;
@@ -136,13 +136,13 @@ mod tests {
         )
         .unwrap();
         std::fs::write(
-            tmp.path().join("harness.lua"),
+            tmp.path().join("workflow.lua"),
             format!(
-                "function harness.main()\n  shell.run {{\n    program = \"sh\",\n    args = {{ \"-c\", \"sleep 30 & echo $! >> '{pid_literal}'; sleep 30 & echo $! >> '{pid_literal}'; wait\" }},\n  }}\n  return {{}}\nend\n"
+                "function workflow.main()\n  shell.run {{\n    program = \"sh\",\n    args = {{ \"-c\", \"sleep 30 & echo $! >> '{pid_literal}'; sleep 30 & echo $! >> '{pid_literal}'; wait\" }},\n  }}\n  return {{}}\nend\n"
             ),
         )
         .unwrap();
-        let pkg = HarnessPackage::load(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
+        let pkg = WorkflowPackage::load(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
         let cancel = CancellationToken::new();
         let rt = Runtime::new(
             ProviderRegistry::new(),

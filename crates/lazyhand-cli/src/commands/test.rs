@@ -5,22 +5,22 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use camino::Utf8Path;
 use clap::Args;
-use lazyhand_format::HarnessPackage;
+use lazyhand_format::WorkflowPackage;
 use lazyhand_runtime::run_lua_tests;
 use lazyhand_secrets::EnvSecretProvider;
 
-use crate::commands::resolve_harness_dir;
+use crate::commands::resolve_workflow_dir;
 
 #[derive(Args)]
 pub(crate) struct TestArgs {
-    /// Path to the harness folder (defaults to the current directory if it is a harness).
+    /// Path to the workflow folder (defaults to the current directory if it is a workflow).
     pub(crate) dir: Option<PathBuf>,
 }
 
 pub(crate) async fn execute(args: TestArgs) -> Result<ExitCode> {
-    let dir = resolve_harness_dir(args.dir)?;
-    let utf8 = Utf8Path::from_path(&dir).context("harness path is not UTF-8")?;
-    let pkg = HarnessPackage::load(utf8)?;
+    let dir = resolve_workflow_dir(args.dir)?;
+    let utf8 = Utf8Path::from_path(&dir).context("workflow path is not UTF-8")?;
+    let pkg = WorkflowPackage::load(utf8)?;
     if pkg.test_files.is_empty() {
         println!("No tests/*.test.lua files found in `{}`.", dir.display());
         return Ok(ExitCode::SUCCESS);

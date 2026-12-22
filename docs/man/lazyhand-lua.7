@@ -1,18 +1,18 @@
 .TH LAZYHAND\-LUA 7 "December 2026" "lazyhand 0.1.0" "Lazyhand Manual"
 .SH NAME
-lazyhand\-lua \- Lazyhand Lua harness API and host handles
+lazyhand\-lua \- Lazyhand Lua workflow API and host handles
 .SH DESCRIPTION
-A harness is a directory with
+A workflow is a directory with
 .I manifest.yaml
 and
-.IR harness.lua .
+.IR workflow.lua .
 The runtime loads
-.I harness.lua
+.I workflow.lua
 in two phases.
 Top-level code may call
-.B harness.config
+.B workflow.config
 to tighten limits.
-.B harness.main
+.B workflow.main
 then receives the declared inputs and returns the declared outputs.
 .PP
 Host handles are globals.
@@ -24,7 +24,7 @@ around
 .BR http ,
 .BR judge ,
 .BR agent.run ,
-.BR harness.run ,
+.BR workflow.run ,
 and
 .B mcp.call
 receives that table.
@@ -51,12 +51,12 @@ and optional
 .IR change ,
 and
 .IR reason .
-.SH HARNESS
+.SH WORKFLOW
 .TP
-.BI harness.config( overrides )
+.BI workflow.config( overrides )
 Tighten the effective config during load.
 Call only before
-.BR harness.main .
+.BR workflow.main .
 Accepted keys:
 .IR strict ,
 .IR limits ,
@@ -85,14 +85,14 @@ may set
 and
 .IR allow .
 .TP
-.BI harness.main( inputs )
+.BI workflow.main( inputs )
 Entry point.
 .I inputs
 is a table of declared input values.
 Return a table of declared outputs.
 .TP
-.BI harness.run( target ,\  inputs ,\  opts )
-Run a child harness.
+.BI workflow.run( target ,\  inputs ,\  opts )
+Run a child workflow.
 .I target
 is a path or workspace member name.
 .I _drafts/
@@ -114,7 +114,7 @@ Child execution failures raise
 .BR child_failed .
 Setup denials return a result.
 Grant:
-.BR harness.run .
+.BR workflow.run .
 .SH STEP
 .TP
 .BI step( name ,\  fn )
@@ -169,7 +169,7 @@ Accepted names include
 .BR shell.run ,
 .BR http.request ,
 .BR judge ,
-.BR harness.run ,
+.BR workflow.run ,
 .BR drafts.write ,
 .BR introspect.* ,
 .BR introspect.run ,
@@ -262,7 +262,7 @@ Write one file under
 .IR _drafts/<name>/ .
 Allowed paths:
 .IR manifest.yaml ,
-.IR harness.lua ,
+.IR workflow.lua ,
 .IR workflow.lua ,
 .IR prompts/*.md ,
 and
@@ -274,7 +274,7 @@ Grant:
 Static check of
 .IR _drafts/<name>/ :
 manifest, prompts, Lua syntax, and
-.B harness.main
+.B workflow.main
 load.
 Returns
 .IR ok ,
@@ -321,7 +321,7 @@ Grant:
 .BR introspect.spec .
 .TP
 .B introspect.workspace()
-Promoted harnesses and static graph summaries.
+Promoted workflows and static graph summaries.
 Grant:
 .BR introspect.workspace .
 .TP
@@ -342,7 +342,7 @@ Grant:
 .TP
 .BI fs.write( path ,\  content )
 Write a file.
-Cannot write live harness source,
+Cannot write live workflow source,
 .IR manifest.yaml ,
 .IR overrides/ ,
 or
@@ -572,7 +572,7 @@ Register a test.
 .TP
 .BI t.run( inputs )
 Run
-.B harness.main
+.B workflow.main
 in sandboxed test mode.
 Populates
 .IR t.calls ,
@@ -618,7 +618,7 @@ Counters:
 .IR fs_write ,
 .IR mcp ,
 .IR agent ,
-.IR harness .
+.IR workflow .
 .TP
 .I t.history
 Calls after permission checks:
@@ -649,7 +649,7 @@ may set
 and
 .IR url .
 .TP
-.BI t.mock.harness( matcher ,\  result )
+.BI t.mock.workflow( matcher ,\  result )
 .I matcher
 may set
 .IR target .
@@ -696,10 +696,10 @@ and
 .B http
 fail otherwise.
 .SH EXAMPLES
-Minimal harness:
+Minimal workflow:
 .PP
 .nf
-function harness.main(inputs)
+function workflow.main(inputs)
   return { result = inputs.task }
 end
 .fi
@@ -707,7 +707,7 @@ end
 Named step and typed judge:
 .PP
 .nf
-function harness.main(inputs)
+function workflow.main(inputs)
   --- Review the note
   return step("review", function()
     local answers = judge({
@@ -722,7 +722,7 @@ end
 Agent with a narrowed allow list:
 .PP
 .nf
-function harness.main(inputs)
+function workflow.main(inputs)
   local result = agent.run("triage", {
     inputs = { issue = inputs.issue },
     allow = { "fs.read" },
@@ -749,7 +749,7 @@ local body = fs.read("notes.md")
 Draft, check, and test:
 .PP
 .nf
-drafts.write("tidy", "harness.lua", source)
+drafts.write("tidy", "workflow.lua", source)
 local checked = drafts.check("tidy")
 local tested = drafts.test("tidy")
 .fi

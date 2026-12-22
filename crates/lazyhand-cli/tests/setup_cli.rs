@@ -298,8 +298,8 @@ fn setup_print_lsp_workspace_and_noninteractive_init_new() {
     )
     .unwrap();
     std::fs::write(
-        project.join("harness.lua"),
-        "function harness.main() return {} end\n",
+        project.join("workflow.lua"),
+        "function workflow.main() return {} end\n",
     )
     .unwrap();
     isolated(root)

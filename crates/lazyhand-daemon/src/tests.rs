@@ -94,7 +94,7 @@ struct ServerSpec {
     authenticators: Vec<Arc<dyn DaemonAuthenticator>>,
 }
 
-fn write_harness(dir: &Path, name: &str, description: &str, lua: &str) {
+fn write_workflow(dir: &Path, name: &str, description: &str, lua: &str) {
     std::fs::create_dir_all(dir).unwrap();
     std::fs::write(
         dir.join("manifest.yaml"),
@@ -103,11 +103,11 @@ fn write_harness(dir: &Path, name: &str, description: &str, lua: &str) {
         ),
     )
     .unwrap();
-    std::fs::write(dir.join("harness.lua"), lua).unwrap();
+    std::fs::write(dir.join("workflow.lua"), lua).unwrap();
 }
 
-const RETURN_OK: &str = "function harness.main()\n  return { ok = true }\nend\n";
-const ASK: &str = "function harness.main()\n  local reply = input.ask { prompt = \"Approve deploy?\", timeout = \"30s\" }\n  return { status = reply.status, value = reply.value }\nend\n";
+const RETURN_OK: &str = "function workflow.main()\n  return { ok = true }\nend\n";
+const ASK: &str = "function workflow.main()\n  local reply = input.ask { prompt = \"Approve deploy?\", timeout = \"30s\" }\n  return { status = reply.status, value = reply.value }\nend\n";
 
 fn bearer_spec(roots: &[(&str, &Path)], extra: &str) -> ServerSpec {
     let tmp = tempfile::tempdir().unwrap();
@@ -203,9 +203,9 @@ fn seq_of(body: &str, needle: &str) -> Option<u64> {
 #[tokio::test]
 async fn auth_scopes_and_non_loopback_bind() {
     let tmp = tempfile::tempdir().unwrap();
-    let harness = tmp.path().join("harness");
-    write_harness(&harness, "demo", "first", RETURN_OK);
-    let mut spec = bearer_spec(&[("local", harness.as_path())], "");
+    let workflow = tmp.path().join("workflow");
+    write_workflow(&workflow, "demo", "first", RETURN_OK);
+    let mut spec = bearer_spec(&[("local", workflow.as_path())], "");
     let open_dir = tempfile::tempdir().unwrap();
     let open_state = open_dir.path().join("state");
     std::fs::create_dir_all(&open_state).unwrap();
@@ -214,7 +214,7 @@ async fn auth_scopes_and_non_loopback_bind() {
         format!(
             "[daemon]\nbind = \"0.0.0.0:9\"\nstate_dir = \"{}\"\nroots = [{{ id = \"local\", path = \"{}\" }}]\n",
             open_state.display(),
-            harness.display()
+            workflow.display()
         ),
     )
     .unwrap();
@@ -240,7 +240,7 @@ async fn auth_scopes_and_non_loopback_bind() {
         "methods = [\"bearer\", \"limited\"]",
     );
     let mut scopes = BTreeSet::new();
-    scopes.insert(Scope::HarnessesRead);
+    scopes.insert(Scope::WorkflowsRead);
     spec.authenticators
         .push(Arc::new(HeaderTokenAuthenticator::new(
             "limited",
@@ -258,7 +258,7 @@ async fn auth_scopes_and_non_loopback_bind() {
 
     let missing = server
         .client()
-        .get(format!("{}/v1/harnesses", server.base))
+        .get(format!("{}/v1/workflows", server.base))
         .send()
         .await
         .unwrap();
@@ -266,27 +266,27 @@ async fn auth_scopes_and_non_loopback_bind() {
 
     let bad = server
         .client()
-        .get(format!("{}/v1/harnesses", server.base))
+        .get(format!("{}/v1/workflows", server.base))
         .header("authorization", "Bearer wrong")
         .send()
         .await
         .unwrap();
     assert_eq!(bad.status(), 401);
 
-    let listed = server.get("/v1/harnesses").await;
+    let listed = server.get("/v1/workflows").await;
     assert_eq!(listed.status(), 200);
     let body: Value = listed.json().await.unwrap();
-    assert_eq!(body["harnesses"][0]["id"], "local/demo");
-    assert_eq!(body["harnesses"][0]["description"], "first");
+    assert_eq!(body["workflows"][0]["id"], "local/demo");
+    assert_eq!(body["workflows"][0]["description"], "first");
     assert_eq!(
-        body["harnesses"][0]["inputs"]["properties"]["note"]["type"],
+        body["workflows"][0]["inputs"]["properties"]["note"]["type"],
         "string"
     );
-    assert_eq!(body["harnesses"][0]["trust"], "trusted");
+    assert_eq!(body["workflows"][0]["trust"], "trusted");
 
     let limited = server
         .client()
-        .get(format!("{}/v1/harnesses", server.base))
+        .get(format!("{}/v1/workflows", server.base))
         .header("x-test-token", "limited-token")
         .send()
         .await
@@ -296,7 +296,7 @@ async fn auth_scopes_and_non_loopback_bind() {
         .client()
         .post(format!("{}/v1/runs", server.base))
         .header("x-test-token", "limited-token")
-        .json(&json!({"harness": "demo", "inputs": {}}))
+        .json(&json!({"workflow": "demo", "inputs": {}}))
         .send()
         .await
         .unwrap();
@@ -304,7 +304,7 @@ async fn auth_scopes_and_non_loopback_bind() {
 
     let rejected = server
         .client()
-        .get(format!("{}/v1/harnesses", server.base))
+        .get(format!("{}/v1/workflows", server.base))
         .header("authorization", "Bearer wrong")
         .header("x-test-token", "limited-token")
         .send()
@@ -326,15 +326,15 @@ async fn ambiguous_names_return_conflict_and_canonical_ids_run() {
     let tmp = tempfile::tempdir().unwrap();
     let left = tmp.path().join("left");
     let right = tmp.path().join("right");
-    write_harness(&left, "demo", "left", RETURN_OK);
-    write_harness(&right, "demo", "right", RETURN_OK);
+    write_workflow(&left, "demo", "left", RETURN_OK);
+    write_workflow(&right, "demo", "right", RETURN_OK);
     let server = TestServer::start(bearer_spec(
         &[("a", left.as_path()), ("b", right.as_path())],
         "",
     ))
     .await;
     let conflict = server
-        .post("/v1/runs", &json!({"harness": "demo", "inputs": {}}))
+        .post("/v1/runs", &json!({"workflow": "demo", "inputs": {}}))
         .await;
     assert_eq!(conflict.status(), 409);
     let body: Value = conflict.json().await.unwrap();
@@ -343,7 +343,7 @@ async fn ambiguous_names_return_conflict_and_canonical_ids_run() {
     assert_eq!(ids, vec!["a/demo", "b/demo"]);
 
     let started = server
-        .post("/v1/runs", &json!({"harness": "b/demo", "inputs": {}}))
+        .post("/v1/runs", &json!({"workflow": "b/demo", "inputs": {}}))
         .await;
     assert_eq!(started.status(), 202);
     let started: Value = started.json().await.unwrap();
@@ -368,16 +368,16 @@ async fn ambiguous_names_return_conflict_and_canonical_ids_run() {
 }
 
 #[tokio::test]
-async fn nested_harness_run_sees_the_workspace() {
+async fn nested_workflow_run_sees_the_workspace() {
     let tmp = tempfile::tempdir().unwrap();
     let workspace = tmp.path().join("ws");
-    std::fs::create_dir_all(workspace.join("harnesses")).unwrap();
+    std::fs::create_dir_all(workspace.join("workflows")).unwrap();
     std::fs::write(
         workspace.join("lazyhand.toml"),
-        "[workspace]\nharnesses = [\"harnesses/*\"]\n",
+        "[workspace]\nworkflows = [\"workflows/*\"]\n",
     )
     .unwrap();
-    let project = workspace.join("harnesses/project");
+    let project = workspace.join("workflows/project");
     std::fs::create_dir_all(&project).unwrap();
     std::fs::write(
         project.join("manifest.yaml"),
@@ -385,13 +385,13 @@ async fn nested_harness_run_sees_the_workspace() {
     )
     .unwrap();
     std::fs::write(
-        project.join("harness.lua"),
-        "function harness.main()\n  local ws = introspect.workspace()\n  return { count = #ws.harnesses }\nend\n",
+        project.join("workflow.lua"),
+        "function workflow.main()\n  local ws = introspect.workspace()\n  return { count = #ws.workflows }\nend\n",
     )
     .unwrap();
     let server = TestServer::start(bearer_spec(&[("local", workspace.as_path())], "")).await;
     let started = server
-        .post("/v1/runs", &json!({"harness": "project", "inputs": {}}))
+        .post("/v1/runs", &json!({"workflow": "project", "inputs": {}}))
         .await;
     assert_eq!(started.status(), 202);
     let started: Value = started.json().await.unwrap();
@@ -411,7 +411,7 @@ async fn nested_harness_run_sees_the_workspace() {
             }
         })
         .await,
-        "nested harness run did not succeed"
+        "nested workflow run did not succeed"
     );
     let finished: Value = server
         .get(&format!("/v1/runs/{id}"))
@@ -424,27 +424,27 @@ async fn nested_harness_run_sees_the_workspace() {
 }
 
 #[tokio::test]
-async fn hot_reload_picks_up_added_and_edited_harnesses() {
+async fn hot_reload_picks_up_added_and_edited_workflows() {
     let tmp = tempfile::tempdir().unwrap();
     let workspace = tmp.path().join("ws");
     std::fs::create_dir_all(&workspace).unwrap();
     std::fs::write(
         workspace.join("lazyhand.toml"),
-        "[workspace]\nharnesses = [\"*\"]\n",
+        "[workspace]\nworkflows = [\"*\"]\n",
     )
     .unwrap();
-    write_harness(&workspace.join("alpha"), "alpha", "first", RETURN_OK);
+    write_workflow(&workspace.join("alpha"), "alpha", "first", RETURN_OK);
     let server = TestServer::start(bearer_spec(&[("local", workspace.as_path())], "")).await;
-    let initial: Value = server.get("/v1/harnesses").await.json().await.unwrap();
-    assert_eq!(initial["harnesses"][0]["id"], "local/alpha");
+    let initial: Value = server.get("/v1/workflows").await.json().await.unwrap();
+    assert_eq!(initial["workflows"][0]["id"], "local/alpha");
 
-    write_harness(&workspace.join("beta"), "beta", "added", RETURN_OK);
+    write_workflow(&workspace.join("beta"), "beta", "added", RETURN_OK);
     assert!(
         wait_for(|| {
             let server = &server;
             async move {
-                let body: Value = server.get("/v1/harnesses").await.json().await.unwrap();
-                body["harnesses"]
+                let body: Value = server.get("/v1/workflows").await.json().await.unwrap();
+                body["workflows"]
                     .as_array()
                     .unwrap()
                     .iter()
@@ -452,7 +452,7 @@ async fn hot_reload_picks_up_added_and_edited_harnesses() {
             }
         })
         .await,
-        "added harness did not appear"
+        "added workflow did not appear"
     );
 
     std::fs::write(
@@ -464,8 +464,8 @@ async fn hot_reload_picks_up_added_and_edited_harnesses() {
         wait_for(|| {
             let server = &server;
             async move {
-                let body: Value = server.get("/v1/harnesses").await.json().await.unwrap();
-                body["harnesses"]
+                let body: Value = server.get("/v1/workflows").await.json().await.unwrap();
+                body["workflows"]
                     .as_array()
                     .unwrap()
                     .iter()
@@ -477,7 +477,7 @@ async fn hot_reload_picks_up_added_and_edited_harnesses() {
     );
 
     let extra = tmp.path().join("extra");
-    write_harness(&extra, "extra", "runtime", RETURN_OK);
+    write_workflow(&extra, "extra", "runtime", RETURN_OK);
     let created = server
         .post(
             "/v1/registry/roots",
@@ -497,7 +497,10 @@ async fn hot_reload_picks_up_added_and_edited_harnesses() {
             .any(|root| root["id"] == "extra" && root["source"] == "runtime")
     );
     let blocked = server
-        .post("/v1/runs", &json!({"harness": "extra/extra", "inputs": {}}))
+        .post(
+            "/v1/runs",
+            &json!({"workflow": "extra/extra", "inputs": {}}),
+        )
         .await;
     assert_eq!(blocked.status(), 403);
     let removed = server.delete("/v1/registry/roots/extra").await;
@@ -510,9 +513,9 @@ async fn hot_reload_picks_up_added_and_edited_harnesses() {
 #[tokio::test]
 async fn runs_replay_events_cap_concurrency_and_keep_snapshots() {
     let tmp = tempfile::tempdir().unwrap();
-    let harness = tmp.path().join("harness");
-    write_harness(&harness, "demo", "snap", ASK);
-    let mut spec = bearer_spec(&[("local", harness.as_path())], "");
+    let workflow = tmp.path().join("workflow");
+    write_workflow(&workflow, "demo", "snap", ASK);
+    let mut spec = bearer_spec(&[("local", workflow.as_path())], "");
     spec.toml = spec
         .toml
         .replace("max_concurrent_runs = 4", "max_concurrent_runs = 1");
@@ -524,7 +527,7 @@ async fn runs_replay_events_cap_concurrency_and_keep_snapshots() {
     let first = server
         .post(
             "/v1/runs",
-            &json!({"harness": "demo", "inputs": {"note": "one"}}),
+            &json!({"workflow": "demo", "inputs": {"note": "one"}}),
         )
         .await;
     let first_status = first.status();
@@ -536,18 +539,18 @@ async fn runs_replay_events_cap_concurrency_and_keep_snapshots() {
         .state
         .join("snapshots")
         .join(&first_id)
-        .join("harness.lua");
+        .join("workflow.lua");
     let original = std::fs::read_to_string(&snapshot).unwrap();
     assert!(original.contains("Approve deploy?"));
     std::fs::write(
-        harness.join("harness.lua"),
-        "function harness.main()\n  return { edited = true }\nend\n",
+        workflow.join("workflow.lua"),
+        "function workflow.main()\n  return { edited = true }\nend\n",
     )
     .unwrap();
     assert_eq!(std::fs::read_to_string(&snapshot).unwrap(), original);
 
     let second = server
-        .post("/v1/runs", &json!({"harness": "demo", "inputs": {}}))
+        .post("/v1/runs", &json!({"workflow": "demo", "inputs": {}}))
         .await;
     assert_eq!(second.status(), 429);
     let body: Value = second.json().await.unwrap();
@@ -643,7 +646,7 @@ async fn runs_replay_events_cap_concurrency_and_keep_snapshots() {
 
     tokio::time::sleep(Duration::from_millis(20)).await;
     let quick = tmp.path().join("quick");
-    write_harness(&quick, "quick", "quick", RETURN_OK);
+    write_workflow(&quick, "quick", "quick", RETURN_OK);
     server
         .post(
             "/v1/registry/roots",
@@ -651,7 +654,10 @@ async fn runs_replay_events_cap_concurrency_and_keep_snapshots() {
         )
         .await;
     let third = server
-        .post("/v1/runs", &json!({"harness": "quick/quick", "inputs": {}}))
+        .post(
+            "/v1/runs",
+            &json!({"workflow": "quick/quick", "inputs": {}}),
+        )
         .await;
     let third_status = third.status();
     let third_body = third.text().await.unwrap();
@@ -695,14 +701,14 @@ async fn runs_replay_events_cap_concurrency_and_keep_snapshots() {
 #[tokio::test]
 async fn shutdown_interrupts_active_runs_and_startup_recovers_them() {
     let tmp = tempfile::tempdir().unwrap();
-    let harness = tmp.path().join("harness");
-    write_harness(&harness, "demo", "block", ASK);
-    let spec = bearer_spec(&[("local", harness.as_path())], "");
+    let workflow = tmp.path().join("workflow");
+    write_workflow(&workflow, "demo", "block", ASK);
+    let spec = bearer_spec(&[("local", workflow.as_path())], "");
     let state = spec.state.clone();
     std::fs::create_dir_all(state.join("runs")).unwrap();
     std::fs::write(
         state.join("runs/oldrun.json"),
-        r#"{"id":"oldrun","harness":"local/demo","status":"running","inputs":{},"outputs":null,"error":null,"started_at_ms":1,"finished_at_ms":null,"snapshot_hash":""}"#,
+        r#"{"id":"oldrun","workflow":"local/demo","status":"running","inputs":{},"outputs":null,"error":null,"started_at_ms":1,"finished_at_ms":null,"snapshot_hash":""}"#,
     )
     .unwrap();
     let server = TestServer::start(spec).await;
@@ -724,7 +730,7 @@ async fn shutdown_interrupts_active_runs_and_startup_recovers_them() {
     );
 
     let started = server
-        .post("/v1/runs", &json!({"harness": "demo", "inputs": {}}))
+        .post("/v1/runs", &json!({"workflow": "demo", "inputs": {}}))
         .await;
     assert_eq!(started.status(), 202);
     let started: Value = started.json().await.unwrap();
@@ -769,11 +775,11 @@ async fn shutdown_interrupts_active_runs_and_startup_recovers_them() {
 #[tokio::test]
 async fn http_answers_record_daemon_as_the_approval_source() {
     let tmp = tempfile::tempdir().unwrap();
-    let harness = tmp.path().join("harness");
-    write_harness(&harness, "demo", "source", ASK);
-    let server = TestServer::start(bearer_spec(&[("local", harness.as_path())], "")).await;
+    let workflow = tmp.path().join("workflow");
+    write_workflow(&workflow, "demo", "source", ASK);
+    let server = TestServer::start(bearer_spec(&[("local", workflow.as_path())], "")).await;
     let started = server
-        .post("/v1/runs", &json!({"harness": "demo", "inputs": {}}))
+        .post("/v1/runs", &json!({"workflow": "demo", "inputs": {}}))
         .await;
     assert_eq!(started.status(), 202);
     let id = started.json::<Value>().await.unwrap()["id"]
@@ -941,30 +947,30 @@ async fn telegram_can_answer_a_daemon_run_without_leaking_the_bot_token() {
         .await;
 
     let tmp = tempfile::tempdir().unwrap();
-    let harness = tmp.path().join("harness");
-    std::fs::create_dir_all(&harness).unwrap();
-    std::fs::write(harness.join("note.txt"), "from-disk").unwrap();
+    let workflow = tmp.path().join("workflow");
+    std::fs::create_dir_all(&workflow).unwrap();
+    std::fs::write(workflow.join("note.txt"), "from-disk").unwrap();
     std::fs::write(
-        harness.join("manifest.yaml"),
+        workflow.join("manifest.yaml"),
         "schema: lazyhand/1\nname: demo\nversion: 0.1.0\nlimits:\n  folders:\n    read: [\"./\"]\napprovals:\n  rules:\n    - action: fs.read\n      effect: ask\n",
     )
     .unwrap();
     std::fs::write(
-        harness.join("harness.lua"),
-        "function harness.main()\n  return { text = fs.read(\"note.txt\") }\nend\n",
+        workflow.join("workflow.lua"),
+        "function workflow.main()\n  return { text = fs.read(\"note.txt\") }\nend\n",
     )
     .unwrap();
     let extra = format!(
         "\n[approvals.telegram]\nenabled = true\nbot_token_secret = \"TELEGRAM_BOT_TOKEN\"\nallowed_chat_ids = [100]\napi_base_url = \"{}\"\npoll_timeout_secs = 0\nrequest_timeout = \"2s\"\n",
         mock.uri()
     );
-    let mut spec = bearer_spec(&[("local", harness.as_path())], &extra);
+    let mut spec = bearer_spec(&[("local", workflow.as_path())], &extra);
     spec.secrets = spec.secrets.with("TELEGRAM_BOT_TOKEN", TOKEN);
     let server = TestServer::start(spec).await;
     assert!(server.daemon.approval_warning().is_none());
 
     let started = server
-        .post("/v1/runs", &json!({"harness": "demo", "inputs": {}}))
+        .post("/v1/runs", &json!({"workflow": "demo", "inputs": {}}))
         .await;
     assert_eq!(started.status(), 202);
     let id = started.json::<Value>().await.unwrap()["id"]
@@ -1015,8 +1021,8 @@ async fn telegram_can_answer_a_daemon_run_without_leaking_the_bot_token() {
 async fn daemon_resolves_its_bearer_token_through_onepassword() {
     const TOKEN: &str = "daemon-from-onepassword";
     let tmp = tempfile::tempdir().unwrap();
-    let harness = tmp.path().join("harness");
-    write_harness(&harness, "demo", "secrets", RETURN_OK);
+    let workflow = tmp.path().join("workflow");
+    write_workflow(&workflow, "demo", "secrets", RETURN_OK);
     let op_dir = tmp.path().join("op");
     std::fs::create_dir_all(&op_dir).unwrap();
     let op = op_dir.join("op");
@@ -1039,7 +1045,7 @@ async fn daemon_resolves_its_bearer_token_through_onepassword() {
         format!(
             "[approvals]\nchannel = \"deny\"\n\n[daemon]\nbind = \"127.0.0.1:0\"\nstate_dir = \"{}\"\nroots = [{{ id = \"local\", path = \"{}\" }}]\n\n[daemon.auth]\nmethods = [\"bearer\"]\n\n[daemon.auth.bearer]\ntoken_secret = \"LAZYHAND_DAEMON_TOKEN\"\n\n[secrets.onepassword]\nenabled = true\nvault = \"Example\"\naccount = \"example.1password.com\"\nfield = \"credential\"\nop_bin = \"{}\"\ntimeout = \"5s\"\n\n[secrets.onepassword.refs]\nLAZYHAND_DAEMON_TOKEN = \"op://Example/Daemon/credential\"\n",
             state.display(),
-            harness.display(),
+            workflow.display(),
             op.display()
         ),
     )
@@ -1051,7 +1057,7 @@ async fn daemon_resolves_its_bearer_token_through_onepassword() {
     .await
     .expect("daemon starts with a 1Password token");
     let response = reqwest::Client::new()
-        .get(format!("http://{}/v1/harnesses", daemon.addr()))
+        .get(format!("http://{}/v1/workflows", daemon.addr()))
         .header("authorization", format!("Bearer {TOKEN}"))
         .send()
         .await
@@ -1067,25 +1073,25 @@ async fn daemon_resolves_its_bearer_token_through_onepassword() {
 #[tokio::test]
 async fn cancelling_a_run_kills_shell_grandchildren() {
     let tmp = tempfile::tempdir().unwrap();
-    let harness = tmp.path().join("harness");
+    let workflow = tmp.path().join("workflow");
     let pidfile = tmp.path().join("pids");
     let pid_literal = pidfile.display().to_string().replace('\'', "");
-    std::fs::create_dir_all(&harness).unwrap();
+    std::fs::create_dir_all(&workflow).unwrap();
     std::fs::write(
-        harness.join("manifest.yaml"),
+        workflow.join("manifest.yaml"),
         "schema: lazyhand/1\nname: sleepers\nversion: 0.1.0\ndescription: sleep\ngrants:\n  - action: shell.run\n    when: { program: [\"sh\"] }\n",
     )
     .unwrap();
     std::fs::write(
-        harness.join("harness.lua"),
+        workflow.join("workflow.lua"),
         format!(
-            "function harness.main()\n  shell.run {{\n    program = \"sh\",\n    args = {{ \"-c\", \"sleep 30 & echo $! >> '{pid_literal}'; sleep 30 & echo $! >> '{pid_literal}'; wait\" }},\n  }}\n  return {{}}\nend\n"
+            "function workflow.main()\n  shell.run {{\n    program = \"sh\",\n    args = {{ \"-c\", \"sleep 30 & echo $! >> '{pid_literal}'; sleep 30 & echo $! >> '{pid_literal}'; wait\" }},\n  }}\n  return {{}}\nend\n"
         ),
     )
     .unwrap();
-    let server = TestServer::start(bearer_spec(&[("local", harness.as_path())], "")).await;
+    let server = TestServer::start(bearer_spec(&[("local", workflow.as_path())], "")).await;
     let started = server
-        .post("/v1/runs", &json!({"harness": "sleepers", "inputs": {}}))
+        .post("/v1/runs", &json!({"workflow": "sleepers", "inputs": {}}))
         .await;
     let started_status = started.status();
     let started_body = started.text().await.unwrap();
@@ -1151,15 +1157,15 @@ async fn assert_pids_dead(pids: &[i32]) {
 #[tokio::test]
 async fn recovery_writes_run_finished_once_across_restarts() {
     let tmp = tempfile::tempdir().unwrap();
-    let harness = tmp.path().join("harness");
-    write_harness(&harness, "demo", "recover", RETURN_OK);
-    let spec = bearer_spec(&[("local", harness.as_path())], "");
+    let workflow = tmp.path().join("workflow");
+    write_workflow(&workflow, "demo", "recover", RETURN_OK);
+    let spec = bearer_spec(&[("local", workflow.as_path())], "");
     let state = spec.state.clone();
     let config = tmp.path().join("lazyhand.toml");
     std::fs::create_dir_all(state.join("runs")).unwrap();
     std::fs::write(
         state.join("runs/oldrun.json"),
-        r#"{"id":"oldrun","harness":"local/demo","status":"running","inputs":{},"outputs":null,"error":null,"started_at_ms":1,"finished_at_ms":null,"snapshot_hash":""}"#,
+        r#"{"id":"oldrun","workflow":"local/demo","status":"running","inputs":{},"outputs":null,"error":null,"started_at_ms":1,"finished_at_ms":null,"snapshot_hash":""}"#,
     )
     .unwrap();
     std::fs::write(&config, &spec.toml).unwrap();
@@ -1190,17 +1196,17 @@ async fn recovery_writes_run_finished_once_across_restarts() {
 #[tokio::test]
 async fn missing_required_input_emits_one_finished_event() {
     let tmp = tempfile::tempdir().unwrap();
-    let harness = tmp.path().join("harness");
-    std::fs::create_dir_all(&harness).unwrap();
+    let workflow = tmp.path().join("workflow");
+    std::fs::create_dir_all(&workflow).unwrap();
     std::fs::write(
-        harness.join("manifest.yaml"),
+        workflow.join("manifest.yaml"),
         "schema: lazyhand/1\nname: demo\nversion: 0.1.0\ninputs:\n  note:\n    type: string\n    required: true\n",
     )
     .unwrap();
-    std::fs::write(harness.join("harness.lua"), RETURN_OK).unwrap();
-    let server = TestServer::start(bearer_spec(&[("local", harness.as_path())], "")).await;
+    std::fs::write(workflow.join("workflow.lua"), RETURN_OK).unwrap();
+    let server = TestServer::start(bearer_spec(&[("local", workflow.as_path())], "")).await;
     let started = server
-        .post("/v1/runs", &json!({"harness": "demo", "inputs": {}}))
+        .post("/v1/runs", &json!({"workflow": "demo", "inputs": {}}))
         .await;
     assert_eq!(started.status(), 202);
     let started: Value = started.json().await.unwrap();
@@ -1260,19 +1266,19 @@ async fn missing_required_input_emits_one_finished_event() {
 }
 
 #[tokio::test]
-async fn invalid_harness_lua_sets_load_error_until_repaired() {
+async fn invalid_workflow_lua_sets_load_error_until_repaired() {
     let tmp = tempfile::tempdir().unwrap();
     let broken = tmp.path().join("broken");
     let good = tmp.path().join("good");
-    write_harness(&broken, "broken", "broken", "function harness.main(\n");
-    write_harness(&good, "good", "good", RETURN_OK);
+    write_workflow(&broken, "broken", "broken", "function workflow.main(\n");
+    write_workflow(&good, "good", "good", RETURN_OK);
     let server = TestServer::start(bearer_spec(
         &[("broken", broken.as_path()), ("good", good.as_path())],
         "",
     ))
     .await;
-    let listed: Value = server.get("/v1/harnesses").await.json().await.unwrap();
-    let entries = listed["harnesses"].as_array().unwrap();
+    let listed: Value = server.get("/v1/workflows").await.json().await.unwrap();
+    let entries = listed["workflows"].as_array().unwrap();
     let broken_entry = entries
         .iter()
         .find(|entry| entry["id"] == "broken/broken")
@@ -1289,23 +1295,23 @@ async fn invalid_harness_lua_sets_load_error_until_repaired() {
     );
     assert!(good_entry.get("load_error").is_none(), "{good_entry}");
 
-    std::fs::write(broken.join("harness.lua"), RETURN_OK).unwrap();
+    std::fs::write(broken.join("workflow.lua"), RETURN_OK).unwrap();
     assert!(
         wait_for(|| {
             let server = &server;
             async move {
-                let listed: Value = server.get("/v1/harnesses").await.json().await.unwrap();
-                listed["harnesses"].as_array().unwrap().iter().any(|entry| {
+                let listed: Value = server.get("/v1/workflows").await.json().await.unwrap();
+                listed["workflows"].as_array().unwrap().iter().any(|entry| {
                     entry["id"] == "broken/broken" && entry.get("load_error").is_none()
                 })
             }
         })
         .await,
-        "repaired harness.lua did not clear load_error"
+        "repaired workflow.lua did not clear load_error"
     );
-    let listed: Value = server.get("/v1/harnesses").await.json().await.unwrap();
+    let listed: Value = server.get("/v1/workflows").await.json().await.unwrap();
     assert!(
-        listed["harnesses"]
+        listed["workflows"]
             .as_array()
             .unwrap()
             .iter()
@@ -1317,15 +1323,15 @@ async fn invalid_harness_lua_sets_load_error_until_repaired() {
 #[tokio::test]
 async fn cancelling_an_unknown_run_says_the_run_was_not_found() {
     let tmp = tempfile::tempdir().unwrap();
-    let harness = tmp.path().join("harness");
-    write_harness(&harness, "demo", "demo", RETURN_OK);
-    let server = TestServer::start(bearer_spec(&[("local", harness.as_path())], "")).await;
+    let workflow = tmp.path().join("workflow");
+    write_workflow(&workflow, "demo", "demo", RETURN_OK);
+    let server = TestServer::start(bearer_spec(&[("local", workflow.as_path())], "")).await;
     let cancelled = server.post("/v1/runs/missing-run/cancel", &json!({})).await;
     assert_eq!(cancelled.status(), 404);
     let body: Value = cancelled.json().await.unwrap();
     let message = body["message"].as_str().unwrap_or_default();
     assert!(message.contains("run"), "{body}");
-    assert!(!message.contains("harness"), "{body}");
+    assert!(!message.contains("workflow"), "{body}");
     let missing = server.get("/v1/runs/missing-run").await;
     assert_eq!(missing.status(), 404);
     let missing_body: Value = missing.json().await.unwrap();
@@ -1339,36 +1345,36 @@ async fn cancelling_an_unknown_run_says_the_run_was_not_found() {
 }
 
 #[tokio::test]
-async fn harness_graph_serves_nested_ids_and_refuses_bad_ones() {
+async fn workflow_graph_serves_nested_ids_and_refuses_bad_ones() {
     let tmp = tempfile::tempdir().unwrap();
-    let harness = tmp.path().join("harness");
+    let workflow = tmp.path().join("workflow");
     let broken = tmp.path().join("broken");
-    write_harness(&harness, "demo", "graph", RETURN_OK);
-    write_harness(&broken, "broken", "broken", "function harness.main(\n");
+    write_workflow(&workflow, "demo", "graph", RETURN_OK);
+    write_workflow(&broken, "broken", "broken", "function workflow.main(\n");
     let server = TestServer::start(bearer_spec(
-        &[("local", harness.as_path()), ("bad", broken.as_path())],
+        &[("local", workflow.as_path()), ("bad", broken.as_path())],
         "",
     ))
     .await;
-    let listed = server.get("/v1/harnesses").await;
+    let listed = server.get("/v1/workflows").await;
     assert_eq!(listed.status(), 200);
 
-    let graph = server.get("/v1/harnesses/local/demo/graph").await;
+    let graph = server.get("/v1/workflows/local/demo/graph").await;
     assert_eq!(graph.status(), 200);
     let body: Value = graph.json().await.unwrap();
-    assert_eq!(body["harness"], "demo");
+    assert_eq!(body["workflow"], "demo");
     assert!(
         body["nodes"]
             .as_array()
             .is_some_and(|nodes| !nodes.is_empty())
     );
 
-    let missing = server.get("/v1/harnesses/local/missing/graph").await;
+    let missing = server.get("/v1/workflows/local/missing/graph").await;
     assert_eq!(missing.status(), 404);
     let missing_body: Value = missing.json().await.unwrap();
-    assert_eq!(missing_body["message"], "harness was not found");
+    assert_eq!(missing_body["message"], "workflow was not found");
 
-    let refused = server.get("/v1/harnesses/bad/broken/graph").await;
+    let refused = server.get("/v1/workflows/bad/broken/graph").await;
     assert_eq!(refused.status(), 403);
     let refused_body: Value = refused.json().await.unwrap();
     assert!(
@@ -1380,7 +1386,7 @@ async fn harness_graph_serves_nested_ids_and_refuses_bad_ones() {
 
     let unauth = server
         .client()
-        .get(format!("{}/v1/harnesses/local/demo/graph", server.base))
+        .get(format!("{}/v1/workflows/local/demo/graph", server.base))
         .send()
         .await
         .unwrap();
@@ -1391,16 +1397,16 @@ async fn harness_graph_serves_nested_ids_and_refuses_bad_ones() {
 #[tokio::test]
 async fn catalog_inputs_include_defaults_and_hide_sensitive_defaults() {
     let tmp = tempfile::tempdir().unwrap();
-    let harness = tmp.path().join("harness");
-    std::fs::create_dir_all(&harness).unwrap();
+    let workflow = tmp.path().join("workflow");
+    std::fs::create_dir_all(&workflow).unwrap();
     std::fs::write(
-        harness.join("manifest.yaml"),
+        workflow.join("manifest.yaml"),
         "schema: lazyhand/1\nname: demo\nversion: 0.1.0\ninputs:\n  zeta:\n    type: string\n    default: visible-default\n  alpha:\n    type: string\n    sensitive: true\n    default: hidden-secret-default\n",
     )
     .unwrap();
-    std::fs::write(harness.join("harness.lua"), RETURN_OK).unwrap();
-    let server = TestServer::start(bearer_spec(&[("local", harness.as_path())], "")).await;
-    let listed = server.get("/v1/harnesses").await;
+    std::fs::write(workflow.join("workflow.lua"), RETURN_OK).unwrap();
+    let server = TestServer::start(bearer_spec(&[("local", workflow.as_path())], "")).await;
+    let listed = server.get("/v1/workflows").await;
     assert_eq!(listed.status(), 200);
     let text = listed.text().await.unwrap();
     assert!(
@@ -1408,7 +1414,7 @@ async fn catalog_inputs_include_defaults_and_hide_sensitive_defaults() {
         "sensitive default leaked: {text}"
     );
     let body: Value = serde_json::from_str(&text).unwrap();
-    let inputs = &body["harnesses"][0]["inputs"]["properties"];
+    let inputs = &body["workflows"][0]["inputs"]["properties"];
     assert_eq!(inputs["zeta"]["default"], "visible-default");
     assert_eq!(inputs["alpha"]["sensitive"], true);
     assert_eq!(inputs["alpha"]["has_default"], true);
@@ -1427,7 +1433,7 @@ async fn empty_catalog_starts_and_runtime_root_survives_restart() {
     std::fs::create_dir_all(&empty_ws).unwrap();
     std::fs::write(
         empty_ws.join("lazyhand.toml"),
-        "[workspace]\nharnesses = [\"*\"]\n",
+        "[workspace]\nworkflows = [\"*\"]\n",
     )
     .unwrap();
     let config = tmp.path().join("lazyhand.toml");
@@ -1457,7 +1463,7 @@ async fn empty_catalog_starts_and_runtime_root_survives_restart() {
     let base = format!("http://{}", daemon.addr());
     let client = reqwest::Client::new();
     let listed: Value = client
-        .get(format!("{base}/v1/harnesses"))
+        .get(format!("{base}/v1/workflows"))
         .header("authorization", "Bearer test-token")
         .send()
         .await
@@ -1465,7 +1471,7 @@ async fn empty_catalog_starts_and_runtime_root_survives_restart() {
         .json()
         .await
         .unwrap();
-    assert_eq!(listed["harnesses"].as_array().unwrap().len(), 0, "{listed}");
+    assert_eq!(listed["workflows"].as_array().unwrap().len(), 0, "{listed}");
     let roots: Value = client
         .get(format!("{base}/v1/registry/roots"))
         .header("authorization", "Bearer test-token")
@@ -1477,12 +1483,12 @@ async fn empty_catalog_starts_and_runtime_root_survives_restart() {
         .unwrap();
     assert_eq!(roots["roots"].as_array().unwrap().len(), 0, "{roots}");
 
-    let harness = tmp.path().join("added");
-    write_harness(&harness, "demo", "added", RETURN_OK);
+    let workflow = tmp.path().join("added");
+    write_workflow(&workflow, "demo", "added", RETURN_OK);
     let created = client
         .post(format!("{base}/v1/registry/roots"))
         .header("authorization", "Bearer test-token")
-        .json(&json!({"id": "added", "path": harness.display().to_string()}))
+        .json(&json!({"id": "added", "path": workflow.display().to_string()}))
         .send()
         .await
         .unwrap();
@@ -1492,7 +1498,7 @@ async fn empty_catalog_starts_and_runtime_root_survives_restart() {
     let daemon = start(config.clone()).await.expect("restart");
     let base = format!("http://{}", daemon.addr());
     let listed: Value = client
-        .get(format!("{base}/v1/harnesses"))
+        .get(format!("{base}/v1/workflows"))
         .header("authorization", "Bearer test-token")
         .send()
         .await
@@ -1501,7 +1507,7 @@ async fn empty_catalog_starts_and_runtime_root_survives_restart() {
         .await
         .unwrap();
     assert!(
-        listed["harnesses"]
+        listed["workflows"]
             .as_array()
             .unwrap()
             .iter()
@@ -1515,7 +1521,7 @@ async fn empty_catalog_starts_and_runtime_root_survives_restart() {
     std::fs::write(
         empty_ws.join("lazyhand.toml"),
         format!(
-            "[workspace]\nharnesses = [\"*\"]\n\n[daemon]\nbind = \"127.0.0.1:0\"\nstate_dir = \"{}\"\n\n[daemon.auth]\nmethods = [\"bearer\"]\n\n[daemon.auth.bearer]\ntoken_secret = \"LAZYHAND_DAEMON_TOKEN\"\n",
+            "[workspace]\nworkflows = [\"*\"]\n\n[daemon]\nbind = \"127.0.0.1:0\"\nstate_dir = \"{}\"\n\n[daemon.auth]\nmethods = [\"bearer\"]\n\n[daemon.auth.bearer]\ntoken_secret = \"LAZYHAND_DAEMON_TOKEN\"\n",
             workspace_state.display()
         ),
     )
@@ -1524,7 +1530,7 @@ async fn empty_catalog_starts_and_runtime_root_survives_restart() {
         .await
         .expect("empty workspace starts");
     let listed: Value = client
-        .get(format!("http://{}/v1/harnesses", daemon.addr()))
+        .get(format!("http://{}/v1/workflows", daemon.addr()))
         .header("authorization", "Bearer test-token")
         .send()
         .await
@@ -1532,7 +1538,7 @@ async fn empty_catalog_starts_and_runtime_root_survives_restart() {
         .json()
         .await
         .unwrap();
-    assert_eq!(listed["harnesses"].as_array().unwrap().len(), 0, "{listed}");
+    assert_eq!(listed["workflows"].as_array().unwrap().len(), 0, "{listed}");
     daemon.shutdown().await.unwrap();
 
     let missing = crate::serve(DaemonOptions {
@@ -1592,16 +1598,16 @@ async fn empty_catalog_starts_and_runtime_root_survives_restart() {
 #[tokio::test]
 async fn lua_failure_finished_event_matches_run_record() {
     let tmp = tempfile::tempdir().unwrap();
-    let harness = tmp.path().join("harness");
-    write_harness(
-        &harness,
+    let workflow = tmp.path().join("workflow");
+    write_workflow(
+        &workflow,
         "demo",
         "lua-fail",
-        "function harness.main()\n  error(\"lua-boom\")\nend\n",
+        "function workflow.main()\n  error(\"lua-boom\")\nend\n",
     );
-    let server = TestServer::start(bearer_spec(&[("local", harness.as_path())], "")).await;
+    let server = TestServer::start(bearer_spec(&[("local", workflow.as_path())], "")).await;
     let started = server
-        .post("/v1/runs", &json!({"harness": "demo", "inputs": {}}))
+        .post("/v1/runs", &json!({"workflow": "demo", "inputs": {}}))
         .await;
     assert_eq!(started.status(), 202);
     let started: Value = started.json().await.unwrap();
@@ -1672,19 +1678,19 @@ async fn lua_failure_finished_event_matches_run_record() {
 #[tokio::test]
 async fn sensitive_inputs_are_masked_in_run_records() {
     let tmp = tempfile::tempdir().unwrap();
-    let harness = tmp.path().join("harness");
-    std::fs::create_dir_all(&harness).unwrap();
+    let workflow = tmp.path().join("workflow");
+    std::fs::create_dir_all(&workflow).unwrap();
     std::fs::write(
-        harness.join("manifest.yaml"),
+        workflow.join("manifest.yaml"),
         "schema: lazyhand/1\nname: demo\nversion: 0.1.0\ninputs:\n  note:\n    type: string\n    required: true\n  token:\n    type: string\n    required: true\n    sensitive: true\n",
     )
     .unwrap();
-    std::fs::write(harness.join("harness.lua"), RETURN_OK).unwrap();
-    let server = TestServer::start(bearer_spec(&[("local", harness.as_path())], "")).await;
+    std::fs::write(workflow.join("workflow.lua"), RETURN_OK).unwrap();
+    let server = TestServer::start(bearer_spec(&[("local", workflow.as_path())], "")).await;
     let started = server
         .post(
             "/v1/runs",
-            &json!({"harness": "demo", "inputs": {"note": "visible", "token": "super-secret-token"}}),
+            &json!({"workflow": "demo", "inputs": {"note": "visible", "token": "super-secret-token"}}),
         )
         .await;
     assert_eq!(started.status(), 202);

@@ -1,8 +1,8 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use lazyhand_format::{
-    ActionKind, ApprovalRuleSpec, FolderLimitsSpec, GrantDuration, GrantSpec, HarnessPackage,
-    RuleEffect, Workspace, action_covers, capability_doc, format_grant,
+    ActionKind, ApprovalRuleSpec, FolderLimitsSpec, GrantDuration, GrantSpec, RuleEffect,
+    WorkflowPackage, Workspace, action_covers, capability_doc, format_grant,
 };
 
 use crate::capabilities::fault::{
@@ -11,8 +11,8 @@ use crate::capabilities::fault::{
 };
 
 pub(crate) struct AgentBrief<'a> {
-    pub harness: &'a str,
-    pub harness_version: &'a str,
+    pub workflow: &'a str,
+    pub workflow_version: &'a str,
     pub runtime_version: &'a str,
     pub utc_date: &'a str,
     pub model: &'a str,
@@ -30,16 +30,16 @@ pub(crate) struct AgentBrief<'a> {
     pub depth_left: u32,
     pub folders: &'a FolderLimitsSpec,
     pub hosts: &'a [String],
-    /// `(name, description)` for harnesses this call may run. Description may be empty.
-    pub harnesses: &'a [(String, String)],
+    /// `(name, description)` for workflows this call may run. Description may be empty.
+    pub workflows: &'a [(String, String)],
     pub fuller: bool,
 }
 
 pub(crate) fn render_agent_brief(brief: &AgentBrief<'_>) -> String {
     let mut lines = Vec::new();
     lines.push(format!(
-        "Harness {} {}, prompt {}.",
-        brief.harness, brief.harness_version, brief.prompt
+        "Workflow {} {}, prompt {}.",
+        brief.workflow, brief.workflow_version, brief.prompt
     ));
     lines.push(format!(
         "lazyhand {}, {} UTC.",
@@ -82,13 +82,13 @@ pub(crate) fn render_agent_brief(brief: &AgentBrief<'_>) -> String {
     if let Some(line) = approval_line(brief) {
         lines.push(line);
     }
-    if brief.allow.iter().any(|name| name == "harness.run") {
+    if brief.allow.iter().any(|name| name == "workflow.run") {
         lines.push(format!("Depth left: {}.", brief.depth_left));
-        lines.push("Harnesses:".into());
-        if brief.harnesses.is_empty() {
+        lines.push("Workflows:".into());
+        if brief.workflows.is_empty() {
             lines.push("- none".into());
         }
-        for (name, description) in brief.harnesses {
+        for (name, description) in brief.workflows {
             if brief.fuller && !description.is_empty() {
                 lines.push(format!("- {name}: {description}"));
             } else {
@@ -213,7 +213,7 @@ fn error_line(brief: &AgentBrief<'_>) -> Option<String> {
         return None;
     }
     let mut kinds = vec![KIND_DENIED, KIND_CAPABILITY, KIND_TIMEOUT, KIND_LIMIT];
-    if brief.allow.iter().any(|name| name == "harness.run") {
+    if brief.allow.iter().any(|name| name == "workflow.run") {
         kinds.push(KIND_CHILD);
     }
     let mut line = format!("Errors: {}.", fault_table_shape());
@@ -225,9 +225,9 @@ fn error_line(brief: &AgentBrief<'_>) -> Option<String> {
     Some(line)
 }
 
-/// Other workspace members this call may `harness.run`. An open grant lists every member
-/// except this harness. A `when.target` list keeps only those names.
-pub(crate) fn callable_harnesses(
+/// Other workspace members this call may `workflow.run`. An open grant lists every member
+/// except this workflow. A `when.target` list keeps only those names.
+pub(crate) fn callable_workflows(
     workspace: Option<&Workspace>,
     self_name: &str,
     grants: &[GrantSpec],
@@ -240,11 +240,11 @@ pub(crate) fn callable_harnesses(
     };
     let mut out = Vec::new();
     for member in members {
-        if member.name == self_name || !harness_target_allowed(grants, &member.name) {
+        if member.name == self_name || !workflow_target_allowed(grants, &member.name) {
             continue;
         }
         let description = camino::Utf8Path::from_path(&member.dir)
-            .and_then(|path| HarnessPackage::load(path).ok())
+            .and_then(|path| WorkflowPackage::load(path).ok())
             .and_then(|pkg| pkg.manifest.description)
             .unwrap_or_default();
         out.push((member.name, description));
@@ -252,10 +252,10 @@ pub(crate) fn callable_harnesses(
     out
 }
 
-fn harness_target_allowed(grants: &[GrantSpec], name: &str) -> bool {
+fn workflow_target_allowed(grants: &[GrantSpec], name: &str) -> bool {
     let run_grants: Vec<_> = grants
         .iter()
-        .filter(|grant| grant.action == ActionKind::HarnessRun)
+        .filter(|grant| grant.action == ActionKind::WorkflowRun)
         .collect();
     if run_grants.is_empty() || run_grants.iter().any(|grant| grant.when.target.is_none()) {
         return true;
@@ -365,8 +365,8 @@ mod tests {
 
         fn brief(&self, fuller: bool) -> AgentBrief<'_> {
             AgentBrief {
-                harness: "demo",
-                harness_version: "0.1.0",
+                workflow: "demo",
+                workflow_version: "0.1.0",
                 runtime_version: "0.1.0",
                 utc_date: "2026-12-14",
                 model: "",
@@ -384,7 +384,7 @@ mod tests {
                 depth_left: 6,
                 folders: &self.folders,
                 hosts: &self.hosts,
-                harnesses: &[],
+                workflows: &[],
                 fuller,
             }
         }
@@ -417,7 +417,7 @@ mod tests {
     #[test]
     fn no_tools_is_identity_and_budgets_only() {
         let narrow = render_agent_brief(&Fixture::new(vec![], vec![], vec![]).brief(false));
-        assert!(narrow.starts_with("Harness demo 0.1.0, prompt worker."));
+        assert!(narrow.starts_with("Workflow demo 0.1.0, prompt worker."));
         assert!(narrow.contains("lazyhand 0.1.0, 2026-12-14 UTC."));
         assert!(narrow.contains("Budgets: steps 4, tokens 1000, timeout 30s."));
         assert!(!narrow.contains("Tools:"));
@@ -427,7 +427,7 @@ mod tests {
         let wide_allow = vec![
             "fs.read".into(),
             "drafts.write".into(),
-            "harness.run".into(),
+            "workflow.run".into(),
         ];
         let wide = render_agent_brief(&Fixture::new(wide_allow, vec![], vec![]).brief(true));
         assert!(narrow.len() < wide.len() / 2);
@@ -450,7 +450,7 @@ mod tests {
 
     #[test]
     fn approval_and_depth_follow_the_allow_list() {
-        let allow = vec!["shell.run".into(), "harness.run".into()];
+        let allow = vec!["shell.run".into(), "workflow.run".into()];
         let rules = vec![ApprovalRuleSpec {
             id: None,
             action: ActionKind::ShellRun,
@@ -464,7 +464,7 @@ mod tests {
         assert!(text.contains("Approvals: shell.run via terminal."));
         assert!(text.contains("Depth left: 6."));
         assert!(text.contains("OS: linux."));
-        assert!(text.contains("Harnesses:\n- none"));
+        assert!(text.contains("Workflows:\n- none"));
         let granted = render_agent_brief(
             &Fixture::new(allow, vec![grant(ActionKind::ShellRun, None)], rules).brief(false),
         );
@@ -480,7 +480,7 @@ mod tests {
     #[test]
     fn evolve_prompt_has_no_registry_signature() {
         let source = include_str!(
-            "../../../lazyhand-cli/templates/self-evolving-workflow/harnesses/root/prompts/evolve.md"
+            "../../../lazyhand-cli/templates/self-evolving-workflow/workflows/root/prompts/evolve.md"
         );
         let system = source
             .split_once("## System\n")

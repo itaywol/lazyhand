@@ -54,16 +54,16 @@ impl RemoteClient {
         self.get_json_url(self.join(&["v1", "health"])?).await
     }
 
-    pub(crate) async fn harnesses(&self) -> Result<Vec<RemoteHarness>> {
-        self.listed("/v1/harnesses", "harnesses").await
+    pub(crate) async fn workflows(&self) -> Result<Vec<RemoteWorkflow>> {
+        self.listed("/v1/workflows", "workflows").await
     }
 
     #[cfg(any(feature = "tui", all(test, feature = "daemon")))]
-    pub(crate) async fn graph(&self, id: &str) -> Result<lazyhand_format::WorkflowGraph> {
-        let mut segments = vec!["v1", "harnesses"];
+    pub(crate) async fn graph(&self, id: &str) -> Result<lazyhand_format::Graph> {
+        let mut segments = vec!["v1", "workflows"];
         let parts: Vec<&str> = id.split('/').filter(|part| !part.is_empty()).collect();
         if parts.is_empty() {
-            bail!("harness id is empty");
+            bail!("workflow id is empty");
         }
         segments.extend(parts);
         segments.push("graph");
@@ -80,12 +80,12 @@ impl RemoteClient {
 
     pub(crate) async fn start(
         &self,
-        harness: &str,
+        workflow: &str,
         inputs: IndexMap<String, Value>,
     ) -> Result<RemoteRun> {
         self.send_json(
             self.authed(self.http.post(self.join(&["v1", "runs"])?))
-                .json(&json!({ "harness": harness, "inputs": inputs })),
+                .json(&json!({ "workflow": workflow, "inputs": inputs })),
         )
         .await
     }
@@ -317,7 +317,7 @@ impl std::fmt::Display for StreamError {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
-pub(crate) struct RemoteHarness {
+pub(crate) struct RemoteWorkflow {
     pub id: String,
     pub root: String,
     pub name: String,
@@ -336,7 +336,7 @@ pub(crate) struct RemoteHarness {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub(crate) struct RemoteRun {
     pub id: String,
-    pub harness: String,
+    pub workflow: String,
     pub status: String,
     #[serde(default)]
     pub inputs: Value,

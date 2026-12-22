@@ -16,7 +16,7 @@ pub(crate) const DEFAULT_FLOW_LINE_CAP: u32 = 10_000;
 const MAX_LOCALS: i32 = 24;
 const LOCAL_CHARS: usize = 120;
 
-/// Cached harness source lines for `flow.line` snippets.
+/// Cached workflow source lines for `flow.line` snippets.
 #[derive(Clone, Default)]
 pub(crate) struct SourceCache {
     lines: Arc<Mutex<HashMap<String, Vec<String>>>>,
@@ -140,7 +140,7 @@ struct Frame {
 
 /// Open Lua's debug library only long enough to keep `getinfo` and `getlocal`.
 ///
-/// The safe Lua state refuses `StdLib::DEBUG`. The global is removed before harness code runs
+/// The safe Lua state refuses `StdLib::DEBUG`. The global is removed before workflow code runs
 /// so strict mode's sandbox is unchanged.
 pub(crate) fn install_debug_locals(lua: &Lua) -> mlua::Result<(Function, Function)> {
     unsafe extern "C-unwind" fn load_debug(state: *mut mlua::lua_State) -> std::os::raw::c_int {

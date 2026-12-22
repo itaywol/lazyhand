@@ -63,7 +63,7 @@ jobs:
           repo_labels=$(gh api "repos/${REPO}/labels?per_page=100" --paginate --slurp --jq '[.[][] | .name]')
           # Include area labels that the apply job ensures so the first run can assign them.
           labels=$(printf '%s\n' "$repo_labels" | jq \
-            --argjson area '["harness","infrastructure","TokenOps","integrations","evals","needs-info","needs-decision"]' \
+            --argjson area '["workflow","infrastructure","TokenOps","integrations","evals","needs-info","needs-decision"]' \
             '(. + $area) | unique')
           open_issues=$(gh issue list --repo "$REPO" --state open --limit 51 --json number,title | jq \
             --argjson cur "$ISSUE_NUMBER" \
@@ -77,7 +77,7 @@ jobs:
             '{issue_content:$issue_content, labels:$labels, open_issues:$open_issues}' > /tmp/triage-input.json
 
           set +e
-          lazyhand run examples/ci-issue-triage/harnesses/ci-issue-triage --approve deny \
+          lazyhand run examples/ci-issue-triage/workflows/ci-issue-triage --approve deny \
             --output json \
             --trace file:/tmp/triage-trace.jsonl \
             --input "$(cat /tmp/triage-input.json)" \
@@ -235,7 +235,7 @@ jobs:
             fi
             gh label create "$name" --repo "$REPO" --color "$color" --description "$desc" --force
           }
-          ensure_label "harness" "1d76db" "Lua harness runtime, manifest, or authoring"
+          ensure_label "workflow" "1d76db" "Lua workflow runtime, manifest, or authoring"
           ensure_label "infrastructure" "5319e7" "CI, build, release, or repository tooling"
           ensure_label "TokenOps" "fbca04" "Token budgets, usage, limits, or provider costs"
           ensure_label "integrations" "0e8a16" "Model providers, MCP servers, or external services"

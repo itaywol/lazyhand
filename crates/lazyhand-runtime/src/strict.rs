@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use camino::Utf8Path;
-use lazyhand_format::{Diagnostic, HarnessPackage, SourceLocation};
+use lazyhand_format::{Diagnostic, SourceLocation, WorkflowPackage};
 use lazyhand_telemetry::TraceRecorder;
 use mlua::chunk::ChunkMode;
 use mlua::{Function, Lua, Table, Value as LuaValue};
@@ -33,7 +33,7 @@ fn record_module_span(trace: &Option<TraceRecorder>, name: &str, resolved: &Path
     }
 }
 
-fn harness_package_path(canon_root: &Path) -> String {
+fn workflow_package_path(canon_root: &Path) -> String {
     let r = canon_root.display();
     format!("{r}/?.lua;{r}/?/init.lua;{r}/lib/?.lua;{r}/lib/?/init.lua")
 }
@@ -42,12 +42,12 @@ fn harness_package_path(canon_root: &Path) -> String {
 /// dangerous `os.*` functions, native loaders, and bytecode loading.
 pub fn apply_strict_mode(
     lua: &Lua,
-    harness_root: &Path,
+    workflow_root: &Path,
     trace: Option<TraceRecorder>,
 ) -> mlua::Result<()> {
     let globals = lua.globals();
     let canon_root =
-        dunce::canonicalize(harness_root).unwrap_or_else(|_| harness_root.to_path_buf());
+        dunce::canonicalize(workflow_root).unwrap_or_else(|_| workflow_root.to_path_buf());
 
     globals.set("io", LuaValue::Nil)?;
     globals.set("debug", LuaValue::Nil)?;
@@ -125,7 +125,7 @@ pub fn apply_strict_mode(
     if let Ok(pkg_tbl) = globals.get::<Table>("package") {
         pkg_tbl.set("loadlib", LuaValue::Nil)?;
         pkg_tbl.set("cpath", "")?;
-        pkg_tbl.set("path", harness_package_path(&canon_root))?;
+        pkg_tbl.set("path", workflow_package_path(&canon_root))?;
 
         let searchers = lua.create_table()?;
 
@@ -176,7 +176,7 @@ pub fn apply_strict_mode(
                     })?;
                     if !resolved.starts_with(&root_for_searcher) {
                         return Err(mlua::Error::RuntimeError(format!(
-                            "strict mode forbids require('{modname}'): resolved path '{}' is outside harness folder",
+                            "strict mode forbids require('{modname}'): resolved path '{}' is outside workflow folder",
                             resolved.display()
                         )));
                     }
@@ -214,13 +214,13 @@ pub fn apply_strict_mode(
     Ok(())
 }
 
-/// Prepend harness module directories to `package.path` when strict mode is disabled.
-pub fn setup_non_strict_package_path(lua: &Lua, harness_root: &Path) -> mlua::Result<()> {
+/// Prepend workflow module directories to `package.path` when strict mode is disabled.
+pub fn setup_non_strict_package_path(lua: &Lua, workflow_root: &Path) -> mlua::Result<()> {
     let canon_root =
-        dunce::canonicalize(harness_root).unwrap_or_else(|_| harness_root.to_path_buf());
+        dunce::canonicalize(workflow_root).unwrap_or_else(|_| workflow_root.to_path_buf());
     if let Ok(pkg_tbl) = lua.globals().get::<Table>("package") {
         let existing: String = pkg_tbl.get("path").unwrap_or_default();
-        let prefix = harness_package_path(&canon_root);
+        let prefix = workflow_package_path(&canon_root);
         let combined = if existing.is_empty() {
             prefix
         } else {
@@ -243,7 +243,7 @@ fn resolve_safe_lua_file(canon_root: &Path, raw_path: &str) -> mlua::Result<Path
     })?;
     if !resolved.starts_with(canon_root) {
         return Err(mlua::Error::RuntimeError(format!(
-            "strict mode forbids loading '{}' outside harness folder",
+            "strict mode forbids loading '{}' outside workflow folder",
             resolved.display()
         )));
     }
@@ -256,8 +256,8 @@ fn resolve_safe_lua_file(canon_root: &Path, raw_path: &str) -> mlua::Result<Path
     Ok(resolved)
 }
 
-/// Compile `harness.lua`, all statically required local `.lua` modules, and test files without executing them.
-pub fn check_lua_syntax(pkg: &HarnessPackage) -> Vec<Diagnostic> {
+/// Compile `workflow.lua`, all statically required local `.lua` modules, and test files without executing them.
+pub fn check_lua_syntax(pkg: &WorkflowPackage) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     let lua = Lua::new();
     for file in pkg.required_lua_files() {

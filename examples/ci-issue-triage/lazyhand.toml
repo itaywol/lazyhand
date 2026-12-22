@@ -1,5 +1,5 @@
 [workspace]
-harnesses = ["harnesses/*"]
+workflows = ["workflows/*"]
 
 [approvals]
 channel = "deny"

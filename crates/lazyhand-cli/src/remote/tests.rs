@@ -75,7 +75,7 @@ async fn daemon_errors_do_not_include_the_token() {
         let _ = socket.write_all(response.as_bytes()).await;
     });
     let client = RemoteClient::new(&format!("http://{addr}"), Some(Secret::new(token))).unwrap();
-    let err = client.harnesses().await.unwrap_err().to_string();
+    let err = client.workflows().await.unwrap_err().to_string();
     assert!(!err.contains(token), "{err}");
     assert!(!format!("{client:?}").contains(token));
 }
@@ -96,7 +96,7 @@ async fn event_follow_reconnects_with_last_event_id() {
             {
                 (
                         "application/json",
-                        r#"{"id":"run","harness":"local/demo","status":"running","inputs":{},"outputs":null,"error":null,"started_at_ms":1,"finished_at_ms":null,"snapshot_hash":""}"#.to_string(),
+                        r#"{"id":"run","workflow":"local/demo","status":"running","inputs":{},"outputs":null,"error":null,"started_at_ms":1,"finished_at_ms":null,"snapshot_hash":""}"#.to_string(),
                     )
             } else {
                 streams += 1;
@@ -152,7 +152,7 @@ async fn event_follow_stops_when_the_run_record_is_finished() {
             {
                 (
                         "application/json",
-                        r#"{"id":"run","harness":"local/demo","status":"failed","inputs":{},"outputs":null,"error":"missing required input `note`","started_at_ms":1,"finished_at_ms":2,"snapshot_hash":""}"#.to_string(),
+                        r#"{"id":"run","workflow":"local/demo","status":"failed","inputs":{},"outputs":null,"error":"missing required input `note`","started_at_ms":1,"finished_at_ms":2,"snapshot_hash":""}"#.to_string(),
                     )
             } else {
                 ("text/event-stream", workflow_frame(1, "run.started", None))
@@ -279,9 +279,9 @@ mod daemon_api {
 
     use super::super::{DaemonEvent, EventFollow, FollowItem, RemoteClient, response_body};
 
-    const ASK: &str = "function harness.main()\n  local reply = input.ask { prompt = \"Approve deploy?\", timeout = \"30s\" }\n  return { status = reply.status, value = reply.value }\nend\n";
-    const PERMIT: &str = "function harness.main()\n  local access = permissions.request { action = \"fs.read\", path = \".\", reason = \"inspect\" }\n  return { status = access.status }\nend\n";
-    const QUICK: &str = "function harness.main()\n  return { ok = true }\nend\n";
+    const ASK: &str = "function workflow.main()\n  local reply = input.ask { prompt = \"Approve deploy?\", timeout = \"30s\" }\n  return { status = reply.status, value = reply.value }\nend\n";
+    const PERMIT: &str = "function workflow.main()\n  local access = permissions.request { action = \"fs.read\", path = \".\", reason = \"inspect\" }\n  return { status = access.status }\nend\n";
+    const QUICK: &str = "function workflow.main()\n  return { ok = true }\nend\n";
 
     struct Server {
         daemon: lazyhand_daemon::RunningDaemon,
@@ -293,14 +293,14 @@ mod daemon_api {
         async fn start() -> Self {
             let tmp = tempfile::tempdir().unwrap();
             let root = tmp.path().join("root");
-            write_harness(&root.join("ask"), "ask", ASK, "");
-            write_harness(
+            write_workflow(&root.join("ask"), "ask", ASK, "");
+            write_workflow(
                 &root.join("permit"),
                 "permit",
                 PERMIT,
                 "approvals:\n  rules:\n    - action: fs.read\n      effect: ask\n",
             );
-            write_harness(&root.join("quick"), "quick", QUICK, "");
+            write_workflow(&root.join("quick"), "quick", QUICK, "");
             let state = tmp.path().join("state");
             std::fs::create_dir_all(&state).unwrap();
             let config = tmp.path().join("lazyhand.toml");
@@ -355,7 +355,7 @@ token_secret = "LAZYHAND_DAEMON_TOKEN"
         }
     }
 
-    fn write_harness(dir: &Path, name: &str, lua: &str, extra: &str) {
+    fn write_workflow(dir: &Path, name: &str, lua: &str, extra: &str) {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(
             dir.join("manifest.yaml"),
@@ -364,7 +364,7 @@ token_secret = "LAZYHAND_DAEMON_TOKEN"
             ),
         )
         .unwrap();
-        std::fs::write(dir.join("harness.lua"), lua).unwrap();
+        std::fs::write(dir.join("workflow.lua"), lua).unwrap();
     }
 
     async fn wait_for<F, Fut>(mut probe: F) -> bool
@@ -410,10 +410,10 @@ token_secret = "LAZYHAND_DAEMON_TOKEN"
     async fn remote_client_runs_reconnects_approves_cancels_and_edits_roots() {
         let server = Server::start().await;
         let client = &server.client;
-        let harnesses = client.harnesses().await.unwrap();
-        let ids: Vec<_> = harnesses
+        let workflows = client.workflows().await.unwrap();
+        let ids: Vec<_> = workflows
             .iter()
-            .map(|harness| harness.id.as_str())
+            .map(|workflow| workflow.id.as_str())
             .collect();
         assert!(ids.contains(&"local/ask"), "{ids:?}");
         assert!(ids.contains(&"local/permit"), "{ids:?}");
@@ -579,7 +579,7 @@ token_secret = "LAZYHAND_DAEMON_TOKEN"
         assert_eq!(record.status, "cancelled");
 
         let extra = server.tmp.path().join("extra");
-        write_harness(&extra, "extra", QUICK, "");
+        write_workflow(&extra, "extra", QUICK, "");
         client
             .add_root("extra", &extra.display().to_string(), Some("trusted"))
             .await
@@ -587,7 +587,7 @@ token_secret = "LAZYHAND_DAEMON_TOKEN"
         let roots = client.roots().await.unwrap();
         assert!(roots.iter().any(|root| root.id == "extra"), "{roots:?}");
         let reloaded = client.reload().await.unwrap();
-        assert!(reloaded["harnesses"].as_u64().unwrap() >= 4, "{reloaded}");
+        assert!(reloaded["workflows"].as_u64().unwrap() >= 4, "{reloaded}");
         client.remove_root("extra").await.unwrap();
         let roots = client.roots().await.unwrap();
         assert!(roots.iter().all(|root| root.id != "extra"), "{roots:?}");
@@ -599,7 +599,7 @@ token_secret = "LAZYHAND_DAEMON_TOKEN"
     async fn follow_reports_a_pruned_run() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("root");
-        write_harness(&root.join("quick"), "quick", QUICK, "");
+        write_workflow(&root.join("quick"), "quick", QUICK, "");
         let state = tmp.path().join("state");
         std::fs::create_dir_all(&state).unwrap();
         let config = tmp.path().join("lazyhand.toml");
@@ -645,10 +645,10 @@ token_secret = "LAZYHAND_DAEMON_TOKEN"
         let server = Server::start().await;
         let client = &server.client;
         let graph = client.graph("local/quick").await.unwrap();
-        assert_eq!(graph.harness, "quick");
+        assert_eq!(graph.workflow, "quick");
         assert!(
             graph.nodes.len() > 2,
-            "expected the real workflow graph, got {graph:?}"
+            "expected the real graph, got {graph:?}"
         );
         let started = client.start("quick", Default::default()).await.unwrap();
         assert!(

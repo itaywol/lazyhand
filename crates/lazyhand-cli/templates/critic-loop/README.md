@@ -1,4 +1,4 @@
-# Critic-loop harness
+# Critic-loop workflow
 
 Draft an answer, grade it against a rubric, and retry with the critique until it passes.
 

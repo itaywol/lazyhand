@@ -1,5 +1,5 @@
 {
-  description = "Composable, self-evolving agentic workflows powered by an embedded Lua harness runtime";
+  description = "Composable, self-evolving agentic workflows powered by an embedded Lua workflow runtime";
 
   nixConfig = {
     extra-substituters = [ "https://lazyhand.cachix.org" ];
@@ -118,7 +118,7 @@
                 '';
 
               meta = {
-                description = "Composable, self-evolving agentic workflows powered by an embedded Lua harness runtime";
+                description = "Composable, self-evolving agentic workflows powered by an embedded Lua workflow runtime";
                 homepage = "https://lazyhand.ai";
                 license = lib.licenses.asl20;
                 mainProgram = "lazyhand";
@@ -220,7 +220,7 @@
         default = {
           type = "app";
           program = nixpkgs.lib.getExe self.packages.${system}.lazyhand;
-          meta.description = "Composable, self-evolving agentic workflows powered by an embedded Lua harness runtime";
+          meta.description = "Composable, self-evolving agentic workflows powered by an embedded Lua workflow runtime";
         };
       });
 

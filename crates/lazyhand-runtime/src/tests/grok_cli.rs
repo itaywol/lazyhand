@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use camino::Utf8Path;
 use indexmap::IndexMap;
-use lazyhand_format::HarnessPackage;
+use lazyhand_format::WorkflowPackage;
 use lazyhand_policy::AutoChannel;
 use lazyhand_providers::{GrokCliProvider, ProviderRegistry};
 use lazyhand_secrets::MapSecretProvider;
@@ -27,7 +27,7 @@ Task: {{ task }}
 "#;
 
 const LUA: &str = r#"
-function harness.main(inputs)
+function workflow.main(inputs)
   return agent.run("investigate", {
     inputs = { task = inputs.task },
     allow = inputs.allow or { "fs.read", "introspect.run" },
@@ -169,14 +169,14 @@ emit(payload)
     path
 }
 
-fn harness(tmp: &std::path::Path) -> HarnessPackage {
+fn workflow(tmp: &std::path::Path) -> WorkflowPackage {
     std::fs::write(tmp.join("note.txt"), "hello-from-file").unwrap();
     std::fs::write(tmp.join("secret.txt"), "SECRET_TASK_VALUE").unwrap();
     std::fs::create_dir_all(tmp.join("prompts")).unwrap();
     std::fs::write(tmp.join("prompts/investigate.md"), PROMPT).unwrap();
     std::fs::write(tmp.join("manifest.yaml"), MANIFEST).unwrap();
-    std::fs::write(tmp.join("harness.lua"), LUA).unwrap();
-    HarnessPackage::load(Utf8Path::from_path(tmp).unwrap()).unwrap()
+    std::fs::write(tmp.join("workflow.lua"), LUA).unwrap();
+    WorkflowPackage::load(Utf8Path::from_path(tmp).unwrap()).unwrap()
 }
 
 fn runtime(command: &std::path::Path) -> Runtime {
@@ -196,7 +196,7 @@ fn runtime(command: &std::path::Path) -> Runtime {
 async fn grok_cli_bridges_tools_flags_env_schema_and_cleanup() {
     let tmp = tempfile::tempdir().unwrap();
     let command = fake_grok(tmp.path());
-    let pkg = harness(tmp.path());
+    let pkg = workflow(tmp.path());
     let sink = lazyhand_telemetry::MemoryEventSink::new();
     let asks = Arc::new(std::sync::atomic::AtomicU32::new(0));
     let channel = Arc::new(CountingAllow {
@@ -292,9 +292,8 @@ async fn grok_cli_bridges_tools_flags_env_schema_and_cleanup() {
             .any(|event| event.event == "approval.requested")
     );
 
-    let mut projector = lazyhand_telemetry::GraphProjector::new(
-        lazyhand_format::build_workflow_graph(&pkg).unwrap(),
-    );
+    let mut projector =
+        lazyhand_telemetry::GraphProjector::new(lazyhand_format::build_graph(&pkg).unwrap());
     for event in &events {
         projector.apply(event);
     }
@@ -318,7 +317,7 @@ async fn grok_cli_bridges_tools_flags_env_schema_and_cleanup() {
 async fn grok_cli_redacts_secrets_and_bridges_introspect() {
     let tmp = tempfile::tempdir().unwrap();
     let command = fake_grok(tmp.path());
-    let pkg = harness(tmp.path());
+    let pkg = workflow(tmp.path());
     std::fs::write(tmp.path().join("fake-grok-mode"), "secret").unwrap();
     let secret = runtime(&command)
         .run(
@@ -367,7 +366,7 @@ async fn grok_cli_redacts_secrets_and_bridges_introspect() {
 async fn grok_cli_rejects_tools_outside_allow_and_cancels() {
     let tmp = tempfile::tempdir().unwrap();
     let command = fake_grok(tmp.path());
-    let pkg = harness(tmp.path());
+    let pkg = workflow(tmp.path());
     std::fs::write(tmp.path().join("fake-grok-mode"), "deny").unwrap();
     let denied = runtime(&command)
         .run(
@@ -436,7 +435,7 @@ async fn grok_cli_rejects_tools_outside_allow_and_cancels() {
 async fn grok_cli_timeout_preserves_stop_reason() {
     let tmp = tempfile::tempdir().unwrap();
     let command = fake_grok(tmp.path());
-    let pkg = harness(tmp.path());
+    let pkg = workflow(tmp.path());
     std::fs::write(tmp.path().join("fake-grok-mode"), "hang").unwrap();
     let res = runtime(&command)
         .run(

@@ -40,7 +40,7 @@ pub(in super::super) fn draw(frame: &mut Frame, area: Rect, app: &App) {
     }
     let start = (focus + 1).saturating_sub(max);
     frame.render_widget(
-        Paragraph::new(lines.split_off(start.min(lines.len()))).block(panel("Harnesses", BORDER)),
+        Paragraph::new(lines.split_off(start.min(lines.len()))).block(panel("Workflows", BORDER)),
         area,
     );
 }

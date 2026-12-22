@@ -1,15 +1,13 @@
-use lazyhand_format::{
-    EdgeKind, GraphEdge, GraphNode, GraphView, NodeKind, WORKFLOW_GRAPH_VERSION, WorkflowGraph,
-};
+use lazyhand_format::{EdgeKind, GRAPH_VERSION, Graph, GraphEdge, GraphNode, GraphView, NodeKind};
 use serde_json::{Map, Value};
 
 use super::{GraphProjector, NodeSnapshot, NodeStatus};
-use crate::{EventKind, WorkflowEvent};
+use crate::{EventKind, GraphEvent};
 
 impl GraphProjector {
     pub(super) fn start_agent_tool(
         &mut self,
-        event: &WorkflowEvent,
+        event: &GraphEvent,
         parent_frame: Option<usize>,
         agent_id: Option<String>,
         wait: bool,
@@ -59,9 +57,9 @@ impl GraphProjector {
             return index;
         }
         let parent = &self.frames[parent_frame].graph;
-        let graph = WorkflowGraph {
-            v: WORKFLOW_GRAPH_VERSION,
-            harness: parent.harness.clone(),
+        let graph = Graph {
+            v: GRAPH_VERSION,
+            workflow: parent.workflow.clone(),
             version: parent.version.clone(),
             nodes: Vec::new(),
             edges: Vec::new(),
@@ -78,7 +76,7 @@ impl GraphProjector {
         child: usize,
         parent_frame: usize,
         agent_id: &str,
-        event: &WorkflowEvent,
+        event: &GraphEvent,
         action: &str,
     ) -> String {
         let agent = self.frames[parent_frame]
@@ -88,7 +86,7 @@ impl GraphProjector {
             .find(|node| node.id == agent_id);
         let file = agent
             .map(|node| node.file.clone())
-            .unwrap_or_else(|| "harness.lua".into());
+            .unwrap_or_else(|| "workflow.lua".into());
         let line = agent.map(|node| node.line_start).unwrap_or(1);
         let target = event.data["target"]
             .as_str()
@@ -162,7 +160,7 @@ impl GraphProjector {
     }
 }
 
-pub(super) fn agent_tool_event(event: &WorkflowEvent) -> bool {
+pub(super) fn agent_tool_event(event: &GraphEvent) -> bool {
     matches!(
         event.event,
         EventKind::CapabilityStarted
@@ -174,7 +172,7 @@ pub(super) fn agent_tool_event(event: &WorkflowEvent) -> bool {
     )
 }
 
-fn tool_action(event: &WorkflowEvent) -> String {
+fn tool_action(event: &GraphEvent) -> String {
     event.data["action"]
         .as_str()
         .or_else(|| event.data["capability"].as_str())

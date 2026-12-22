@@ -27,7 +27,7 @@ use crate::capabilities::prompt::{self, AgentBrief, estimate_text};
 use crate::capabilities::{CapabilityCx, SensitiveValue};
 use crate::engine::RunMode;
 
-const AGENT_SYSTEM_OPENER: &str = "You are an agent running inside a Lazyhand harness. You can act only through the tools listed below, within the grants and budgets shown; there is no other network, file, or shell access.";
+const AGENT_SYSTEM_OPENER: &str = "You are an agent running inside a Lazyhand workflow. You can act only through the tools listed below, within the grants and budgets shown; there is no other network, file, or shell access.";
 const TRUNCATED_EXCERPT_CHARS: usize = 2_000;
 
 pub(super) enum ToolFailure {
@@ -166,8 +166,8 @@ async fn run_agent(
         .or_else(|| backend.map(|backend| backend.model().to_string()))
         .unwrap_or_default();
     let utc_date = prompt::utc_date();
-    let harnesses = if allow.names.iter().any(|name| name == "harness.run") {
-        prompt::callable_harnesses(
+    let workflows = if allow.names.iter().any(|name| name == "workflow.run") {
+        prompt::callable_workflows(
             cx.workspace.as_ref(),
             &cx.pkg.manifest.name,
             &cx.effective.grants,
@@ -185,8 +185,8 @@ async fn run_agent(
         Vec::new()
     };
     let brief = |fuller| AgentBrief {
-        harness: &cx.pkg.manifest.name,
-        harness_version: &cx.pkg.manifest.version,
+        workflow: &cx.pkg.manifest.name,
+        workflow_version: &cx.pkg.manifest.version,
         runtime_version: env!("CARGO_PKG_VERSION"),
         utc_date: &utc_date,
         model: &model,
@@ -204,7 +204,7 @@ async fn run_agent(
         depth_left: cx.max_depth.saturating_sub(cx.depth),
         folders: &cx.effective.limits.folders,
         hosts: &cx.effective.limits.hosts,
-        harnesses: &harnesses,
+        workflows: &workflows,
         fuller,
     };
     let fuller_text = prompt::render_agent_brief(&brief(true));
@@ -1126,7 +1126,7 @@ mod tests {
     }
 
     #[test]
-    fn initial_messages_prepends_harness_opener_before_prompt_system() {
+    fn initial_messages_prepends_workflow_opener_before_prompt_system() {
         let rendered = RenderedPrompt {
             prompt_name: "p".into(),
             prompt_hash: "h".into(),

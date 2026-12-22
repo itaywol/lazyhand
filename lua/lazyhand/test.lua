@@ -13,7 +13,7 @@ M.calls = {
   fs_write = 0,
   mcp = 0,
   agent = 0,
-  harness = 0,
+  workflow = 0,
 }
 
 M.trace = {}
@@ -42,8 +42,8 @@ function M.mock.input(answers)
   __lh_test_mock_input(answers)
 end
 
-function M.mock.harness(matcher, result)
-  __lh_test_mock_harness(matcher, result or {})
+function M.mock.workflow(matcher, result)
+  __lh_test_mock_workflow(matcher, result or {})
 end
 
 function M.mock.agent(prompt_name, script)
@@ -87,7 +87,7 @@ function M.run(inputs)
   M.checks = res.checks or {}
   M.history = res.history or {}
   if res.failed then
-    error(res.error or "harness failed", 0)
+    error(res.error or "workflow failed", 0)
   end
   return res.outputs
 end

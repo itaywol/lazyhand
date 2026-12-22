@@ -6,7 +6,6 @@ use crate::commands::completions::CompletionsArgs;
 use crate::commands::daemon::DaemonArgs;
 use crate::commands::grants::GrantsArgs;
 use crate::commands::graph::GraphArgs;
-use crate::commands::harness::HarnessArgs;
 #[cfg(feature = "setup")]
 use crate::commands::init::InitArgs;
 use crate::commands::init_lsp::InitLspArgs;
@@ -25,6 +24,7 @@ use crate::commands::test::TestArgs;
 use crate::commands::trace::TraceArgs;
 #[cfg(feature = "tui")]
 use crate::commands::tui::TuiArgs;
+use crate::commands::workflow::WorkflowArgs;
 
 #[derive(Parser)]
 #[command(
@@ -43,7 +43,7 @@ pub(crate) enum Commands {
     #[cfg(feature = "setup")]
     Init(InitArgs),
 
-    /// Serve harness roots over HTTP.
+    /// Serve workflow roots over HTTP.
     #[cfg(feature = "daemon")]
     Daemon(DaemonArgs),
 
@@ -57,17 +57,17 @@ pub(crate) enum Commands {
     #[cfg(feature = "setup")]
     Setup(SetupArgs),
 
-    /// Validate manifest.yaml, prompts, require() modules, and Lua syntax without executing the harness.
+    /// Validate manifest.yaml, prompts, require() modules, and Lua syntax without executing the workflow.
     Check(CheckArgs),
 
-    /// Explore workspace harnesses, run workflows, and review drafts and traces.
+    /// Explore workspace workflows, run workflows, and review drafts and traces.
     #[cfg(feature = "tui")]
     Tui(TuiArgs),
 
-    /// Write a workflow graph, optionally projected from a recorded run.
+    /// Write a graph, optionally projected from a recorded run.
     Graph(GraphArgs),
 
-    /// Run a harness package.
+    /// Run a workflow package.
     Run(RunArgs),
 
     /// Call a running `lazyhand daemon`.
@@ -80,14 +80,14 @@ pub(crate) enum Commands {
     /// Pretty-print a recorded trace file (or `last` for the most recent run).
     Trace(TraceArgs),
 
-    /// Interactive Lua REPL loaded with the harness environment in dry-run mode.
+    /// Interactive Lua REPL loaded with the workflow environment in dry-run mode.
     #[cfg(feature = "repl")]
     Repl(ReplArgs),
 
     /// Inspect and diagnose configured model providers.
     Providers(ProvidersArgs),
 
-    /// Write LuaLS typings (lazyhand.d.lua, .luarc.json), manifest.schema.json, and lazyhand.toml.schema.json into a harness directory.
+    /// Write LuaLS typings (lazyhand.d.lua, .luarc.json), manifest.schema.json, and lazyhand.toml.schema.json into a workflow directory.
     InitLsp(InitLspArgs),
 
     /// Print the JSON Schema for manifest.yaml.
@@ -99,8 +99,8 @@ pub(crate) enum Commands {
     /// Print the version-locked manifest, overlay, prompt, and Lua API spec.
     Spec(SpecArgs),
 
-    /// List, check, and promote workspace harnesses.
-    Harness(HarnessArgs),
+    /// List, check, and promote workspace workflows.
+    Workflow(WorkflowArgs),
 
     /// Pin or inspect MCP tool contracts.
     Mcp(McpArgs),

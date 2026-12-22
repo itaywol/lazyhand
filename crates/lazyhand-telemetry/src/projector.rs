@@ -1,10 +1,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
-use lazyhand_format::{GraphNode, GraphView, NodeKind, WorkflowGraph};
+use lazyhand_format::{Graph, GraphNode, GraphView, NodeKind};
 use serde_json::Value;
 
-use crate::{EventKind, GraphEffect, NodeRef, WorkflowEvent};
+use crate::{EventKind, GraphEffect, GraphEvent, NodeRef};
 
 mod agent_calls;
 #[cfg(test)]
@@ -15,8 +15,8 @@ pub use types::{GraphSnapshot, GraphUsage, NodeSnapshot, NodeStatus};
 use types::{State, UsageTotal};
 
 struct Frame {
-    graph: WorkflowGraph,
-    steps: OnceLock<WorkflowGraph>,
+    graph: Graph,
+    steps: OnceLock<Graph>,
     states: HashMap<String, State>,
     children: HashMap<String, usize>,
     usage: UsageTotal,
@@ -48,7 +48,7 @@ pub struct GraphProjector {
 }
 
 impl GraphProjector {
-    pub fn new(graph: WorkflowGraph) -> Self {
+    pub fn new(graph: Graph) -> Self {
         let mut projector = Self {
             frames: Vec::new(),
             active: HashMap::new(),
@@ -61,7 +61,7 @@ impl GraphProjector {
         projector
     }
 
-    fn add_frame(&mut self, mut graph: WorkflowGraph, runtime: bool) -> usize {
+    fn add_frame(&mut self, mut graph: Graph, runtime: bool) -> usize {
         let index = self.frames.len();
         let mut children = Vec::new();
         let mut states = HashMap::new();
@@ -89,7 +89,7 @@ impl GraphProjector {
         index
     }
 
-    pub fn apply(&mut self, event: &WorkflowEvent) {
+    pub fn apply(&mut self, event: &GraphEvent) {
         use GraphEffect::*;
         self.now = event.ts_ms;
         match event.graph_effect() {
@@ -114,7 +114,7 @@ impl GraphProjector {
         }
     }
 
-    fn start(&mut self, event: &WorkflowEvent, reference: NodeRef<'_>, wait: bool) {
+    fn start(&mut self, event: &GraphEvent, reference: NodeRef<'_>, wait: bool) {
         if self.active.contains_key(reference.span_id) {
             return;
         }
@@ -221,7 +221,7 @@ impl GraphProjector {
         }
     }
 
-    fn finish(&mut self, event: &WorkflowEvent, reference: NodeRef<'_>) {
+    fn finish(&mut self, event: &GraphEvent, reference: NodeRef<'_>) {
         if matches!(event.event, EventKind::AgentEnd | EventKind::JudgeFinished)
             && self
                 .active
@@ -346,7 +346,7 @@ impl GraphProjector {
         }
     }
 
-    fn progress(&mut self, event: &WorkflowEvent, reference: NodeRef<'_>) {
+    fn progress(&mut self, event: &GraphEvent, reference: NodeRef<'_>) {
         if matches!(
             event.event,
             EventKind::InteractionResolved | EventKind::ApprovalResolved
@@ -465,7 +465,7 @@ impl GraphProjector {
         }
         GraphSnapshot {
             schema: "lazyhand.graph/1",
-            harness: graph.harness.clone(),
+            workflow: graph.workflow.clone(),
             version: graph.version.clone(),
             nodes,
             edges: graph.edges.clone(),
@@ -475,7 +475,7 @@ impl GraphProjector {
 }
 
 impl Frame {
-    fn view(&self, view: GraphView) -> &WorkflowGraph {
+    fn view(&self, view: GraphView) -> &Graph {
         if self.runtime {
             return &self.graph;
         }
@@ -501,7 +501,7 @@ fn ancestors<'a>(
 impl Frame {
     fn match_node(
         &self,
-        event: &WorkflowEvent,
+        event: &GraphEvent,
         reference: NodeRef<'_>,
         parent: Option<&GraphNode>,
     ) -> Option<&GraphNode> {
@@ -530,8 +530,8 @@ impl Frame {
                 }
                 JudgeStarted => node.kind == Judge && equal("prompt", &data["prompt"]),
                 AgentStart => node.kind == Agent && equal("prompt_id", &data["prompt"]),
-                CapabilityStarted if data["action"] == "harness.run" => {
-                    node.kind == Subharness && equal("target", &data["target"])
+                CapabilityStarted if data["action"] == "workflow.run" => {
+                    node.kind == Subworkflow && equal("target", &data["target"])
                 }
                 CapabilityStarted => node.kind == Capability && equal("action", &data["action"]),
                 McpCall | McpList | McpSearch => {

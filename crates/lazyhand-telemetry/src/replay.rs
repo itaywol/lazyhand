@@ -6,18 +6,18 @@ use std::path::Path;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::events::span_to_workflow;
-use crate::{EVENT_PROTOCOL_VERSION, EventKind, SpanRecord, TelemetryError, WorkflowEvent};
+use crate::events::span_to_graph;
+use crate::{EVENT_PROTOCOL_VERSION, EventKind, GraphEvent, SpanRecord, TelemetryError};
 
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Record {
-    Event(WorkflowEvent),
+    Event(GraphEvent),
     Span(SpanRecord),
 }
 
-/// Read workflow events or reconstruct them from a saved span trace.
-pub fn read_events(path: &Path) -> Result<Vec<WorkflowEvent>, TelemetryError> {
+/// Read graph events or reconstruct them from a saved span trace.
+pub fn read_events(path: &Path) -> Result<Vec<GraphEvent>, TelemetryError> {
     let mut events = Vec::new();
     let mut spans = Vec::new();
     for (index, line) in BufReader::new(File::open(path)?).lines().enumerate() {
@@ -28,19 +28,19 @@ pub fn read_events(path: &Path) -> Result<Vec<WorkflowEvent>, TelemetryError> {
         let invalid =
             |why: &str| TelemetryError::Events(format!("{}:{}: {why}", path.display(), index + 1));
         match serde_json::from_str(&line)
-            .map_err(|_| invalid("invalid workflow event or span record"))?
+            .map_err(|_| invalid("invalid graph event or span record"))?
         {
             Record::Event(event) if spans.is_empty() => {
                 if event.v != EVENT_PROTOCOL_VERSION {
                     return Err(invalid(&format!(
-                        "unsupported workflow event version {}",
+                        "unsupported graph event version {}",
                         event.v
                     )));
                 }
                 events.push(event);
             }
             Record::Span(span) if events.is_empty() => spans.push(span),
-            _ => return Err(invalid("mixed span and workflow event records")),
+            _ => return Err(invalid("mixed span and graph event records")),
         }
     }
     if !events.is_empty() {
@@ -54,7 +54,7 @@ pub fn read_events(path: &Path) -> Result<Vec<WorkflowEvent>, TelemetryError> {
 
 // Spans are persisted on completion, often in the same millisecond as their
 // parents. Walk parent links instead of guessing nesting from timestamps.
-fn replay(spans: &[SpanRecord]) -> Result<Vec<WorkflowEvent>, TelemetryError> {
+fn replay(spans: &[SpanRecord]) -> Result<Vec<GraphEvent>, TelemetryError> {
     let ids: HashSet<_> = spans.iter().map(|span| span.span_id.as_str()).collect();
     if ids.len() != spans.len() {
         return Err(TelemetryError::Events("duplicate span ID in trace".into()));
@@ -86,7 +86,7 @@ fn replay(spans: &[SpanRecord]) -> Result<Vec<WorkflowEvent>, TelemetryError> {
         let mut nested_parent = parent;
         if let Some((event, data)) = replay_event(span, finished) {
             let start = span.start_time.timestamp_millis().max(0) as u64;
-            events.push(WorkflowEvent {
+            events.push(GraphEvent {
                 v: EVENT_PROTOCOL_VERSION,
                 seq: events.len() as u64 + 1,
                 ts_ms: if finished {
@@ -116,7 +116,7 @@ fn replay(spans: &[SpanRecord]) -> Result<Vec<WorkflowEvent>, TelemetryError> {
         }
     }
     if !children.is_empty() || events.is_empty() {
-        return Err(TelemetryError::Events("invalid workflow span tree".into()));
+        return Err(TelemetryError::Events("invalid graph span tree".into()));
     }
     Ok(events)
 }
@@ -165,6 +165,6 @@ fn replay_event(span: &SpanRecord, finished: bool) -> Option<(EventKind, Value)>
             }
             Some((EventKind::LogEmitted, json!(attrs)))
         }
-        _ => span_to_workflow(&span.name, finished, span.status, span.duration_ms, attrs),
+        _ => span_to_graph(&span.name, finished, span.status, span.duration_ms, attrs),
     }
 }

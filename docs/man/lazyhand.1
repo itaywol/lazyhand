@@ -9,29 +9,29 @@ lazyhand \- Agentic workflows that get shit done.
 .br
 .B lazyhand
 .SH DESCRIPTION
-Lazyhand is a workflow-driven, self-evolving harness runtime.
+Lazyhand is a self-evolving workflow runtime.
 Settled steps run as plain Lua.
 The agentic part steps in only where a choice is still open.
-Permissions and grants set what a harness may do.
+Permissions and grants set what a workflow may do.
 Traces power the next evolution.
 .PP
 On a terminal, bare
 .B lazyhand
 opens the interactive workspace when the
 .B tui
-feature is compiled in, including when no harness is loaded.
+feature is compiled in, including when no workflow is loaded.
 Default builds include it.
 Piped or non-TTY invocations print command usage instead.
 A build without
 .B tui
 prints command usage instead of opening the workspace.
-When that build is used in a folder with no workspace or harness, bare
+When that build is used in a folder with no workspace or workflow, bare
 .B lazyhand
 prints the next-step help.
 .SH COMMANDS
 .TP
 .B daemon
-Serve harness roots over HTTP.
+Serve workflow roots over HTTP.
 .B \-\-config
 selects
 .I lazyhand.toml
@@ -53,8 +53,8 @@ Configure the model provider, API key, and editor hints for this machine.
 .TP
 .B new
 Create a project.
-The harness is written under
-.I harnesses/
+The workflow is written under
+.I workflows/
 and named from the project directory.
 Other characters become
 .BR \- ,
@@ -62,9 +62,9 @@ then leading and trailing
 .B \-
 are removed.
 .B new
-prints the harness name.
+prints the workflow name.
 .B [workspace].default
-selects that harness from the project folder.
+selects that workflow from the project folder.
 .B \-\-template daemon
 writes a loopback
 .B [daemon]
@@ -82,15 +82,15 @@ Validate
 .IR manifest.yaml ,
 prompts,
 .BR require ()
-modules, and Lua syntax without executing the harness.
+modules, and Lua syntax without executing the workflow.
 .TP
 .B tui \fR[[\fIalias\fR=]\fIpath\fR]... [\fB\-\-connect \fR[\fIalias\fR=]\fIurl\fR]...
-Explore workspace harnesses, run workflows, and review drafts and traces.
+Explore workspace workflows, run workflows, and review drafts and traces.
 Mix local directories with running daemons. Each group has a unique alias
 (letters, digits, hyphens and underscores). Defaults use the directory name
 or host:port. An existing literal path takes precedence over alias parsing.
 Offline daemons retry independently. Editing and draft actions are local only.
-An empty catalog opens with an empty Harnesses pane.
+An empty catalog opens with an empty Workflows pane.
 .B h
 follows an existing daemon run.
 Leaving an attached run does not cancel it.
@@ -101,16 +101,16 @@ Only a single daemon accepts an unqualified secret name or uses automatic
 token lookup. With several daemons, an unassigned daemon gets no token.
 .TP
 .B graph
-Write a workflow graph, optionally projected from a recorded run.
+Write a graph, optionally projected from a recorded run.
 Live and replayed
 .B agent.run
 tool calls appear as a nested subgraph.
 .TP
 .B run
-Run a harness package.
+Run a workflow package.
 .B \-\-remote \fIurl\fR
 runs
-.I harness_id
+.I workflow_id
 on a daemon.
 A failed, cancelled, or interrupted run prints the error and exits nonzero.
 If the daemon stays unreachable, the client exits and prints
@@ -124,7 +124,7 @@ selects the bearer-token secret name.
 .B remote
 Call a running daemon:
 .BR health ,
-.BR harnesses ,
+.BR workflows ,
 .BR runs ,
 .BR logs ,
 .BR cancel ,
@@ -148,7 +148,7 @@ Pretty-print a recorded trace file, or
 for the most recent run.
 .TP
 .B repl
-Interactive Lua REPL loaded with the harness environment in dry-run mode.
+Interactive Lua REPL loaded with the workflow environment in dry-run mode.
 .TP
 .B providers
 Inspect and diagnose configured model providers, including
@@ -158,7 +158,7 @@ when that binary is installed.
 .B init\-lsp
 Write LuaLS typings, manifest schema, and
 .I lazyhand.toml
-schema into a harness directory.
+schema into a workflow directory.
 .TP
 .B schema
 Print the JSON Schema for
@@ -170,8 +170,8 @@ Promote grants recorded during a run.
 .B spec
 Print the version-locked manifest, overlay, prompt, and Lua API spec.
 .TP
-.B harness
-List, check, and promote workspace harnesses.
+.B workflow
+List, check, and promote workspace workflows.
 .TP
 .B mcp
 Pin or inspect MCP tool contracts.
@@ -241,7 +241,7 @@ lazyhand trace last --summary
 lazyhand providers doctor
 .fi
 .PP
-Validate and test a harness without a live model:
+Validate and test a workflow without a live model:
 .PP
 .nf
 lazyhand check
@@ -358,10 +358,10 @@ See
 .I docs/reference.md .
 .TP
 .I manifest.yaml
-Harness package manifest.
+Workflow package manifest.
 .TP
-.I harness.lua
-Harness entrypoint.
+.I workflow.lua
+Workflow entrypoint.
 .SH SEE ALSO
 .BR lazyhand\-lua (7)
 .PP

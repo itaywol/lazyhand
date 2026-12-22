@@ -31,7 +31,7 @@ pub enum Action {
         name: String,
     },
     DisableStrictMode,
-    HarnessRun {
+    WorkflowRun {
         target: String,
     },
     Introspect {
@@ -71,7 +71,7 @@ impl Action {
             Action::JudgeCall { .. } => ActionKind::JudgeCall,
             Action::SecretUse { .. } => ActionKind::SecretUse,
             Action::DisableStrictMode => ActionKind::DisableStrictMode,
-            Action::HarnessRun { .. } => ActionKind::HarnessRun,
+            Action::WorkflowRun { .. } => ActionKind::WorkflowRun,
             Action::Introspect { method } => match method.as_str() {
                 "spec" => ActionKind::IntrospectSpec,
                 "workspace" => ActionKind::IntrospectWorkspace,
@@ -102,7 +102,7 @@ impl Action {
             Action::JudgeCall { provider, prompt } => format!("{provider}:{prompt}"),
             Action::SecretUse { name } => name.clone(),
             Action::DisableStrictMode => "strict=false".into(),
-            Action::HarnessRun { target } => target.clone(),
+            Action::WorkflowRun { target } => target.clone(),
             Action::Introspect { method } => format!("introspect.{method}"),
             Action::DraftsWrite { name, rel, .. } => format!("_drafts/{name}/{rel}"),
             Action::DraftsCheck { name, .. } | Action::DraftsTest { name, .. } => {
@@ -165,7 +165,7 @@ impl Action {
             Action::SecretUse { name } | Action::Custom { name, .. } => {
                 push_glob_key(&mut keys, Some(name.clone()));
             }
-            Action::HarnessRun { target } => push_glob_key(&mut keys, Some(target.clone())),
+            Action::WorkflowRun { target } => push_glob_key(&mut keys, Some(target.clone())),
             Action::Introspect { method } => {
                 push_glob_key(&mut keys, Some(method.clone()));
             }

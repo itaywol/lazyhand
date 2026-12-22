@@ -1,4 +1,4 @@
-# Best-of-n harness
+# Best-of-n workflow
 
 Run two candidate answers, then have a judge pick the winner.
 

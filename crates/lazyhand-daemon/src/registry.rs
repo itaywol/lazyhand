@@ -3,7 +3,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use camino::Utf8PathBuf;
-use lazyhand_format::{HarnessPackage, ParamType, Workspace, is_harness_dir};
+use lazyhand_format::{ParamType, WorkflowPackage, Workspace, is_workflow_dir};
 use lazyhand_runtime::{DEFAULT_DEBOUNCE_MS, is_ignored_watch_path};
 use notify::RecursiveMode;
 use notify_debouncer_mini::{DebounceEventResult, DebouncedEventBatch, Debouncer, new_debouncer};
@@ -75,18 +75,18 @@ struct RegistryInner {
     cmd_tx: mpsc::UnboundedSender<WatchCmd>,
 }
 
-pub struct HarnessRegistry {
+pub struct WorkflowRegistry {
     inner: Arc<RegistryInner>,
     task: JoinHandle<()>,
 }
 
-impl Drop for HarnessRegistry {
+impl Drop for WorkflowRegistry {
     fn drop(&mut self) {
         self.task.abort();
     }
 }
 
-impl HarnessRegistry {
+impl WorkflowRegistry {
     pub fn start(roots: Vec<WatchedRoot>, state_dir: PathBuf) -> Result<Self, String> {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let inner = Arc::new(RegistryInner {
@@ -113,18 +113,18 @@ impl HarnessRegistry {
         self.inner.roots()
     }
 
-    pub fn resolve(&self, harness: &str) -> Result<CatalogEntry, ResolveError> {
+    pub fn resolve(&self, workflow: &str) -> Result<CatalogEntry, ResolveError> {
         let catalog = self.current();
-        if let Some(entry) = catalog.entries.iter().find(|entry| entry.id == harness) {
+        if let Some(entry) = catalog.entries.iter().find(|entry| entry.id == workflow) {
             return Ok(entry.clone());
         }
-        if harness.contains('/') {
+        if workflow.contains('/') {
             return Err(ResolveError::NotFound);
         }
         let mut matches: Vec<CatalogEntry> = catalog
             .entries
             .iter()
-            .filter(|entry| entry.name == harness)
+            .filter(|entry| entry.name == workflow)
             .cloned()
             .collect();
         matches.sort_by(|left, right| left.id.cmp(&right.id));
@@ -236,7 +236,7 @@ impl RegistryInner {
         for root in &roots {
             match scan_root(root) {
                 Ok(found) => entries.extend(found),
-                Err(err) => tracing::warn!(root = %root.id, "harness root scan failed: {err}"),
+                Err(err) => tracing::warn!(root = %root.id, "workflow root scan failed: {err}"),
             }
         }
         entries.sort_by(|left, right| left.id.cmp(&right.id));
@@ -246,7 +246,7 @@ impl RegistryInner {
                 .iter()
                 .any(|existing: &CatalogEntry| existing.id == entry.id)
             {
-                tracing::warn!(id = %entry.id, "duplicate canonical harness id");
+                tracing::warn!(id = %entry.id, "duplicate canonical workflow id");
                 continue;
             }
             unique.push(entry);
@@ -362,8 +362,8 @@ fn scan_root(root: &WatchedRoot) -> Result<Vec<CatalogEntry>, String> {
             .map(|member| load_entry(root, &member.dir, &member.name))
             .collect());
     }
-    if is_harness_dir(&root.path) {
-        let name = harness_name(&root.path);
+    if is_workflow_dir(&root.path) {
+        let name = workflow_name(&root.path);
         return Ok(vec![load_entry(root, &root.path, &name)]);
     }
     let mut entries = Vec::new();
@@ -385,15 +385,15 @@ fn scan_root(root: &WatchedRoot) -> Result<Vec<CatalogEntry>, String> {
             continue;
         }
         let path = entry.path();
-        if is_harness_dir(&path) {
+        if is_workflow_dir(&path) {
             dirs.push((name, path));
         }
     }
     dirs.sort_by(|left, right| left.0.cmp(&right.0));
     for (name, path) in dirs {
-        let harness_name = harness_name(&path);
-        let name = if lazyhand_format::validate_harness_name(&harness_name).is_ok() {
-            harness_name
+        let workflow_name = workflow_name(&path);
+        let name = if lazyhand_format::validate_workflow_name(&workflow_name).is_ok() {
+            workflow_name
         } else {
             name
         };
@@ -402,14 +402,14 @@ fn scan_root(root: &WatchedRoot) -> Result<Vec<CatalogEntry>, String> {
     Ok(entries)
 }
 
-fn harness_name(dir: &Path) -> String {
+fn workflow_name(dir: &Path) -> String {
     if let Ok(pkg) = load_package(dir) {
         return pkg.manifest.name;
     }
     dir.file_name()
         .and_then(|name| name.to_str())
         .filter(|name| !name.is_empty())
-        .unwrap_or("harness")
+        .unwrap_or("workflow")
         .to_string()
 }
 
@@ -452,13 +452,13 @@ fn load_entry(root: &WatchedRoot, dir: &Path, name: &str) -> CatalogEntry {
     }
 }
 
-fn load_package(dir: &Path) -> Result<HarnessPackage, String> {
+fn load_package(dir: &Path) -> Result<WorkflowPackage, String> {
     let utf8 = Utf8PathBuf::from_path_buf(dir.to_path_buf())
-        .map_err(|_| format!("harness path `{}` is not UTF-8", dir.display()))?;
-    HarnessPackage::load(&utf8).map_err(|err| err.to_string())
+        .map_err(|_| format!("workflow path `{}` is not UTF-8", dir.display()))?;
+    WorkflowPackage::load(&utf8).map_err(|err| err.to_string())
 }
 
-fn input_schema(pkg: &HarnessPackage) -> Value {
+fn input_schema(pkg: &WorkflowPackage) -> Value {
     let mut properties = Map::new();
     let mut required = Vec::new();
     for (name, spec) in &pkg.manifest.inputs {
@@ -523,7 +523,7 @@ async fn watch_loop(
                 let paths = inner.root_paths();
                 match build_debouncer(&paths, &inner.state_dir, inner.cmd_tx.clone()) {
                     Ok(next) => debouncer = next,
-                    Err(err) => tracing::warn!("failed to rewatch harness roots: {err}"),
+                    Err(err) => tracing::warn!("failed to rewatch workflow roots: {err}"),
                 }
             }
         }

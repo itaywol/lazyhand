@@ -24,7 +24,7 @@ use lazyhand_policy::{
 use lazyhand_providers::{ProviderRegistry, UserConfig};
 use lazyhand_runtime::Runtime;
 use lazyhand_secrets::{ChainSecretProvider, Redactor, Secret, SecretName, SecretProvider};
-use lazyhand_telemetry::{WorkflowEvent, redact_json_value};
+use lazyhand_telemetry::{GraphEvent, redact_json_value};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -39,7 +39,7 @@ use crate::approvals::ApprovalHub;
 use crate::auth::{AuthChain, AuthPrincipal, BearerTokenAuthenticator, DaemonAuthenticator, Scope};
 use crate::events::{self, EventLog, LiveEvent, LiveKind};
 use crate::registry::{
-    HarnessRegistry, RootSource, TrustState, WatchedRoot, load_runtime_roots, valid_root_id,
+    RootSource, TrustState, WatchedRoot, WorkflowRegistry, load_runtime_roots, valid_root_id,
 };
 use crate::runs::{self, RunRecord, RunService, StartError};
 
@@ -156,9 +156,10 @@ pub async fn serve(options: DaemonOptions) -> Result<RunningDaemon, DaemonError>
         ))
     })?;
     let roots = resolve_roots(&loaded, &state_dir, config_found)?;
-    let registry = HarnessRegistry::start(roots, state_dir.clone()).map_err(DaemonError::Config)?;
+    let registry =
+        WorkflowRegistry::start(roots, state_dir.clone()).map_err(DaemonError::Config)?;
     if registry.current().entries.is_empty() {
-        eprintln!("no harnesses configured; add a root with POST /v1/registry/roots");
+        eprintln!("no workflows configured; add a root with POST /v1/registry/roots");
     }
     let events = Arc::new(EventLog::new(state_dir.join("events")));
     let approvals = ApprovalHub::new();
@@ -237,12 +238,12 @@ fn router(state: AppState) -> Router {
 fn protected(state: AppState) -> Router {
     Router::new()
         .route(
-            "/v1/harnesses",
-            get(list_harnesses).layer(middleware::from_fn(require_harnesses_read)),
+            "/v1/workflows",
+            get(list_workflows).layer(middleware::from_fn(require_workflows_read)),
         )
         .route(
-            "/v1/harnesses/{*path}",
-            get(harness_graph).layer(middleware::from_fn(require_harnesses_read)),
+            "/v1/workflows/{*path}",
+            get(workflow_graph).layer(middleware::from_fn(require_workflows_read)),
         )
         .route(
             "/v1/runs",
@@ -296,7 +297,7 @@ macro_rules! require_scope {
     };
 }
 
-require_scope!(require_harnesses_read, Scope::HarnessesRead);
+require_scope!(require_workflows_read, Scope::WorkflowsRead);
 require_scope!(require_runs_read, Scope::RunsRead);
 require_scope!(require_runs_write, Scope::RunsWrite);
 require_scope!(require_approvals, Scope::ApprovalsRespond);
@@ -354,8 +355,8 @@ async fn health() -> Json<Value> {
     Json(json!({"status": "ok"}))
 }
 
-async fn list_harnesses(State(app): State<AppState>) -> Json<Value> {
-    let harnesses: Vec<_> = app
+async fn list_workflows(State(app): State<AppState>) -> Json<Value> {
+    let workflows: Vec<_> = app
         .runs
         .registry()
         .current()
@@ -363,20 +364,20 @@ async fn list_harnesses(State(app): State<AppState>) -> Json<Value> {
         .iter()
         .map(|entry| serde_json::to_value(entry).unwrap_or(Value::Null))
         .collect();
-    Json(json!({ "harnesses": harnesses }))
+    Json(json!({ "workflows": workflows }))
 }
 
-async fn harness_graph(
+async fn workflow_graph(
     State(app): State<AppState>,
     AxumPath(path): AxumPath<String>,
-) -> Result<Json<lazyhand_format::WorkflowGraph>, ApiError> {
+) -> Result<Json<lazyhand_format::Graph>, ApiError> {
     let Some(id) = path.strip_suffix("/graph") else {
-        return Err(ApiError::not_found("harness was not found"));
+        return Err(ApiError::not_found("workflow was not found"));
     };
     let entry = match app.runs.registry().resolve(id) {
         Ok(entry) => entry,
         Err(crate::registry::ResolveError::NotFound) => {
-            return Err(ApiError::not_found("harness was not found"));
+            return Err(ApiError::not_found("workflow was not found"));
         }
         Err(crate::registry::ResolveError::Ambiguous(matches)) => {
             return Err(map_start(StartError::Ambiguous(matches)));
@@ -386,7 +387,7 @@ async fn harness_graph(
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "quarantined",
-            format!("harness `{}` is quarantined: {error}", entry.id),
+            format!("workflow `{}` is quarantined: {error}", entry.id),
         ));
     }
     if entry.trust == TrustState::Quarantined {
@@ -396,17 +397,17 @@ async fn harness_graph(
         ApiError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",
-            format!("harness path `{}` is not UTF-8", entry.dir.display()),
+            format!("workflow path `{}` is not UTF-8", entry.dir.display()),
         )
     })?;
-    let pkg = lazyhand_format::HarnessPackage::load(&utf8).map_err(|err| {
+    let pkg = lazyhand_format::WorkflowPackage::load(&utf8).map_err(|err| {
         ApiError::new(
             StatusCode::FORBIDDEN,
             "quarantined",
-            format!("harness `{}` is quarantined: {err}", entry.id),
+            format!("workflow `{}` is quarantined: {err}", entry.id),
         )
     })?;
-    let graph = lazyhand_format::build_expanded_workflow_graph(&pkg)
+    let graph = lazyhand_format::build_expanded_graph(&pkg)
         .map_err(|err| ApiError::new(StatusCode::BAD_REQUEST, "bad_request", err.to_string()))?;
     Ok(Json(graph))
 }
@@ -436,7 +437,7 @@ async fn start_run(
     Json(body): Json<StartBody>,
 ) -> Result<(StatusCode, Json<RunRecord>), ApiError> {
     let inputs = body.inputs.unwrap_or_default();
-    match app.runs.start(&body.harness, inputs).await {
+    match app.runs.start(&body.workflow, inputs).await {
         Ok(record) => Ok((
             StatusCode::ACCEPTED,
             Json(runs::redact_record(app.runs.redactor(), record)),
@@ -559,13 +560,13 @@ async fn remove_root(
 }
 
 async fn reload_registry(State(app): State<AppState>) -> Json<Value> {
-    let harnesses = app.runs.registry().reload();
-    Json(json!({ "harnesses": harnesses }))
+    let workflows = app.runs.registry().reload();
+    Json(json!({ "workflows": workflows }))
 }
 
 #[derive(Deserialize)]
 struct StartBody {
-    harness: String,
+    workflow: String,
     #[serde(default)]
     inputs: Option<IndexMap<String, Value>>,
 }
@@ -623,19 +624,19 @@ fn answer_from_body(
 
 fn map_start(err: StartError) -> ApiError {
     match err {
-        StartError::NotFound => ApiError::not_found("harness was not found"),
+        StartError::NotFound => ApiError::not_found("workflow was not found"),
         StartError::Ambiguous(matches) => ApiError {
             status: StatusCode::CONFLICT,
             body: json!({
-                "error": "ambiguous_harness",
-                "message": "harness name matches more than one root",
+                "error": "ambiguous_workflow",
+                "message": "workflow name matches more than one root",
                 "matches": matches,
             }),
         },
         StartError::Quarantined(id) => ApiError::new(
             StatusCode::FORBIDDEN,
             "quarantined",
-            format!("harness `{id}` is quarantined"),
+            format!("workflow `{id}` is quarantined"),
         ),
         StartError::Busy { limit } => ApiError {
             status: StatusCode::TOO_MANY_REQUESTS,
@@ -774,7 +775,7 @@ async fn replay(
 
 async fn send_events(
     runs: &RunService,
-    events: &[WorkflowEvent],
+    events: &[GraphEvent],
     after_id: Option<u64>,
     tx: &mpsc::Sender<Event>,
 ) -> Result<u64, ()> {

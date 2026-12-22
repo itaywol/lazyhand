@@ -4,14 +4,14 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use async_trait::async_trait;
 use indexmap::IndexMap;
-use lazyhand_format::HarnessPackage;
+use lazyhand_format::WorkflowPackage;
 use lazyhand_policy::{
     InteractionChannel, InteractionPayload, InteractionRequest, InteractionResponse,
 };
 use lazyhand_runtime::RunStatus;
 #[cfg(feature = "remote")]
 use lazyhand_telemetry::EventKind;
-use lazyhand_telemetry::{EventSink, TelemetryError, WorkflowEvent};
+use lazyhand_telemetry::{EventSink, GraphEvent, TelemetryError};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -38,13 +38,13 @@ impl Link {
 }
 
 pub(super) enum Update {
-    Event(WorkflowEvent),
+    Event(GraphEvent),
     #[cfg(feature = "remote")]
     Link(Link),
     #[cfg(feature = "remote")]
     Notice(String),
     #[cfg(feature = "remote")]
-    Graph(lazyhand_format::WorkflowGraph),
+    Graph(lazyhand_format::Graph),
     #[cfg(feature = "remote")]
     Reset,
     Prompt(
@@ -80,7 +80,7 @@ impl RunDone {
 struct Channel(mpsc::UnboundedSender<Update>);
 
 impl EventSink for Channel {
-    fn emit(&self, event: &WorkflowEvent) -> Result<(), TelemetryError> {
+    fn emit(&self, event: &GraphEvent) -> Result<(), TelemetryError> {
         let _ = self.0.send(Update::Event(event.clone()));
         Ok(())
     }
@@ -124,7 +124,7 @@ pub(super) struct Live {
 }
 
 impl Live {
-    pub fn start(args: RunArgs, pkg: HarnessPackage, inputs: IndexMap<String, Value>) -> Self {
+    pub fn start(args: RunArgs, pkg: WorkflowPackage, inputs: IndexMap<String, Value>) -> Self {
         let (tx, updates) = mpsc::unbounded_channel();
         let cancel = CancellationToken::new();
         let token = cancel.clone();
@@ -146,10 +146,10 @@ impl Live {
     #[cfg(feature = "remote")]
     pub fn attach(
         client: Arc<crate::remote::RemoteClient>,
-        harness: String,
+        workflow: String,
         inputs: IndexMap<String, Value>,
     ) -> Self {
-        Self::drive(client, Some((harness, inputs)), None, true)
+        Self::drive(client, Some((workflow, inputs)), None, true)
     }
 
     #[cfg(feature = "remote")]
@@ -192,37 +192,35 @@ async fn drive_remote(
 
     use crate::remote::{DaemonEvent, FollowItem, response_body};
 
-    let (run_id, harness) = if let Some(run_id) = existing {
-        let harness = client
+    let (run_id, workflow) = if let Some(run_id) = existing {
+        let workflow = client
             .run(&run_id)
             .await
             .ok()
-            .map(|record| record.harness)
+            .map(|record| record.workflow)
             .unwrap_or_default();
-        (run_id, harness)
+        (run_id, workflow)
     } else {
-        let Some((harness, inputs)) = start else {
+        let Some((workflow, inputs)) = start else {
             let _ = tx.send(Update::Done(Err(anyhow::anyhow!("missing remote run"))));
             return;
         };
-        let record = match client.start(&harness, inputs).await {
+        let record = match client.start(&workflow, inputs).await {
             Ok(record) => record,
             Err(err) => {
                 let _ = tx.send(Update::Done(Err(err)));
                 return;
             }
         };
-        (record.id, harness)
+        (record.id, workflow)
     };
-    if !harness.is_empty() {
-        match client.graph(&harness).await {
+    if !workflow.is_empty() {
+        match client.graph(&workflow).await {
             Ok(graph) => {
                 let _ = tx.send(Update::Graph(graph));
             }
             Err(err) => {
-                let _ = tx.send(Update::Notice(format!(
-                    "workflow graph unavailable: {err:#}"
-                )));
+                let _ = tx.send(Update::Notice(format!("graph unavailable: {err:#}")));
             }
         }
     }
@@ -318,7 +316,7 @@ async fn drive_remote(
 }
 
 #[cfg(feature = "remote")]
-fn resolved_prompt_id(event: &WorkflowEvent, open: Option<&(String, bool)>) -> Option<String> {
+fn resolved_prompt_id(event: &GraphEvent, open: Option<&(String, bool)>) -> Option<String> {
     let (request_id, is_approval) = open?;
     match event.event {
         EventKind::InteractionResolved

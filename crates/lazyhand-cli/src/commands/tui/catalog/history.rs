@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use anyhow::Result;
-use lazyhand_format::HarnessPackage;
+use lazyhand_format::WorkflowPackage;
 use lazyhand_telemetry::{TraceRecorder, format_trace_summary_line};
 
 use crate::trace_io::default_last_trace_path;
@@ -18,12 +18,12 @@ pub struct Run {
 }
 
 #[cfg(feature = "remote")]
-pub async fn remote(client: &crate::remote::RemoteClient, harness: &str) -> Result<Vec<Run>> {
+pub async fn remote(client: &crate::remote::RemoteClient, workflow: &str) -> Result<Vec<Run>> {
     let runs: Vec<_> = client
         .runs()
         .await?
         .into_iter()
-        .filter(|record| record.harness == harness)
+        .filter(|record| record.workflow == workflow)
         .map(|record| Run {
             path: Default::default(),
             label: format!("{}  {}", record.status, record.id),
@@ -32,12 +32,12 @@ pub async fn remote(client: &crate::remote::RemoteClient, harness: &str) -> Resu
             remote_id: Some(record.id),
         })
         .collect();
-    anyhow::ensure!(!runs.is_empty(), "No daemon runs for {harness}");
+    anyhow::ensure!(!runs.is_empty(), "No daemon runs for {workflow}");
     Ok(runs)
 }
 
 impl Catalog {
-    pub fn history(&self, pkg: &HarnessPackage, limit: usize) -> Result<Vec<Run>> {
+    pub fn history(&self, pkg: &WorkflowPackage, limit: usize) -> Result<Vec<Run>> {
         let expected = pkg.trace_path(self.workspace.as_ref());
         let mut paths = vec![];
         if let Some(ws) = &self.workspace {
@@ -75,12 +75,12 @@ impl Catalog {
                 continue;
             };
             let attrs = &root.attributes;
-            if attrs.get("harness.name").and_then(|v| v.as_str())
+            if attrs.get("workflow.name").and_then(|v| v.as_str())
                 != Some(pkg.manifest.name.as_str())
             {
                 continue;
             }
-            let path_attr = attrs.get("harness.path").and_then(|v| v.as_str());
+            let path_attr = attrs.get("workflow.path").and_then(|v| v.as_str());
             if path_attr != Some(expected.as_str()) && !(expected == "." && path_attr.is_none()) {
                 continue;
             }

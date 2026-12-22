@@ -1,4 +1,4 @@
-use lazyhand_telemetry::{EventKind, WorkflowEvent};
+use lazyhand_telemetry::{EventKind, GraphEvent};
 use ratatui::prelude::*;
 use serde_json::Value;
 
@@ -40,7 +40,7 @@ impl Activity {
         self.entries.push(Entry::Detail(line));
     }
 
-    pub fn event(&mut self, event: &WorkflowEvent) {
+    pub fn event(&mut self, event: &GraphEvent) {
         use Entry::*;
         let d = &event.data;
         let line = match event.event {
@@ -107,7 +107,7 @@ impl Activity {
                     lines.push(Line::from(description));
                 }
             } else {
-                lines.push(Line::from("No harness loaded").fg(ATTENTION));
+                lines.push(Line::from("No workflow loaded").fg(ATTENTION));
                 lines.push(Line::from(
                     "Create one with lazyhand new <name>, or open a workspace.",
                 ));

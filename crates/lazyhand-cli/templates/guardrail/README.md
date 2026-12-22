@@ -1,4 +1,4 @@
-# Guardrail harness
+# Guardrail workflow
 
 Propose an answer, then check it against policy before returning it.
 

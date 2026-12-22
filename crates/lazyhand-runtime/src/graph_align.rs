@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use camino::Utf8Path;
 use indexmap::IndexMap;
-use lazyhand_format::{HarnessPackage, NodeKind, WorkflowGraph, build_workflow_graph};
+use lazyhand_format::{Graph, NodeKind, WorkflowPackage, build_graph};
 use lazyhand_policy::AutoChannel;
 use lazyhand_providers::{Answer, MockProvider, ProviderRegistry};
 use lazyhand_secrets::MapSecretProvider;
@@ -19,14 +19,14 @@ fn specificity(kind: NodeKind) -> u8 {
         | NodeKind::Step
         | NodeKind::Check
         | NodeKind::Return
-        | NodeKind::Subharness
+        | NodeKind::Subworkflow
         | NodeKind::Agent => 2,
         NodeKind::Branch | NodeKind::Loop => 1,
         NodeKind::Entry | NodeKind::Exit => 0,
     }
 }
 
-fn tightest(graph: &WorkflowGraph, line: usize) -> Option<&lazyhand_format::GraphNode> {
+fn tightest(graph: &Graph, line: usize) -> Option<&lazyhand_format::GraphNode> {
     graph
         .nodes
         .iter()
@@ -74,7 +74,7 @@ fn expected_kind(source: &str) -> Option<NodeKind> {
     }
 }
 
-fn write_align_harness(root: &std::path::Path) {
+fn write_align_workflow(root: &std::path::Path) {
     std::fs::write(
         root.join("manifest.yaml"),
         r#"schema: lazyhand/1
@@ -100,8 +100,8 @@ providers:
     )
     .unwrap();
     std::fs::write(
-        root.join("harness.lua"),
-        r#"function harness.main()
+        root.join("workflow.lua"),
+        r#"function workflow.main()
   local build = shell.run { program = "echo", args = { "ok" } }
   if build.exit_code ~= 0 then
     return { status = "failed" }
@@ -145,11 +145,11 @@ Item {{ item }}.
 #[tokio::test]
 async fn flow_lines_align_with_static_graph() {
     let tmp = tempfile::tempdir().unwrap();
-    write_align_harness(tmp.path());
+    write_align_workflow(tmp.path());
     let root = tmp.path();
-    let pkg = HarnessPackage::load(Utf8Path::from_path(root).unwrap()).unwrap();
-    let graph = build_workflow_graph(&pkg).unwrap();
-    assert!(graph.nodes.iter().all(|node| node.file == "harness.lua"));
+    let pkg = WorkflowPackage::load(Utf8Path::from_path(root).unwrap()).unwrap();
+    let graph = build_graph(&pkg).unwrap();
+    assert!(graph.nodes.iter().all(|node| node.file == "workflow.lua"));
     assert!(
         graph
             .nodes
@@ -206,14 +206,14 @@ async fn flow_lines_align_with_static_graph() {
         let line = event.data["line"].as_u64().unwrap() as usize;
         let source = event.data["source"].as_str().unwrap_or("");
         assert_eq!(
-            file, "harness.lua",
+            file, "workflow.lua",
             "flow.line file {file:?} does not match static graph"
         );
         if !(lo..=hi).contains(&line) {
             continue;
         }
         let node = tightest(&graph, line).unwrap_or_else(|| {
-            panic!("flow.line harness.lua:{line} ({source}) is outside every static node")
+            panic!("flow.line workflow.lua:{line} ({source}) is outside every static node")
         });
         assert_eq!(node.file, file);
         mapped += 1;
@@ -225,7 +225,7 @@ async fn flow_lines_align_with_static_graph() {
             );
         }
     }
-    assert!(mapped > 0, "no flow.line events fell inside harness.main");
+    assert!(mapped > 0, "no flow.line events fell inside workflow.main");
     let shell = graph
         .nodes
         .iter()
@@ -234,7 +234,7 @@ async fn flow_lines_align_with_static_graph() {
     assert!(
         events.iter().any(|event| {
             event.event == "flow.line"
-                && event.data["file"] == "harness.lua"
+                && event.data["file"] == "workflow.lua"
                 && event.data["line"].as_u64() == Some(shell.line_start as u64)
         }),
         "shell.run echo line {} was not emitted",

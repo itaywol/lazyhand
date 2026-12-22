@@ -1,7 +1,7 @@
 mod activity;
 mod document;
+mod graph;
 mod inputs;
-mod workflow;
 mod workspace;
 
 use ratatui::{
@@ -12,8 +12,8 @@ use ratatui::{
 use super::theme::MUTED;
 pub(super) use activity::Activity;
 pub(super) use document::Document;
+pub(super) use graph::GraphPane;
 pub(super) use inputs::Inputs;
-pub(super) use workflow::Workflow;
 pub(super) use workspace::draw as sidebar;
 
 #[derive(Default)]

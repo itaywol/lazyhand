@@ -5,12 +5,11 @@ use anyhow::{Context, Result};
 use camino::Utf8Path;
 use clap::{Args, ValueEnum};
 use lazyhand_format::{
-    GraphView, HarnessPackage, WORKFLOW_GRAPH_VERSION, WorkflowGraph,
-    build_expanded_workflow_graph, build_workflow_graph,
+    GRAPH_VERSION, Graph, GraphView, WorkflowPackage, build_expanded_graph, build_graph,
 };
 use lazyhand_telemetry::{GraphProjector, GraphSnapshot, read_events};
 
-use crate::commands::resolve_harness_dir;
+use crate::commands::resolve_workflow_dir;
 use crate::trace_io::default_last_trace_path;
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, ValueEnum)]
@@ -28,22 +27,22 @@ enum View {
 
 #[derive(Args)]
 pub(crate) struct GraphArgs {
-    /// Path to the harness folder (defaults to the current directory if it is a harness).
+    /// Path to the workflow folder (defaults to the current directory if it is a workflow).
     pub(crate) dir: Option<PathBuf>,
 
     /// Graph output format.
     #[arg(long, value_enum, default_value = "json")]
     pub(crate) format: GraphFormat,
 
-    /// Show steps and subharnesses, or the detailed control flow.
+    /// Show steps and subworkflows, or the detailed control flow.
     #[arg(long, value_enum, default_value = "detailed")]
     view: View,
 
-    /// Inline statically resolvable child harnesses.
+    /// Inline statically resolvable child workflows.
     #[arg(long)]
     expand: bool,
 
-    /// Overlay a workflow event stream, span trace, or the last saved run.
+    /// Overlay a graph event stream, span trace, or the last saved run.
     #[arg(long, value_name = "JSONL|last")]
     from_trace: Option<PathBuf>,
 
@@ -52,18 +51,18 @@ pub(crate) struct GraphArgs {
     pub(crate) output: Option<PathBuf>,
 }
 
-pub(crate) fn load_graph(pkg: &HarnessPackage, expand: bool) -> Result<WorkflowGraph> {
+pub(crate) fn load_graph(pkg: &WorkflowPackage, expand: bool) -> Result<Graph> {
     Ok(if expand {
-        build_expanded_workflow_graph(pkg)?
+        build_expanded_graph(pkg)?
     } else {
-        build_workflow_graph(pkg)?
+        build_graph(pkg)?
     })
 }
 
 pub(crate) fn execute(args: GraphArgs) -> Result<ExitCode> {
-    let dir = resolve_harness_dir(args.dir)?;
-    let utf8 = Utf8Path::from_path(&dir).context("harness path is not valid UTF-8")?;
-    let pkg = HarnessPackage::load(utf8)?;
+    let dir = resolve_workflow_dir(args.dir)?;
+    let utf8 = Utf8Path::from_path(&dir).context("workflow path is not valid UTF-8")?;
+    let pkg = WorkflowPackage::load(utf8)?;
     let graph = load_graph(&pkg, args.expand)?;
     let view = match args.view {
         View::Steps => GraphView::Steps,
@@ -107,7 +106,7 @@ pub(crate) fn execute(args: GraphArgs) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn annotated_graph(snapshot: GraphSnapshot) -> WorkflowGraph {
+fn annotated_graph(snapshot: GraphSnapshot) -> Graph {
     let nodes = snapshot
         .nodes
         .into_iter()
@@ -131,9 +130,9 @@ fn annotated_graph(snapshot: GraphSnapshot) -> WorkflowGraph {
             node
         })
         .collect();
-    WorkflowGraph {
-        v: WORKFLOW_GRAPH_VERSION,
-        harness: snapshot.harness,
+    Graph {
+        v: GRAPH_VERSION,
+        workflow: snapshot.workflow,
         version: snapshot.version,
         nodes,
         edges: snapshot.edges,

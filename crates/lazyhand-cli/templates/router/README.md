@@ -1,4 +1,4 @@
-# Router harness
+# Router workflow
 
 A cheap judge classifies `task`, then Lua dispatches to a focused handler.
 

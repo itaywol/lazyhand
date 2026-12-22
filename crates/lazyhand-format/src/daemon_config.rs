@@ -26,7 +26,7 @@ fn default_event_retention_runs() -> u32 {
     DEFAULT_EVENT_RETENTION_RUNS
 }
 
-/// One harness root in `[daemon].roots`.
+/// One workflow root in `[daemon].roots`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DaemonRootConfig {
@@ -149,7 +149,7 @@ mod tests {
             &path,
             r#"
 [workspace]
-harnesses = ["*"]
+workflows = ["*"]
 
 [approvals]
 channel = "terminal"
@@ -224,7 +224,7 @@ token_secret = "LAZYHAND_DAEMON_TOKEN"
         }
 
         let ok = toml::from_str::<super::DaemonFile>(
-            "[workspace]\nharnesses = [\".\"]\n\n[daemon]\nbind = \"127.0.0.1:1\"\n",
+            "[workspace]\nworkflows = [\".\"]\n\n[daemon]\nbind = \"127.0.0.1:1\"\n",
         );
         assert!(ok.is_ok(), "{ok:?}");
     }
