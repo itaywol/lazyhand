@@ -235,12 +235,17 @@ async fn drive_remote(
                         .data
                         .get("status")
                         .and_then(Value::as_str)
-                        .unwrap_or("error")
+                        .unwrap_or("failed")
                         .to_string();
+                    let error = event
+                        .data
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .filter(|text| !text.is_empty())
+                        .map(str::to_string);
                     let _ = tx.send(Update::Event(event));
                     if finished {
-                        let _ =
-                            tx.send(Update::Done(finish_status(&client, &run_id, &status).await));
+                        let _ = tx.send(Update::Done(Ok(finish_status(&status, error))));
                         return;
                     }
                 }
@@ -312,35 +317,23 @@ async fn finish_from_record(
     run_id: &str,
 ) -> Result<(RunStatus, Option<String>)> {
     match client.run(run_id).await {
-        Ok(record) => finish_status(client, run_id, &record.status).await,
+        Ok(record) => Ok(finish_status(&record.status, record.error)),
         Err(err) => Err(err),
     }
 }
 
 #[cfg(feature = "remote")]
-async fn finish_status(
-    client: &crate::remote::RemoteClient,
-    run_id: &str,
-    status: &str,
-) -> Result<(RunStatus, Option<String>)> {
-    let run_status = match status {
-        "ok" | "succeeded" => RunStatus::Ok,
-        "cancelled" => RunStatus::Cancelled,
-        _ => RunStatus::Error,
-    };
-    let error = if status == "interrupted" {
-        Some("interrupted".into())
-    } else if run_status == RunStatus::Ok {
-        None
-    } else {
-        client
-            .run(run_id)
-            .await
-            .ok()
-            .and_then(|run| run.error)
-            .or_else(|| Some(status.to_string()))
-    };
-    Ok((run_status, error))
+fn finish_status(status: &str, error: Option<String>) -> (RunStatus, Option<String>) {
+    match status {
+        "succeeded" => (RunStatus::Ok, None),
+        "cancelled" => (RunStatus::Cancelled, error),
+        "interrupted" => (
+            RunStatus::Error,
+            error.or_else(|| Some("interrupted".into())),
+        ),
+        "failed" => (RunStatus::Error, error.or_else(|| Some("failed".into()))),
+        other => (RunStatus::Error, error.or_else(|| Some(other.to_string()))),
+    }
 }
 
 impl Drop for Live {

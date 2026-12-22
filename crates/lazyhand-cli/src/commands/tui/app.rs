@@ -124,6 +124,10 @@ impl App {
         self.status = "Ready".into();
         self.pkg = None;
         self.workflow.reset(None);
+        if self.catalog.remote && self.catalog.items.is_empty() {
+            self.status = "Empty catalog".into();
+            return;
+        }
         if let Some(meta) = self
             .catalog
             .items
@@ -524,6 +528,12 @@ impl App {
     pub(super) fn overview_label(&self) -> Option<(String, Option<String>)> {
         if let Some(pkg) = &self.pkg {
             return Some((pkg.manifest.name.clone(), pkg.manifest.description.clone()));
+        }
+        if self.catalog.remote && self.catalog.items.is_empty() {
+            return Some((
+                "Empty catalog".into(),
+                Some("Add a harness root, then reload.".into()),
+            ));
         }
         let meta = self.catalog.selected().ok()?.remote.as_ref()?;
         Some((meta.id.clone(), meta.description.clone()))

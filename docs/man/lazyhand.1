@@ -70,6 +70,7 @@ Explore workspace harnesses, run workflows, and review drafts and traces.
 attaches to a running
 .B lazyhand daemon
 instead of a local workspace.
+An empty catalog opens with an empty Harnesses pane.
 .B h
 follows an existing daemon run.
 Leaving an attached run does not cancel it.
@@ -88,7 +89,7 @@ Run a harness package.
 runs
 .I harness_id
 on a daemon.
-A failed, error, or interrupted run prints the error and exits nonzero.
+A failed, cancelled, or interrupted run prints the error and exits nonzero.
 .B \-\-detach
 prints the run id without streaming.
 .B \-\-token \fIsecret\fR
@@ -229,6 +230,7 @@ and release binaries, enable
 .BR setup ,
 .BR repl ,
 .BR daemon ,
+.BR remote ,
 .BR telegram ,
 and
 .BR onepassword .
@@ -251,6 +253,12 @@ includes
 .B daemon
 includes
 .BR daemon .
+.B remote
+includes
+.BR remote ,
+.BR run\ \-\-remote ,
+and
+.BR tui\ \-\-connect .
 .B telegram
 includes Telegram approval prompts.
 .B onepassword

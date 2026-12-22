@@ -41,6 +41,7 @@ pub(super) struct Catalog {
     pub root: PathBuf,
     pub items: Vec<Item>,
     pub index: usize,
+    pub remote: bool,
 }
 
 impl Catalog {
@@ -101,6 +102,7 @@ impl Catalog {
             root,
             items,
             index,
+            remote: false,
         })
     }
 
@@ -111,7 +113,7 @@ impl Catalog {
     }
 
     pub fn shows_sidebar(&self) -> bool {
-        self.workspace.is_some() || self.items.iter().any(|item| item.remote.is_some())
+        self.workspace.is_some() || self.remote
     }
 
     #[cfg(feature = "remote")]
@@ -121,6 +123,7 @@ impl Catalog {
             root: PathBuf::new(),
             items: Vec::new(),
             index: 0,
+            remote: true,
         };
         catalog.replace_remote(metas);
         catalog

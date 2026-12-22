@@ -1405,3 +1405,19 @@ fn remote_reset_does_not_reapply_activity() {
     let shown = render(&mut app, 100, 30);
     assert_eq!(shown.matches("once-only").count(), 1, "{shown}");
 }
+
+#[cfg(feature = "remote")]
+#[test]
+fn empty_remote_catalog_opens_with_an_overview_hint() {
+    let mut app = App::new(Catalog::remote(Vec::new()), None);
+    let shown = render(&mut app, 120, 30);
+    assert!(shown.contains("Harnesses"), "{shown}");
+    assert!(shown.contains("Empty catalog"), "{shown}");
+    assert!(
+        shown.contains("Add a harness root, then reload."),
+        "{shown}"
+    );
+    assert!(!shown.contains("Empty workspace"), "{shown}");
+    assert!(!shown.contains("No harness loaded"), "{shown}");
+    assert_eq!(app.status, "Empty catalog");
+}

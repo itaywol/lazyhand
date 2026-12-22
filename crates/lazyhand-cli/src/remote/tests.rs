@@ -101,7 +101,7 @@ async fn event_follow_reconnects_with_last_event_id() {
             } else {
                 streams += 1;
                 let body = if headers.to_ascii_lowercase().contains("last-event-id: 1") {
-                    workflow_frame(2, "run.finished", Some("ok"))
+                    workflow_frame(2, "run.finished", Some("succeeded"))
                 } else {
                     workflow_frame(1, "run.started", None)
                 };
@@ -133,7 +133,7 @@ async fn event_follow_reconnects_with_last_event_id() {
     assert_eq!(seqs, vec![1, 2], "{events:?}");
     assert_eq!(
         events.last().and_then(DaemonEvent::finish_status),
-        Some("ok")
+        Some("succeeded")
     );
 }
 
@@ -386,7 +386,7 @@ token_secret = "LAZYHAND_DAEMON_TOKEN"
         let finished = next_matching(&mut follow, DaemonEvent::is_root_finished).await;
         assert_eq!(
             finished.last().and_then(DaemonEvent::finish_status),
-            Some("ok"),
+            Some("succeeded"),
             "{finished:?}"
         );
         drop(follow);
@@ -632,10 +632,7 @@ token_secret = "LAZYHAND_DAEMON_TOKEN"
         })
         .await
         .expect("follow hung on an already finished run");
-        assert!(
-            matches!(ended.as_deref(), Some("ok") | Some("succeeded")),
-            "{ended:?}"
-        );
+        assert!(ended.as_deref() == Some("succeeded"), "{ended:?}");
         server.shutdown().await;
     }
 }

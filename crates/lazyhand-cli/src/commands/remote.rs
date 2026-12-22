@@ -282,7 +282,7 @@ pub(crate) async fn execute_run(args: RunArgs) -> Result<ExitCode> {
         let _ = client.cancel(&run_id).await;
         return Ok(ExitCode::FAILURE);
     }
-    let (status, error) = fill_from_record(&client, &run_id, status, error).await;
+    let (status, error) = finish_if_stream_ended(&client, &run_id, status, error).await;
     finish_exit(status.as_deref(), error.as_deref())
 }
 
@@ -319,7 +319,7 @@ async fn logs(client: &RemoteClient, run_id: &str) -> Result<ExitCode> {
     if cancel.is_cancelled() && status.is_none() {
         return Ok(ExitCode::FAILURE);
     }
-    let (status, error) = fill_from_record(client, run_id, status, error).await;
+    let (status, error) = finish_if_stream_ended(client, run_id, status, error).await;
     finish_exit(status.as_deref(), error.as_deref())
 }
 
@@ -339,30 +339,24 @@ fn finish_error(event: &DaemonEvent) -> Option<String> {
     }
 }
 
-async fn fill_from_record(
+async fn finish_if_stream_ended(
     client: &RemoteClient,
     run_id: &str,
     status: Option<String>,
     error: Option<String>,
 ) -> (Option<String>, Option<String>) {
-    let needs_record = status
-        .as_deref()
-        .is_none_or(|status| !matches!(status, "ok" | "succeeded"))
-        && error.is_none();
-    if !needs_record {
+    if status.is_some() {
         return (status, error);
     }
     match client.run(run_id).await {
-        Ok(record) if record.status != "running" => {
-            (status.or(Some(record.status)), error.or(record.error))
-        }
+        Ok(record) if record.status != "running" => (Some(record.status), error.or(record.error)),
         _ => (status, error),
     }
 }
 
 fn finish_exit(status: Option<&str>, error: Option<&str>) -> Result<ExitCode> {
     match status {
-        Some("ok") | Some("succeeded") => Ok(ExitCode::SUCCESS),
+        Some("succeeded") => Ok(ExitCode::SUCCESS),
         Some(other) => {
             if let Some(error) = error.filter(|text| !text.is_empty()) {
                 eprintln!("{error}");
