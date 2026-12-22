@@ -47,10 +47,11 @@ pub use spec::{
     spec_document,
 };
 pub use workspace::{
-    ApprovalChannelSetting, ApprovalsConfig, DRAFTS_DIR, GrantDiff, HARNESSES_DIR, RUNS_DIR,
-    Workspace, WorkspaceConfig, WorkspaceMember, blocks_promoted_source, format_grant,
-    is_harness_dir, is_harness_source_rel, is_logical_harness_name, mentions_drafts,
-    path_is_drafts, resolve_draft_file, validate_harness_name,
+    ApprovalChannelSetting, ApprovalsConfig, DEFAULT_TELEGRAM_BOT_TOKEN_SECRET, DRAFTS_DIR,
+    GrantDiff, HARNESSES_DIR, RUNS_DIR, TelegramApprovalsConfig, Workspace, WorkspaceConfig,
+    WorkspaceMember, blocks_promoted_source, format_grant, is_harness_dir, is_harness_source_rel,
+    is_logical_harness_name, mentions_drafts, path_is_drafts, resolve_draft_file,
+    validate_harness_name,
 };
 
 #[cfg(test)]

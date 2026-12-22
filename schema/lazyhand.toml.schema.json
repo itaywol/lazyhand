@@ -33,6 +33,44 @@
           "type": "string",
           "minLength": 1,
           "description": "terminal, deny, or a path to an approval script."
+        },
+        "telegram": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Also deliver approval and input prompts to a Telegram bot. Disabled unless enabled is true.",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "description": "Fan prompts out to Telegram alongside the terminal channel."
+            },
+            "bot_token_secret": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Secret name resolved by lazyhand, not the bot token. Defaults to TELEGRAM_BOT_TOKEN."
+            },
+            "allowed_chat_ids": {
+              "type": "array",
+              "description": "Chat ids allowed to answer. Callbacks from any other chat are rejected.",
+              "items": {
+                "type": "integer"
+              }
+            },
+            "api_base_url": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Optional Telegram Bot API base URL. Defaults to https://api.telegram.org."
+            },
+            "poll_timeout_secs": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 50,
+              "description": "Long-poll timeout passed to getUpdates."
+            },
+            "request_timeout": {
+              "type": ["string", "integer"],
+              "description": "HTTP timeout for each Bot API call. A duration string such as 30s, or integer seconds."
+            }
+          }
         }
       }
     },

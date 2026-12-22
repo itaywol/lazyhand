@@ -460,10 +460,21 @@ mod command {
         let Some(pid) = pid else {
             return;
         };
+        if pid <= 1 {
+            return;
+        }
         #[cfg(unix)]
         {
+            // Only the child's own group, and never this process's group.
+            let Some(group) = process_group(pid) else {
+                return;
+            };
+            let own = process_group(std::process::id());
+            if group <= 1 || Some(group) == own || group != pid {
+                return;
+            }
             let _ = std::process::Command::new("kill")
-                .args(["-KILL", &format!("-{pid}")])
+                .args(["-KILL", &format!("-{group}")])
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
@@ -473,6 +484,16 @@ mod command {
         {
             let _ = pid;
         }
+    }
+
+    #[cfg(unix)]
+    fn process_group(pid: u32) -> Option<u32> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let rest = stat.rsplit_once(')')?.1;
+        let mut fields = rest.split_whitespace();
+        fields.next()?;
+        fields.next()?;
+        fields.next()?.parse().ok()
     }
 
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]

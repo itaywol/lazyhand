@@ -2042,6 +2042,8 @@ end)
             self.asks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             lazyhand_policy::ApprovalDecision::approved(lazyhand_policy::ApprovalScope::Run).into()
         }
+
+        async fn finish(&self, _request_id: &str, _end: lazyhand_policy::PromptEnd) {}
     }
 
     #[tokio::test]

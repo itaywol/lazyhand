@@ -72,10 +72,18 @@ pub fn inspect(
     for grant in &m.grants {
         writeln!(access, "  {}", format_grant(grant))?;
     }
-    if let Some(ws) = &catalog.workspace
-        && let Some(channel) = ws.approvals().map_err(anyhow::Error::msg)?.channel
-    {
-        writeln!(access, "\nWorkspace approvals: {channel:?}")?;
+    if let Some(ws) = &catalog.workspace {
+        let approvals = ws.approvals().map_err(anyhow::Error::msg)?;
+        if let Some(channel) = approvals.channel {
+            writeln!(access, "\nWorkspace approvals: {channel:?}")?;
+        }
+        if approvals.telegram.enabled {
+            writeln!(
+                access,
+                "Telegram approvals: {} allowed chat(s)",
+                approvals.telegram.allowed_chat_ids.len()
+            )?;
+        }
     }
     writeln!(access, "\nApprovals\n{}", settings(&m.approvals)?)?;
     let limits = format!(
