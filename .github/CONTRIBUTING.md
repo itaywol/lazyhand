@@ -29,7 +29,7 @@ cargo run -p lazyhand-cli -- check examples/ci-issue-triage && cargo run -p lazy
 for template in crates/lazyhand-cli/templates/*; do cargo run -p lazyhand-cli -- check "$template" && cargo run -p lazyhand-cli -- test "$template"; done
 ```
 
-CI runs formatting, clippy, the workspace tests, the lua54 feature tests, the example and template checks, and a `lazyhand-cli` feature matrix (`.github/workflows/ci.yml`). Default features are `lua55`, `tui`, `setup`, `repl`, `telegram`, and `onepassword`. The `setup` feature includes both `lazyhand setup` and `lazyhand init`. The Lua 5.4 test command above keeps those optional features enabled. `cargo check -p lazyhand-cli --no-default-features --features lua55` is the minimal runner.
+CI runs formatting, clippy, the workspace tests, the lua54 feature tests, the example and template checks, and a `lazyhand-cli` feature matrix (`.github/workflows/ci.yml`). Default features are `lua55`, `tui`, `setup`, `repl`, `telegram`, and `onepassword`. The `setup` feature includes both `lazyhand setup` and `lazyhand init`. The Lua 5.4 test command above keeps those optional features enabled. `cargo check -p lazyhand-cli --no-default-features --features lua55` is the minimal runner. On pull requests, `Test (lua54)` and `Test (lua55)` still report success when a change does not touch Rust-related paths, so required checks stay green. macOS workspace tests run on `main` pushes. Installer jobs run when `scripts/` or the CI workflow changes.
 
 ## Standards
 

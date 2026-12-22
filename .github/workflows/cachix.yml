@@ -4,6 +4,20 @@ on:
   push:
     branches: [main]
   pull_request:
+    paths:
+      - flake.nix
+      - flake.lock
+      - nix/**
+      - nixos/**
+      - crates/**
+      - lua/**
+      - schema/**
+      - assets/**
+      - docs/man/**
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .github/workflows/cachix.yml
   workflow_dispatch:
 
 permissions:
@@ -16,6 +30,7 @@ concurrency:
 jobs:
   push:
     name: Push (${{ matrix.os }})
+    if: github.event_name != 'pull_request'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -24,7 +39,6 @@ jobs:
     steps:
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
-        if: github.event_name != 'pull_request'
         with:
           name: lazyhand
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
@@ -37,5 +51,13 @@ jobs:
       - name: Check flake
         run: nix flake check --print-build-logs "https://github.com/${GITHUB_REPOSITORY}/archive/${GITHUB_SHA}.tar.gz"
       - name: Build
-        if: github.event_name != 'pull_request'
         run: nix build --print-build-logs "https://github.com/${GITHUB_REPOSITORY}/archive/${GITHUB_SHA}.tar.gz#lazyhand"
+
+  check:
+    name: Check (ubuntu-latest)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - name: Check flake
+        run: nix flake check --print-build-logs "https://github.com/${GITHUB_REPOSITORY}/archive/${GITHUB_SHA}.tar.gz"

@@ -8,60 +8,135 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  changes:
+    name: Detect changed paths
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+      installer: ${{ steps.filter.outputs.installer }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Detect changed paths
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          rust=true
+          installer=true
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            rust=false
+            installer=false
+            if [ -z "${BASE_SHA}" ]; then
+              rust=true
+              installer=true
+            elif ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            fi
+            if [ "$rust" = "false" ]; then
+              if ! files=$(git diff --name-only "${BASE_SHA}...HEAD"); then
+                rust=true
+                installer=true
+              else
+                while IFS= read -r file; do
+                  [ -n "$file" ] || continue
+                  case "$file" in
+                    crates/*|examples/*|lua/*|schema/*|assets/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|.cargo/*|.github/workflows/ci.yml)
+                      rust=true
+                      ;;
+                  esac
+                  case "$file" in
+                    scripts/*|.github/workflows/ci.yml)
+                      installer=true
+                      ;;
+                  esac
+                done <<< "$files"
+              fi
+            fi
+          fi
+          echo "rust=${rust}" >> "$GITHUB_OUTPUT"
+          echo "installer=${installer}" >> "$GITHUB_OUTPUT"
+
   test:
     name: Test (${{ matrix.lua }})
+    needs: changes
+    if: always() && !cancelled()
     runs-on: ubuntu-latest
+    env:
+      RUN_RUST: ${{ needs.changes.result != 'success' || needs.changes.outputs.rust == 'true' }}
     strategy:
       fail-fast: false
       matrix:
         lua: [lua55, lua54]
     steps:
+      - name: Skip unrelated changes
+        if: env.RUN_RUST != 'true'
+        run: echo "No Rust-related changes; reporting success."
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.RUN_RUST == 'true'
         with:
           persist-credentials: false
       - name: Install Rust stable
+        if: env.RUN_RUST == 'true'
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
           components: rustfmt, clippy
+      - name: Cache Cargo build
+        if: env.RUN_RUST == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: test-${{ matrix.lua }}
+          cache-workspace-crates: true
+          cache-on-failure: true
       - name: Check formatting
-        if: matrix.lua == 'lua55'
+        if: env.RUN_RUST == 'true' && matrix.lua == 'lua55'
         run: cargo fmt --all -- --check
       - name: Check CLI without the daemon feature
-        if: matrix.lua == 'lua55'
+        if: env.RUN_RUST == 'true' && matrix.lua == 'lua55'
         run: cargo check -p lazyhand-cli --no-default-features --features lua55
       - name: Clippy
-        if: matrix.lua == 'lua55'
+        if: env.RUN_RUST == 'true' && matrix.lua == 'lua55'
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Check the 1password feature compiles out
-        if: matrix.lua == 'lua55'
-        run: |
-          cargo check -p lazyhand-cli --no-default-features --features lua55
-          cargo check -p lazyhand-secrets --no-default-features
+        if: env.RUN_RUST == 'true' && matrix.lua == 'lua55'
+        run: cargo check -p lazyhand-secrets --no-default-features
       - name: Run workspace tests (lua55)
-        if: matrix.lua == 'lua55'
+        if: env.RUN_RUST == 'true' && matrix.lua == 'lua55'
         run: cargo test --workspace
       - name: Run workspace tests (lua54)
-        if: matrix.lua == 'lua54'
+        if: env.RUN_RUST == 'true' && matrix.lua == 'lua54'
         run: |
           cargo test -p lazyhand-runtime --no-default-features --features lua54
           cargo test -p lazyhand-cli --no-default-features --features lua54,tui,setup,repl,telegram,onepassword
       - name: Verify examples and project templates check and test
-        if: matrix.lua == 'lua55'
+        if: env.RUN_RUST == 'true' && matrix.lua == 'lua55'
         run: |
-          cargo run -p lazyhand-cli -- check examples/ci-issue-triage
-          cargo run -p lazyhand-cli -- test examples/ci-issue-triage
+          set -euo pipefail
+          cargo build -p lazyhand-cli
+          lazyhand=target/debug/lazyhand
+          "$lazyhand" check examples/ci-issue-triage
+          "$lazyhand" test examples/ci-issue-triage
           for template in crates/lazyhand-cli/templates/*; do
-            cargo run -p lazyhand-cli -- check "$template"
-            cargo run -p lazyhand-cli -- test "$template"
+            "$lazyhand" check "$template"
+            "$lazyhand" test "$template"
           done
 
   test-macos:
     name: Test (macos-15)
+    if: github.event_name == 'push'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -71,18 +146,24 @@ jobs:
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: test-macos
+          cache-workspace-crates: true
+          cache-on-failure: true
       - name: Run workspace tests
         run: cargo test --workspace --no-fail-fast
 
   features:
     name: CLI features (${{ matrix.name }})
+    needs: changes
+    if: needs.changes.result != 'success' || needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: minimal
-            args: --no-default-features --features lua55
           - name: tui
             args: --no-default-features --features lua55,tui
           - name: setup-repl
@@ -91,8 +172,6 @@ jobs:
             args: --no-default-features --features lua55,telegram
           - name: telegram-onepassword
             args: --no-default-features --features lua55,telegram,onepassword
-          - name: default
-            args: ""
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -101,11 +180,21 @@ jobs:
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: cli-${{ matrix.name }}
+          cache-workspace-crates: true
+          cache-on-failure: true
       - name: Check lazyhand-cli
-        run: cargo check -p lazyhand-cli ${{ matrix.args }}
+        env:
+          CHECK_ARGS: ${{ matrix.args }}
+        run: cargo check -p lazyhand-cli $CHECK_ARGS
 
   deny:
     name: cargo-deny
+    needs: changes
+    if: needs.changes.result != 'success' || needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -120,6 +209,8 @@ jobs:
 
   install:
     name: Installer (${{ matrix.os }})
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.installer == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
