@@ -9,6 +9,7 @@ homepage.workspace = true
 description = "Remote approval channels for lazyhand"
 keywords.workspace = true
 categories.workspace = true
+readme.workspace = true
 
 [lints]
 workspace = true
@@ -20,7 +21,7 @@ lazyhand-policy.workspace = true
 lazyhand-secrets.workspace = true
 serde_json.workspace = true
 # Move to a crates.io release once one ships with reqwest 0.13.
-teloxide-core = { git = "https://github.com/teloxide/teloxide", rev = "85a3a62bcd5c893d20ded768f6a0e0205e16f6d9", default-features = false, features = ["rustls"] }
+teloxide-core = { git = "https://github.com/teloxide/teloxide", rev = "85a3a62bcd5c893d20ded768f6a0e0205e16f6d9", version = "0.13.0", default-features = false, features = ["rustls"] }
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true

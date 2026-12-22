@@ -10,8 +10,11 @@ Releases are automated with [`release-please`](https://github.com/googleapis/rel
 4. Merging pushes the release commit to `main`, triggering `release.yml` again:
    - `release-please` creates the `vX.Y.Z` (or `vX.Y.Z-beta.N`) Git tag and GitHub Release.
    - In the same workflow run, the build matrix compiles `lazyhand` for Linux (musl x86_64/aarch64), macOS (Intel/Apple Silicon), and Windows (x86_64), verifies the tag matches `v` plus `[workspace.package].version` in `Cargo.toml`, writes `SHA256SUMS`, and uploads all archives and `SHA256SUMS` to that GitHub Release (`gh release upload --clobber`).
+   - Linux builds also attach `.deb` and `.rpm` packages produced with nFPM (`packaging/nfpm.yaml`). The publish job renders Scoop, AUR, WinGet, Chocolatey, aqua/mise, and `llm-agents.nix` manifests from `packaging/` and uploads `lazyhand-<tag>-packaging.tar.gz`.
    - After publish, the `docker` job pushes a multi-arch image to `ghcr.io/itaywol/lazyhand` tagged with the version, the `v`-prefixed tag, and `latest` on non-prerelease tags.
    - After publish, the `homebrew` job updates `lazyhand.rb` in [`itaywol/homebrew-tap`](https://github.com/itaywol/homebrew-tap) on non-prerelease tags when `HOMEBREW_TAP_GITHUB_TOKEN` is set.
+
+`lazyhand-cli` includes cargo-binstall metadata for the GitHub Release archives. Workspace crates pin path-dependency versions for `cargo package`. See [packaging/README.md](../packaging/README.md).
 
 ## Prereleases
 

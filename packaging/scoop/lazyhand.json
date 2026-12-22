@@ -1,0 +1,13 @@
+{
+  "version": "@version@",
+  "description": "Composable, self-evolving agentic workflows powered by an embedded Lua workflow runtime",
+  "homepage": "https://lazyhand.ai",
+  "license": "Apache-2.0",
+  "url": "https://github.com/itaywol/lazyhand/releases/download/@tag@/lazyhand-@tag@-x86_64-pc-windows-msvc.zip",
+  "hash": "@sha_windows@",
+  "bin": "lazyhand.exe",
+  "checkver": "github",
+  "autoupdate": {
+    "url": "https://github.com/itaywol/lazyhand/releases/download/v$version/lazyhand-v$version-x86_64-pc-windows-msvc.zip"
+  }
+}

@@ -21,7 +21,7 @@ use crate::error::RuntimeError;
 use crate::strict::apply_strict_mode;
 use crate::stubs::{HttpStub, ShellStub};
 
-pub const LAZYHAND_TEST_LUA: &str = include_str!("../../../lua/lazyhand/test.lua");
+pub const LAZYHAND_TEST_LUA: &str = include_str!("../lua/lazyhand/test.lua");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LuaTestCaseResult {

@@ -1,0 +1,25 @@
+packages:
+  - type: github_release
+    repo_owner: itaywol
+    repo_name: lazyhand
+    description: Composable, self-evolving agentic workflows powered by an embedded Lua workflow runtime
+    asset: lazyhand-v{{trimV .Version}}-{{.Arch}}-{{.OS}}.{{.Format}}
+    format: tar.gz
+    replacements:
+      amd64: x86_64
+      arm64: aarch64
+      darwin: apple-darwin
+      linux: unknown-linux-musl
+      windows: pc-windows-msvc
+    format_overrides:
+      - goos: windows
+        format: zip
+    files:
+      - name: lazyhand
+    checksum:
+      type: github_release
+      asset: SHA256SUMS
+    supported_envs:
+      - darwin
+      - linux
+      - amd64/windows
