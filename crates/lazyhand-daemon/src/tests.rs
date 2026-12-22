@@ -618,20 +618,20 @@ async fn runs_replay_events_cap_concurrency_and_keep_snapshots() {
         })
         .await
     );
-    let reset = server
-        .auth(
-            server
-                .client()
-                .get(format!("{}/v1/runs/{first_id}/events", server.base))
-                .header("last-event-id", "1"),
-        )
-        .send()
-        .await
-        .unwrap();
-    let reset_body = read_sse(reset, |body| body.contains("event: reset")).await;
+    let pruned = server.get(&format!("/v1/runs/{first_id}")).await;
+    assert_eq!(pruned.status(), 404);
     assert!(
-        reset_body.contains("event: reset"),
-        "expected retention reset, got {reset_body}"
+        !server
+            .state
+            .join("runs")
+            .join(format!("{first_id}.json"))
+            .exists()
+            && !server
+                .state
+                .join("events")
+                .join(format!("{first_id}.jsonl"))
+                .exists(),
+        "pruned run files should be removed"
     );
     server.shutdown().await;
 }
@@ -652,6 +652,20 @@ async fn shutdown_interrupts_active_runs_and_startup_recovers_them() {
     let server = TestServer::start(spec).await;
     let recovered: Value = server.get("/v1/runs/oldrun").await.json().await.unwrap();
     assert_eq!(recovered["status"], "interrupted");
+    let recovered_events =
+        std::fs::read_to_string(state.join("events").join("oldrun.jsonl")).unwrap();
+    assert_eq!(
+        recovered_events
+            .lines()
+            .filter(|line| line.contains("\"event\":\"run.finished\""))
+            .count(),
+        1,
+        "{recovered_events}"
+    );
+    assert!(
+        recovered_events.contains("\"status\":\"interrupted\""),
+        "{recovered_events}"
+    );
 
     let started = server
         .post("/v1/runs", &json!({"harness": "demo", "inputs": {}}))
@@ -1076,6 +1090,45 @@ async fn assert_pids_dead(pids: &[i32]) {
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+#[tokio::test]
+async fn recovery_writes_run_finished_once_across_restarts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let harness = tmp.path().join("harness");
+    write_harness(&harness, "demo", "recover", RETURN_OK);
+    let spec = bearer_spec(&[("local", harness.as_path())], "");
+    let state = spec.state.clone();
+    let config = tmp.path().join("lazyhand.toml");
+    std::fs::create_dir_all(state.join("runs")).unwrap();
+    std::fs::write(
+        state.join("runs/oldrun.json"),
+        r#"{"id":"oldrun","harness":"local/demo","status":"running","inputs":{},"outputs":null,"error":null,"started_at_ms":1,"finished_at_ms":null,"snapshot_hash":""}"#,
+    )
+    .unwrap();
+    std::fs::write(&config, &spec.toml).unwrap();
+    for _ in 0..2 {
+        let daemon = crate::serve(DaemonOptions {
+            config: Some(config.clone()),
+            bind: Some("127.0.0.1:0".into()),
+            secrets: Arc::new(MapSecretProvider::new().with("LAZYHAND_DAEMON_TOKEN", "test-token")),
+            authenticators: Vec::new(),
+        })
+        .await
+        .expect("daemon starts");
+        daemon.shutdown().await.unwrap();
+    }
+    let events = std::fs::read_to_string(state.join("events").join("oldrun.jsonl")).unwrap();
+    let finished: Vec<&str> = events
+        .lines()
+        .filter(|line| line.contains("\"event\":\"run.finished\""))
+        .collect();
+    assert_eq!(finished.len(), 1, "{events}");
+    let event: Value = serde_json::from_str(finished[0]).unwrap();
+    assert_eq!(event["event"], "run.finished");
+    assert_eq!(event["run_id"], "oldrun");
+    assert_eq!(event["data"]["status"], "interrupted");
+    drop(tmp);
 }
 
 #[cfg(unix)]

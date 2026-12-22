@@ -1,6 +1,7 @@
 mod approvals;
 mod auth;
 mod events;
+mod fs;
 mod registry;
 mod runs;
 mod server;
@@ -8,8 +9,7 @@ mod snapshot;
 mod telegram;
 
 pub use auth::{
-    AuthChain, AuthOutcome, AuthPrincipal, BearerTokenAuthenticator, DaemonAuthenticator,
-    HeaderTokenAuthenticator, Scope,
+    AuthChain, AuthOutcome, AuthPrincipal, BearerTokenAuthenticator, DaemonAuthenticator, Scope,
 };
 pub use server::{DaemonError, DaemonOptions, RunningDaemon, ensure_bind_allowed, serve};
 

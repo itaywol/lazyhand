@@ -13,8 +13,8 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use indexmap::IndexMap;
 use lazyhand_format::{
-    ApprovalChannelSetting, LoadedDaemonFile, OnePasswordSecretsConfig, SecretsConfig, Workspace,
-    headless_approval_warning, load_daemon_file, secrets_from_toml,
+    ApprovalChannelSetting, LoadedDaemonFile, SecretsConfig, Workspace, headless_approval_warning,
+    load_daemon_file, secret_chain_plan, secrets_from_toml,
 };
 use lazyhand_policy::{
     ApprovalChannel, ApprovalOutcome, ApprovalScope, AutoChannel, CompositeInteractionChannel,
@@ -23,10 +23,7 @@ use lazyhand_policy::{
 };
 use lazyhand_providers::{ProviderRegistry, UserConfig};
 use lazyhand_runtime::Runtime;
-use lazyhand_secrets::{
-    ChainSecretProvider, DEFAULT_OP_BIN, DEFAULT_OP_FIELD, OnePasswordProviderConfig, Redactor,
-    Secret, SecretChainPlan, SecretName, SecretProvider,
-};
+use lazyhand_secrets::{ChainSecretProvider, Redactor, Secret, SecretName, SecretProvider};
 use lazyhand_telemetry::{WorkflowEvent, redact_json_value};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -42,8 +39,7 @@ use crate::approvals::ApprovalHub;
 use crate::auth::{AuthChain, AuthPrincipal, BearerTokenAuthenticator, DaemonAuthenticator, Scope};
 use crate::events::{self, EventLog, LiveEvent, LiveKind};
 use crate::registry::{
-    CatalogEntry, HarnessRegistry, RootSource, TrustState, WatchedRoot, load_runtime_roots,
-    valid_root_id,
+    HarnessRegistry, RootSource, TrustState, WatchedRoot, load_runtime_roots, valid_root_id,
 };
 use crate::runs::{self, RunRecord, RunService, StartError};
 
@@ -334,7 +330,11 @@ async fn authenticate(
             request.extensions_mut().insert(principal);
             Ok(next.run(request).await)
         }
-        Ok(None) => Ok(next.run(request).await),
+        Ok(None) => Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "authentication required",
+        )),
         Err(message) => Err(ApiError::new(
             StatusCode::UNAUTHORIZED,
             "unauthorized",
@@ -354,7 +354,7 @@ async fn list_harnesses(State(app): State<AppState>) -> Json<Value> {
         .current()
         .entries
         .iter()
-        .map(harness_view)
+        .map(|entry| serde_json::to_value(entry).unwrap_or(Value::Null))
         .collect();
     Json(json!({ "harnesses": harnesses }))
 }
@@ -416,11 +416,14 @@ async fn run_events(
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse().ok());
     let events = Arc::clone(app.runs.events());
+    let runs = app.runs.clone();
     let (tx, rx) = mpsc::channel(64);
     tokio::spawn(async move {
-        drive_sse(events, id, last_id, tx).await;
+        drive_sse(runs, events, id, last_id, tx).await;
     });
-    Ok(Sse::new(ReceiverStream::new(rx).map(Ok)))
+    Ok(Sse::new(ReceiverStream::new(rx).map(Ok)).keep_alive(
+        axum::response::sse::KeepAlive::new().interval(std::time::Duration::from_secs(15)),
+    ))
 }
 
 async fn list_approvals(State(app): State<AppState>) -> Json<Value> {
@@ -599,18 +602,6 @@ fn map_start(err: StartError) -> ApiError {
     }
 }
 
-fn harness_view(entry: &CatalogEntry) -> Value {
-    json!({
-        "id": entry.id,
-        "root": entry.root,
-        "name": entry.name,
-        "description": entry.description,
-        "inputs": entry.inputs,
-        "trust": entry.trust,
-        "content_hash": entry.content_hash,
-    })
-}
-
 fn scrub_request(redactor: &Redactor, request: &InteractionRequest) -> Value {
     let value = serde_json::to_value(request).unwrap_or(Value::Null);
     redact_json_value(redactor, value)
@@ -644,39 +635,64 @@ impl IntoResponse for ApiError {
 }
 
 async fn drive_sse(
+    runs: RunService,
     events: Arc<EventLog>,
     run_id: String,
     last_id: Option<u64>,
     tx: mpsc::Sender<Event>,
 ) {
     let mut live = events.subscribe(&run_id);
-    let Ok(mut sent) = replay(&events, &run_id, last_id, &tx).await else {
+    let Ok(mut sent) = replay(&runs, &events, &run_id, last_id, &tx).await else {
         return;
     };
+    if run_finished(&runs, &run_id) {
+        return;
+    }
     loop {
         match live.recv().await {
             Ok(event) if sent > 0 && event.id <= sent => {}
             Ok(event) => {
-                if !forward(&tx, &event).await {
+                if !forward(&runs, &tx, &event).await {
                     return;
                 }
                 sent = event.id.max(sent);
+                if run_finished(&runs, &run_id) && delivered_finished(&events, &run_id, sent) {
+                    return;
+                }
             }
             Err(broadcast::error::RecvError::Lagged(_)) => {
                 if tx.send(reset_event()).await.is_err() {
                     return;
                 }
-                let Ok(next) = replay(&events, &run_id, None, &tx).await else {
+                let Ok(next) = replay(&runs, &events, &run_id, None, &tx).await else {
                     return;
                 };
                 sent = next;
+                if run_finished(&runs, &run_id) {
+                    return;
+                }
             }
             Err(broadcast::error::RecvError::Closed) => return,
         }
     }
 }
 
+fn run_finished(runs: &RunService, run_id: &str) -> bool {
+    runs.get(run_id)
+        .is_some_and(|record| record.status != runs::RunPhase::Running)
+}
+
+fn delivered_finished(events: &EventLog, run_id: &str, sent: u64) -> bool {
+    events.read(run_id).iter().any(|event| {
+        event.event == lazyhand_telemetry::EventKind::RunFinished
+            && events::frames_for(event)
+                .last()
+                .is_some_and(|frame| frame.id <= sent)
+    })
+}
+
 async fn replay(
+    runs: &RunService,
     events: &EventLog,
     run_id: &str,
     last_id: Option<u64>,
@@ -684,7 +700,7 @@ async fn replay(
 ) -> Result<u64, ()> {
     let stored = events.read(run_id);
     let Some(last_id) = last_id else {
-        return send_events(&stored, None, tx).await;
+        return send_events(runs, &stored, None, tx).await;
     };
     if stored.is_empty() {
         if !events.exists(run_id) {
@@ -698,12 +714,13 @@ async fn replay(
         .unwrap_or(0);
     if last_id.saturating_add(1) < first_id {
         tx.send(reset_event()).await.map_err(|_| ())?;
-        return send_events(&stored, None, tx).await;
+        return send_events(runs, &stored, None, tx).await;
     }
-    send_events(&stored, Some(last_id), tx).await
+    send_events(runs, &stored, Some(last_id), tx).await
 }
 
 async fn send_events(
+    runs: &RunService,
     events: &[WorkflowEvent],
     after_id: Option<u64>,
     tx: &mpsc::Sender<Event>,
@@ -714,7 +731,7 @@ async fn send_events(
             if after_id.is_some_and(|id| frame.id <= id) {
                 continue;
             }
-            if !forward(tx, &frame).await {
+            if !forward(runs, tx, &frame).await {
                 return Err(());
             }
             last = frame.id;
@@ -723,19 +740,33 @@ async fn send_events(
     Ok(last)
 }
 
-async fn forward(tx: &mpsc::Sender<Event>, event: &LiveEvent) -> bool {
+async fn forward(runs: &RunService, tx: &mpsc::Sender<Event>, event: &LiveEvent) -> bool {
+    let payload = match event.kind {
+        LiveKind::Interaction => interaction_payload(runs, &event.payload),
+        LiveKind::Workflow => event.payload.clone(),
+    };
     let built = match event.kind {
         LiveKind::Interaction => Event::default()
             .event("interaction")
             .id(event.id.to_string())
-            .json_data(&event.payload),
+            .json_data(&payload),
         LiveKind::Workflow => Event::default()
             .id(event.id.to_string())
-            .json_data(&event.payload),
+            .json_data(&payload),
     };
     match built {
         Ok(event) => tx.send(event).await.is_ok(),
         Err(_) => true,
+    }
+}
+
+fn interaction_payload(runs: &RunService, event_data: &Value) -> Value {
+    let Some(request_id) = event_data.get("request_id").and_then(Value::as_str) else {
+        return event_data.clone();
+    };
+    match runs.approvals().get(request_id) {
+        Some(request) => scrub_request(runs.redactor(), &request),
+        None => event_data.clone(),
     }
 }
 
@@ -747,11 +778,7 @@ fn reset_event() -> Event {
 }
 
 fn secret_chain(config: Option<&Path>) -> ChainSecretProvider {
-    let cfg = secrets_config(config);
-    ChainSecretProvider::from_plan(SecretChainPlan {
-        order: cfg.resolution_order(),
-        onepassword: onepassword_provider_config(&cfg.onepassword),
-    })
+    ChainSecretProvider::from_plan(secret_chain_plan(&secrets_config(config)))
 }
 
 fn secrets_config(config: Option<&Path>) -> SecretsConfig {
@@ -786,22 +813,6 @@ fn read_secrets_file(path: &Path) -> Result<Option<SecretsConfig>, String> {
     }
     let text = std::fs::read_to_string(path).map_err(|err| err.to_string())?;
     secrets_from_toml(&text)
-}
-
-fn onepassword_provider_config(cfg: &OnePasswordSecretsConfig) -> OnePasswordProviderConfig {
-    OnePasswordProviderConfig {
-        vault: nonempty(cfg.vault.clone()),
-        account: nonempty(cfg.account.clone()),
-        field: nonempty(cfg.field.clone()).unwrap_or_else(|| DEFAULT_OP_FIELD.to_string()),
-        op_bin: nonempty(cfg.op_bin.clone()).unwrap_or_else(|| DEFAULT_OP_BIN.to_string()),
-        timeout: cfg.timeout_or_default(),
-        cache_ttl: cfg.cache_ttl_or_default(),
-        refs: cfg.refs.clone(),
-    }
-}
-
-fn nonempty(value: Option<String>) -> Option<String> {
-    value.filter(|text| !text.trim().is_empty())
 }
 
 fn load_config(config: Option<PathBuf>) -> Result<LoadedDaemonFile, DaemonError> {
@@ -880,6 +891,14 @@ fn resolve_roots(
     for root in load_runtime_roots(state_dir).map_err(DaemonError::Config)? {
         if roots.iter().any(|existing| existing.id == root.id) {
             tracing::warn!(root = %root.id, "runtime root id collides with config; keeping the config root");
+            continue;
+        }
+        if roots.iter().any(|existing| existing.path == root.path) {
+            tracing::warn!(
+                root = %root.id,
+                path = %root.path.display(),
+                "runtime root path collides with an existing root; keeping the existing root"
+            );
             continue;
         }
         roots.push(root);

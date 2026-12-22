@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use camino::Utf8PathBuf;
 use lazyhand_format::{HarnessPackage, ParamType, Workspace, is_harness_dir};
-use lazyhand_runtime::DEFAULT_DEBOUNCE_MS;
+use lazyhand_runtime::{DEFAULT_DEBOUNCE_MS, is_ignored_watch_path};
 use notify::RecursiveMode;
 use notify_debouncer_mini::{DebounceEventResult, DebouncedEventBatch, Debouncer, new_debouncer};
 use serde::{Deserialize, Serialize};
@@ -45,10 +45,11 @@ pub struct CatalogEntry {
     pub description: Option<String>,
     pub inputs: Value,
     pub trust: TrustState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub load_error: Option<String>,
+    pub content_hash: String,
     #[serde(skip)]
     pub dir: PathBuf,
-    #[serde(skip)]
-    pub content_hash: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -148,6 +149,8 @@ impl HarnessRegistry {
         if !path.is_dir() {
             return Err(format!("root path `{}` is not a directory", path.display()));
         }
+        let path = std::fs::canonicalize(&path)
+            .map_err(|err| format!("root path `{}`: {err}", path.display()))?;
         {
             let mut roots = self
                 .inner
@@ -156,6 +159,12 @@ impl HarnessRegistry {
                 .unwrap_or_else(|err| err.into_inner());
             if roots.iter().any(|root| root.id == id) {
                 return Err(format!("root `{id}` already exists"));
+            }
+            if roots.iter().any(|root| root.path == path) {
+                return Err(format!(
+                    "root path `{}` is already registered",
+                    path.display()
+                ));
             }
             roots.push(WatchedRoot {
                 id,
@@ -264,7 +273,7 @@ impl RegistryInner {
         }
         let body = serde_json::to_vec_pretty(&RootsFile { roots: persisted })
             .map_err(|err| format!("failed to encode roots.json: {err}"))?;
-        std::fs::write(&path, body)
+        crate::fs::write_atomic(&path, &body)
             .map_err(|err| format!("failed to write {}: {err}", path.display()))?;
         Ok(())
     }
@@ -302,11 +311,25 @@ pub fn load_runtime_roots(state_dir: &Path) -> Result<Vec<WatchedRoot>, String> 
             ));
         }
         let path = PathBuf::from(&root.path);
-        if !path.is_dir() {
+        let path = match std::fs::canonicalize(&path) {
+            Ok(path) if path.is_dir() => path,
+            _ => {
+                tracing::warn!(
+                    root = %root.id,
+                    path = %path.display(),
+                    "skipping runtime root that is not a directory"
+                );
+                continue;
+            }
+        };
+        if roots
+            .iter()
+            .any(|existing: &WatchedRoot| existing.path == path)
+        {
             tracing::warn!(
                 root = %root.id,
                 path = %path.display(),
-                "skipping runtime root that is not a directory"
+                "skipping runtime root whose directory is already registered"
             );
             continue;
         }
@@ -406,19 +429,21 @@ fn load_entry(root: &WatchedRoot, dir: &Path, name: &str) -> CatalogEntry {
                 description: pkg.manifest.description.clone(),
                 inputs: input_schema(&pkg),
                 trust,
-                dir: dir.to_path_buf(),
+                load_error: None,
                 content_hash: content_hash(dir),
+                dir: dir.to_path_buf(),
             }
         }
         Err(err) => CatalogEntry {
             id,
             root: root.id.clone(),
             name: name.to_string(),
-            description: Some(err),
+            description: None,
             inputs: json!({"type": "object", "properties": {}, "required": []}),
             trust: TrustState::Quarantined,
-            dir: dir.to_path_buf(),
+            load_error: Some(err),
             content_hash: String::new(),
+            dir: dir.to_path_buf(),
         },
     }
 }
@@ -434,7 +459,9 @@ fn input_schema(pkg: &HarnessPackage) -> Value {
     let mut required = Vec::new();
     for (name, spec) in &pkg.manifest.inputs {
         let mut property = Map::new();
-        property.insert("type".into(), json!(json_type(spec.param_type)));
+        if let Some(json_type) = json_type(spec.param_type) {
+            property.insert("type".into(), json!(json_type));
+        }
         if let Some(description) = &spec.description {
             property.insert("description".into(), json!(description));
         }
@@ -450,15 +477,15 @@ fn input_schema(pkg: &HarnessPackage) -> Value {
     })
 }
 
-fn json_type(ty: ParamType) -> &'static str {
+fn json_type(ty: ParamType) -> Option<&'static str> {
     match ty {
-        ParamType::String | ParamType::Path => "string",
-        ParamType::Number => "number",
-        ParamType::Integer => "integer",
-        ParamType::Boolean => "boolean",
-        ParamType::Array => "array",
-        ParamType::Object => "object",
-        ParamType::Any => "any",
+        ParamType::String | ParamType::Path => Some("string"),
+        ParamType::Number => Some("number"),
+        ParamType::Integer => Some("integer"),
+        ParamType::Boolean => Some("boolean"),
+        ParamType::Array => Some("array"),
+        ParamType::Object => Some("object"),
+        ParamType::Any => None,
     }
 }
 
@@ -520,26 +547,8 @@ fn watch_event_matters(result: &DebounceEventResult, state_dir: &Path) -> bool {
         Ok(DebouncedEventBatch::Rescan) => true,
         Ok(DebouncedEventBatch::Events(events)) => events
             .iter()
-            .any(|event| !event.path.starts_with(state_dir) && !ignored_watch_path(&event.path)),
+            .any(|event| !event.path.starts_with(state_dir) && !is_ignored_watch_path(&event.path)),
         Ok(_) => true,
         Err(_) => false,
     }
-}
-
-fn ignored_watch_path(path: &Path) -> bool {
-    if let Some(name) = path.file_name().and_then(|name| name.to_str())
-        && (name.ends_with('~')
-            || name.ends_with(".swp")
-            || name.ends_with(".swo")
-            || name.ends_with(".jsonl")
-            || name.starts_with(".#"))
-    {
-        return true;
-    }
-    path.components().any(|component| {
-        matches!(
-            component.as_os_str().to_str(),
-            Some(".git" | "target" | "node_modules" | "work" | ".lazyhand")
-        )
-    })
 }

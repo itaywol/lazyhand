@@ -46,7 +46,9 @@ lazyhand.override {
 }
 ```
 
-That override selects the `lua54` feature and writes `Lua 5.4` into `luarc.json`. NixOS configurations can apply `overlays.default` or consume `packages.<system>.lazyhand`. `nix develop` opens a shell with the Rust toolchain, a C compiler, and `cargo-deny` when the host platform provides it. `nix flake check` builds `checks.<system>.package-contents`, which checks the binary, completions, both man pages, the editor assets, and that `luarc.json` is valid JSON.
+That override selects the `lua54` feature and writes `Lua 5.4` into `luarc.json`. NixOS configurations can apply `overlays.default` or consume `packages.<system>.lazyhand`. `nix develop` opens a shell with the Rust toolchain, a C compiler, and `cargo-deny` when the host platform provides it. `nix flake check` builds `checks.<system>.package-contents`, which checks the binary, completions, both man pages, the editor assets, and that `luarc.json` is valid JSON. It also evaluates `checks.<system>.nixos-module` (Linux) and `checks.<system>.home-manager-module`.
+
+NixOS (`services.lazyhand`) and Home Manager (`programs.lazyhand`, including editor assets under `share/lazyhand/`) are documented in [NixOS and Home Manager](nix.md). The flake exports `nixosModules.lazyhand`, `nixosModules.default`, `homeManagerModules.lazyhand`, `homeManagerModules.default`, and the same Home Manager module as `homeModules`.
 
 ## Usage
 
@@ -207,9 +209,11 @@ Starting a run copies the harness into `state_dir/snapshots/<run_id>` and execut
 | DELETE | `/v1/registry/roots/{id}` | `registry:admin` |
 | POST | `/v1/registry/reload` | `registry:admin` |
 
-`POST /v1/runs` accepts `{ "harness", "inputs" }`. It returns `429` when `max_concurrent_runs` runs are already running. Run and approval payloads pass through the redactor. `GET /v1/runs/{id}/events` is a server-sent event stream of workflow events with `id: <seq>`. Pending approvals are also sent as `event: interaction`. `Last-Event-ID` replays missed events. If that id is older than the retained log, the stream sends `event: reset`. Event files are `state_dir/events/<run_id>.jsonl`. They are separate from workspace `runs/<run_id>.jsonl` span traces. Disconnecting a client leaves a pending prompt unanswered.
+`POST /v1/runs` accepts `{ "harness", "inputs" }`. It returns `429` when `max_concurrent_runs` runs are already running. Run and approval payloads pass through the redactor. `GET /v1/runs/{id}/events` is a server-sent event stream of workflow events with `id: <seq>`. Pending approvals are also sent as `event: interaction` with the full interaction request. The stream sends keep-alives and closes after the run has finished and its events have been delivered. `Last-Event-ID` replays missed events. If that id is older than the retained log, the stream sends `event: reset`. Event files are `state_dir/events/<run_id>.jsonl`. They are separate from workspace `runs/<run_id>.jsonl` span traces. Disconnecting a client leaves a pending prompt unanswered.
 
-On `SIGINT` or `SIGTERM` the daemon stops accepting runs, cancels active runs, resolves pending prompts as `unavailable`, marks runs that are still active as `interrupted`, and waits up to `shutdown_drain`. On the next startup, runs still recorded as `running` are marked `interrupted`.
+`event_retention_runs` keeps that many finished runs in memory and on disk, including run records and event logs. Active runs are never pruned.
+
+On `SIGINT` or `SIGTERM` the daemon stops accepting runs, cancels active runs, resolves pending prompts as `unavailable`, marks runs that are still active as `interrupted`, and waits up to `shutdown_drain`. On the next startup, runs still recorded as `running` are marked `interrupted`. Recovery appends one `run.finished` event with `data.status` set to `interrupted` when that run log does not already contain `run.finished`.
 
 ## Remote client
 

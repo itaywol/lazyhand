@@ -105,8 +105,16 @@ impl EventLog {
         }
         let drop_count = finished.len() - keep;
         for record in &finished[..drop_count] {
-            let _ = fs::remove_file(self.path(&record.id));
+            self.drop_run(&record.id);
         }
+    }
+
+    pub fn drop_run(&self, run_id: &str) {
+        let _ = fs::remove_file(self.path(run_id));
+        self.live
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .remove(run_id);
     }
 
     fn path(&self, run_id: &str) -> PathBuf {

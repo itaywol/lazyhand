@@ -14,6 +14,7 @@ const SKIP_DIRS: &[&str] = &[
 ];
 
 /// Copy harness sources into `dest` and return a content hash of that snapshot.
+/// Symbolic links are skipped so a link inside a root cannot pull in files from outside it.
 pub fn snapshot_harness(src: &Path, dest: &Path) -> Result<String, String> {
     if dest.exists() {
         fs::remove_dir_all(dest)
@@ -54,12 +55,15 @@ fn copy_tree(src: &Path, dest: &Path) -> Result<(), String> {
         }
         let from = entry.path();
         let to = dest.join(&name);
-        let meta = match fs::metadata(&from) {
+        let meta = match fs::symlink_metadata(&from) {
             Ok(meta) => meta,
             Err(err) => {
                 return Err(format!("failed to stat {}: {err}", from.display()));
             }
         };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
         if meta.is_dir() {
             copy_tree(&from, &to)?;
         } else if meta.is_file() {
@@ -86,9 +90,12 @@ fn collect(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
             continue;
         }
         let path = entry.path();
-        let Ok(meta) = fs::metadata(&path) else {
+        let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
         };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
         if meta.is_dir() {
             collect(root, &path, out);
         } else if meta.is_file() {
@@ -110,4 +117,31 @@ fn hex_encode(bytes: &[u8]) -> String {
         out.push(HEX[(byte & 0xf) as usize] as char);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_skips_symlinks_that_point_outside_the_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("harness");
+        let outside = tmp.path().join("outside.txt");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("harness.lua"), "ok").unwrap();
+        std::fs::write(&outside, "secret-from-outside").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, root.join("leak.txt")).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(&outside, root.join("leak.txt")).unwrap();
+        let dest = tmp.path().join("snap");
+        snapshot_harness(&root, &dest).unwrap();
+        assert!(dest.join("harness.lua").is_file());
+        assert!(!dest.join("leak.txt").exists());
+        let hashed = content_hash(&dest);
+        assert!(!hashed.is_empty());
+        let leaked = std::fs::read_to_string(dest.join("leak.txt")).unwrap_or_default();
+        assert!(!leaked.contains("secret-from-outside"));
+    }
 }

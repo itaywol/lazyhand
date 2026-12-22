@@ -4,6 +4,7 @@ use std::fmt;
 use axum::http::HeaderMap;
 use lazyhand_secrets::Secret;
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 
 /// Permission checked by route middleware.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -116,7 +117,8 @@ impl DaemonAuthenticator for BearerTokenAuthenticator {
     }
 }
 
-/// Test and extension authenticator that reads one header value.
+/// Test authenticator that reads one header value.
+#[cfg(test)]
 pub struct HeaderTokenAuthenticator {
     method_name: String,
     header_name: String,
@@ -124,6 +126,7 @@ pub struct HeaderTokenAuthenticator {
     principal: AuthPrincipal,
 }
 
+#[cfg(test)]
 impl HeaderTokenAuthenticator {
     pub fn new(
         method_name: impl Into<String>,
@@ -140,6 +143,7 @@ impl HeaderTokenAuthenticator {
     }
 }
 
+#[cfg(test)]
 impl DaemonAuthenticator for HeaderTokenAuthenticator {
     fn method(&self) -> &str {
         &self.method_name
@@ -192,15 +196,11 @@ fn bearer_token(headers: &HeaderMap) -> Option<&str> {
     if token.is_empty() { None } else { Some(token) }
 }
 
-/// Compare SHA-256 digests so the check does not return early on a mismatched byte.
+/// Compare SHA-256 digests with a constant-time equality check.
 pub(crate) fn tokens_match(provided: &str, expected: &str) -> bool {
     let left = Sha256::digest(provided.as_bytes());
     let right = Sha256::digest(expected.as_bytes());
-    let mut diff = 0u8;
-    for (a, b) in left.iter().zip(right.iter()) {
-        diff |= a ^ b;
-    }
-    diff == 0
+    bool::from(left.ct_eq(&right))
 }
 
 #[cfg(test)]

@@ -217,12 +217,14 @@ impl RunService {
                 return Err(StartError::Internal(err));
             }
         };
-        let utf8 = camino::Utf8PathBuf::from_path_buf(snapshot_dir.clone()).map_err(|_| {
-            StartError::Internal(format!(
-                "snapshot path `{}` is not UTF-8",
-                snapshot_dir.display()
-            ))
-        })?;
+        let utf8 = match camino::Utf8PathBuf::from_path_buf(snapshot_dir.clone()) {
+            Ok(path) => path,
+            Err(_) => {
+                let message = format!("snapshot path `{}` is not UTF-8", snapshot_dir.display());
+                self.fail_now(&id, &message);
+                return Err(StartError::Internal(message));
+            }
+        };
         let pkg = match HarnessPackage::load(&utf8) {
             Ok(pkg) => pkg,
             Err(err) => {
@@ -304,11 +306,11 @@ impl RunService {
             tokens
         };
         self.inner.approvals.close_unavailable();
-        self.inner.approvals.wait_idle().await;
-        for token in tokens {
-            token.cancel();
-        }
         let _ = tokio::time::timeout(self.inner.drain, async {
+            self.inner.approvals.wait_idle().await;
+            for token in tokens {
+                token.cancel();
+            }
             loop {
                 let notified = self.inner.drained.notified();
                 if self.inner.active.load(Ordering::SeqCst) == 0 {
@@ -325,7 +327,7 @@ impl RunService {
         let Ok(entries) = fs::read_dir(&self.inner.dir) else {
             return;
         };
-        let mut gate = self.lock_mut();
+        let mut recovered = Vec::new();
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
@@ -341,11 +343,15 @@ impl RunService {
                 record.status = RunPhase::Interrupted;
                 record.finished_at_ms = Some(now_ms());
                 record.error = Some("interrupted by daemon restart".into());
-                let _ = fs::write(
-                    &path,
-                    serde_json::to_vec_pretty(&record).unwrap_or_default(),
-                );
+                self.persist(&record);
             }
+            if record.status == RunPhase::Interrupted {
+                self.append_interrupted_finished(&record);
+            }
+            recovered.push(record);
+        }
+        let mut gate = self.lock_mut();
+        for record in recovered {
             gate.runs.insert(
                 record.id.clone(),
                 Slot {
@@ -355,6 +361,9 @@ impl RunService {
                 },
             );
         }
+        drop(gate);
+        let records = self.list();
+        self.prune_finished(&records);
     }
 
     fn admit(&self, record: RunRecord) -> Result<(), StartError> {
@@ -461,7 +470,7 @@ impl RunService {
         let records: Vec<_> = gate.runs.values().map(|slot| slot.record.clone()).collect();
         drop(gate);
         self.persist(&record);
-        self.inner.events.prune(&records, self.inner.retention);
+        self.prune_finished(&records);
         self.release_active();
         let _ = fs::remove_dir_all(self.snapshot_dir(&id));
     }
@@ -507,8 +516,78 @@ impl RunService {
     fn persist(&self, record: &RunRecord) {
         let path = self.inner.dir.join(format!("{}.json", record.id));
         if let Ok(body) = serde_json::to_vec_pretty(record) {
-            let _ = fs::write(path, body);
+            let _ = crate::fs::write_atomic(&path, &body);
         }
+    }
+
+    fn prune_finished(&self, records: &[RunRecord]) {
+        let mut finished: Vec<&RunRecord> = records
+            .iter()
+            .filter(|record| record.status != RunPhase::Running)
+            .collect();
+        finished.sort_by_key(|record| record.started_at_ms);
+        let keep = self.inner.retention as usize;
+        if finished.len() <= keep {
+            self.inner.events.prune(records, self.inner.retention);
+            return;
+        }
+        let drop_ids: Vec<String> = finished[..finished.len() - keep]
+            .iter()
+            .map(|record| record.id.clone())
+            .collect();
+        {
+            let mut gate = self.lock_mut();
+            for id in &drop_ids {
+                if gate
+                    .runs
+                    .get(id)
+                    .is_some_and(|slot| slot.record.status != RunPhase::Running)
+                {
+                    gate.runs.remove(id);
+                }
+            }
+        }
+        for id in &drop_ids {
+            let _ = fs::remove_file(self.inner.dir.join(format!("{id}.json")));
+            self.inner.events.drop_run(id);
+        }
+        let remaining: Vec<_> = self.list();
+        self.inner.events.prune(&remaining, self.inner.retention);
+    }
+
+    fn append_interrupted_finished(&self, record: &RunRecord) {
+        let existing = self.inner.events.read(&record.id);
+        if existing
+            .iter()
+            .any(|event| event.event == lazyhand_telemetry::EventKind::RunFinished)
+        {
+            return;
+        }
+        let seq = existing.last().map(|event| event.seq + 1).unwrap_or(1);
+        let trace_id = existing
+            .first()
+            .map(|event| event.trace_id.clone())
+            .unwrap_or_else(|| record.id.clone());
+        let span_id = existing
+            .iter()
+            .find(|event| event.event == lazyhand_telemetry::EventKind::RunStarted)
+            .map(|event| event.span_id.clone())
+            .unwrap_or_else(|| record.id.clone());
+        let event = lazyhand_telemetry::WorkflowEvent {
+            v: lazyhand_telemetry::EVENT_PROTOCOL_VERSION,
+            seq,
+            ts_ms: now_ms(),
+            trace_id,
+            run_id: record.id.clone(),
+            span_id,
+            parent_span_id: None,
+            event: lazyhand_telemetry::EventKind::RunFinished,
+            data: json!({
+                "status": "interrupted",
+                "harness": record.harness,
+            }),
+        };
+        let _ = self.inner.events.append(&event);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Gate> {

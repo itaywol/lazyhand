@@ -1,0 +1,307 @@
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  cfg = config.services.lazyhand;
+  bind = import ../nix/bind.nix { inherit lib; };
+  settingsFormat = pkgs.formats.toml { };
+  parsedBind = bind.parse cfg.bind;
+  daemonSettings = cfg.settings.daemon or { };
+  authSettings = daemonSettings.auth or { };
+  authMethods = authSettings.methods or [ ];
+  authConfigured = builtins.isList authMethods && authMethods != [ ];
+  bearerSecret = (authSettings.bearer or { }).token_secret or "";
+  bearerSelected = authConfigured && lib.elem "bearer" authMethods;
+  inNixStore = path: path == "/nix/store" || lib.hasPrefix "/nix/store/" path;
+  stateDirIsDefault = cfg.stateDir == "/var/lib/lazyhand";
+  dedicatedUser = cfg.enable && !cfg.dynamicUser && cfg.user == "lazyhand";
+  dedicatedGroup = cfg.enable && !cfg.dynamicUser && cfg.group == "lazyhand";
+  rootPaths = map (root: root.path) cfg.roots;
+  readWritePaths = lib.unique (
+    cfg.readWritePaths ++ rootPaths ++ lib.optional (!stateDirIsDefault) cfg.stateDir
+  );
+  generatedSettings = lib.recursiveUpdate cfg.settings {
+    daemon = {
+      bind = cfg.bind;
+      state_dir = cfg.stateDir;
+    }
+    // lib.optionalAttrs (cfg.roots != [ ]) {
+      roots = map (root: {
+        inherit (root) id path;
+      }) cfg.roots;
+    };
+  };
+  configFile = settingsFormat.generate "lazyhand.toml" generatedSettings;
+in
+{
+  options.services.lazyhand = {
+    enable = lib.mkEnableOption "the Lazyhand daemon";
+
+    package = lib.mkPackageOption pkgs "lazyhand" {
+      extraDescription = ''
+        Apply `overlays.default` from the Lazyhand flake, or set this to
+        `inputs.lazyhand.packages.''${pkgs.stdenv.hostPlatform.system}.lazyhand`.
+      '';
+    };
+
+    user = lib.mkOption {
+      type = lib.types.str;
+      default = "lazyhand";
+      description = ''
+        System user for the daemon. When `dynamicUser` is true, no static
+        account is created; systemd still uses this name for the dynamic user.
+      '';
+    };
+
+    group = lib.mkOption {
+      type = lib.types.str;
+      default = "lazyhand";
+      description = ''
+        System group for the daemon. When `dynamicUser` is true, no static
+        group is created; systemd still uses this name for the dynamic user.
+      '';
+    };
+
+    dynamicUser = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Run the daemon as a systemd dynamic user named `user`/`group`.
+        When false, a dedicated `lazyhand` system user and group are created
+        when those names are left at their defaults.
+      '';
+    };
+
+    openFirewall = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Open the TCP port from `bind` in the firewall.";
+    };
+
+    bind = lib.mkOption {
+      type = lib.types.str;
+      default = "127.0.0.1:7420";
+      example = "100.64.0.10:7420";
+      description = ''
+        `host:port` the daemon listens on. Written to `daemon.bind` in
+        `/etc/lazyhand/lazyhand.toml`. A non-loopback address requires
+        `settings.daemon.auth.methods` to be a non-empty list, for example
+        `[ "bearer" ]`, with the secret name in `settings.daemon.auth.bearer.token_secret`.
+      '';
+    };
+
+    stateDir = lib.mkOption {
+      type = lib.types.str;
+      default = "/var/lib/lazyhand";
+      example = "/var/lib/lazyhand";
+      description = ''
+        Daemon state directory, written to `daemon.state_dir`.
+        The default is systemd `StateDirectory=lazyhand`.
+        Another path requires `dynamicUser = false` so the dedicated user owns it.
+      '';
+    };
+
+    roots = lib.mkOption {
+      type = lib.types.listOf (
+        lib.types.submodule {
+          options = {
+            id = lib.mkOption {
+              type = lib.types.strMatching "[A-Za-z0-9][A-Za-z0-9_-]*";
+              description = "Stable id for this harness root.";
+              example = "workspace";
+            };
+            path = lib.mkOption {
+              type = lib.types.str;
+              description = "Absolute directory the daemon may read and write. Not a Nix store path.";
+              example = "/var/lib/lazyhand/workspace";
+            };
+          };
+        }
+      );
+      default = [ ];
+      example = lib.literalExpression ''
+        [
+          {
+            id = "workspace";
+            path = "/var/lib/lazyhand/workspace";
+          }
+        ]
+      '';
+      description = "Harness roots written to `daemon.roots` and added to `ReadWritePaths`.";
+    };
+
+    settings = lib.mkOption {
+      type = lib.types.submodule {
+        freeformType = settingsFormat.type;
+      };
+      default = { };
+      example = lib.literalExpression ''
+        {
+          daemon.auth = {
+            methods = [ "bearer" ];
+            bearer.token_secret = "LAZYHAND_DAEMON_TOKEN";
+          };
+          providers.example = {
+            kind = "openai_compat";
+            api_key.secret = "op://example.1password.com/vault/item/credential";
+          };
+        }
+      '';
+      description = ''
+        Freeform `lazyhand.toml` written to `/etc/lazyhand/lazyhand.toml`.
+        `daemon.bind`, `daemon.state_dir`, and `daemon.roots` are filled from
+        the module options. The file is in the Nix store: name secrets
+        (`daemon.auth.bearer.token_secret`, provider `api_key.secret`) or use
+        `op://` references. Do not put `token_secret` directly under
+        `daemon.auth`. Secret values belong in `environmentFile`.
+      '';
+    };
+
+    environmentFile = lib.mkOption {
+      type = lib.types.nullOr (
+        lib.types.coercedTo lib.types.path builtins.toString (lib.types.strMatching "/.*")
+      );
+      default = null;
+      example = "/run/secrets/lazyhand.env";
+      description = ''
+        systemd `EnvironmentFile` for runtime secrets such as
+        `OP_SERVICE_ACCOUNT_TOKEN`, `TELEGRAM_BOT_TOKEN`, and `LAZYHAND_DAEMON_TOKEN`.
+        Pass a string path outside the Nix store. A Nix path is coerced with
+        `builtins.toString` so the file is not copied into the store; a value
+        under `/nix/store` is refused.
+      '';
+    };
+
+    extraPackages = lib.mkOption {
+      type = lib.types.listOf lib.types.package;
+      default = [ ];
+      example = lib.literalExpression "[ pkgs._1password-cli ]";
+      description = ''
+        Extra packages on the daemon `PATH`. Empty by default.
+        `pkgs._1password-cli` is unfree: opt in here and set
+        `nixpkgs.config.allowUnfree`. This module never adds it on its own.
+      '';
+    };
+
+    readWritePaths = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "/var/lib/lazyhand/workspace" ];
+      description = ''
+        Extra directories the service may write. Root paths are added automatically.
+        `ProtectHome` stays `read-only` except for these paths.
+      '';
+    };
+
+    protectHome = lib.mkOption {
+      type = lib.types.either lib.types.bool (
+        lib.types.enum [
+          "read-only"
+          "tmpfs"
+        ]
+      );
+      default = "read-only";
+      description = "systemd `ProtectHome` for the daemon.";
+    };
+  };
+
+  config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = parsedBind != null && parsedBind.port > 0 && parsedBind.port < 65536;
+        message = "services.lazyhand.bind must be host:port (for example 127.0.0.1:7420).";
+      }
+      {
+        assertion = bind.isLoopback cfg.bind || authConfigured;
+        message = ''
+          services.lazyhand.bind is ${cfg.bind}, which is not a loopback address.
+          Set settings.daemon.auth.methods to a non-empty list (for example
+          [ "bearer" ]) before listening beyond loopback. Put the secret name
+          at settings.daemon.auth.bearer.token_secret, for example
+          "LAZYHAND_DAEMON_TOKEN". Keep the token value in environmentFile
+          (for example /run/secrets/lazyhand.env).
+        '';
+      }
+      {
+        assertion = !bearerSelected || (builtins.isString bearerSecret && bearerSecret != "");
+        message = ''
+          settings.daemon.auth.methods includes "bearer", which requires
+          settings.daemon.auth.bearer.token_secret. That value is a secret
+          name such as "LAZYHAND_DAEMON_TOKEN", not the token itself.
+        '';
+      }
+      {
+        assertion = cfg.environmentFile == null || !inNixStore cfg.environmentFile;
+        message = ''
+          services.lazyhand.environmentFile must not point into the Nix store
+          ("/nix/store" or "/nix/store/..."). Use a runtime path such as
+          /run/secrets/lazyhand.env so secret values are never copied to /nix/store.
+        '';
+      }
+      {
+        assertion = stateDirIsDefault || !cfg.dynamicUser;
+        message = ''
+          services.lazyhand.stateDir other than /var/lib/lazyhand needs
+          dynamicUser = false so the dedicated user owns that directory.
+        '';
+      }
+      {
+        assertion = lib.all (root: lib.hasPrefix "/" root.path && !inNixStore root.path) cfg.roots;
+        message = "services.lazyhand.roots paths must be absolute and outside the Nix store.";
+      }
+    ];
+
+    environment.etc."lazyhand/lazyhand.toml" = {
+      source = configFile;
+      mode = "0444";
+    };
+
+    users.users.lazyhand = lib.mkIf dedicatedUser {
+      isSystemUser = true;
+      group = cfg.group;
+      home = cfg.stateDir;
+      createHome = true;
+    };
+
+    users.groups.lazyhand = lib.mkIf dedicatedGroup { };
+
+    networking.firewall.allowedTCPPorts = lib.optionals (cfg.openFirewall && parsedBind != null) [
+      parsedBind.port
+    ];
+
+    systemd.tmpfiles.rules = lib.optional (
+      !stateDirIsDefault && !cfg.dynamicUser
+    ) "d ${cfg.stateDir} 0750 ${cfg.user} ${cfg.group} - -";
+
+    systemd.services.lazyhand = {
+      description = "Lazyhand daemon";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "network.target" ];
+      wants = [ "network.target" ];
+      path = [ cfg.package ] ++ cfg.extraPackages;
+      unitConfig.Documentation = "https://github.com/itaywol/lazyhand/blob/main/docs/nix.md";
+      serviceConfig = {
+        ExecStart = "${lib.getExe' cfg.package "lazyhand"} daemon --config /etc/lazyhand/lazyhand.toml";
+        WorkingDirectory = cfg.stateDir;
+        User = cfg.user;
+        Group = cfg.group;
+        StateDirectory = "lazyhand";
+        Restart = "on-failure";
+        NoNewPrivileges = true;
+        PrivateTmp = true;
+        ProtectSystem = "strict";
+        ProtectHome = cfg.protectHome;
+      }
+      // lib.optionalAttrs cfg.dynamicUser { DynamicUser = true; }
+      // lib.optionalAttrs (cfg.environmentFile != null) {
+        EnvironmentFile = cfg.environmentFile;
+      }
+      // lib.optionalAttrs (readWritePaths != [ ]) {
+        ReadWritePaths = readWritePaths;
+      };
+    };
+  };
+}
