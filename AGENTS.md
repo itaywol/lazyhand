@@ -20,7 +20,7 @@ Guidance for coding agents working in this repo. Humans: see [CONTRIBUTING.md](.
 - `schema/manifest.schema.json`, `schema/lazyhand.toml.schema.json` — schemas copied by `init`, `new`, `init-lsp`, and `setup`
 - `docs/reference.md`, `docs/man/` — CLI, workspace, and Lua API docs; `docs/releasing.md` — release process
 - `assets/brand/` — README banners and Braille mascot frames used by the CLI (`crates/lazyhand-cli/src/brand.rs`)
-- `flake.nix` — Nix package, app, overlay, and dev shell (`nix build`, `nix develop`)
+- `flake.nix` — Nix package, app, overlay, package check, and dev shell (`nix build`, `nix flake check`, `nix develop`)
 - `scripts/install.sh`, `scripts/install.ps1` — release installers
 - `.cargo/deny.toml` — cargo-deny policy (auto-discovered; no `-c` needed)
 - `.github/` — community health files, release-please config, workflows (CI, security, PR titles, release, issue triage)
@@ -45,6 +45,7 @@ cargo deny --all-features check
 cargo run -p lazyhand-cli -- check examples/ci-issue-triage
 cargo run -p lazyhand-cli -- test examples/ci-issue-triage
 for template in crates/lazyhand-cli/templates/*; do cargo run -p lazyhand-cli -- check "$template" && cargo run -p lazyhand-cli -- test "$template"; done
+nix flake check
 ```
 
 ## Where to edit

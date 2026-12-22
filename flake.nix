@@ -38,49 +38,181 @@
         system:
         let
           pkgs = pkgsFor system;
-          inherit (pkgs) lib;
-          lazyhand = pkgs.rustPlatform.buildRustPackage {
-            pname = "lazyhand";
-            inherit version;
+          inherit (pkgs) lib stdenv;
+          # Callers select Cargo features with:
+          #   lazyhand.override { buildNoDefaultFeatures = true; buildFeatures = [ "lua54" ]; }
+          # The same parameters cover later sets such as minimal and daemon builds.
+          lazyhand = lib.makeOverridable (
+            {
+              buildNoDefaultFeatures ? false,
+              buildFeatures ? [ ],
+            }:
+            let
+              enabledFeatures = lib.optionals (!buildNoDefaultFeatures) [ "lua55" ] ++ buildFeatures;
+              luaRuntimeVersion =
+                if lib.elem "lua54" enabledFeatures && !(lib.elem "lua55" enabledFeatures) then
+                  "Lua 5.4"
+                else
+                  "Lua 5.5";
+              luaRuntimeVersionJson = builtins.toJSON luaRuntimeVersion;
+            in
+            pkgs.rustPlatform.buildRustPackage {
+              pname = "lazyhand";
+              inherit version buildNoDefaultFeatures buildFeatures;
 
-            src = lib.cleanSource ./.;
+              src = lib.cleanSource ./.;
 
-            cargoLock = {
-              lockFile = ./Cargo.lock;
-              outputHashes = {
-                "teloxide-core-0.13.0" = "sha256-gb96ovQJHA7DSuaTUnzcKb/HxJNpAHauxf60TfB8eFw=";
+              cargoLock = {
+                lockFile = ./Cargo.lock;
+                outputHashes = {
+                  "teloxide-core-0.13.0" = "sha256-gb96ovQJHA7DSuaTUnzcKb/HxJNpAHauxf60TfB8eFw=";
+                };
               };
-            };
 
-            cargoBuildFlags = [
-              "--package"
-              "lazyhand-cli"
-            ];
-            cargoTestFlags = [ "--workspace" ];
+              cargoBuildFlags = [
+                "--package"
+                "lazyhand-cli"
+              ];
+              cargoTestFlags = [ "--workspace" ];
 
-            nativeBuildInputs = [ pkgs.pkg-config ];
-            nativeCheckInputs = [
-              pkgs.python3
-              pkgs.cacert
-            ];
-            buildInputs = [ pkgs.aws-lc ];
+              nativeBuildInputs = [
+                pkgs.pkg-config
+                pkgs.installShellFiles
+              ];
+              nativeCheckInputs = [
+                pkgs.python3
+                pkgs.cacert
+              ];
+              buildInputs = [ pkgs.aws-lc ];
 
-            preCheck = ''
-              export SSL_CERT_FILE="${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
-            '';
+              preCheck = ''
+                export SSL_CERT_FILE="${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
+              '';
 
-            meta = {
-              description = "Composable, self-evolving agentic workflows powered by an embedded Lua harness runtime";
-              homepage = "https://lazyhand.ai";
-              license = lib.licenses.asl20;
-              mainProgram = "lazyhand";
-              platforms = systems;
-            };
-          };
+              postInstall =
+                ''
+                  installManPage docs/man/lazyhand.1 docs/man/lazyhand-lua.7
+
+                  mkdir -p \
+                    "$out/share/lazyhand/lua/lazyhand" \
+                    "$out/share/lazyhand/schemas"
+                  install -m 644 lua/lazyhand.d.lua "$out/share/lazyhand/lua/lazyhand.d.lua"
+                  install -m 644 lua/lazyhand/test.lua "$out/share/lazyhand/lua/lazyhand/test.lua"
+                  install -m 644 schema/manifest.schema.json "$out/share/lazyhand/schemas/manifest.schema.json"
+                  install -m 644 schema/lazyhand.toml.schema.json "$out/share/lazyhand/schemas/lazyhand.toml.schema.json"
+
+                  cat > "$out/share/lazyhand/luarc.json" <<EOF
+                  {
+                    "Lua.runtime.version": ${luaRuntimeVersionJson},
+                    "Lua.workspace.library": [
+                      "$out/share/lazyhand/lua"
+                    ]
+                  }
+                  EOF
+                ''
+                + lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
+                  installShellCompletion --cmd lazyhand \
+                    --bash <($out/bin/lazyhand completions bash) \
+                    --zsh <($out/bin/lazyhand completions zsh) \
+                    --fish <($out/bin/lazyhand completions fish)
+                '';
+
+              meta = {
+                description = "Composable, self-evolving agentic workflows powered by an embedded Lua harness runtime";
+                homepage = "https://lazyhand.ai";
+                license = lib.licenses.asl20;
+                mainProgram = "lazyhand";
+                platforms = systems;
+              };
+            }
+          ) { };
         in
         {
           inherit lazyhand;
           default = lazyhand;
+        }
+      );
+
+      checks = forAllSystems (
+        system:
+        let
+          pkgs = pkgsFor system;
+          inherit (pkgs) stdenv lib;
+          lazyhand = self.packages.${system}.lazyhand;
+          canExecute = stdenv.buildPlatform.canExecute stdenv.hostPlatform;
+          moduleChecks = import ./nix/checks.nix {
+            inherit
+              self
+              pkgs
+              lib
+              system
+              ;
+            nixpkgs = if system == "x86_64-darwin" then nixpkgs-darwin else nixpkgs;
+          };
+        in
+        moduleChecks
+        // {
+          package-contents = pkgs.runCommand "lazyhand-package-contents" {
+            nativeBuildInputs = [ pkgs.jq ];
+            inherit canExecute;
+          } ''
+            set -euo pipefail
+            pkg="${lazyhand}"
+
+            require_file() {
+              local path
+              for path in "$@"; do
+                if [[ -s "$path" ]]; then
+                  return 0
+                fi
+              done
+              echo "missing non-empty file, tried: $*" >&2
+              exit 1
+            }
+
+            if [[ ! -e "$pkg/bin/lazyhand" ]]; then
+              echo "missing $pkg/bin/lazyhand" >&2
+              exit 1
+            fi
+
+            # Completions and executing the binary require a host the builder can run.
+            if [[ "''${canExecute:-}" == 1 ]]; then
+              test -x "$pkg/bin/lazyhand"
+              "$pkg/bin/lazyhand" --version >/dev/null
+              require_file "$pkg/share/bash-completion/completions/lazyhand.bash"
+              require_file "$pkg/share/zsh/site-functions/_lazyhand"
+              require_file "$pkg/share/fish/vendor_completions.d/lazyhand.fish"
+              grep -q lazyhand "$pkg/share/bash-completion/completions/lazyhand.bash"
+              grep -q lazyhand "$pkg/share/zsh/site-functions/_lazyhand"
+              grep -q lazyhand "$pkg/share/fish/vendor_completions.d/lazyhand.fish"
+            fi
+
+            require_file \
+              "$pkg/share/man/man1/lazyhand.1.gz" \
+              "$pkg/share/man/man1/lazyhand.1"
+            require_file \
+              "$pkg/share/man/man7/lazyhand-lua.7.gz" \
+              "$pkg/share/man/man7/lazyhand-lua.7"
+
+            require_file "$pkg/share/lazyhand/lua/lazyhand.d.lua"
+            require_file "$pkg/share/lazyhand/lua/lazyhand/test.lua"
+            require_file "$pkg/share/lazyhand/schemas/manifest.schema.json"
+            require_file "$pkg/share/lazyhand/schemas/lazyhand.toml.schema.json"
+            require_file "$pkg/share/lazyhand/luarc.json"
+
+            jq -e . "$pkg/share/lazyhand/schemas/manifest.schema.json" >/dev/null
+            jq -e . "$pkg/share/lazyhand/schemas/lazyhand.toml.schema.json" >/dev/null
+            jq -e \
+              --arg version "Lua 5.5" \
+              --arg library "$pkg/share/lazyhand/lua" \
+              '
+                .["Lua.runtime.version"] == $version
+                and .["Lua.workspace.library"] == [$library]
+              ' \
+              "$pkg/share/lazyhand/luarc.json" >/dev/null
+
+            touch "$out"
+          '';
         }
       );
 
@@ -91,6 +223,20 @@
           meta.description = "Composable, self-evolving agentic workflows powered by an embedded Lua harness runtime";
         };
       });
+
+      nixosModules = {
+        lazyhand = ./nixos/module.nix;
+        default = self.nixosModules.lazyhand;
+      };
+
+      homeManagerModules = {
+        lazyhand = ./nix/hm-module.nix;
+        default = self.homeManagerModules.lazyhand;
+      };
+
+      # Nix's flake schema checks `homeModules`. Home Manager also accepts
+      # `homeManagerModules`, which is what the docs tell users to import.
+      homeModules = self.homeManagerModules;
 
       overlays.default = final: _prev: {
         lazyhand = self.packages.${final.system}.lazyhand;
