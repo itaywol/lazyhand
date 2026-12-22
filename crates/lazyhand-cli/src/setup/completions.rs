@@ -38,7 +38,8 @@ struct CompletionRecord {
 }
 
 pub(crate) fn completion_script(shell: ShellKind) -> Result<String> {
-    let mut cmd = crate::Cli::command();
+    // clap_complete still prints hidden flags such as `--tui` on a build without the TUI.
+    let mut cmd = completion_command(&crate::Cli::command());
     let mut buf = Vec::new();
     match shell {
         ShellKind::Bash => {
@@ -62,6 +63,41 @@ pub(crate) fn completion_script(shell: ShellKind) -> Result<String> {
         script.push('\n');
     }
     Ok(script)
+}
+
+fn completion_command(cmd: &clap::Command) -> clap::Command {
+    let mut built = clap::Command::new(cmd.get_name().to_owned());
+    if let Some(version) = cmd.get_version() {
+        built = built.version(version.to_owned());
+    }
+    if let Some(long_version) = cmd.get_long_version() {
+        built = built.long_version(long_version.to_owned());
+    }
+    if let Some(about) = cmd.get_about() {
+        built = built.about(about.clone());
+    }
+    if let Some(long_about) = cmd.get_long_about() {
+        built = built.long_about(long_about.clone());
+    }
+    for alias in cmd.get_visible_aliases() {
+        built = built.visible_alias(alias.to_owned());
+    }
+    if cmd.is_disable_help_subcommand_set() {
+        built = built.disable_help_subcommand(true);
+    }
+    for arg in cmd.get_arguments() {
+        if arg.is_hide_set() {
+            continue;
+        }
+        built = built.arg(arg.clone());
+    }
+    for sub in cmd.get_subcommands() {
+        if sub.is_hide_set() {
+            continue;
+        }
+        built = built.subcommand(completion_command(sub));
+    }
+    built
 }
 
 pub(crate) fn install(request: &InstallRequest<'_>) -> Result<Report> {
@@ -217,6 +253,7 @@ pub(crate) fn uninstall(
     Ok(report)
 }
 
+#[cfg(feature = "setup")]
 pub(crate) fn status_lines(layout: &Layout) -> Vec<String> {
     let receipt = load_receipt(&receipt_path(layout)).unwrap_or_default();
     let mut lines = vec!["completions:".to_string()];
@@ -442,6 +479,124 @@ mod tests {
             config: root.join("xdg"),
             lazyhand: root.join("xdg/lazyhand"),
         }
+    }
+
+    #[test]
+    fn scripts_follow_visible_subcommands() {
+        use clap::CommandFactory;
+
+        let source = crate::Cli::command();
+        let names: std::collections::BTreeSet<_> = source
+            .get_subcommands()
+            .map(|sub| sub.get_name().to_string())
+            .collect();
+        assert_eq!(names.contains("tui"), cfg!(feature = "tui"));
+        assert_eq!(names.contains("setup"), cfg!(feature = "setup"));
+        assert_eq!(names.contains("init"), cfg!(feature = "setup"));
+        assert_eq!(names.contains("repl"), cfg!(feature = "repl"));
+        assert_eq!(names.contains("daemon"), cfg!(feature = "daemon"));
+        assert_eq!(names.contains("remote"), cfg!(feature = "remote"));
+        assert!(names.contains("init-lsp"));
+    }
+
+    #[test]
+    fn completion_scripts_omit_compiled_out_commands_without_breaking_syntax() {
+        let optional = ["tui", "setup", "init", "repl", "daemon", "remote"];
+        for shell in [
+            ShellKind::Bash,
+            ShellKind::Zsh,
+            ShellKind::Fish,
+            ShellKind::Powershell,
+        ] {
+            let script = completion_script(shell).unwrap();
+            assert!(
+                script.contains("init-lsp"),
+                "{shell:?} dropped init-lsp:\n{script}"
+            );
+            assert!(
+                !script.contains("____subcmd__"),
+                "{shell:?} mangled a command name:\n{script}"
+            );
+            assert!(
+                !script.contains("-l  -d"),
+                "{shell:?} has an empty fish long option:\n{script}"
+            );
+            assert!(
+                !script.contains("-a \"\""),
+                "{shell:?} has an empty fish completion:\n{script}"
+            );
+            assert!(
+                !script.contains("[CompletionResult]::new(''"),
+                "{shell:?} has an empty PowerShell completion:\n{script}"
+            );
+            assert!(
+                !script.contains("'lazyhand;'"),
+                "{shell:?} has an empty PowerShell command:\n{script}"
+            );
+            assert!(
+                script.lines().all(|line| line.trim() != "()"),
+                "{shell:?} has an empty command list:\n{script}"
+            );
+            for name in optional {
+                let enabled = match name {
+                    "tui" => cfg!(feature = "tui"),
+                    "setup" => cfg!(feature = "setup"),
+                    "init" => cfg!(feature = "setup"),
+                    "repl" => cfg!(feature = "repl"),
+                    "daemon" => cfg!(feature = "daemon"),
+                    "remote" => cfg!(feature = "remote"),
+                    _ => unreachable!(),
+                };
+                assert_eq!(
+                    script_offers_command(&script, name),
+                    enabled,
+                    "{shell:?} completion for `{name}` (enabled={enabled})\n{script}"
+                );
+            }
+            let offers_tui_flag = match shell {
+                ShellKind::Fish => script.contains("-l tui "),
+                _ => script.contains("--tui"),
+            };
+            assert_eq!(
+                offers_tui_flag,
+                cfg!(feature = "tui"),
+                "{shell:?} --tui offer does not match the tui feature:\n{script}"
+            );
+            assert_script_parses(shell, &script);
+        }
+    }
+
+    fn script_offers_command(script: &str, name: &str) -> bool {
+        script.contains(&format!(",{name})"))
+            || script.contains(&format!("'{name}:"))
+            || script.contains(&format!("-a \"{name}\""))
+            || script.contains(&format!("'{name}', '{name}'"))
+            || script.contains(&format!(" {name} "))
+    }
+
+    fn assert_script_parses(shell: ShellKind, script: &str) {
+        let (bin, args): (&str, &[&str]) = match shell {
+            ShellKind::Bash => ("bash", &["-n"]),
+            ShellKind::Zsh => ("zsh", &["-n"]),
+            ShellKind::Fish => ("fish", &["--no-execute"]),
+            ShellKind::Powershell => return,
+        };
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let found = std::env::split_paths(&path).any(|dir| dir.join(bin).is_file());
+        if !found {
+            return;
+        }
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), script).unwrap();
+        let status = std::process::Command::new(bin)
+            .args(args)
+            .arg(file.path())
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "{bin} rejected the {shell:?} completion script"
+        );
     }
 
     #[test]

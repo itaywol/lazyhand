@@ -4,7 +4,7 @@ Guidance for coding agents working in this repo. Humans: see [CONTRIBUTING.md](.
 
 ## Repo map
 
-- `crates/lazyhand-cli` — `lazyhand` binary and commands (`init`, `new`, `check`, `test`, `run`, `tui`, `graph`, `harness`, `completions`, `setup`, `daemon`, …). `new` templates live in `templates/` and are embedded with `include_str!`. The workspace TUI is in `src/commands/tui/`. `daemon` is behind the `daemon` Cargo feature (on by default).
+- `crates/lazyhand-cli` — `lazyhand` binary and commands (`init`, `new`, `check`, `test`, `run`, `tui`, `graph`, `harness`, `completions`, `setup`, `daemon`, …). `new` templates live in `templates/` and are embedded with `include_str!`. The workspace TUI is in `src/commands/tui/`. `daemon` is behind the `daemon` Cargo feature (on by default). A build without it hides the command and reports `daemon is not included in this build (rebuild with --features daemon)`.
 - `crates/lazyhand-daemon` — hot-loaded harness registry and the `lazyhand daemon` HTTP/SSE API.
 - `crates/lazyhand-runtime` — embedded Lua runtime (Lua 5.5 by default, `lua54` feature), capabilities, REPL, test runner
 - `crates/lazyhand-format` — `manifest.yaml`, `lazyhand.toml` workspace, prompts, overlays, workflow graph, `lazyhand spec`
@@ -35,7 +35,13 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test -p lazyhand-runtime --no-default-features --features lua54
-cargo test -p lazyhand-cli --no-default-features --features lua54
+cargo test -p lazyhand-cli --no-default-features --features lua54,tui,setup,repl,telegram,onepassword
+cargo check -p lazyhand-cli --no-default-features --features lua55
+cargo check -p lazyhand-cli --no-default-features --features lua55,tui
+cargo check -p lazyhand-cli --no-default-features --features lua55,setup,repl
+cargo check -p lazyhand-cli --no-default-features --features lua55,telegram
+cargo check -p lazyhand-cli --no-default-features --features lua55,telegram,onepassword
+cargo check -p lazyhand-cli
 cargo deny --all-features check
 cargo run -p lazyhand-cli -- check examples/ci-issue-triage
 cargo run -p lazyhand-cli -- test examples/ci-issue-triage

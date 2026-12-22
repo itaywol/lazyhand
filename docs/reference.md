@@ -98,6 +98,35 @@ lazyhand trace <run-id> --summary
 lazyhand providers doctor
 ```
 
+## Build features
+
+`cargo build`, `cargo install`, Nix, and the release binaries use the default features: `lua55`, `tui`, `setup`, `repl`, `daemon`, `remote`, `telegram`, and `onepassword`. That is the full CLI. A smaller binary can omit optional pieces:
+
+```bash
+cargo build -p lazyhand-cli --no-default-features --features lua55
+cargo build -p lazyhand-cli --no-default-features --features lua55,tui
+cargo build -p lazyhand-cli --no-default-features --features lua55,setup,repl
+cargo build -p lazyhand-cli --no-default-features --features lua55,telegram,onepassword
+```
+
+Use `lua54` instead of `lua55` for the Lua 5.4 runtime. Do not enable both.
+
+| Feature | What it includes |
+| --- | --- |
+| `tui` | `lazyhand tui`, the interactive view of `lazyhand run`, and bare `lazyhand` opening the workspace on a terminal. Compiles `ratatui`, `crossterm`, `similar`, and `shlex`. |
+| `setup` | `lazyhand setup` and `lazyhand init`. Compiles `cliclack`. |
+| `repl` | `lazyhand repl`. Compiles `rustyline`. |
+| `daemon` | `lazyhand daemon`. Compiles `lazyhand-daemon`. |
+| `remote` | `lazyhand remote`, `lazyhand run --remote`, and `lazyhand tui --connect`. Compiles `reqwest` and the SSE client. |
+| `telegram` | Telegram approval and input prompts. Compiles `lazyhand-channels`. |
+| `onepassword` | The 1Password `op` secret backend. |
+
+`check`, `test`, `run`, `graph`, `trace`, `providers`, `completions`, `new`, `init-lsp`, `harness`, `grants`, `mcp`, `spec`, and `schema` stay in every build. `init-lsp` does not use `cliclack`; `lazyhand setup lsp` is the same writer behind the `setup` feature. `lazyhand new` still scaffolds a project without `cliclack`. The template picker and the `.vscode` prompt need `setup`.
+
+Compiled-out commands stay hidden from `--help` and from `lazyhand completions`. Invoking one exits with an error such as `init is not included in this build (rebuild with --features setup)`. `lazyhand help` for a command this build left out uses that same error. `--no-tui` remains available so scripts keep working when `tui` is omitted. Passing `--tui` to a build without that feature exits with the same kind of error, and `lazyhand run` on a terminal uses the line-oriented runner.
+
+A build without `telegram` still reads `[approvals.telegram]`. If that table sets `enabled = true`, the run exits with `Telegram approvals are not compiled into this lazyhand build`. A build without `onepassword` leaves the 1Password backend out. If `[secrets]` enables 1Password and a secret is missing, `lazyhand run` says that 1Password support is not compiled into this build. `lazyhand providers doctor` reports the same. Neither prints a secret reference.
+
 ## Container
 
 ```bash
@@ -137,7 +166,7 @@ A name in `refs` is read with `op read` of that `op://` URI. Each `refs` value h
 
 `lazyhand new` writes a project. The default project routes a task, explores it, and can draft reusable harnesses under `_drafts/`. `--provider` selects the alias written to `providers.default` and `providers.allow`. Without that flag, `new` reads `[defaults].provider` and falls back to `ollama`. When that alias is already in the user config, the project `lazyhand.toml` omits a duplicate `[providers.<alias>]` block. Generated `manifest.yaml` files start with `# yaml-language-server: $schema=./manifest.schema.json`. Generated `lazyhand.toml` files start with `#:schema ./lazyhand.toml.schema.json` when the project schema is written, or with the user-config schema path when `--no-lsp` skips it. Unless `--no-lsp` is set, `new` also writes `lazyhand.d.lua`, `.luarc.json`, `manifest.schema.json`, and `lazyhand.toml.schema.json`. `new` then runs offline `check` and `test`. It writes `[approvals] channel = "terminal"`. On a TTY it then asks whether to add `.vscode` workspace settings and extension recommendations. That question defaults to no and is skipped with `--non-interactive` or without a TTY.
 
-On a terminal, bare `lazyhand` opens the workspace TUI. When the current directory has no `lazyhand.toml` workspace and is not a harness, it prints the next steps (`lazyhand --help`, `lazyhand init`, `lazyhand new <name>`, or opening an existing workspace or harness path) and exits successfully. `lazyhand tui` in that same directory prints those steps and exits non-zero. Scripted commands such as `check`, `test`, and `run` still fail when no harness is found.
+On a terminal, bare `lazyhand` opens the workspace TUI when the `tui` feature is compiled in, which it is by default. When the current directory has no `lazyhand.toml` workspace and is not a harness, it prints the next steps (`lazyhand --help`, `lazyhand init`, `lazyhand new <name>`, or opening an existing workspace or harness path) and exits successfully. `lazyhand tui` in that same directory prints those steps and exits non-zero. Scripted commands such as `check`, `test`, and `run` still fail when no harness is found. A build without `tui` does not launch the workspace from a bare `lazyhand`.
 
 ## Shell completions and editor setup
 
@@ -190,13 +219,14 @@ A non-loopback `bind` address is refused unless `[daemon.auth].methods` lists at
 
 Each root is a workspace directory or a single harness directory. The catalog reloads when a harness is added, edited, or removed. `POST /v1/registry/roots` adds a root and writes it to `state_dir/roots.json` without changing `lazyhand.toml`. Canonical harness ids are `<root_id>/<harness_name>`. A bare name resolves when it is unique across roots. Otherwise `POST /v1/runs` returns `409` and lists the matching canonical ids.
 
-Starting a run copies the harness into `state_dir/snapshots/<run_id>` and executes that copy. A later edit does not change the in-flight run. Catalog entries include `trust`: `trusted` or `quarantined`.
+Starting a run copies the harness into `state_dir/snapshots/<run_id>` and executes that copy. A later edit does not change the in-flight run. Catalog entries include `trust`: `trusted` or `quarantined`. Each input schema property includes `default` when the manifest sets one, and `sensitive` when the input is sensitive. A sensitive input never includes its default value; `has_default` is set when a default exists. `GET /v1/harnesses/{id}/graph` returns the expanded workflow graph for a trusted harness. The route uses a catch-all because canonical ids contain `/`. An unknown id returns `404`. A harness with a `load_error`, or one that is quarantined, is refused the same way a run is refused.
 
 `GET /v1/health` does not require authentication. Other routes require the scope in parentheses. Send `Authorization: Bearer <token>` when `bearer` is configured.
 
 | Method | Path | Scope |
 | --- | --- | --- |
 | GET | `/v1/harnesses` | `harnesses:read` |
+| GET | `/v1/harnesses/{id}/graph` | `harnesses:read` |
 | POST | `/v1/runs` | `runs:write` |
 | GET | `/v1/runs` | `runs:read` |
 | GET | `/v1/runs/{id}` | `runs:read` |
@@ -247,7 +277,7 @@ lazyhand remote --url http://127.0.0.1:7420 roots reload
 
 ## Interactive workspace
 
-Run `lazyhand` or `lazyhand tui [path]` in a terminal. `lazyhand tui --connect <url>` opens the same view against a daemon; the sidebar lists that daemon's harness catalog. Lazyhand walks up to the nearest `lazyhand.toml` and selects the enclosing member or draft. A standalone harness opens on its own. On a TTY, `lazyhand run [target]` with no supplied inputs opens the interactive view; if the harness declares inputs, the form is focused. A positional value, `--input`, pipes, `--output json`, `--events jsonl`, `--step`, `--step-lines`, `--hot`, `--trace console`, `--trace stdout-otel`, and `--no-tui` keep the line-oriented CLI. `lazyhand repl` remains a separate dry-run evaluator.
+Run `lazyhand` or `lazyhand tui [path]` in a terminal when the `tui` feature is compiled in. `lazyhand tui --connect <url>` opens the same view against a daemon; the sidebar lists that daemon's harness catalog. Lazyhand walks up to the nearest `lazyhand.toml` and selects the enclosing member or draft. A standalone harness opens on its own. On a TTY, `lazyhand run [target]` with no supplied inputs opens the interactive view; if the harness declares inputs, the form is focused. A positional value, `--input`, pipes, `--output json`, `--events jsonl`, `--step`, `--step-lines`, `--hot`, `--trace console`, `--trace stdout-otel`, and `--no-tui` keep the line-oriented CLI. `lazyhand repl` remains a separate dry-run evaluator and needs the `repl` feature.
 
 - **Ctrl-P** or **?** opens the command palette while browsing, running or replaying. Type to filter the available actions, then press **Enter** to choose. **Esc** closes the current layer.
 - **↑/↓** selects a harness while browsing. **w** opens the workspace list, including on narrow terminals. **Enter** edits inputs or starts a zero-input run. In a form, **Tab** changes fields; **Enter** on the last field runs. Text fields take shortcut characters literally.

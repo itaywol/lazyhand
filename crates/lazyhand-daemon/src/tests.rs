@@ -1131,6 +1131,237 @@ async fn recovery_writes_run_finished_once_across_restarts() {
     drop(tmp);
 }
 
+#[tokio::test]
+async fn missing_required_input_emits_one_finished_event() {
+    let tmp = tempfile::tempdir().unwrap();
+    let harness = tmp.path().join("harness");
+    std::fs::create_dir_all(&harness).unwrap();
+    std::fs::write(
+        harness.join("manifest.yaml"),
+        "schema: lazyhand/1\nname: demo\nversion: 0.1.0\ninputs:\n  note:\n    type: string\n    required: true\n",
+    )
+    .unwrap();
+    std::fs::write(harness.join("harness.lua"), RETURN_OK).unwrap();
+    let server = TestServer::start(bearer_spec(&[("local", harness.as_path())], "")).await;
+    let started = server
+        .post("/v1/runs", &json!({"harness": "demo", "inputs": {}}))
+        .await;
+    assert_eq!(started.status(), 202);
+    let started: Value = started.json().await.unwrap();
+    let id = started["id"].as_str().unwrap().to_string();
+    let stream = server
+        .auth(
+            server
+                .client()
+                .get(format!("{}/v1/runs/{id}/events", server.base)),
+        )
+        .send()
+        .await
+        .unwrap();
+    let live = read_sse(stream, |body| body.contains("run.finished")).await;
+    assert!(live.contains("run.finished"), "{live}");
+    assert!(live.contains("missing required input"), "{live}");
+    assert!(
+        wait_for(|| {
+            let server = &server;
+            let id = id.clone();
+            async move {
+                server
+                    .get(&format!("/v1/runs/{id}"))
+                    .await
+                    .json::<Value>()
+                    .await
+                    .unwrap()["status"]
+                    == "failed"
+            }
+        })
+        .await
+    );
+    let events = std::fs::read_to_string(server.state.join("events").join(format!("{id}.jsonl")))
+        .unwrap_or_default();
+    assert_eq!(
+        events
+            .lines()
+            .filter(|line| line.contains("\"event\":\"run.finished\""))
+            .count(),
+        1,
+        "{events}"
+    );
+    let replay = server
+        .auth(
+            server
+                .client()
+                .get(format!("{}/v1/runs/{id}/events", server.base))
+                .header("last-event-id", "0"),
+        )
+        .send()
+        .await
+        .unwrap();
+    let replayed = read_sse(replay, |body| body.contains("run.finished")).await;
+    assert!(replayed.contains("run.finished"), "{replayed}");
+    assert!(replayed.contains("missing required input"), "{replayed}");
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn invalid_harness_lua_sets_load_error_until_repaired() {
+    let tmp = tempfile::tempdir().unwrap();
+    let broken = tmp.path().join("broken");
+    let good = tmp.path().join("good");
+    write_harness(&broken, "broken", "broken", "function harness.main(\n");
+    write_harness(&good, "good", "good", RETURN_OK);
+    let server = TestServer::start(bearer_spec(
+        &[("broken", broken.as_path()), ("good", good.as_path())],
+        "",
+    ))
+    .await;
+    let listed: Value = server.get("/v1/harnesses").await.json().await.unwrap();
+    let entries = listed["harnesses"].as_array().unwrap();
+    let broken_entry = entries
+        .iter()
+        .find(|entry| entry["id"] == "broken/broken")
+        .unwrap();
+    let good_entry = entries
+        .iter()
+        .find(|entry| entry["id"] == "good/good")
+        .unwrap();
+    assert!(
+        broken_entry["load_error"]
+            .as_str()
+            .is_some_and(|error| !error.is_empty()),
+        "{broken_entry}"
+    );
+    assert!(good_entry.get("load_error").is_none(), "{good_entry}");
+
+    std::fs::write(broken.join("harness.lua"), RETURN_OK).unwrap();
+    assert!(
+        wait_for(|| {
+            let server = &server;
+            async move {
+                let listed: Value = server.get("/v1/harnesses").await.json().await.unwrap();
+                listed["harnesses"].as_array().unwrap().iter().any(|entry| {
+                    entry["id"] == "broken/broken" && entry.get("load_error").is_none()
+                })
+            }
+        })
+        .await,
+        "repaired harness.lua did not clear load_error"
+    );
+    let listed: Value = server.get("/v1/harnesses").await.json().await.unwrap();
+    assert!(
+        listed["harnesses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["id"] == "good/good" && entry.get("load_error").is_none())
+    );
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn cancelling_an_unknown_run_says_the_run_was_not_found() {
+    let tmp = tempfile::tempdir().unwrap();
+    let harness = tmp.path().join("harness");
+    write_harness(&harness, "demo", "demo", RETURN_OK);
+    let server = TestServer::start(bearer_spec(&[("local", harness.as_path())], "")).await;
+    let cancelled = server.post("/v1/runs/missing-run/cancel", &json!({})).await;
+    assert_eq!(cancelled.status(), 404);
+    let body: Value = cancelled.json().await.unwrap();
+    let message = body["message"].as_str().unwrap_or_default();
+    assert!(message.contains("run"), "{body}");
+    assert!(!message.contains("harness"), "{body}");
+    let missing = server.get("/v1/runs/missing-run").await;
+    assert_eq!(missing.status(), 404);
+    let missing_body: Value = missing.json().await.unwrap();
+    assert!(
+        missing_body["message"]
+            .as_str()
+            .is_some_and(|text| text.contains("run")),
+        "{missing_body}"
+    );
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn harness_graph_serves_nested_ids_and_refuses_bad_ones() {
+    let tmp = tempfile::tempdir().unwrap();
+    let harness = tmp.path().join("harness");
+    let broken = tmp.path().join("broken");
+    write_harness(&harness, "demo", "graph", RETURN_OK);
+    write_harness(&broken, "broken", "broken", "function harness.main(\n");
+    let server = TestServer::start(bearer_spec(
+        &[("local", harness.as_path()), ("bad", broken.as_path())],
+        "",
+    ))
+    .await;
+    let listed = server.get("/v1/harnesses").await;
+    assert_eq!(listed.status(), 200);
+
+    let graph = server.get("/v1/harnesses/local/demo/graph").await;
+    assert_eq!(graph.status(), 200);
+    let body: Value = graph.json().await.unwrap();
+    assert_eq!(body["harness"], "demo");
+    assert!(
+        body["nodes"]
+            .as_array()
+            .is_some_and(|nodes| !nodes.is_empty())
+    );
+
+    let missing = server.get("/v1/harnesses/local/missing/graph").await;
+    assert_eq!(missing.status(), 404);
+    let missing_body: Value = missing.json().await.unwrap();
+    assert_eq!(missing_body["message"], "harness was not found");
+
+    let refused = server.get("/v1/harnesses/bad/broken/graph").await;
+    assert_eq!(refused.status(), 403);
+    let refused_body: Value = refused.json().await.unwrap();
+    assert!(
+        refused_body["message"]
+            .as_str()
+            .is_some_and(|text| text.contains("quarantined")),
+        "{refused_body}"
+    );
+
+    let unauth = server
+        .client()
+        .get(format!("{}/v1/harnesses/local/demo/graph", server.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), 401);
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn catalog_inputs_include_defaults_and_hide_sensitive_defaults() {
+    let tmp = tempfile::tempdir().unwrap();
+    let harness = tmp.path().join("harness");
+    std::fs::create_dir_all(&harness).unwrap();
+    std::fs::write(
+        harness.join("manifest.yaml"),
+        "schema: lazyhand/1\nname: demo\nversion: 0.1.0\ninputs:\n  zeta:\n    type: string\n    default: visible-default\n  alpha:\n    type: string\n    sensitive: true\n    default: hidden-secret-default\n",
+    )
+    .unwrap();
+    std::fs::write(harness.join("harness.lua"), RETURN_OK).unwrap();
+    let server = TestServer::start(bearer_spec(&[("local", harness.as_path())], "")).await;
+    let listed = server.get("/v1/harnesses").await;
+    assert_eq!(listed.status(), 200);
+    let text = listed.text().await.unwrap();
+    assert!(
+        !text.contains("hidden-secret-default"),
+        "sensitive default leaked: {text}"
+    );
+    let body: Value = serde_json::from_str(&text).unwrap();
+    let inputs = &body["harnesses"][0]["inputs"]["properties"];
+    assert_eq!(inputs["zeta"]["default"], "visible-default");
+    assert_eq!(inputs["alpha"]["sensitive"], true);
+    assert_eq!(inputs["alpha"]["has_default"], true);
+    assert!(inputs["alpha"].get("default").is_none(), "{inputs}");
+    let keys: Vec<_> = inputs.as_object().unwrap().keys().cloned().collect();
+    assert_eq!(keys, ["zeta", "alpha"]);
+    server.shutdown().await;
+}
+
 #[cfg(unix)]
 fn process_alive(pid: i32) -> bool {
     std::process::Command::new("kill")

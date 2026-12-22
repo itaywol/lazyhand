@@ -33,6 +33,7 @@ use crate::watch;
 pub(crate) struct RunArgs {
     /// Open the interactive run view (requires a TTY and no supplied inputs).
     #[arg(long, conflicts_with = "no_tui")]
+    #[cfg_attr(not(feature = "tui"), arg(hide = true))]
     pub(crate) tui: bool,
 
     /// Run directly even on an interactive terminal.
@@ -142,6 +143,7 @@ pub(crate) struct RunArgs {
 }
 
 impl RunArgs {
+    #[cfg(feature = "tui")]
     fn interactive(&self, tty: bool, positional: Option<&str>) -> bool {
         tty && !self.no_tui
             && positional.is_none()
@@ -168,6 +170,10 @@ pub(crate) async fn execute(args: RunArgs) -> Result<ExitCode> {
     if args.remote.is_some() {
         return super::remote::execute_run(args).await;
     }
+    #[cfg(not(feature = "tui"))]
+    if args.tui {
+        anyhow::bail!(crate::commands::feature_excluded("tui", "tui"));
+    }
     let invocation = resolve_run_invocation(
         &std::env::current_dir()?,
         args.target.as_deref(),
@@ -182,9 +188,12 @@ pub(crate) async fn execute(args: RunArgs) -> Result<ExitCode> {
         _ => None,
     };
 
-    let tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-    if args.interactive(tty, positional_value.as_deref()) {
-        return super::tui::open(&dir, Some(args));
+    #[cfg(feature = "tui")]
+    {
+        let tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+        if args.interactive(tty, positional_value.as_deref()) {
+            return super::tui::open(&dir, Some(args));
+        }
     }
     let events = event_run_config(&args, true)?;
     if args.hot {
@@ -323,6 +332,7 @@ async fn execute_single_run(
     Ok(result)
 }
 
+#[cfg(feature = "tui")]
 pub(super) async fn interactive_run(
     args: &RunArgs,
     pkg: &HarnessPackage,

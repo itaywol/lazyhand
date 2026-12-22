@@ -1446,6 +1446,7 @@ fn cli_run_lua_error_persists_trace_and_exits_nonzero() {
     assert!(run_trace.contains("lua-trace-boom"), "{run_trace}");
 }
 
+#[cfg(feature = "setup")]
 fn spawn_models_ok() -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -1476,6 +1477,7 @@ fn spawn_models_ok() -> u16 {
     port
 }
 
+#[cfg(feature = "setup")]
 #[test]
 fn cli_init_noninteractive_show_and_new_inherits_the_global_default() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1664,6 +1666,7 @@ fn cli_init_noninteractive_show_and_new_inherits_the_global_default() {
     }
 }
 
+#[cfg(all(feature = "tui", feature = "setup"))]
 #[test]
 fn cli_missing_workspace_prints_onboarding_help() {
     let tmp = tempfile::tempdir().unwrap();

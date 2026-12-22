@@ -238,6 +238,10 @@ fn protected(state: AppState) -> Router {
             get(list_harnesses).layer(middleware::from_fn(require_harnesses_read)),
         )
         .route(
+            "/v1/harnesses/{*path}",
+            get(harness_graph).layer(middleware::from_fn(require_harnesses_read)),
+        )
+        .route(
             "/v1/runs",
             get(list_runs)
                 .layer(middleware::from_fn(require_runs_read))
@@ -359,6 +363,51 @@ async fn list_harnesses(State(app): State<AppState>) -> Json<Value> {
     Json(json!({ "harnesses": harnesses }))
 }
 
+async fn harness_graph(
+    State(app): State<AppState>,
+    AxumPath(path): AxumPath<String>,
+) -> Result<Json<lazyhand_format::WorkflowGraph>, ApiError> {
+    let Some(id) = path.strip_suffix("/graph") else {
+        return Err(ApiError::not_found("harness was not found"));
+    };
+    let entry = match app.runs.registry().resolve(id) {
+        Ok(entry) => entry,
+        Err(crate::registry::ResolveError::NotFound) => {
+            return Err(ApiError::not_found("harness was not found"));
+        }
+        Err(crate::registry::ResolveError::Ambiguous(matches)) => {
+            return Err(map_start(StartError::Ambiguous(matches)));
+        }
+    };
+    if let Some(error) = &entry.load_error {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "quarantined",
+            format!("harness `{}` is quarantined: {error}", entry.id),
+        ));
+    }
+    if entry.trust == TrustState::Quarantined {
+        return Err(map_start(StartError::Quarantined(entry.id)));
+    }
+    let utf8 = camino::Utf8PathBuf::from_path_buf(entry.dir.clone()).map_err(|_| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            format!("harness path `{}` is not UTF-8", entry.dir.display()),
+        )
+    })?;
+    let pkg = lazyhand_format::HarnessPackage::load(&utf8).map_err(|err| {
+        ApiError::new(
+            StatusCode::FORBIDDEN,
+            "quarantined",
+            format!("harness `{}` is quarantined: {err}", entry.id),
+        )
+    })?;
+    let graph = lazyhand_format::build_expanded_workflow_graph(&pkg)
+        .map_err(|err| ApiError::new(StatusCode::BAD_REQUEST, "bad_request", err.to_string()))?;
+    Ok(Json(graph))
+}
+
 async fn list_runs(State(app): State<AppState>) -> Json<Value> {
     let runs: Vec<_> = app
         .runs
@@ -399,6 +448,7 @@ async fn cancel_run(
 ) -> Result<Json<RunRecord>, ApiError> {
     match app.runs.cancel(&id) {
         Ok(record) => Ok(Json(runs::redact_record(app.runs.redactor(), record))),
+        Err(StartError::NotFound) => Err(ApiError::not_found(format!("run `{id}` was not found"))),
         Err(err) => Err(map_start(err)),
     }
 }

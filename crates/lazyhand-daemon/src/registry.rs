@@ -417,7 +417,11 @@ fn load_entry(root: &WatchedRoot, dir: &Path, name: &str) -> CatalogEntry {
     let id = format!("{}/{name}", root.id);
     match load_package(dir) {
         Ok(pkg) => {
-            let trust = if root.trust == TrustState::Quarantined {
+            let load_error = lazyhand_runtime::check_lua_syntax(&pkg)
+                .into_iter()
+                .find(|diag| diag.level == lazyhand_format::DiagnosticLevel::Error)
+                .map(|diag| diag.message);
+            let trust = if root.trust == TrustState::Quarantined || load_error.is_some() {
                 TrustState::Quarantined
             } else {
                 TrustState::Trusted
@@ -429,7 +433,7 @@ fn load_entry(root: &WatchedRoot, dir: &Path, name: &str) -> CatalogEntry {
                 description: pkg.manifest.description.clone(),
                 inputs: input_schema(&pkg),
                 trust,
-                load_error: None,
+                load_error,
                 content_hash: content_hash(dir),
                 dir: dir.to_path_buf(),
             }
@@ -464,6 +468,14 @@ fn input_schema(pkg: &HarnessPackage) -> Value {
         }
         if let Some(description) = &spec.description {
             property.insert("description".into(), json!(description));
+        }
+        if spec.sensitive {
+            property.insert("sensitive".into(), json!(true));
+            if spec.default.is_some() {
+                property.insert("has_default".into(), json!(true));
+            }
+        } else if let Some(default) = &spec.default {
+            property.insert("default".into(), default.clone());
         }
         if spec.required {
             required.push(Value::String(name.clone()));
