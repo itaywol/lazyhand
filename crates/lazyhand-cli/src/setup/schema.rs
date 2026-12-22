@@ -66,9 +66,9 @@ mod tests {
     fn assert_valid(validator: &jsonschema::Validator, instance: &Value) {
         let errors: Vec<String> = validator
             .iter_errors(instance)
-            .map(|err| err.to_string())
+            .map(|err| format!("{}: {err}", err.instance_path()))
             .collect();
-        assert!(errors.is_empty(), "{errors:?}\n{instance}");
+        assert!(errors.is_empty(), "{errors:?}");
     }
 
     #[test]
@@ -110,7 +110,7 @@ mod tests {
         });
         assert_valid(&validator, &sample);
 
-        let with_secrets = json!({
+        let with_refs = json!({
             "secrets": {
                 "order": ["env", "1password", "keychain", "file"],
                 "onepassword": {
@@ -125,7 +125,7 @@ mod tests {
                 }
             }
         });
-        assert_valid(&validator, &with_secrets);
+        assert_valid(&validator, &with_refs);
 
         let mut unknown = json!({});
         unknown["not_a_real_table"] = json!({});
