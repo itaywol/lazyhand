@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0](https://github.com/itaywol/lazyhand/compare/v0.3.0...v0.4.0) (2026-12-23)
+
+
+### ⚠ BREAKING CHANGES
+
+* rename harness to workflow across CLI, Lua, daemon, and docs ([#91](https://github.com/itaywol/lazyhand/issues/91))
+
+### Features
+
+* **cli:** group command tree and add workflow diff and grants dry-run ([#93](https://github.com/itaywol/lazyhand/issues/93)) ([a4d0a8d](https://github.com/itaywol/lazyhand/commit/a4d0a8d7810f5aaf330afaf64881726956d87adf01391695329ef980967dc6ee))
+* **nix:** disable setup feature in NixOS and Home Manager package builds ([#96](https://github.com/itaywol/lazyhand/issues/96)) ([d3e735d](https://github.com/itaywol/lazyhand/commit/d3e735db90cb7baff5537748bf5f8a02efca7f1b0cb3bcfa3bd04754995620b8))
+* **release:** add .deb/.rpm assets, binstall metadata, and package manifests ([#95](https://github.com/itaywol/lazyhand/issues/95)) ([7c52b8d](https://github.com/itaywol/lazyhand/commit/7c52b8db38eee5dec0ab54eae66e0d504d361555ff24fef549e2e9ad1f2ba0e3))
+* **tui:** add CLI commands and draft promote to command palette ([#97](https://github.com/itaywol/lazyhand/issues/97)) ([d8f1d91](https://github.com/itaywol/lazyhand/commit/d8f1d9111dab73e36c95d33525b232a0a9a1f11a4de36d0c08ff9fbeea155863))
+* **tui:** upgrade sidebar to collapsible workspaces view ([#94](https://github.com/itaywol/lazyhand/issues/94)) ([72721df](https://github.com/itaywol/lazyhand/commit/72721df91b7f4ef7120f0724d7765dfd99b2a02ec46c1c0cddd4eb74f69c13a3))
+
+
+### Code Refactoring
+
+* rename harness to workflow across CLI, Lua, daemon, and docs ([#91](https://github.com/itaywol/lazyhand/issues/91)) ([552b4b2](https://github.com/itaywol/lazyhand/commit/552b4b2e9cb4351b5765bf4a5d350de6bcce8808e3a4f86185e77f29a8d0e666))
+
 ## [0.3.0](https://github.com/itaywol/lazyhand/compare/v0.2.2...v0.3.0) (2026-12-22)
 
 
