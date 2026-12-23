@@ -14,6 +14,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use lazyhand_policy::{InputKind, InteractionPayload};
 use tokio::sync::oneshot;
 
+mod commands;
 mod workspaces;
 
 fn fixture() -> (TempDir, App) {

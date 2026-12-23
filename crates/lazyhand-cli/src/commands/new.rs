@@ -586,18 +586,70 @@ pub(crate) struct NewArgs {
     pub(crate) non_interactive: bool,
 }
 
-pub(crate) async fn execute(args: NewArgs) -> Result<ExitCode> {
-    let template = choose_template(args.template, prompts_enabled(args.non_interactive))?;
-    let global = UserConfig::load_global().map_err(anyhow::Error::msg)?;
-    let scaffold = scaffold_from(&global, args.provider.as_deref())?;
-    if !scaffold.include_provider_block && !global.providers.contains_key(&scaffold.alias) {
-        println!(
-            "No [providers.{}] in the user config. Run `lazyhand init` before a live model call.",
-            scaffold.alias
-        );
-    }
+#[derive(Debug, Clone)]
+pub(crate) struct CreatedProject {
+    pub(crate) dir: PathBuf,
+    pub(crate) workflow_dir: PathBuf,
+    pub(crate) workflow_name: String,
+    pub(crate) template: ProjectTemplate,
+    pub(crate) provider: String,
+    pub(crate) provider_missing: bool,
+}
 
-    let workflow_name = workflow_name_for_project(&args.dir)?;
+impl CreatedProject {
+    pub(crate) fn summary(&self) -> String {
+        let mut out = format!(
+            "Created {} project in `{}` (provider: {}, workflow: {})\n",
+            template_name(self.template),
+            self.dir.display(),
+            self.provider,
+            self.workflow_name
+        );
+        if self.provider_missing {
+            out.push_str(&format!(
+                "No [providers.{}] in the user config. Run `lazyhand init` before a live model call.\n",
+                self.provider
+            ));
+        }
+        out
+    }
+}
+
+#[cfg(feature = "tui")]
+pub(crate) fn parse_template(name: &str) -> Result<ProjectTemplate> {
+    ProjectTemplate::from_str(name, true).map_err(|_| {
+        anyhow::anyhow!(
+            "unknown template `{name}`; choose one of {}",
+            ProjectTemplate::value_variants()
+                .iter()
+                .map(|template| template_name(*template))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    })
+}
+
+#[cfg(feature = "tui")]
+pub(crate) fn template_names() -> Vec<&'static str> {
+    ProjectTemplate::value_variants()
+        .iter()
+        .map(|template| template_name(*template))
+        .collect()
+}
+
+pub(crate) fn create_project(
+    dir: &Path,
+    template: ProjectTemplate,
+    provider: Option<&str>,
+    force: bool,
+    no_lsp: bool,
+) -> Result<CreatedProject> {
+    let global = UserConfig::load_global().map_err(anyhow::Error::msg)?;
+    let scaffold = scaffold_from(&global, provider)?;
+    let provider_missing =
+        !scaffold.include_provider_block && !global.providers.contains_key(&scaffold.alias);
+
+    let workflow_name = workflow_name_for_project(dir)?;
     let workflow_rel = PathBuf::from(WORKFLOWS_DIR).join(&workflow_name);
 
     let mut planned = Vec::new();
@@ -605,46 +657,46 @@ pub(crate) async fn execute(args: NewArgs) -> Result<ExitCode> {
     for &(rel, raw) in sources {
         let mut content = render_file(template, rel, raw, &scaffold);
         if rel == "lazyhand.toml" {
-            content = crate::setup::schema::ensure_schema_header(&content, !args.no_lsp);
+            content = crate::setup::schema::ensure_schema_header(&content, !no_lsp);
         }
         content = apply_workflow_name(rel, content, &workflow_name);
         planned.push((scaffold_rel(rel, &workflow_name), content));
     }
-    if !args.no_lsp {
+    if !no_lsp {
         for (name, content) in init_lsp::lsp_files()? {
             planned.push((PathBuf::from(name), content));
         }
     }
 
-    if !args.force {
+    if !force {
         let conflicts: Vec<String> = planned
             .iter()
-            .filter(|(rel, _)| args.dir.join(rel).exists())
+            .filter(|(rel, _)| dir.join(rel).exists())
             .map(|(rel, _)| rel.display().to_string())
             .collect();
         if !conflicts.is_empty() {
             bail!(
                 "refusing to overwrite existing file(s) in `{}` (re-run with --force to overwrite):\n  {}",
-                args.dir.display(),
+                dir.display(),
                 conflicts.join("\n  ")
             );
         }
     }
 
-    std::fs::create_dir_all(&args.dir)
-        .with_context(|| format!("failed to create `{}`", args.dir.display()))?;
-    std::fs::create_dir_all(args.dir.join(&workflow_rel))
+    std::fs::create_dir_all(dir)
+        .with_context(|| format!("failed to create `{}`", dir.display()))?;
+    std::fs::create_dir_all(dir.join(&workflow_rel))
         .with_context(|| format!("failed to create `{}`", workflow_rel.display()))?;
     let dirs = match template {
         ProjectTemplate::SelfEvolvingWorkflow => &[DRAFTS_DIR, RUNS_DIR][..],
         _ => &[RUNS_DIR][..],
     };
-    for dir in dirs {
-        std::fs::create_dir_all(args.dir.join(dir))
-            .with_context(|| format!("failed to create `{dir}/`"))?;
+    for extra in dirs {
+        std::fs::create_dir_all(dir.join(extra))
+            .with_context(|| format!("failed to create `{extra}/`"))?;
     }
     for (rel, content) in &planned {
-        let dest = args.dir.join(rel);
+        let dest = dir.join(rel);
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -652,23 +704,35 @@ pub(crate) async fn execute(args: NewArgs) -> Result<ExitCode> {
             .with_context(|| format!("failed to write `{}`", dest.display()))?;
     }
 
-    println!(
-        "Created {} project in `{}` (provider: {}, workflow: {})",
-        template_name(template),
-        args.dir.display(),
-        scaffold.alias,
-        workflow_name
-    );
+    Ok(CreatedProject {
+        dir: dir.to_path_buf(),
+        workflow_dir: dir.join(&workflow_rel),
+        workflow_name,
+        template,
+        provider: scaffold.alias,
+        provider_missing,
+    })
+}
 
-    let workflow_dir = args.dir.join(&workflow_rel);
+pub(crate) async fn execute(args: NewArgs) -> Result<ExitCode> {
+    let template = choose_template(args.template, prompts_enabled(args.non_interactive))?;
+    let created = create_project(
+        &args.dir,
+        template,
+        args.provider.as_deref(),
+        args.force,
+        args.no_lsp,
+    )?;
+    print!("{}", created.summary());
+
     let check_code = check::execute(CheckArgs {
-        dir: Some(workflow_dir.clone()),
+        dir: Some(created.workflow_dir.clone()),
         watch: false,
         no_clear: false,
     })
     .await?;
     let test_code = test::execute(TestArgs {
-        dir: Some(workflow_dir),
+        dir: Some(created.workflow_dir),
     })
     .await?;
     let failed = check_code != ExitCode::SUCCESS || test_code != ExitCode::SUCCESS;
@@ -952,7 +1016,7 @@ fn template_files(template: ProjectTemplate) -> &'static [(&'static str, &'stati
     }
 }
 
-fn template_name(template: ProjectTemplate) -> &'static str {
+pub(crate) fn template_name(template: ProjectTemplate) -> &'static str {
     match template {
         ProjectTemplate::SelfEvolvingWorkflow => "self-evolving-workflow",
         ProjectTemplate::Agent => "agent",

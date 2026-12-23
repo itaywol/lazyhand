@@ -71,7 +71,7 @@ Start in [`crates/lazyhand-cli/src/commands/tui/`](../crates/lazyhand-cli/src/co
 - **Arrangement:** `layout.rs` computes regions, breakpoints, split ratios and zoom. `ui.rs` places panes in those regions. Change the default split in `View::split` without editing either pane.
 - **Appearance:** `theme.rs` defines colors, panel borders, selection, and spinner. Each file in `panes/` owns its content and state. `Viewport` in `panes.rs` handles wrapping, page ranges and automatic following.
 - **Graph:** `panes/graph.rs` chooses canvas or list from the same projected snapshot. Inside `panes/graph/`, change `layout.rs` for card placement and edge routing, `canvas.rs` for drawing, or `navigation.rs` for selection, panning, scale and live follow.
-- **Interaction:** `keymap.rs` maps keys to actions and supplies the footer and command palette. Add behavior in `app/actions.rs`, not in the terminal loop. `modals/` owns the docked pickers and prompts; `editor.rs` handles text editing and masking.
+- **Interaction:** `keymap.rs` maps keys to actions and supplies the footer and command palette. Add behavior in `app/actions.rs`, not in the terminal loop. CLI commands in the palette live in `commands.rs` and call the same check, test, new, doctor, and draft helpers as the CLI. `modals/` owns the docked pickers, forms, and prompts; `editor.rs` handles text editing and masking.
 - **Runtime boundary:** `session.rs` forwards events and interaction requests. `app.rs` applies updates to the panes. Keep rendering independent of the terminal backend and policy decisions out of the UI.
 
 Run `cargo test -p lazyhand-cli --lib commands::tui` for in-memory rendering and keyboard tests, and `cargo test -p lazyhand-cli --test control_plane` for CLI and terminal behavior.

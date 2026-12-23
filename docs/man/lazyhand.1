@@ -90,6 +90,12 @@ modules, and Lua syntax without executing the workflow.
 .TP
 .B tui \fR[[\fIalias\fR=]\fIpath\fR]... [\fB\-\-connect \fR[\fIalias\fR=]\fIurl\fR]...
 Explore workspace workflows, run workflows, and review drafts and traces.
+Ctrl-P or ? opens the command palette, including
+.BR check ,
+.BR test ,
+.BR new ,
+.BR "providers doctor" ,
+draft review and promote, and add workspace.
 Mix local directories with running daemons. Each group has a unique alias
 (letters, digits, hyphens and underscores). Defaults use the directory name
 or host:port. An existing literal path takes precedence over alias parsing.

@@ -14,6 +14,10 @@ enum Content {
         pages: Vec<(&'static str, String)>,
         page: usize,
     },
+    Output {
+        title: String,
+        body: String,
+    },
 }
 
 impl Document {
@@ -31,10 +35,20 @@ impl Document {
         }
     }
 
+    pub fn output(title: impl Into<String>, body: impl Into<String>) -> Self {
+        Self {
+            content: Content::Output {
+                title: title.into(),
+                body: body.into(),
+            },
+            scroll: Viewport::default(),
+        }
+    }
+
     pub fn review(&self) -> Option<&Review> {
         match &self.content {
             Content::Draft(review) => Some(review),
-            Content::Inspector { .. } => None,
+            Content::Inspector { .. } | Content::Output { .. } => None,
         }
     }
 
@@ -71,17 +85,45 @@ impl Document {
                 }
             }
             Content::Draft(review) => {
-                lines.extend(review.text.lines().map(
-                    |line| match line.trim_start().chars().next() {
-                        Some('+') => Line::from(line).fg(SUCCESS),
-                        Some('-') => Line::from(line).fg(ERROR),
-                        Some('@') => Line::from(line).fg(ATTENTION),
-                        _ => Line::from(line),
-                    },
-                ));
+                lines.extend(review.text.lines().map(diff_line));
                 panel("Draft review", ACCENT)
+            }
+            Content::Output { title, body } => {
+                lines.extend(body.lines().map(output_line));
+                panel(title.as_str(), ACCENT)
             }
         };
         self.scroll.draw(frame, area, block, lines, 0);
+    }
+}
+
+fn diff_line(line: &str) -> Line<'_> {
+    match line.trim_start().chars().next() {
+        Some('+') => Line::from(line).fg(SUCCESS),
+        Some('-') => Line::from(line).fg(ERROR),
+        Some('@') => Line::from(line).fg(ATTENTION),
+        _ => Line::from(line),
+    }
+}
+
+fn output_line(line: &str) -> Line<'_> {
+    let trimmed = line.trim_start();
+    if trimmed.starts_with("error")
+        || trimmed.starts_with("FAIL")
+        || trimmed.contains(": FAILED")
+        || trimmed.contains("UNREACHABLE")
+        || trimmed.contains(" — FAILED")
+    {
+        Line::from(line).fg(ERROR)
+    } else if trimmed.starts_with("warning") || trimmed.contains("MISSING") {
+        Line::from(line).fg(ATTENTION)
+    } else if trimmed.starts_with("PASS")
+        || trimmed.contains(": OK")
+        || trimmed.contains(" — OK")
+        || trimmed.starts_with('+')
+    {
+        Line::from(line).fg(SUCCESS)
+    } else {
+        diff_line(line)
     }
 }

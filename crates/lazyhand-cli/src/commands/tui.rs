@@ -1,5 +1,6 @@
 mod app;
 mod catalog;
+mod commands;
 mod drafts;
 mod editor;
 mod keymap;

@@ -44,6 +44,12 @@ pub(super) enum Action {
     Review,
     Promote,
     Discard,
+    Check,
+    Test,
+    New,
+    Doctor,
+    AddWorkspace,
+    Cycle(bool),
 }
 
 #[derive(Clone, Copy)]
@@ -96,6 +102,26 @@ pub(super) fn bindings(app: &App) -> Vec<Binding> {
     }
     if matches!(app.overlay, Some(super::app::Overlay::Node(_))) {
         return vec![back, pages[0], pages[1]];
+    }
+    if let Some(form) = app.form() {
+        let mut keys = vec![
+            bind(Enter, Accept, if form.last() { "submit" } else { "next" }),
+            bind(Tab, Next, "next field"),
+            back,
+            bind(BackTab, Previous, "previous field"),
+        ];
+        if form.choice_focused() {
+            keys.extend([
+                bind(Left, Cycle(false), "previous option"),
+                bind(Right, Cycle(true), "next option"),
+                bind(Up, Cycle(false), "previous option"),
+                bind(Down, Cycle(true), "next option"),
+            ]);
+        } else {
+            keys.extend(arrows);
+        }
+        keys.extend(pages);
+        return keys;
     }
     if let Some(picker) = app.picker() {
         if matches!(picker.menu, Menu::Confirm { .. }) {
@@ -152,7 +178,7 @@ pub(super) fn bindings(app: &App) -> Vec<Binding> {
 pub(super) fn hints(app: &App) -> Vec<Binding> {
     use Action::*;
     let mut keys = bindings(app);
-    if app.prompt().is_some() || app.picker().is_some() {
+    if app.prompt().is_some() || app.picker().is_some() || app.form().is_some() {
         return keys;
     }
     if matches!(app.overlay, Some(super::app::Overlay::Node(_))) {
@@ -391,6 +417,8 @@ pub(super) fn resolve(app: &App, key: KeyEvent) -> Option<Action> {
     }
     let editing = if let Some(prompt) = app.prompt() {
         prompt.accepts_text()
+    } else if let Some(form) = app.form() {
+        form.accepts_text()
     } else if let Some(picker) = app.picker() {
         matches!(picker.menu, Menu::Commands(_))
     } else {

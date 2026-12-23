@@ -12,8 +12,9 @@ use tokio::sync::{mpsc::error::TryRecvError, oneshot};
 
 use super::{
     catalog::{Catalog, Run},
+    drafts::Review,
     layout::View,
-    modals::{Menu, Picker, Prompt},
+    modals::{Form, Menu, Picker, Prompt},
     panes::{Activity, Document, GraphPane, Inputs},
     session::{Link, Live, Update},
 };
@@ -29,11 +30,13 @@ pub(super) enum Loaded {
     Document(Document),
     Runs(Vec<Run>),
     Promoted(PathBuf),
+    Created { dir: PathBuf, report: String },
 }
 
 pub(super) enum Overlay {
     Prompt(Box<Prompt>),
     Picker(Picker),
+    Form(Form),
     Document(Document),
     Node(super::panes::Viewport),
 }
@@ -58,6 +61,8 @@ pub(super) struct App {
     pub status: String,
     pub notice: String,
     pub clock: Instant,
+    pub reviewed: Option<(PathBuf, Review)>,
+    pub pending_promote: bool,
 }
 
 impl App {
@@ -119,6 +124,8 @@ impl App {
             status: String::new(),
             notice: String::new(),
             clock: Instant::now(),
+            reviewed: None,
+            pending_promote: false,
         };
         app.select(app.catalog().index);
         if focus && app.inputs.has_fields() {
@@ -193,6 +200,8 @@ impl App {
         if matches!(self.overlay, Some(Overlay::Document(_))) {
             self.overlay = None;
         }
+        self.reviewed = None;
+        self.pending_promote = false;
         self.notice.clear();
         self.activity = Activity::default();
         self.view.reset();
@@ -273,11 +282,22 @@ impl App {
         self.select(self.catalog().index);
     }
 
-    fn load(&mut self, f: impl FnOnce() -> Result<Loaded> + Send + 'static) {
+    pub(super) fn load(&mut self, f: impl FnOnce() -> Result<Loaded> + Send + 'static) {
         let (tx, rx) = oneshot::channel();
         self.loading = Some(rx);
         tokio::task::spawn_blocking(move || {
             let _ = tx.send(f());
+        });
+    }
+
+    pub(super) fn load_async(
+        &mut self,
+        f: impl std::future::Future<Output = Result<Loaded>> + Send + 'static,
+    ) {
+        let (tx, rx) = oneshot::channel();
+        self.loading = Some(rx);
+        tokio::spawn(async move {
+            let _ = tx.send(f.await);
         });
     }
 
@@ -328,9 +348,23 @@ impl App {
                 result => {
                     self.loading = None;
                     match result.context("workspace job interrupted").and_then(|r| r) {
-                        Ok(Loaded::Document(doc)) => self.overlay = Some(Overlay::Document(doc)),
+                        Ok(Loaded::Document(doc)) => {
+                            if let Some(review) = doc.review().cloned()
+                                && let Ok(item) = self.catalog().selected()
+                            {
+                                self.reviewed = Some((item.dir.clone(), review));
+                            }
+                            self.overlay = Some(Overlay::Document(doc));
+                            if self.pending_promote {
+                                self.pending_promote = false;
+                                self.overlay = Some(Overlay::Picker(Picker::new(Menu::Confirm {
+                                    promote: true,
+                                })));
+                            }
+                        }
                         Ok(Loaded::Runs(runs)) => self.show(Menu::Runs(runs)),
                         Ok(Loaded::Promoted(dir)) => {
+                            self.reviewed = None;
                             match self.catalogs[self.current].rediscover(&dir) {
                                 Ok(()) => {
                                     self.select(self.catalog().index);
@@ -339,6 +373,14 @@ impl App {
                                 Err(e) => self.notice = e.to_string(),
                             }
                         }
+                        Ok(Loaded::Created { dir, report }) => match self.adopt_created(&dir) {
+                            Ok(()) => {
+                                self.overlay =
+                                    Some(Overlay::Document(Document::output("New", report)));
+                                self.notice = format!("Created {}", dir.display());
+                            }
+                            Err(e) => self.notice = e.to_string(),
+                        },
                         Err(e) => self.notice = format!("{e:#}"),
                     }
                 }
@@ -565,8 +607,22 @@ impl App {
         Ok(())
     }
 
-    fn show(&mut self, menu: Menu) {
+    pub(super) fn show(&mut self, menu: Menu) {
         self.overlay = Some(Overlay::Picker(Picker::new(menu)));
+    }
+
+    pub(super) fn form(&self) -> Option<&Form> {
+        match &self.overlay {
+            Some(Overlay::Form(form)) => Some(form),
+            _ => None,
+        }
+    }
+
+    pub(super) fn form_mut(&mut self) -> Option<&mut Form> {
+        match &mut self.overlay {
+            Some(Overlay::Form(form)) => Some(form),
+            _ => None,
+        }
     }
 
     pub(super) fn prompt(&self) -> Option<&Prompt> {
