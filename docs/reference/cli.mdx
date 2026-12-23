@@ -1,0 +1,126 @@
+---
+title: CLI
+description: Grouped lazyhand command tree, flags, and common invocations verified against the current CLI.
+---
+
+Default builds print a grouped command tree. `lazyhand <command> --help` lists flags for one command. The `lazyhand(1)` man page is in `docs/man/lazyhand.1`.
+
+## Getting started
+
+| Command | Purpose |
+| --- | --- |
+| `lazyhand init` | Configure the model provider, API key, and editor hints |
+| `lazyhand new [dir]` | Create a project from a built-in template |
+| `lazyhand setup` | Install editor support, or report what is already set up |
+| `lazyhand completions [shell]` | Print or install shell completions |
+
+`init` flags: `--show`, `--non-interactive`, `--provider`, `--model`, `--base-url`, `--key-stdin`.
+
+`new` flags: `--template`, `--provider`, `--force`, `--no-lsp`, `--non-interactive`. Templates: `self-evolving-workflow`, `agent`, `judge`, `router`, `pipeline`, `approval-gate`, `map-reduce`, `diff-watch`, `critic-loop`, `plan-execute-verify`, `best-of-n`, `council`, `guardrail`, `bare`, `daemon`.
+
+`setup` subcommands: `status`, `editors`, `lsp`. `editors` flags: `--print`, `--workspace`, `--uninstall`, `--dry-run`, `--non-interactive`, `--force`, `--dir`.
+
+`completions` flags: `--install`, `--uninstall`, `--dir`, `--force`, `--dry-run`, `--non-interactive`.
+
+## Build and run
+
+| Command | Purpose |
+| --- | --- |
+| `lazyhand run [target] [value]` | Run a workflow package |
+| `lazyhand tui [[ALIAS=]PATH]...` | Explore workspace workflows, run workflows, and review drafts and traces |
+| `lazyhand test [dir]` | Run `tests/*.test.lua` with mocked capabilities |
+| `lazyhand check [target]` | Validate the package without executing it |
+| `lazyhand repl [dir]` | Interactive Lua REPL in dry-run mode |
+
+`run` flags include `--tui`, `--no-tui`, `--input` / `-i`, `--dry-run`, `--stubs`, `--approve`, `--provider`, `--judge-fixtures`, `--record-judge`, `--trace`, `--output`, `--step`, `--step-lines`, `--no-strict`, `--hot`, `--no-clear`, `--events`, `--events-flow`, `--events-locals`, `--remote`, `--token`, and `--detach`.
+
+`tui` flags: `--connect [ALIAS=]URL` and `--token [ALIAS=]SECRET`. `--token` requires `--connect`.
+
+`check` flags: `--watch`, `--no-clear`.
+
+`repl` flags: `--provider`, `--judge-fixtures`, `--approve` (default `deny`).
+
+### Positional run value
+
+- No positional uses the workflow in the current directory, or a parent workflow, stopping at the workspace root.
+- The first positional is a workflow when that path exists or it is a workspace member name.
+- Otherwise one positional is the value of the only input on the workflow in the current directory.
+- `lazyhand run <target> <value>` requires that target workflow to declare exactly one input.
+- A positional value together with `--input` for that same input is an error.
+
+## Inspect
+
+| Command | Purpose |
+| --- | --- |
+| `lazyhand graph [target]` | Write a graph, optionally projected from a recorded run |
+| `lazyhand trace <target>` | Pretty-print a recorded trace, or `last` |
+| `lazyhand workflow` | List, check, diff, and promote workspace workflows |
+| `lazyhand spec` | Print the version-locked manifest, overlay, prompt, and Lua API spec |
+| `lazyhand schema` | Print the JSON Schema for `manifest.yaml` |
+
+`graph` flags: `--format json|mermaid`, `--view steps|detailed`, `--expand`, `--from-trace`, `--output`.
+
+`trace` flags: `--summary`. Target is `last`, a run id, or a JSONL path.
+
+`workflow` subcommands: `check`, `list` (alias `ls`), `diff`, `promote`. `list` accepts `--format text|json` and `--workspace`. `diff` and `promote` accept `--workspace`. `promote` also accepts `--yes` and `--no-diff`.
+
+`spec` flag: `--format json|md`.
+
+## Drafts and permissions
+
+```bash
+lazyhand grants apply [dir] --from-events <jsonl>
+lazyhand grants apply [dir] --from-events <jsonl> --dry-run
+lazyhand grants apply [dir] --from-events <jsonl> --mode overrides|manifest
+```
+
+## Remote
+
+| Command | Purpose |
+| --- | --- |
+| `lazyhand daemon` | Serve workflow roots over HTTP |
+| `lazyhand remote` | Call a running `lazyhand daemon` |
+
+`daemon` flags: `--config`, `--bind`.
+
+`remote` requires `--url`. Optional `--token` is a secret name. Subcommands: `health`, `workflows`, `runs`, `logs`, `cancel`, `approve`, `roots`. `approve` accepts `--outcome`, `--scope`, `--persist`, `--status`, and `--value`. `roots` subcommands: `list`, `add`, `remove`, `reload`. `roots add` accepts `--trust trusted|quarantined`.
+
+## Integrations
+
+| Command | Purpose |
+| --- | --- |
+| `lazyhand providers doctor` | Check configured model providers |
+| `lazyhand mcp lock [dir]` | Connect to workflow MCP servers and write `mcp.lock.json` |
+
+## Hidden helper
+
+`lazyhand init-lsp [dir]` writes LuaLS typings and schema files. Default builds hide it from top-level help. `lazyhand setup lsp` is the same writer.
+
+## Common examples
+
+```bash
+lazyhand init
+lazyhand new my-workflows
+cd my-workflows
+lazyhand check
+lazyhand test
+lazyhand run "check git status"
+lazyhand tui
+lazyhand workflow list
+lazyhand workflow diff my-draft
+lazyhand workflow promote my-draft
+lazyhand grants apply --from-events events.jsonl --dry-run
+lazyhand providers doctor
+lazyhand trace last --summary
+```
+
+## Environment
+
+| Variable | Role |
+| --- | --- |
+| `LAZYHAND_CONFIG_DIR` | Override the user config directory |
+| `LAZYHAND_DISABLE_KEYCHAIN` | Skip the OS keychain |
+| `LAZYHAND_DAEMON_TOKEN` | Default secret name for the daemon bearer token |
+| `OP_SERVICE_ACCOUNT_TOKEN` | Headless credential for the `op` CLI |
+
+A Lua error or uncaught capability error finishes the run with status `error`. `lazyhand run` prints that error, exits non-zero, and still writes `.lazyhand/last-trace.jsonl`. When a workspace `lazyhand.toml` is found, it also writes `runs/<run_id>.jsonl` under that workspace root.

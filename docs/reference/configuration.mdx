@@ -1,0 +1,113 @@
+---
+title: Configuration
+description: lazyhand.toml workspace settings and manifest.yaml fields from the committed JSON schemas.
+---
+
+Schemas live in `assets/schema/lazyhand.toml.schema.json` and `assets/schema/manifest.schema.json`. `lazyhand schema` prints the manifest schema. Unknown keys in `lazyhand.toml` are rejected.
+
+## lazyhand.toml
+
+User config is `$LAZYHAND_CONFIG_DIR/lazyhand.toml`, or the platform config directory plus `lazyhand/lazyhand.toml`. A workspace `lazyhand.toml` is discovered by walking up from the current directory.
+
+### `[workspace]`
+
+| Key | Meaning |
+| --- | --- |
+| `workflows` | Paths or single-segment `*` globs. Default `workflows/*` |
+| `promote_to` | Destination directory for `lazyhand workflow promote` |
+| `default` | Workflow name used from the project folder when no workflow is named |
+
+### `[defaults]`
+
+| Key | Meaning |
+| --- | --- |
+| `provider` | Default provider alias for `lazyhand new` |
+
+### `[providers.<alias>]`
+
+Required key: `kind` (`mock`, `systemone`, `ollama`, `openai_compat`, `grok_cli`). Optional keys: `model`, `base_url`, `api_key.secret`, `reasoning_effort`, `max_context_tokens`, `max_output_tokens`, `command`, `bin`.
+
+`api_key.secret` is a secret name, not the key.
+
+### `[approvals]`
+
+| Key | Meaning |
+| --- | --- |
+| `channel` | `terminal`, `deny`, or a path to an approval script |
+| `telegram.enabled` | Fan prompts out to Telegram |
+| `telegram.bot_token_secret` | Secret name. Defaults to `TELEGRAM_BOT_TOKEN` |
+| `telegram.allowed_chat_ids` | Required when Telegram is enabled |
+| `telegram.api_base_url` | Optional Bot API base URL |
+| `telegram.poll_timeout_secs` | Long-poll timeout, 0 through 50 |
+| `telegram.request_timeout` | HTTP timeout for each Bot API call |
+
+### `[secrets]`
+
+| Key | Meaning |
+| --- | --- |
+| `order` | Backend order: `env`, `1password`, `keychain`, `file` |
+| `onepassword.enabled` | Insert 1Password between env and keychain when `order` is omitted |
+| `onepassword.vault` | Vault for `op://<vault>/<name>/<field>` |
+| `onepassword.account` | Desktop account forwarded as `op --account` |
+| `onepassword.field` | Field name. Default `credential` |
+| `onepassword.op_bin` | `op` binary. Default `op` on `PATH` |
+| `onepassword.timeout` | Default `10s` |
+| `onepassword.cache_ttl` | Default `5m` |
+| `onepassword.refs` | Secret name to `op://` reference |
+
+### `[mcp.<name>]`
+
+Each server may set `command`, `args`, `env`, `url`, and `headers`. Env and header values can be strings or `{ secret = "NAME" }`.
+
+### `[daemon]`
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `bind` | `127.0.0.1:7420` | Listen address. Non-loopback requires auth methods |
+| `state_dir` | XDG state directory | Daemon state |
+| `roots` | directory of `lazyhand.toml` | `{ id, path }` workflow roots |
+| `max_concurrent_runs` | `4` | Running-run cap |
+| `shutdown_drain` | `30s` | Wait after SIGINT or SIGTERM |
+| `event_retention_runs` | `100` | Finished runs that keep an event log |
+| `auth.methods` | unset | Ordered authenticators. Built-in method is `bearer` |
+| `auth.bearer.token_secret` | required for bearer | Secret name resolved through the secret chain |
+
+## manifest.yaml
+
+Required keys: `schema` (`lazyhand/1`), `name`, `version`. Optional keys: `description`, `strict` (default `true`), `inputs`, `outputs`, `limits`, `grants`, `approvals`, `providers`, `secrets`, `mcp`.
+
+### Parameters
+
+Each input or output has `type` and may set `required`, `default`, `max_chars`, `sensitive`, and `description`.
+
+### Limits
+
+| Key | Default |
+| --- | --- |
+| `timeout` | `5m` |
+| `memory` | unset |
+| `folders.read` / `folders.write` | empty |
+| `hosts` | empty |
+| `limitRuntimeHosts` | `false` |
+| `max_output_bytes` | `10485760` |
+| `max_judge_calls` | `100` |
+| `max_agent_steps` | `32` |
+| `max_agent_tokens` | `32768` |
+| `max_context_tokens` | `8192` |
+| `max_output_tokens` | `32768` |
+
+Callers can only narrow agent budgets.
+
+### Grants
+
+Each grant requires `action`. Optional fields: `id`, `when`, `duration` (`once` or `ongoing`, default `ongoing`), `max_uses`.
+
+`when` keys: `program`, `dir`, `path_within`, `host`, `provider`, `secret`, `custom_name`, `target`, `prompt`, `server`, `tool`.
+
+### Approvals
+
+Manifest `approvals` may set `default_channel`, named `channels`, and `rules`. A `scripted` channel requires `script`. `--approve` still overrides the manifest channel.
+
+### Providers policy
+
+`providers.default` and `providers.allow` restrict which configured aliases a workflow may call.

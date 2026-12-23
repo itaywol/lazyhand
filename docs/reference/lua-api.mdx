@@ -1,0 +1,77 @@
+---
+title: Lua API
+description: Workflow Lua globals, capabilities, drafts, MCP, and the lazyhand.test helper.
+---
+
+Workflows run in an embedded Lua runtime (Lua 5.5 by default). Typings live in `assets/lua/lazyhand.d.lua`. The test helper is `assets/lua/lazyhand/test.lua`. The `lazyhand-lua(7)` man page is in `docs/man/lazyhand-lua.7`. `lazyhand spec` prints the version-locked API spec.
+
+## Entrypoint
+
+```lua
+function workflow.main(inputs)
+  return { result = inputs.task }
+end
+```
+
+`workflow.config(overrides)` can narrow limits and providers for the run. `workflow.run(target, inputs, opts)` starts a child workflow. Child execution failures raise a `LazyhandError` with `kind = "child_failed"`. Setup denials return a result table.
+
+## Host capabilities
+
+| API | Grant | Notes |
+| --- | --- | --- |
+| `fs.read`, `fs.write`, `fs.list`, `fs.exists` | `fs.read` / `fs.write` | Paths are policy-checked |
+| `shell.run { program, args, cwd, env, timeout }` | `shell.run` | Returns `exit_code`, `stdout`, `stderr` |
+| `http.request { method, url, headers, body, timeout }` | `http.request` | Hosts are limited by the manifest |
+| `judge { prompt, inputs, provider }` | `judge.call` | Structured answers from a prompt file |
+| `agent.run(prompt_id, opts)` | tools in `allow`, not `agent.run` itself | Tool-calling agent over `prompts/<prompt_id>.md` |
+| `secrets.ref`, `secrets.bearer` | `secret.use` | Secret values stay redacted |
+| `mcp.call`, `mcp.list`, `mcp.search` | `mcp.*` | Allowlisted MCP tools |
+| `introspect.run`, `introspect.spec`, `introspect.workspace`, `introspect.policy` | `introspect` or the specific method | No secret values |
+| `drafts.write`, `drafts.check`, `drafts.test` | matching `drafts.*` grant | Drafts live under `_drafts/` |
+
+`input.ask` does not require a grant. It accepts `text` (default), `confirm`, or `choice`. Status is `answered`, `cancelled`, `timeout`, or `unavailable`. `secret = true` hides text and registers it for redaction. A default is used without an interactive channel only with `fallback_default = true`.
+
+`permissions.request` asks for a grant. `permissions.propose` nominates a grant for end-of-run review.
+
+`json.encode`, `json.decode`, `json.validate`, `json.array`, `json.null`, and `json.is_null` are always available. `log.info`, `log.warn`, `log.error`, and `log.debug` write telemetry. `sensitive(value)` marks a value for redaction. `check.record(name, passed, details)` records a named check.
+
+## Steps
+
+```lua
+function workflow.main()
+  --- Choose a destination
+  --- Ask where to deliver the result.
+  --- @group Delivery
+  return step("choose_destination", function()
+    local reply = input.ask {
+      prompt = "Destination?", type = "choice", options = {"local", "archive"},
+      default = "local", fallback_default = true, timeout = "30s",
+    }
+    return { status = reply.status, destination = reply.value }
+  end)
+end
+```
+
+Place contiguous `---` lines immediately above the statement calling `step(id, fn)`. The first plain line labels the step, further lines describe it, and `@group` groups related steps.
+
+## Errors
+
+`pcall` around `fs`, `shell`, `http`, `judge`, `agent.run`, `workflow.run`, and `mcp.call` receives a table with `kind`, `message`, and optional `target`, `span_id`, `run_id`, and `detail`. `kind` is `denied`, `capability_error`, `child_failed`, `timeout`, `limit`, or `mcp.drift`. `tostring` on that table is `message`.
+
+## Tests
+
+```lua
+local t = require("lazyhand.test")
+
+t.test("runs the task", function()
+  t.mock.input("local")
+  local outputs = t.run({ task = "check git status" })
+  t.expect(outputs).not_nil()
+end)
+```
+
+Mocks include `t.mock.judge`, `t.mock.shell`, `t.mock.http`, `t.mock.workflow`, `t.mock.agent`, `t.mock.introspect`, `t.mock.drafts`, `t.mock.mcp`, `t.mock.approvals`, `t.mock.input`, and `t.mock.allow_real`. Expectations include `equals`, `not_equals`, `contains`, `is_true`, `is_false`, `is_nil`, `not_nil`, and `fails_with`.
+
+`t.run` executes `workflow.main`. `t.calls` counts capability calls. `t.spans(name)` returns matching spans from the last run. `t.fixture(rel_path)` reads a fixture file.
+
+In Lua tests, queue `input.ask` responses with `t.mock.input("local")` or `t.mock.input({"local", false, {status = "cancelled"}})`.

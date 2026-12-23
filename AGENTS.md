@@ -19,7 +19,7 @@ Guidance for coding agents working in this repo. Humans: see [CONTRIBUTING.md](.
 - `examples/templates` — symlink to `crates/lazyhand-cli/templates`
 - `assets/lua/lazyhand.d.lua` — LuaLS typings; `assets/lua/lazyhand/test.lua` — `require("lazyhand.test")`
 - `assets/schema/manifest.schema.json`, `assets/schema/lazyhand.toml.schema.json` — schemas copied by `init`, `new`, `init-lsp`, and `setup`
-- `docs/reference.md`, `docs/man/` — CLI, workspace, and Lua API docs; `docs/releasing.md` — release process
+- `docs/docs.json` and `docs/**/*.mdx` — Docs7 / Mintlify documentation; `docs/man/` — CLI and Lua man pages
 - `assets/brand/` — README banners and Braille mascot frames used by the CLI (`crates/lazyhand-cli/src/brand.rs`)
 - `flake.nix` — Nix package, app, overlay, package check, and dev shell (`nix build`, `nix flake check`, `nix develop`); NixOS and Home Manager modules live in `nix/modules/`
 - `scripts/install.sh`, `scripts/install.ps1` — release installers
@@ -57,7 +57,7 @@ nix flake check
 - Templates: edit `crates/lazyhand-cli/templates/<name>/` and the matching `include_str!` lists in `src/commands/new.rs`. Workflow files live under `workflows/root/`; `lazyhand.toml`, `.gitignore`, and `README.md` stay at the template root. The default template is `self-evolving-workflow`.
 - Manifest schema: keep `assets/schema/manifest.schema.json` in sync with `generate_manifest_schema()` (`committed_manifest_schema_matches_generator`).
 - Lua API: update `assets/lua/lazyhand.d.lua` with capability changes.
-- User-facing CLI or Lua behavior: update `docs/reference.md` and the matching man page in `docs/man/`.
+- User-facing CLI or Lua behavior: update the matching `docs/**/*.mdx` page and the matching man page in `docs/man/`.
 - New backends, channels, capabilities, or transports: implement the matching trait in [Architecture](#architecture). Do not add a parallel registry in the CLI or TUI.
 
 ## Architecture

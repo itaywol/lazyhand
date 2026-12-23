@@ -1,0 +1,71 @@
+---
+title: Quickstart
+description: Go from a fresh install to a checked, tested workflow and the interactive TUI.
+---
+
+## Configure this machine
+
+```bash
+lazyhand init
+lazyhand init --show
+lazyhand init --non-interactive --provider openai --key-stdin
+```
+
+`lazyhand init` writes the user config, stores the provider API key, and runs the same live check as `lazyhand providers doctor`. `--show` prints which backend holds each key and never prints secret values. Pass a key with `--key-stdin` or an environment variable. Secrets are never accepted as command-line arguments.
+
+API presets are `openai`, `openrouter`, `openai-compat`, and `ollama`. Ollama does not need a key.
+
+## Create a project
+
+```bash
+lazyhand new my-workflows
+cd my-workflows
+```
+
+`lazyhand new` writes a project from a built-in template. The default template is `self-evolving-workflow`. The workflow lives under `workflows/<name>/`, named from the project directory. `new` then runs offline `check` and `test`.
+
+Other templates include `agent`, `judge`, `router`, `pipeline`, `approval-gate`, `map-reduce`, `diff-watch`, `critic-loop`, `plan-execute-verify`, `best-of-n`, `council`, `guardrail`, `bare`, and `daemon`. `--template daemon` adds a loopback `[daemon]` block.
+
+`--provider` selects the alias written to the workflow. Without that flag, `new` reads `[defaults].provider` and falls back to `ollama`. `--no-lsp` skips LuaLS typings and schema files.
+
+## Check, test, and run
+
+```bash
+lazyhand check
+lazyhand test
+lazyhand run "check git status"
+```
+
+The default workflow declares a single `task` input, so a positional value fills that input. Use `--input name=value` when a workflow has more than one input.
+
+On a terminal, `lazyhand run` with no supplied inputs opens the interactive view. `--no-tui` keeps the line-oriented runner.
+
+## Open the TUI
+
+```bash
+lazyhand tui
+```
+
+Bare `lazyhand` on a terminal also opens the TUI when the `tui` feature is compiled in. Opening the TUI does not create files. **Ctrl-P** or **?** opens the command palette.
+
+<Steps>
+  <Step title="Validate">
+    `lazyhand check` validates `manifest.yaml`, prompts, `require()` modules, and Lua syntax.
+  </Step>
+  <Step title="Test">
+    `lazyhand test` runs `tests/*.test.lua` with mocked capabilities.
+  </Step>
+  <Step title="Browse">
+    `lazyhand tui` lists workspace members, drafts, graphs, and recorded runs.
+  </Step>
+</Steps>
+
+## Useful follow-ups
+
+```bash
+lazyhand providers doctor
+lazyhand workflow list
+lazyhand trace last --summary
+```
+
+See the [TUI guide](/guides/tui) for keyboard shortcuts, and the [CLI reference](/reference/cli) for the full command tree.

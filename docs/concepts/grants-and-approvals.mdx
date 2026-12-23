@@ -1,0 +1,92 @@
+---
+title: Grants and approvals
+description: Capability grants, grants apply --dry-run, approval channels, and Telegram prompts.
+---
+
+Lazyhand denies host actions unless a grant, an approval, or a saved override allows them. The TUI replaces terminal prompts. It does not replace policy.
+
+## Grants
+
+A grant names an action and optional `when` constraints:
+
+```yaml
+grants:
+  - action: fs.read
+    when: { path_within: ["./"] }
+  - action: shell.run
+    when: { program: ["git"] }
+  - action: judge.call
+    when: { provider: ["ollama"] }
+```
+
+Actions include `fs.read`, `fs.write`, `shell.run`, `http.request`, `judge.call`, `secret.use`, `strict.disable`, `workflow.run`, `introspect.*`, `drafts.write`, `drafts.check`, `drafts.test`, `mcp.call`, `mcp.list`, `mcp.search`, and `custom`. `introspect` and `mcp` grant every method in that family.
+
+`duration` is `once` or `ongoing`. `max_uses` caps how many times a grant can fire.
+
+Lua can request or propose grants:
+
+- `permissions.request` asks for a one-shot or run-scoped grant
+- `permissions.propose` nominates a grant for end-of-run review and does not grant the action
+
+## Apply recorded grants
+
+```bash
+lazyhand grants apply [dir] --from-events <jsonl>
+lazyhand grants apply [dir] --from-events <jsonl> --dry-run
+lazyhand grants apply [dir] --from-events <jsonl> --mode manifest
+```
+
+`grants apply` writes `grant.proposed` events into `overrides/` by default, or appends `manifest.yaml` with `--mode manifest`. `--dry-run` prints the grants and target path without writing. If the log has no `grant.proposed` events, the command reports that and exits successfully.
+
+## Approval channels
+
+`lazyhand run` picks an approval channel in this order:
+
+1. `--approve deny|allow|terminal|<script>` wins, including when there is no TTY.
+2. Otherwise `[approvals].channel` in `lazyhand.toml`: `terminal`, `deny`, or a script path.
+3. Otherwise the workflow manifest's `approvals.channels`.
+
+`lazyhand new` writes `channel = "terminal"`. `terminal` prompts when both stdin and stdout are terminals. With no TTY the run prints one line and denies.
+
+In the TUI, **y** approves once, **a** approves for this run, and **n** denies. When available, **o** or **m** approves for the run and saves a grant to `overrides/` or `manifest.yaml` on completion.
+
+A scripted channel loads a YAML or JSON file:
+
+```yaml
+default: denied
+rules:
+  - action: shell.run
+    target_glob: echo
+    outcome: approved
+```
+
+The first matching rule wins. `default` applies when nothing matches (`approved`, `denied`, `timeout`, or `unavailable`).
+
+## Telegram
+
+`[approvals.telegram]` is optional and off unless `enabled = true`. It fans the same prompt out to a Telegram bot and to the terminal or TUI. The first answer wins.
+
+```toml
+[secrets.onepassword]
+enabled = true
+vault = "Example"
+account = "example.1password.com"
+
+[secrets.onepassword.refs]
+TELEGRAM_BOT_TOKEN = "op://Example/Telegram/credential"
+
+[approvals.telegram]
+enabled = true
+bot_token_secret = "TELEGRAM_BOT_TOKEN"
+allowed_chat_ids = [123456789]
+```
+
+`bot_token_secret` is a secret name, not the token. `allowed_chat_ids` is required when Telegram is enabled. The bot long-polls `getUpdates` and does not listen on an inbound port.
+
+Telegram is attached only for a terminal channel. `--approve`, `channel = "deny"`, and a script channel stay on that one channel. A resolved prompt records `source` as the answering channel, such as `telegram`, `terminal`, or `tui`.
+
+A build without the `telegram` feature still reads `[approvals.telegram]`. If that table sets `enabled = true`, the run exits with `Telegram approvals are not compiled into this lazyhand build`.
+
+<Note>
+  When a daemon uses `[approvals].channel = "terminal"` and no remote approval channel is configured, startup warns that prompts wait on `POST /v1/approvals/{request_id}` until they time out. Enable Telegram if a remote operator should answer those prompts.
+</Note>

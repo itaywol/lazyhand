@@ -374,7 +374,7 @@ in
       after = [ "network.target" ];
       wants = [ "network.target" ];
       path = [ cfg.package ] ++ cfg.extraPackages;
-      unitConfig.Documentation = "https://github.com/itaywol/lazyhand/blob/main/docs/nix.md";
+      unitConfig.Documentation = "https://github.com/itaywol/lazyhand/blob/main/docs/guides/nix.mdx";
       serviceConfig = {
         ExecStart = "${lib.getExe' cfg.package "lazyhand"} daemon --config /etc/lazyhand/lazyhand.toml";
         WorkingDirectory = cfg.stateDir;

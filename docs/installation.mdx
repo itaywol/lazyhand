@@ -1,0 +1,103 @@
+---
+title: Installation
+description: Install Lazyhand from the shell installer, Homebrew, Cargo, Linux packages, Nix, or Docker.
+---
+
+Release binaries and `cargo install` include every command. Optional Cargo features for a smaller build are listed below.
+
+## Shell and PowerShell
+
+macOS and Linux:
+
+```bash
+curl -fsSL https://lazyhand.ai/install.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://lazyhand.ai/install.ps1 | iex
+```
+
+The installers download a GitHub Release archive, verify `SHA256SUMS`, and install into `~/.local/bin` unless `LAZYHAND_INSTALL_DIR` is set. Pin a tag with `LAZYHAND_VERSION` (with or without a leading `v`). Set `GITHUB_TOKEN` when the repository is private or to avoid GitHub API rate limits. The token is never printed.
+
+Supported Unix targets are `x86_64` and `aarch64` on Linux (musl) and macOS. The Windows installer currently supports `x86_64-pc-windows-msvc`.
+
+## Homebrew
+
+```bash
+brew install itaywol/tap/lazyhand
+```
+
+The tap is updated on non-prerelease tags when `HOMEBREW_TAP_GITHUB_TOKEN` is set.
+
+## Cargo and cargo-binstall
+
+```bash
+cargo binstall lazyhand-cli
+cargo install lazyhand-cli
+```
+
+`cargo-binstall` uses the GitHub Release archives. Linux GNU hosts are redirected to the musl archives.
+
+## Debian, Ubuntu, Fedora, and RHEL
+
+Install the matching package from [GitHub Releases](https://github.com/itaywol/lazyhand/releases):
+
+- Debian/Ubuntu: `.deb` (`amd64` or `arm64`)
+- Fedora/RHEL: `.rpm` (`x86_64` or `aarch64`)
+
+Linux packages are built with nFPM from `packaging/nfpm.yaml`.
+
+## Nix
+
+```bash
+nix run https://github.com/itaywol/lazyhand/archive/main.tar.gz
+nix profile add https://github.com/itaywol/lazyhand/archive/main.tar.gz
+```
+
+The repository uses SHA-256 git objects, which the `github:` flake fetcher rejects. Use the archive URL, or `archive/refs/tags/<tag>.tar.gz` to pin a release.
+
+Prebuilt binaries for `x86_64-linux`, `aarch64-linux`, and `aarch64-darwin` are pushed to [lazyhand.cachix.org](https://lazyhand.cachix.org). NixOS and Home Manager modules are documented in the [Nix guide](/guides/nix).
+
+## Docker
+
+```bash
+docker run --rm -it ghcr.io/itaywol/lazyhand --help
+docker run --rm -it -v "$PWD:/workspace" ghcr.io/itaywol/lazyhand check
+```
+
+The image is built from `packaging/docker/Dockerfile` on `debian:trixie-slim` for `linux/amd64` and `linux/arm64`. It runs as UID 10001. The working directory is `/workspace`. User config is written under `/home/lazyhand/.config/lazyhand`.
+
+## Other package managers
+
+Scoop, AUR, WinGet, Chocolatey, aqua/mise, and llm-agents.nix manifests are rendered on release. See [packaging/README.md](https://github.com/itaywol/lazyhand/blob/main/packaging/README.md).
+
+## Build features
+
+`cargo build`, `cargo install`, the default Nix package (`#lazyhand`), and the release binaries use the default features: `lua55`, `tui`, `setup`, `repl`, `daemon`, `remote`, `telegram`, and `onepassword`. The NixOS and Home Manager modules default to `#lazyhand-managed`, which keeps those features except `setup`.
+
+```bash
+cargo build -p lazyhand-cli --no-default-features --features lua55
+cargo build -p lazyhand-cli --no-default-features --features lua55,tui
+cargo build -p lazyhand-cli --no-default-features --features lua55,setup,repl
+cargo build -p lazyhand-cli --no-default-features --features lua55,telegram,onepassword
+```
+
+Use `lua54` instead of `lua55` for the Lua 5.4 runtime. Do not enable both.
+
+| Feature | What it includes |
+| --- | --- |
+| `tui` | `lazyhand tui`, the interactive view of `lazyhand run`, and bare `lazyhand` opening the workspace on a terminal |
+| `setup` | `lazyhand setup` and `lazyhand init` |
+| `repl` | `lazyhand repl` |
+| `daemon` | `lazyhand daemon` |
+| `remote` | `lazyhand remote`, `lazyhand run --remote`, and `lazyhand tui --connect` |
+| `telegram` | Telegram approval and input prompts |
+| `onepassword` | The 1Password `op` secret backend |
+
+`check`, `test`, `run`, `graph`, `trace`, `providers`, `completions`, `new`, `init-lsp`, `workflow`, `grants`, `mcp`, `spec`, and `schema` stay in every build. Compiled-out commands stay hidden from `--help`. Invoking one exits with an error such as `init is not included in this build (rebuild with --features setup)`.
+
+<Tip>
+  After install, run `lazyhand --version` and continue with the [quickstart](/quickstart).
+</Tip>
