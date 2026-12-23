@@ -44,10 +44,10 @@ jobs:
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
       # Consumers fetch the GitHub tarball (the github: fetcher rejects SHA-256 revs).
       # Checking and building that same tarball yields the store paths they look up.
-      # The check builds the package and verifies completions, man pages, and
-      # $out/share/lazyhand. On main, the build below is a store hit and is what
-      # Cachix publishes. Pull requests only run the check, so they do not need
-      # the cache token and do not publish.
+      # The check builds cargoArtifacts plus both packages and verifies completions,
+      # man pages, and $out/share/lazyhand. On main, the builds below are store
+      # hits and are what Cachix publishes (including shared cargoArtifacts).
+      # Pull requests use read-only Cachix (no authToken) and do not publish.
       - name: Check flake
         run: nix flake check --print-build-logs "https://github.com/${GITHUB_REPOSITORY}/archive/${GITHUB_SHA}.tar.gz"
       - name: Build
@@ -61,5 +61,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
+        with:
+          name: lazyhand
       - name: Check flake
         run: nix flake check --print-build-logs "https://github.com/${GITHUB_REPOSITORY}/archive/${GITHUB_SHA}.tar.gz"

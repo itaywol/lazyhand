@@ -9,6 +9,7 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     nixpkgs-darwin.url = "github:NixOS/nixpkgs/nixpkgs-26.05-darwin";
+    crane.url = "github:ipetkov/crane";
   };
 
   outputs =
@@ -16,6 +17,7 @@
       self,
       nixpkgs,
       nixpkgs-darwin,
+      crane,
     }:
     let
       systems = [
@@ -39,6 +41,54 @@
         let
           pkgs = pkgsFor system;
           inherit (pkgs) lib stdenv;
+          craneLib = crane.mkLib pkgs;
+
+          # Cargo/Rust sources plus every non-Rust asset read by include_str! or
+          # postInstall. Editing docs/, README, nix/, nixos/, or .github/ must
+          # not bust the Rust derivation hashes.
+          src = lib.fileset.toSource {
+            root = ./.;
+            fileset = lib.fileset.unions [
+              ./Cargo.toml
+              ./Cargo.lock
+              ./rust-toolchain.toml
+              ./crates
+              ./lua
+              ./schema
+              ./assets
+              ./docs/man
+            ];
+          };
+
+          commonArgs = {
+            inherit src version;
+            pname = "lazyhand";
+            strictDeps = true;
+
+            nativeBuildInputs = [
+              pkgs.pkg-config
+              pkgs.installShellFiles
+            ];
+            buildInputs = [ pkgs.aws-lc ];
+
+            # Git dep (teloxide) must vendor offline during the Nix build.
+            # Crane keys outputHashes by the Cargo.lock `source` URL.
+            outputHashes = {
+              "git+https://github.com/teloxide/teloxide?rev=85a3a62bcd5c893d20ded768f6a0e0205e16f6d9#85a3a62bcd5c893d20ded768f6a0e0205e16f6d9" =
+                "sha256-gb96ovQJHA7DSuaTUnzcKb/HxJNpAHauxf60TfB8eFw=";
+            };
+          };
+
+          # Default-feature deps cover both `lazyhand` and `lazyhand-managed`
+          # (managed is default minus `setup` / cliclack).
+          cargoArtifacts = craneLib.buildDepsOnly (
+            commonArgs
+            // {
+              cargoExtraArgs = "--locked --package lazyhand-cli";
+              doCheck = false;
+            }
+          );
+
           # Callers select Cargo features with:
           #   lazyhand.override { buildNoDefaultFeatures = true; buildFeatures = [ "lua54" ]; }
           # The same parameters cover later sets such as minimal and daemon builds.
@@ -55,76 +105,58 @@
                 else
                   "Lua 5.5";
               luaRuntimeVersionJson = builtins.toJSON luaRuntimeVersion;
+              featureArgs =
+                lib.optionalString buildNoDefaultFeatures " --no-default-features"
+                + lib.optionalString (buildFeatures != [ ]) (
+                  " --features " + lib.concatStringsSep "," buildFeatures
+                );
             in
-            pkgs.rustPlatform.buildRustPackage {
-              pname = "lazyhand";
-              inherit version buildNoDefaultFeatures buildFeatures;
+            craneLib.buildPackage (
+              commonArgs
+              // {
+                inherit cargoArtifacts;
+                cargoExtraArgs = "--locked --package lazyhand-cli" + featureArgs;
+                # Unit tests run in ci.yml with rust-cache; keep Nix focused on
+                # packaging and the package-contents / module checks.
+                doCheck = false;
 
-              src = lib.cleanSource ./.;
+                postInstall =
+                  ''
+                    installManPage docs/man/lazyhand.1 docs/man/lazyhand-lua.7
 
-              cargoLock = {
-                lockFile = ./Cargo.lock;
-                outputHashes = {
-                  "teloxide-core-0.13.0" = "sha256-gb96ovQJHA7DSuaTUnzcKb/HxJNpAHauxf60TfB8eFw=";
+                    mkdir -p \
+                      "$out/share/lazyhand/lua/lazyhand" \
+                      "$out/share/lazyhand/schemas"
+                    install -m 644 lua/lazyhand.d.lua "$out/share/lazyhand/lua/lazyhand.d.lua"
+                    install -m 644 lua/lazyhand/test.lua "$out/share/lazyhand/lua/lazyhand/test.lua"
+                    install -m 644 schema/manifest.schema.json "$out/share/lazyhand/schemas/manifest.schema.json"
+                    install -m 644 schema/lazyhand.toml.schema.json "$out/share/lazyhand/schemas/lazyhand.toml.schema.json"
+
+                    cat > "$out/share/lazyhand/luarc.json" <<EOF
+                    {
+                      "Lua.runtime.version": ${luaRuntimeVersionJson},
+                      "Lua.workspace.library": [
+                        "$out/share/lazyhand/lua"
+                      ]
+                    }
+                    EOF
+                  ''
+                  + lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
+                    installShellCompletion --cmd lazyhand \
+                      --bash <($out/bin/lazyhand completions bash) \
+                      --zsh <($out/bin/lazyhand completions zsh) \
+                      --fish <($out/bin/lazyhand completions fish)
+                  '';
+
+                meta = {
+                  description = "Composable, self-evolving agentic workflows powered by an embedded Lua workflow runtime";
+                  homepage = "https://lazyhand.ai";
+                  license = lib.licenses.asl20;
+                  mainProgram = "lazyhand";
+                  platforms = systems;
                 };
-              };
-
-              cargoBuildFlags = [
-                "--package"
-                "lazyhand-cli"
-              ];
-              cargoTestFlags = [ "--workspace" ];
-
-              nativeBuildInputs = [
-                pkgs.pkg-config
-                pkgs.installShellFiles
-              ];
-              nativeCheckInputs = [
-                pkgs.python3
-                pkgs.cacert
-              ];
-              buildInputs = [ pkgs.aws-lc ];
-
-              preCheck = ''
-                export SSL_CERT_FILE="${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
-              '';
-
-              postInstall =
-                ''
-                  installManPage docs/man/lazyhand.1 docs/man/lazyhand-lua.7
-
-                  mkdir -p \
-                    "$out/share/lazyhand/lua/lazyhand" \
-                    "$out/share/lazyhand/schemas"
-                  install -m 644 lua/lazyhand.d.lua "$out/share/lazyhand/lua/lazyhand.d.lua"
-                  install -m 644 lua/lazyhand/test.lua "$out/share/lazyhand/lua/lazyhand/test.lua"
-                  install -m 644 schema/manifest.schema.json "$out/share/lazyhand/schemas/manifest.schema.json"
-                  install -m 644 schema/lazyhand.toml.schema.json "$out/share/lazyhand/schemas/lazyhand.toml.schema.json"
-
-                  cat > "$out/share/lazyhand/luarc.json" <<EOF
-                  {
-                    "Lua.runtime.version": ${luaRuntimeVersionJson},
-                    "Lua.workspace.library": [
-                      "$out/share/lazyhand/lua"
-                    ]
-                  }
-                  EOF
-                ''
-                + lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
-                  installShellCompletion --cmd lazyhand \
-                    --bash <($out/bin/lazyhand completions bash) \
-                    --zsh <($out/bin/lazyhand completions zsh) \
-                    --fish <($out/bin/lazyhand completions fish)
-                '';
-
-              meta = {
-                description = "Composable, self-evolving agentic workflows powered by an embedded Lua workflow runtime";
-                homepage = "https://lazyhand.ai";
-                license = lib.licenses.asl20;
-                mainProgram = "lazyhand";
-                platforms = systems;
-              };
-            }
+              }
+            )
           ) { };
           lazyhand-managed = lazyhand.override {
             buildNoDefaultFeatures = true;
