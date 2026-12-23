@@ -28,6 +28,7 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     let sheet = app
         .prompt()
         .map(|p| p.sheet(width))
+        .or_else(|| app.form().map(|form| form.sheet(width)))
         .or_else(|| app.picker().map(|p| p.sheet(app, width)))
         .or_else(|| {
             inspecting
@@ -93,6 +94,7 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
         let mut auto = panes::Viewport::default();
         let scroll = match &mut app.overlay {
             Some(super::app::Overlay::Prompt(prompt)) => &mut prompt.scroll,
+            Some(super::app::Overlay::Form(form)) => &mut form.scroll,
             Some(super::app::Overlay::Node(scroll)) => scroll,
             _ => &mut auto,
         };
@@ -117,7 +119,7 @@ fn hints(app: &App, width: u16, prompt_scrollable: bool) -> Paragraph<'static> {
             .fg(ATTENTION)
             .wrap(Wrap { trim: false });
     }
-    let prompt = app.prompt().is_some();
+    let prompt = app.prompt().is_some() || app.form().is_some();
     let mut line = Line::default();
     if let Some(live) = &app.live {
         line.spans.push(if live.owned {

@@ -77,6 +77,39 @@ pub(crate) fn run_check_once(dir: &Path) -> CheckSummary {
     }
 }
 
+#[cfg(feature = "tui")]
+pub(crate) fn format_check_summary(dir: &Path, summary: &CheckSummary, show_time: bool) -> String {
+    let mut out = String::new();
+    if let Some(err) = &summary.load_error {
+        out.push_str(&format!("error: {err}\n"));
+    }
+    for d in &summary.diagnostics {
+        out.push_str(&format!("{d}\n"));
+    }
+
+    let time_prefix = if show_time {
+        format!("[{}] ", Local::now().format("%H:%M:%S"))
+    } else {
+        String::new()
+    };
+
+    if summary.is_ok() {
+        out.push_str(&format!(
+            "{time_prefix}check `{}`: OK (0 errors, {} warnings)\n",
+            dir.display(),
+            summary.warnings
+        ));
+    } else {
+        out.push_str(&format!(
+            "{time_prefix}check `{}`: FAILED ({} errors, {} warnings)\n",
+            dir.display(),
+            summary.errors,
+            summary.warnings
+        ));
+    }
+    out
+}
+
 pub(crate) fn print_check_summary(dir: &Path, summary: &CheckSummary, show_time: bool) {
     if let Some(err) = &summary.load_error {
         eprintln!("error: {err}");
@@ -105,6 +138,21 @@ pub(crate) fn print_check_summary(dir: &Path, summary: &CheckSummary, show_time:
             summary.warnings
         );
     }
+}
+
+#[cfg(feature = "tui")]
+pub(crate) fn check_targets(dirs: &[PathBuf]) -> (bool, String) {
+    let mut ok = true;
+    let mut out = String::new();
+    for dir in dirs {
+        let summary = run_check_once(dir);
+        ok &= summary.is_ok();
+        out.push_str(&format_check_summary(dir, &summary, false));
+        if dirs.len() > 1 {
+            out.push('\n');
+        }
+    }
+    (ok, out)
 }
 
 pub(crate) async fn execute(args: CheckArgs) -> Result<ExitCode> {

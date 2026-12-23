@@ -4,10 +4,11 @@ use lazyhand_telemetry::read_events;
 
 use super::super::{
     catalog::{self, Catalog},
+    commands::COMMANDS,
     drafts,
     keymap::{self, Action},
     layout::Focus,
-    modals::Menu,
+    modals::{Menu, PaletteEntry},
     next,
     panes::{Document, Viewport},
 };
@@ -18,6 +19,8 @@ impl App {
     pub(in super::super) fn paste(&mut self, text: &str) {
         if let Some(prompt) = self.prompt_mut() {
             prompt.paste(text);
+        } else if let Some(form) = self.form_mut() {
+            form.paste(text);
         } else if self.picker().is_none()
             && let Some(editor) = self.inputs.editor()
         {
@@ -86,6 +89,19 @@ impl App {
                     return Ok(Effect::None);
                 }
             },
+            Some(Overlay::Form(mut form)) => {
+                if action == Back {
+                    return Ok(Effect::None);
+                }
+                if form.handle(action) {
+                    if let Err(err) = self.submit_form(form) {
+                        self.notice = format!("{err:#}");
+                    }
+                } else {
+                    self.overlay = Some(Overlay::Form(form));
+                }
+                return Ok(Effect::None);
+            }
             overlay => {
                 self.overlay = overlay;
             }
@@ -138,9 +154,27 @@ impl App {
             Back if self.view.replay => self.select(self.catalog().index),
             Back => self.view.focus = Focus::Browse,
             Commands => {
-                let mut commands = keymap::bindings(self);
-                commands.retain(|b| b.action != Commands);
-                self.show(Menu::Commands(commands));
+                let mut entries: Vec<_> = COMMANDS
+                    .iter()
+                    .map(|command| PaletteEntry {
+                        shortcut: "cli".into(),
+                        name: command.name.into(),
+                        label: command.label.into(),
+                        action: command.action,
+                    })
+                    .collect();
+                entries.extend(
+                    keymap::bindings(self)
+                        .into_iter()
+                        .filter(|binding| binding.action != Commands)
+                        .map(|binding| PaletteEntry {
+                            shortcut: binding.shortcut(),
+                            name: String::new(),
+                            label: binding.label.into(),
+                            action: binding.action,
+                        }),
+                );
+                self.show(Menu::Commands(entries));
             }
             FocusNext | FocusPrevious => self.view.cycle(action == FocusNext, self.live.is_some()),
             Zoom => self.view.toggle_zoom(),
@@ -180,23 +214,38 @@ impl App {
             }
             Collapse(collapsed) => self.set_group_collapsed(collapsed),
             Reload => self.reload()?,
+            Check | Test | New | Doctor | AddWorkspace => self.run_command(action)?,
             Workspaces | Promote | Discard | EditFile | Target | Review | Inspector | History
             | Run
                 if self.catalog().items.is_empty() =>
             {
-                self.notice =
-                    "No workflow loaded · create one with lazyhand new <name>, or open a workspace"
-                        .into();
+                if matches!(action, Review | Promote) {
+                    self.run_command(action)?;
+                } else {
+                    self.notice =
+                        "No workflow loaded · create one with new / Ctrl+P, or open a workspace"
+                            .into();
+                }
             }
             Workspaces => {
                 let mut picker = super::Picker::new(Menu::Workspaces);
                 picker.choice = self.flat_index();
                 self.overlay = Some(Overlay::Picker(picker));
             }
-            Promote | Discard if self.catalog().selected()?.draft => {
-                self.show(Menu::Confirm {
-                    promote: action == Promote,
-                });
+            Promote if self.catalog().selected()?.draft => {
+                if self.reviewed.is_none() && self.doc().and_then(Document::review).is_none() {
+                    self.run_command(Action::Promote)?;
+                } else {
+                    if let Some(review) = self.doc().and_then(Document::review).cloned()
+                        && let Ok(item) = self.catalog().selected()
+                    {
+                        self.reviewed = Some((item.dir.clone(), review));
+                    }
+                    self.show(Menu::Confirm { promote: true });
+                }
+            }
+            Discard if self.catalog().selected()?.draft => {
+                self.show(Menu::Confirm { promote: false });
             }
             EditFile => self.show(Menu::Edit),
             Target => {
@@ -206,21 +255,7 @@ impl App {
                 ensure!(!other.is_empty(), "No other workspace workflows");
                 self.show(Menu::Actions(other));
             }
-            Review => {
-                let item = self.catalog().selected()?;
-                ensure!(item.draft, "Select a draft to review");
-                let ws = self
-                    .catalog()
-                    .workspace
-                    .clone()
-                    .context("not a workspace")?;
-                let dir = item.dir.clone();
-                self.load(move || {
-                    Ok(Loaded::Document(Document::draft(drafts::review(
-                        &ws, &dir,
-                    )?)))
-                });
-            }
+            Review | Promote => self.run_command(action)?,
             Inspector | History => {
                 #[cfg(feature = "remote")]
                 if let Some(meta) = &self.catalog().selected()?.remote {
@@ -263,10 +298,12 @@ impl App {
     }
 
     fn choose(&mut self, menu: Menu, choice: usize) -> Result<Effect> {
+        if matches!(menu, Menu::Drafts { .. }) {
+            return self.choose_draft(menu, choice);
+        }
         if self.catalog().items.is_empty() {
             self.notice =
-                "No workflow loaded · create one with lazyhand new <name>, or open a workspace"
-                    .into();
+                "No workflow loaded · create one with new / Ctrl+P, or open a workspace".into();
             return Ok(Effect::None);
         }
         let item = self.catalog().selected()?;
@@ -347,11 +384,9 @@ impl App {
                     .context("not a workspace")?;
                 let dir = item.dir.clone();
                 if promote {
-                    let reviewed = self
-                        .doc()
-                        .and_then(Document::review)
-                        .context("review required")?
-                        .clone();
+                    let (reviewed_dir, reviewed) =
+                        self.reviewed.clone().context("review required")?;
+                    ensure!(reviewed_dir == dir, "review required");
                     self.load(move || {
                         ensure!(
                             drafts::review(&ws, &dir)? == reviewed,
@@ -366,7 +401,19 @@ impl App {
                 }
             }
             Menu::Commands(_) => unreachable!("commands are dispatched directly"),
+            Menu::Drafts { .. } => unreachable!("drafts are handled first"),
         }
+        Ok(Effect::None)
+    }
+
+    fn choose_draft(&mut self, menu: Menu, choice: usize) -> Result<Effect> {
+        let Menu::Drafts { promote, drafts } = menu else {
+            unreachable!("drafts menu");
+        };
+        let index = *drafts.get(choice).context("draft selection")?;
+        self.select(index);
+        self.pending_promote = promote;
+        self.run_command(Action::Review)?;
         Ok(Effect::None)
     }
 }

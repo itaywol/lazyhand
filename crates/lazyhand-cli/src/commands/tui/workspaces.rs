@@ -129,6 +129,50 @@ impl TuiArgs {
     }
 }
 
+pub(super) fn entry(
+    alias: Option<String>,
+    source: &str,
+    token: Option<String>,
+) -> Result<WorkspaceEntry> {
+    let source = source.trim();
+    ensure!(!source.is_empty(), "path or URL is required");
+    if let Some(alias) = &alias {
+        ensure!(
+            alias
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_')),
+            "alias must use letters, digits, `-`, or `_`"
+        );
+    }
+    let parsed = if source.starts_with("http://") || source.starts_with("https://") {
+        #[cfg(feature = "remote")]
+        {
+            Source::Remote {
+                url: crate::remote::normalize_base(source)?,
+                token,
+            }
+        }
+        #[cfg(not(feature = "remote"))]
+        {
+            let _ = token;
+            anyhow::bail!("remote workspaces are not included in this build");
+        }
+    } else {
+        ensure!(
+            token.is_none(),
+            "token secret applies only to a remote daemon URL"
+        );
+        let path = PathBuf::from(source);
+        ensure!(path.exists(), "cannot open {}", path.display());
+        Source::Local(path)
+    };
+    let alias = alias.unwrap_or_else(|| parsed.default_alias());
+    Ok(WorkspaceEntry {
+        alias,
+        source: parsed,
+    })
+}
+
 pub(super) fn open(entries: Vec<WorkspaceEntry>) -> Result<Vec<Catalog>> {
     #[cfg(feature = "remote")]
     let single = entries

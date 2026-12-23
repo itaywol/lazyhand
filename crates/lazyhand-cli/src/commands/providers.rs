@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::process::ExitCode;
 
 use anyhow::Result;
@@ -27,16 +28,16 @@ pub(crate) async fn execute(args: ProvidersArgs) -> Result<ExitCode> {
     }
 }
 
-async fn doctor() -> Result<ExitCode> {
-    let cwd = std::env::current_dir().ok();
+pub(crate) async fn doctor_report(cwd: Option<&Path>) -> Result<String> {
     let (cfg, loaded_paths) =
-        UserConfig::load_with_defaults(cwd.as_deref()).map_err(|e| anyhow::anyhow!(e))?;
+        UserConfig::load_with_defaults(cwd).map_err(|e| anyhow::anyhow!(e))?;
 
+    let mut out = String::new();
     if loaded_paths.is_empty() {
-        println!("Config: using built-in defaults (no lazyhand.toml found)");
+        out.push_str("Config: using built-in defaults (no lazyhand.toml found)\n");
     } else {
         for p in &loaded_paths {
-            println!("Config: {}", p.display());
+            out.push_str(&format!("Config: {}\n", p.display()));
         }
     }
 
@@ -50,40 +51,54 @@ async fn doctor() -> Result<ExitCode> {
         } else {
             "UNREACHABLE"
         };
-        println!("\n[{}] ({:?}) — {}", entry.alias, entry.kind, status);
+        out.push_str(&format!(
+            "\n[{}] ({:?}) — {}\n",
+            entry.alias, entry.kind, status
+        ));
         if let Some(url) = &entry.base_url {
-            println!("  base_url: {url}");
+            out.push_str(&format!("  base_url: {url}\n"));
         }
         if let Some(model) = &entry.model {
-            println!("  model:    {model}");
+            out.push_str(&format!("  model:    {model}\n"));
         }
         if let Some(sec_name) = &entry.api_key_secret {
             let present = entry.api_key_present.unwrap_or(false);
-            println!(
-                "  api_key:  secret `{sec_name}` ({})",
+            out.push_str(&format!(
+                "  api_key:  secret `{sec_name}` ({})\n",
                 if present { "present" } else { "MISSING" }
-            );
+            ));
         }
         if !entry.installed_models.is_empty() {
-            println!("  models:   {}", entry.installed_models.join(", "));
+            out.push_str(&format!(
+                "  models:   {}\n",
+                entry.installed_models.join(", ")
+            ));
         }
         for line in entry.detail.lines() {
-            println!("  detail:   {line}");
+            out.push_str(&format!("  detail:   {line}\n"));
         }
     }
-    print_onepassword_doctor().await?;
+    if let Some(extra) = onepassword_doctor_text().await? {
+        out.push('\n');
+        out.push_str(&extra);
+        if !extra.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    Ok(out)
+}
+
+async fn doctor() -> Result<ExitCode> {
+    let cwd = std::env::current_dir().ok();
+    print!("{}", doctor_report(cwd.as_deref()).await?);
     Ok(ExitCode::SUCCESS)
 }
 
-async fn print_onepassword_doctor() -> Result<()> {
+async fn onepassword_doctor_text() -> Result<Option<String>> {
     let cfg = load_secrets_config()?;
     if !cfg.uses_onepassword() {
-        return Ok(());
+        return Ok(None);
     }
     let report = diagnose_onepassword(&onepassword_provider_config(&cfg.onepassword)).await;
-    println!();
-    for line in report.lines() {
-        println!("{line}");
-    }
-    Ok(())
+    Ok(Some(report.lines().join("\n")))
 }

@@ -1,22 +1,23 @@
 use ratatui::prelude::*;
 
-use super::super::{
-    App,
-    catalog::Run,
-    editor::Editor,
-    keymap::{Action, Binding},
-    next,
-    theme::*,
-};
+use super::super::{App, catalog::Run, editor::Editor, keymap::Action, next, theme::*};
 use super::Sheet;
 
+pub(in super::super) struct PaletteEntry {
+    pub shortcut: String,
+    pub name: String,
+    pub label: String,
+    pub action: Action,
+}
+
 pub(in super::super) enum Menu {
-    Commands(Vec<Binding>),
+    Commands(Vec<PaletteEntry>),
     Workspaces,
     Edit,
     Actions(Vec<usize>),
     Inputs { runner: usize, names: Vec<String> },
     Runs(Vec<Run>),
+    Drafts { promote: bool, drafts: Vec<usize> },
     Confirm { promote: bool },
 }
 
@@ -35,19 +36,20 @@ impl Picker {
         }
     }
 
-    fn matches(&self) -> impl Iterator<Item = &Binding> {
+    fn matches(&self) -> impl Iterator<Item = &PaletteEntry> {
         let commands = match &self.menu {
             Menu::Commands(items) => items.as_slice(),
             _ => &[],
         };
         let query = self.query.as_str().to_lowercase();
-        commands
-            .iter()
-            .filter(move |b| b.label.to_lowercase().contains(&query))
+        commands.iter().filter(move |entry| {
+            entry.label.to_lowercase().contains(&query)
+                || entry.name.to_lowercase().contains(&query)
+        })
     }
 
     pub fn command(&self) -> Option<Action> {
-        self.matches().nth(self.choice).map(|b| b.action)
+        self.matches().nth(self.choice).map(|entry| entry.action)
     }
 
     pub fn navigate(&mut self, action: Action, item_count: usize) {
@@ -55,7 +57,7 @@ impl Picker {
             Menu::Commands(_) => self.matches().count(),
             Menu::Workspaces => item_count,
             Menu::Edit => 2,
-            Menu::Actions(items) => items.len(),
+            Menu::Actions(items) | Menu::Drafts { drafts: items, .. } => items.len(),
             Menu::Inputs { names, .. } => names.len(),
             Menu::Runs(runs) => runs.len(),
             Menu::Confirm { .. } => 0,
@@ -80,7 +82,13 @@ impl Picker {
                 (
                     format!("Commands  /  {query}"),
                     self.matches()
-                        .map(|b| format!("{:9} │ {}", b.shortcut(), b.label))
+                        .map(|entry| {
+                            if entry.name.is_empty() {
+                                format!("{:9} │ {}", entry.shortcut, entry.label)
+                            } else {
+                                format!("{:9} │ {:16} {}", entry.shortcut, entry.name, entry.label)
+                            }
+                        })
                         .collect(),
                 )
             }
@@ -125,6 +133,17 @@ impl Picker {
             Menu::Runs(runs) => (
                 "Replay a run".into(),
                 runs.iter().map(|r| r.label.clone()).collect(),
+            ),
+            Menu::Drafts { promote, drafts } => (
+                if *promote {
+                    "Promote a draft".into()
+                } else {
+                    "Review a draft".into()
+                },
+                drafts
+                    .iter()
+                    .map(|i| format!("◇ {}", catalog.items[*i].name))
+                    .collect(),
             ),
             Menu::Confirm { promote } => {
                 let action = if *promote {
