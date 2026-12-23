@@ -1,0 +1,89 @@
+---
+title: Workflows
+description: Workflow packages, manifest.yaml, workspace members, drafts, evolution, workflow diff, and workflow promote.
+---
+
+A **workflow** is a directory with `manifest.yaml` and `workflow.lua`. A **workspace** is a directory with `lazyhand.toml` that lists workflow members.
+
+## Manifest
+
+`manifest.yaml` requires `schema: lazyhand/1`, `name`, and `version`. Common fields:
+
+| Field | Purpose |
+| --- | --- |
+| `inputs` / `outputs` | Typed parameters. Types include `string`, `number`, `integer`, `boolean`, `path`, `array`, `object`, and `any` |
+| `limits` | Timeout, memory, folders, hosts, and model budgets |
+| `grants` | Capability grants the workflow may use without asking |
+| `approvals` | Scripted or named approval channels and rules |
+| `providers` | Default provider alias and allow list |
+| `secrets` | Secret declarations |
+| `mcp` | MCP tool allowlist |
+
+`strict` defaults to `true`. Input fields may set `required`, `default`, `max_chars`, `sensitive`, and `description`.
+
+The default project workflow declares one required `task` input, so `lazyhand run "check git status"` fills that input.
+
+## Workspace members
+
+```toml
+[workspace]
+workflows = ["workflows/*"]
+promote_to = "workflows"
+default = "my-workflows"
+```
+
+When `[workspace].workflows` is omitted, workspaces default to `workflows/*`. Paths and single-segment `*` globs are relative to `lazyhand.toml`. `["."]` still loads a top-level workflow.
+
+From the project folder, `check`, `test`, `run`, and `graph` use `[workspace].default` when it is set, or the only workspace member when `default` is omitted.
+
+```bash
+lazyhand workflow list
+lazyhand workflow list --format json
+lazyhand workflow check [target]
+```
+
+`lazyhand check` and `lazyhand workflow check` accept a path, workspace member name, `_drafts/<name>`, or draft name.
+
+## Triggers and targets
+
+Lazyhand does not define a separate trigger language. You start work with:
+
+- `lazyhand run [target] [value]`
+- `lazyhand tui`
+- `POST /v1/runs` on a running daemon
+- `lazyhand run --remote <url> <workflow_id>`
+
+A target can be a path, a workspace member name, a draft name, or omitted when the current directory is a workflow.
+
+## Drafts and evolution
+
+Drafts live under `_drafts/<name>/`. They are not workspace members until promotion.
+
+The default `lazyhand new` project routes a task, explores it, and can draft reusable workflows. It checks each draft and runs sandboxed tests whenever the draft loads. A separate acceptance review reads the successful writes and traces the examples through the code, prompts, and tests. That review is a source review, not a live run of unpromoted code.
+
+Lua helpers:
+
+- `drafts.write(name, path, content)` writes one file under `_drafts/<name>/`
+- `drafts.check(name)` runs manifest, prompt, Lua syntax, entrypoint load, and static checks
+- `drafts.test(name)` runs `_drafts/<name>/tests/*.test.lua` in a sandbox with no host secrets
+
+## Diff and promote
+
+```bash
+lazyhand workflow diff <name>
+lazyhand workflow promote <name>
+lazyhand workflow promote <name> --yes
+lazyhand workflow promote <name> --no-diff
+```
+
+`lazyhand workflow diff <name>` prints the same draft review as the TUI: draft dependencies, the permissions diff, and a unified file diff against the promote destination.
+
+`lazyhand workflow promote <name>` shows that review before the confirmation prompt. `--no-diff` skips the review for scripts. `--yes` skips the confirmation prompt.
+
+Promote also promotes `_drafts/` callees named by literal `workflow.run` calls in that draft. It checks and tests every draft in the set, asks once, then moves them. A callee that is already a workspace member is left in place. Promoting a draft outside the configured globs appends its path to `[workspace].workflows`.
+
+In the TUI, **d** reviews a selected draft, **a** requests promotion after review, and **n** requests deletion of the selected draft only. Both need a separate **y** confirmation. The command palette also exposes `review draft` and `promote draft`.
+
+<Warning>
+  Drafts can request capabilities. Review the permissions diff before promoting. `grants apply --dry-run` is the matching preview for grants recorded during a run.
+</Warning>

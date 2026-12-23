@@ -1,0 +1,63 @@
+---
+title: Introduction
+description: What Lazyhand is, and how Lua workflows plus explicit grants keep agent work under your control.
+---
+
+Lazyhand runs **workflows with agents as steps inside them**. Settled work stays in Lua. The model is called only where a choice is still open. Permissions, grants, and approval channels decide what a workflow may do.
+
+<CardGroup cols={2}>
+  <Card title="Install" icon="download" href="/installation">
+    Shell installer, Homebrew, Cargo, Linux packages, Nix, and Docker.
+  </Card>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Configure a provider, scaffold a project, check, test, and open the TUI.
+  </Card>
+  <Card title="Workflows" icon="diagram-project" href="/concepts/workflows">
+    Manifests, drafts, evolution, `workflow diff`, and `workflow promote`.
+  </Card>
+  <Card title="CLI reference" icon="terminal" href="/reference/cli">
+    Grouped command tree verified against the current CLI.
+  </Card>
+</CardGroup>
+
+## How a workflow is structured
+
+A project is a directory with `lazyhand.toml`. Workflow members usually live under `workflows/`. Each workflow package contains:
+
+| File | Role |
+| --- | --- |
+| `manifest.yaml` | Name, inputs, outputs, limits, grants, and approval rules |
+| `workflow.lua` | Entrypoint. `workflow.main` receives the inputs |
+| `prompts/` | Prompt files used by `judge` and `agent.run` |
+| `tests/*.test.lua` | Sandboxed Lua tests with mocked capabilities |
+
+`lazyhand check` validates the package without running it. `lazyhand test` runs the Lua tests. `lazyhand run` executes the workflow under the policy engine.
+
+## Safe evolution
+
+The default `lazyhand new` template can draft reusable workflows under `_drafts/`. Drafts are not workspace members until they are promoted.
+
+1. A workflow writes a draft with `drafts.write`.
+2. `drafts.check` and `drafts.test` validate the draft in a sandbox with no host secrets.
+3. `lazyhand workflow diff <name>` prints the file diff and the permissions diff against the promote destination.
+4. `lazyhand workflow promote <name>` shows that review, then asks before moving the draft into the workspace.
+
+Promotion also promotes `_drafts/` callees named by literal `workflow.run` calls in that draft. Every draft in the set is checked and tested first.
+
+<Note>
+  Man pages stay in `docs/man/`. `lazyhand(1)` covers the CLI. `lazyhand-lua(7)` covers the Lua API. The pages in this site are the scannable companion to those manuals.
+</Note>
+
+## Next steps
+
+<Steps>
+  <Step title="Install Lazyhand">
+    Pick an install method on the [installation](/installation) page.
+  </Step>
+  <Step title="Create a project">
+    Follow the [quickstart](/quickstart) to run `lazyhand init`, `lazyhand new`, `lazyhand check`, and `lazyhand test`.
+  </Step>
+  <Step title="Lock down capabilities">
+    Read [grants and approvals](/concepts/grants-and-approvals) before giving a workflow filesystem, shell, or network access.
+  </Step>
+</Steps>

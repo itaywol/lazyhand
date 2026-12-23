@@ -1,0 +1,56 @@
+---
+title: IDE setup
+description: LuaLS typings, JSON schemas, and editor integration from assets/lua, assets/schema, and lazyhand setup.
+---
+
+Lazyhand ships LuaLS typings and JSON schemas in the repository and in Nix package outputs.
+
+| Repository path | Installed / generated file |
+| --- | --- |
+| `assets/lua/lazyhand.d.lua` | `lazyhand.d.lua` |
+| `assets/lua/lazyhand/test.lua` | `require("lazyhand.test")` helper used by workflow tests |
+| `assets/schema/manifest.schema.json` | `manifest.schema.json` |
+| `assets/schema/lazyhand.toml.schema.json` | `lazyhand.toml.schema.json` |
+
+Nix packages also install those files under `share/lazyhand/`. See the [Nix guide](/guides/nix).
+
+## Write editor files
+
+```bash
+lazyhand init-lsp
+lazyhand setup lsp
+lazyhand setup status
+lazyhand setup editors
+lazyhand setup editors --print
+lazyhand setup editors --workspace
+```
+
+`lazyhand setup lsp` writes the same files as `init-lsp`: LuaLS typings, `.luarc.json`, `manifest.schema.json`, and `lazyhand.toml.schema.json`. Default builds hide `init-lsp` from top-level help. A build without `setup` still lists it.
+
+`lazyhand new` writes those files at the project root unless `--no-lsp` is set. Generated `manifest.yaml` files start with `# yaml-language-server: $schema=../../manifest.schema.json`. Generated `lazyhand.toml` files start with `#:schema ./lazyhand.toml.schema.json` when the project schema is written.
+
+`lazyhand init` copies the schemas and `lazyhand.d.lua` next to the user config. On a TTY it can also offer shell completions and editor setup.
+
+## Editors
+
+`lazyhand setup editors --print` prints snippets for Neovim, Zed, Helix, and lua-language-server. `--workspace` writes `.vscode/settings.json` and `.vscode/extensions.json` in the current directory. Detected editors include VS Code, Zed, Neovim, and Helix.
+
+`.luarc.json` sets the Lua runtime to Lua 5.5 by default and adds `lazyhand.d.lua` to the workspace library. A `lua54` build writes Lua 5.4 into the Nix `luarc.json`.
+
+Home Manager can point LuaLS and VS Code at the installed package store path with `programs.lazyhand.ide.luaLs.enable` and `programs.lazyhand.ide.vscode.enable`.
+
+## Completions
+
+```bash
+lazyhand completions zsh
+lazyhand completions --install
+```
+
+| Shell | File |
+| --- | --- |
+| bash | `~/.local/share/bash-completion/completions/lazyhand` |
+| zsh | `~/.zsh/completions/_lazyhand` |
+| fish | `~/.config/fish/completions/lazyhand.fish` |
+| powershell | `lazyhand.ps1` in the lazyhand config directory, plus a marked block in `$PROFILE` |
+
+Nix packages install completions into the usual `share/` locations instead of the per-user paths above.

@@ -1,0 +1,92 @@
+{
+  "$schema": "https://context7.com/schema/docs7.json",
+  "theme": "maple",
+  "name": "Lazyhand",
+  "description": "Composable, self-evolving agentic workflows powered by an embedded Lua workflow runtime.",
+  "colors": {
+    "primary": "#C45C26",
+    "light": "#E8A06A",
+    "dark": "#8A3E16"
+  },
+  "navbar": {
+    "links": [
+      {
+        "label": "GitHub",
+        "href": "https://github.com/itaywol/lazyhand"
+      },
+      {
+        "label": "lazyhand.ai",
+        "href": "https://lazyhand.ai"
+      }
+    ]
+  },
+  "footer": {
+    "socials": {
+      "github": "https://github.com/itaywol/lazyhand"
+    },
+    "links": [
+      {
+        "header": "Project",
+        "items": [
+          {
+            "label": "GitHub",
+            "href": "https://github.com/itaywol/lazyhand"
+          },
+          {
+            "label": "lazyhand.ai",
+            "href": "https://lazyhand.ai"
+          }
+        ]
+      }
+    ]
+  },
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Docs",
+        "groups": [
+          {
+            "group": "Getting started",
+            "pages": ["introduction", "installation", "quickstart"]
+          },
+          {
+            "group": "Core concepts",
+            "pages": [
+              "concepts/workflows",
+              "concepts/grants-and-approvals",
+              "concepts/providers-and-secrets",
+              "concepts/daemon-and-workspaces"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": ["guides/tui", "guides/nix", "guides/ide-setup"]
+          },
+          {
+            "group": "Reference",
+            "pages": [
+              "reference/cli",
+              "reference/lua-api",
+              "reference/configuration",
+              "reference/releasing"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "redirects": [
+    {
+      "source": "/reference",
+      "destination": "/reference/cli"
+    },
+    {
+      "source": "/nix",
+      "destination": "/guides/nix"
+    },
+    {
+      "source": "/releasing",
+      "destination": "/reference/releasing"
+    }
+  ]
+}

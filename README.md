@@ -32,11 +32,11 @@ Homebrew: `brew install itaywol/tap/lazyhand`
 
 Docker: `docker run --rm -it ghcr.io/itaywol/lazyhand --help`
 
-Nix: `nix run https://github.com/itaywol/lazyhand/archive/main.tar.gz`, prebuilt via [lazyhand.cachix.org](https://lazyhand.cachix.org) (see [docs/reference.md](docs/reference.md#nix))
+Nix: `nix run https://github.com/itaywol/lazyhand/archive/main.tar.gz`, prebuilt via [lazyhand.cachix.org](https://lazyhand.cachix.org) (see [docs/guides/nix.mdx](docs/guides/nix.mdx))
 
 Debian/Ubuntu: install the `.deb` from [GitHub Releases](https://github.com/itaywol/lazyhand/releases). Fedora/RHEL: install the matching `.rpm`.
 
-`cargo binstall lazyhand-cli` and `cargo install lazyhand-cli` use the published crate. Release binaries and `cargo install` include every command. Optional Cargo features for a smaller build are in the [reference](docs/reference.md#build-features). Scoop, AUR, WinGet, Chocolatey, aqua/mise, and llm-agents.nix manifests are in [packaging/](packaging/README.md).
+`cargo binstall lazyhand-cli` and `cargo install lazyhand-cli` use the published crate. Release binaries and `cargo install` include every command. Optional Cargo features for a smaller build are in the [installation docs](docs/installation.mdx). Scoop, AUR, WinGet, Chocolatey, aqua/mise, and llm-agents.nix manifests are in [packaging/](packaging/README.md).
 
 ## Quickstart
 
@@ -47,7 +47,7 @@ cd my-workflows
 lazyhand run "check git status"
 ```
 
-`lazyhand tui` browses the workspace. Commands, flags, and keyboard shortcuts are in the [reference](docs/reference.md).
+`lazyhand tui` browses the workspace. Commands, flags, and keyboard shortcuts are in the [CLI reference](docs/reference/cli.mdx) and the [TUI guide](docs/guides/tui.mdx).
 
 More: [examples](examples)
 

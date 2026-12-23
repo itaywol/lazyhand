@@ -1,0 +1,94 @@
+---
+title: Daemon and workspaces
+description: Local and remote daemons, bearer auth, workflow roots, and TUI workspaces.
+---
+
+`lazyhand daemon` serves workflows over HTTP and server-sent events. The TUI can open local directories and remote daemons in one session.
+
+## Start a daemon
+
+```bash
+lazyhand new --template daemon my-daemon
+cd my-daemon
+lazyhand daemon
+lazyhand daemon --config lazyhand.toml --bind 127.0.0.1:7420
+```
+
+`--config` selects the file. Without it, the daemon uses the workspace `lazyhand.toml`, then the user config. If neither file exists, the daemon starts with default settings: loopback bind, the existing auth rules, and the default state dir. The catalog is empty and no roots are watched.
+
+```toml
+[daemon]
+bind = "127.0.0.1:7420"
+state_dir = "/var/lib/lazyhand"
+roots = [
+  { id = "local", path = "." },
+]
+max_concurrent_runs = 4
+shutdown_drain = "30s"
+event_retention_runs = 100
+
+[daemon.auth]
+methods = ["bearer"]
+
+[daemon.auth.bearer]
+token_secret = "LAZYHAND_DAEMON_TOKEN"
+```
+
+`token_secret` is a secret name. A non-loopback `bind` address is refused unless `[daemon.auth].methods` lists at least one method. The built-in method is `bearer`. Loopback (`127.0.0.0/8`, `localhost`, `::1`) does not require a method.
+
+When `[daemon].roots` is omitted, the directory containing `lazyhand.toml` is the only root. `roots = []` starts with an empty catalog. `POST /v1/registry/roots` adds a runtime root and writes it to `state_dir/roots.json` without changing `lazyhand.toml`. Canonical workflow ids are `<root_id>/<workflow_name>`.
+
+`GET /v1/health` does not require authentication. Other routes require `Authorization: Bearer <token>` when `bearer` is configured.
+
+| Method | Path | Scope |
+| --- | --- | --- |
+| GET | `/v1/workflows` | `workflows:read` |
+| GET | `/v1/workflows/{id}/graph` | `workflows:read` |
+| POST | `/v1/runs` | `runs:write` |
+| GET | `/v1/runs` | `runs:read` |
+| GET | `/v1/runs/{id}` | `runs:read` |
+| POST | `/v1/runs/{id}/cancel` | `runs:write` |
+| GET | `/v1/runs/{id}/events` | `runs:read` |
+| GET | `/v1/approvals` | `approvals:respond` |
+| POST | `/v1/approvals/{request_id}` | `approvals:respond` |
+| GET | `/v1/registry/roots` | `registry:admin` |
+| POST | `/v1/registry/roots` | `registry:admin` |
+| DELETE | `/v1/registry/roots/{id}` | `registry:admin` |
+| POST | `/v1/registry/reload` | `registry:admin` |
+
+## Remote client
+
+The bearer token flag takes a secret name, not the token value.
+
+```bash
+lazyhand tui --connect http://127.0.0.1:7420
+lazyhand tui --connect http://100.64.0.10:7420 --token LAZYHAND_DAEMON_TOKEN
+lazyhand run --remote http://127.0.0.1:7420 local/demo --input note=hello
+lazyhand run --remote http://127.0.0.1:7420 local/demo --detach
+lazyhand remote --url http://127.0.0.1:7420 health
+lazyhand remote --url http://127.0.0.1:7420 workflows
+lazyhand remote --url http://127.0.0.1:7420 runs
+lazyhand remote --url http://127.0.0.1:7420 logs <run_id>
+lazyhand remote --url http://127.0.0.1:7420 cancel <run_id>
+lazyhand remote --url http://127.0.0.1:7420 approve <request_id> --value yes
+lazyhand remote --url http://127.0.0.1:7420 roots
+lazyhand remote --url http://127.0.0.1:7420 roots add extra /srv/workflows
+lazyhand remote --url http://127.0.0.1:7420 roots remove extra
+lazyhand remote --url http://127.0.0.1:7420 roots reload
+```
+
+`--token` selects the secret name. Otherwise the client reads `[daemon.auth.bearer].token_secret` from the discovered `lazyhand.toml`, then `LAZYHAND_DAEMON_TOKEN`.
+
+## TUI workspaces
+
+In the TUI, a workspace is a local directory or a remote daemon. This is separate from the `[workspace]` table in `lazyhand.toml`.
+
+```bash
+lazyhand tui app=./my-app tools=./tools --connect server=http://100.64.0.10:7420 --token server=LAZYHAND_DAEMON_TOKEN
+```
+
+Aliases use letters, digits, `-`, and `_`. An existing literal path wins over splitting at the first `=`. The Workspaces pane groups workflows by alias. **←** collapses the current group and **→** expands it.
+
+Each `--token ALIAS=SECRET` names a secret for one remote workspace. With exactly one daemon, plain `--token SECRET` and the usual token lookup still work. With multiple daemons, there is no automatic token lookup.
+
+See the [TUI guide](/guides/tui) for the sidebar and command palette, and the [Nix guide](/guides/nix) for running the daemon as a system service.

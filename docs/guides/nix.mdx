@@ -1,0 +1,174 @@
+---
+title: Nix, NixOS, and Home Manager
+description: Install Lazyhand from the flake, use Cachix, and run NixOS and Home Manager modules from nix/modules.
+---
+
+The flake exports `packages.<system>.lazyhand`, `packages.<system>.lazyhand-managed`, `nixosModules.lazyhand`, `homeManagerModules.lazyhand`, and `overlays.default`. Modules live in `nix/modules/`.
+
+## Packages
+
+```bash
+nix run https://github.com/itaywol/lazyhand/archive/main.tar.gz
+nix profile add https://github.com/itaywol/lazyhand/archive/main.tar.gz
+```
+
+The repository uses SHA-256 git objects, which the `github:` flake fetcher rejects. Use the archive URL, or `archive/refs/tags/<tag>.tar.gz` to pin a release.
+
+`packages.<system>.lazyhand` (also `packages.<system>.default`) is the full CLI, including host-modifying `lazyhand setup` and `lazyhand init`. Standalone installs use that package.
+
+`packages.<system>.lazyhand-managed` is the same runtime, daemon, TUI, REPL, remote client, Telegram, and 1Password build without the `setup` Cargo feature. NixOS and Home Manager write `lazyhand.toml` and editor files themselves, so those modules default `package` to `lazyhand-managed`. `lazyhand new` still scaffolds a project. Override `package` if a host should keep `setup` and `init`.
+
+From a checkout, `nix build` produces `./result/bin/lazyhand`. That output also installs bash, zsh, and fish completions, the `lazyhand(1)` and `lazyhand-lua(7)` man pages, and editor assets under `share/lazyhand/`.
+
+| Path | Contents |
+| --- | --- |
+| `share/bash-completion/completions/lazyhand.bash` | bash completions |
+| `share/zsh/site-functions/_lazyhand` | zsh completions |
+| `share/fish/vendor_completions.d/lazyhand.fish` | fish completions |
+| `share/man/man1/lazyhand.1.gz` | `lazyhand(1)` |
+| `share/man/man7/lazyhand-lua.7.gz` | `lazyhand-lua(7)` |
+| `share/lazyhand/lua/lazyhand.d.lua` | LuaLS typings |
+| `share/lazyhand/lua/lazyhand/test.lua` | `require("lazyhand.test")` |
+| `share/lazyhand/schemas/manifest.schema.json` | manifest schema |
+| `share/lazyhand/schemas/lazyhand.toml.schema.json` | workspace schema |
+| `share/lazyhand/luarc.json` | LuaLS config for this store path |
+
+Override Cargo features on the package:
+
+```nix
+lazyhand.override {
+  buildNoDefaultFeatures = true;
+  buildFeatures = [ "lua54" ];
+}
+```
+
+`nix develop` opens a shell with the Rust toolchain, a C compiler, and `cargo-deny` when the host platform provides it. `nix flake check` builds package-contents checks, the NixOS module check on Linux, and the Home Manager module check.
+
+## Cachix
+
+Prebuilt binaries for `x86_64-linux`, `aarch64-linux`, and `aarch64-darwin` are pushed to [lazyhand.cachix.org](https://lazyhand.cachix.org) on every commit to `main`. The flake's `nixConfig` offers the cache on first use. To trust it system-wide on NixOS:
+
+```nix
+nix.settings = {
+  substituters = [ "https://lazyhand.cachix.org" ];
+  trusted-public-keys = [ "lazyhand.cachix.org-1:xgqhV/BSmdtpUrYQERhSBCfZYtOKZVgFyp7XGtkY5+M=" ];
+};
+```
+
+Consume the flake without `inputs.nixpkgs.follows`, or the derivation differs from the cached one and builds from source.
+
+Apply `overlays.default` so `pkgs.lazyhand` is the full CLI and `pkgs.lazyhand-managed` is the setup-free build.
+
+<Warning>
+  Secret values never belong in `settings` or anywhere else that Nix copies into `/nix/store`. `lazyhand.toml` names a secret or uses an `op://` reference. The value itself comes from a systemd `EnvironmentFile` or the user environment at runtime.
+</Warning>
+
+`pkgs._1password-cli` is unfree. The modules do not add it. Opt in yourself, and set `nixpkgs.config.allowUnfree`, if a workflow should call it.
+
+## NixOS
+
+```nix
+{
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    lazyhand.url = "https://github.com/itaywol/lazyhand/archive/main.tar.gz";
+  };
+
+  outputs =
+    { nixpkgs, lazyhand, ... }:
+    {
+      nixosConfigurations.nixos-host = nixpkgs.lib.nixosSystem {
+        system = "x86_64-linux";
+        modules = [
+          lazyhand.nixosModules.lazyhand
+          (
+            { pkgs, ... }:
+            {
+              nixpkgs.overlays = [ lazyhand.overlays.default ];
+              services.lazyhand = {
+                enable = true;
+                bind = "100.64.0.10:7420";
+                openFirewall = true;
+                environmentFile = "/run/secrets/lazyhand.env";
+                roots = [
+                  {
+                    id = "workspace";
+                    path = "/var/lib/lazyhand/workspace";
+                  }
+                ];
+                settings = {
+                  daemon.auth = {
+                    methods = [ "bearer" ];
+                    bearer.token_secret = "LAZYHAND_DAEMON_TOKEN";
+                  };
+                  providers.example = {
+                    kind = "openai_compat";
+                    api_key.secret = "op://Example/OpenAI/credential";
+                  };
+                };
+              };
+            }
+          )
+        ];
+      };
+    };
+}
+```
+
+Importing `nixosModules.lazyhand` sets `services.lazyhand.package` to `lazyhand-managed` unless you override it. `services.lazyhand.settings` is freeform TOML. The module writes `/etc/lazyhand/lazyhand.toml` and fills `daemon.bind`, `daemon.state_dir`, and `daemon.roots` from `bind`, `stateDir`, and `roots`.
+
+The unit runs:
+
+```bash
+lazyhand daemon --config /etc/lazyhand/lazyhand.toml
+```
+
+`/run/secrets/lazyhand.env` is a systemd `EnvironmentFile`. Keep it outside the Nix store, mode `0400`. Pass an absolute string path. `/nix/store` paths are refused.
+
+```bash
+# /run/secrets/lazyhand.env
+OP_SERVICE_ACCOUNT_TOKEN=<service-account-token>
+TELEGRAM_BOT_TOKEN=<token>
+LAZYHAND_DAEMON_TOKEN=<token>
+```
+
+The default `bind` is `127.0.0.1:7420`. Listening on anything else requires `settings.daemon.auth.methods` to be a non-empty list.
+
+By default the unit uses a dedicated `lazyhand` system user and group, `StateDirectory=lazyhand`, `Restart=on-failure`, `NoNewPrivileges=true`, `PrivateTmp=true`, `ProtectSystem=strict`, and `ProtectHome=read-only`. A root directory that does not exist is created before the daemon starts.
+
+## Home Manager
+
+```nix
+{
+  imports = [ inputs.lazyhand.homeManagerModules.lazyhand ];
+
+  nixpkgs.overlays = [ inputs.lazyhand.overlays.default ];
+
+  programs.lazyhand = {
+    enable = true;
+    remote.tokenSecret = "LAZYHAND_DAEMON_TOKEN";
+    settings.defaults.provider = "ollama";
+    ide = {
+      luaLs.enable = true;
+      vscode.enable = true;
+    };
+  };
+}
+```
+
+Importing `homeManagerModules.lazyhand` sets `programs.lazyhand.package` to `lazyhand-managed` unless you override it. The same module is also `homeModules.lazyhand`. `enable` adds the package to `home.packages` and writes `~/.config/lazyhand/lazyhand.toml`. This package omits `lazyhand setup` and `lazyhand init`.
+
+`remote.tokenSecret` becomes `daemon.auth.bearer.token_secret` and sets `daemon.auth.methods` to `[ "bearer" ]` unless `settings` already sets those keys. It is a secret name or an `op://` reference, not the token.
+
+The client has no `[remote]` table. Pass the daemon URL on the command line:
+
+```bash
+lazyhand tui --connect http://100.64.0.10:7420 --token LAZYHAND_DAEMON_TOKEN
+lazyhand run --remote http://100.64.0.10:7420 <workflow> --input note=hello
+lazyhand remote --url http://100.64.0.10:7420 health
+```
+
+| Option | File | Points at |
+| --- | --- | --- |
+| `ide.luaLs.enable` | `~/.config/lazyhand/luarc.json` | `{package}/share/lazyhand/luarc.json` |
+| `ide.vscode.enable` | `~/.config/lazyhand/vscode.json` | `{package}/share/lazyhand/schemas/` |

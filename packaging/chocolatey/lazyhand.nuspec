@@ -10,7 +10,7 @@
     <licenseUrl>https://github.com/itaywol/lazyhand/blob/main/LICENSE</licenseUrl>
     <requireLicenseAcceptance>false</requireLicenseAcceptance>
     <projectSourceUrl>https://github.com/itaywol/lazyhand</projectSourceUrl>
-    <docsUrl>https://github.com/itaywol/lazyhand/blob/main/docs/reference.md</docsUrl>
+    <docsUrl>https://github.com/itaywol/lazyhand/blob/main/docs/introduction.mdx</docsUrl>
     <bugTrackerUrl>https://github.com/itaywol/lazyhand/issues</bugTrackerUrl>
     <tags>lazyhand agent workflow lua cli</tags>
     <summary>Composable, self-evolving agentic workflows powered by an embedded Lua workflow runtime</summary>
