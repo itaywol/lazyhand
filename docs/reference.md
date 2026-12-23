@@ -446,7 +446,7 @@ Inside a workflow, `pcall` around `fs`, `shell`, `http`, `judge`, `agent.run`, `
 
 `lazyhand run --output json` prints only the outputs object to stdout. `lazyhand trace --summary` prints that same summary line for `last`, a trace file, or a run id: elapsed time, model turns (judge calls plus agent turns) against tool and code steps, total tokens, and cost when the provider reported it.
 
-`json.null`, `json.validate`, `introspect.policy()`, and `agent.run` `allow` are documented in `lua/lazyhand.d.lua` and `lazyhand spec`. `max_chars` is a manifest and prompt input field in `schema/manifest.schema.json` and `lazyhand spec`.
+`json.null`, `json.validate`, `introspect.policy()`, and `agent.run` `allow` are documented in `assets/lua/lazyhand.d.lua` and `lazyhand spec`. `max_chars` is a manifest and prompt input field in `assets/schema/manifest.schema.json` and `lazyhand spec`.
 
 ## Draft validation and sectioned spec
 
@@ -455,7 +455,7 @@ Inside a workflow, `pcall` around `fs`, `shell`, `http`, `judge`, `agent.run`, `
 
 ### Tests
 
-`local t = require("lazyhand.test")` (`lua/lazyhand/test.lua`) is the workflow test helper. The test API is in `lazyhand spec`.
+`local t = require("lazyhand.test")` (`assets/lua/lazyhand/test.lua`) is the workflow test helper. The test API is in `lazyhand spec`.
 
 ### Default project acceptance loop
 

@@ -6,7 +6,7 @@
 }:
 let
   cfg = config.services.lazyhand;
-  bind = import ../nix/bind.nix { inherit lib; };
+  bind = import ../bind.nix { inherit lib; };
   settingsFormat = pkgs.formats.toml { };
   parsedBind = bind.parse cfg.bind;
   daemonSettings = cfg.settings.daemon or { };

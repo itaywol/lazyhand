@@ -44,7 +44,7 @@
           craneLib = crane.mkLib pkgs;
 
           # Cargo/Rust sources plus every non-Rust asset read by include_str! or
-          # postInstall. Editing docs/, README, nix/, nixos/, or .github/ must
+          # postInstall. Editing docs/, README, nix/, or .github/ must
           # not bust the Rust derivation hashes.
           src = lib.fileset.toSource {
             root = ./.;
@@ -53,8 +53,6 @@
               ./Cargo.lock
               ./rust-toolchain.toml
               ./crates
-              ./lua
-              ./schema
               ./assets
               ./docs/man
             ];
@@ -127,10 +125,10 @@
                     mkdir -p \
                       "$out/share/lazyhand/lua/lazyhand" \
                       "$out/share/lazyhand/schemas"
-                    install -m 644 lua/lazyhand.d.lua "$out/share/lazyhand/lua/lazyhand.d.lua"
-                    install -m 644 lua/lazyhand/test.lua "$out/share/lazyhand/lua/lazyhand/test.lua"
-                    install -m 644 schema/manifest.schema.json "$out/share/lazyhand/schemas/manifest.schema.json"
-                    install -m 644 schema/lazyhand.toml.schema.json "$out/share/lazyhand/schemas/lazyhand.toml.schema.json"
+                    install -m 644 assets/lua/lazyhand.d.lua "$out/share/lazyhand/lua/lazyhand.d.lua"
+                    install -m 644 assets/lua/lazyhand/test.lua "$out/share/lazyhand/lua/lazyhand/test.lua"
+                    install -m 644 assets/schema/manifest.schema.json "$out/share/lazyhand/schemas/manifest.schema.json"
+                    install -m 644 assets/schema/lazyhand.toml.schema.json "$out/share/lazyhand/schemas/lazyhand.toml.schema.json"
 
                     cat > "$out/share/lazyhand/luarc.json" <<EOF
                     {
@@ -303,7 +301,7 @@
         lazyhand =
           { pkgs, lib, ... }:
           {
-            imports = [ ./nixos/module.nix ];
+            imports = [ ./nix/modules/nixos.nix ];
             services.lazyhand.package =
               lib.mkDefault
                 self.packages.${pkgs.stdenv.hostPlatform.system}.lazyhand-managed;
@@ -315,7 +313,7 @@
         lazyhand =
           { pkgs, lib, ... }:
           {
-            imports = [ ./nix/hm-module.nix ];
+            imports = [ ./nix/modules/hm-module.nix ];
             programs.lazyhand.package =
               lib.mkDefault
                 self.packages.${pkgs.stdenv.hostPlatform.system}.lazyhand-managed;

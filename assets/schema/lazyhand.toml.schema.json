@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/itaywol/lazyhand/schema/lazyhand.toml.schema.json",
+  "$id": "https://github.com/itaywol/lazyhand/assets/schema/lazyhand.toml.schema.json",
   "title": "lazyhand.toml",
   "type": "object",
   "additionalProperties": false,

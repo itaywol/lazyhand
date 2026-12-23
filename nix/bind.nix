@@ -1,5 +1,5 @@
 # Parse services.lazyhand.bind and decide whether it is loopback-only.
-# Non-loopback listeners require daemon auth. See nixos/module.nix.
+# Non-loopback listeners require daemon auth. See nix/modules/nixos.nix.
 { lib }:
 let
   # Greedy .* backtracks to the last colon before a numeric port.

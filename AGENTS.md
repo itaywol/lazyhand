@@ -17,13 +17,13 @@ Guidance for coding agents working in this repo. Humans: see [CONTRIBUTING.md](.
 - `crates/lazyhand-testkit` — helpers for Rust tests
 - `examples/ci-issue-triage` — recommendation-only GitHub issue triage workspace; the workflow lives under `workflows/ci-issue-triage/` and is run by `.github/workflows/issue-triage.yml`
 - `examples/templates` — symlink to `crates/lazyhand-cli/templates`
-- `lua/lazyhand.d.lua` — LuaLS typings; `lua/lazyhand/test.lua` — `require("lazyhand.test")`
-- `schema/manifest.schema.json`, `schema/lazyhand.toml.schema.json` — schemas copied by `init`, `new`, `init-lsp`, and `setup`
+- `assets/lua/lazyhand.d.lua` — LuaLS typings; `assets/lua/lazyhand/test.lua` — `require("lazyhand.test")`
+- `assets/schema/manifest.schema.json`, `assets/schema/lazyhand.toml.schema.json` — schemas copied by `init`, `new`, `init-lsp`, and `setup`
 - `docs/reference.md`, `docs/man/` — CLI, workspace, and Lua API docs; `docs/releasing.md` — release process
 - `assets/brand/` — README banners and Braille mascot frames used by the CLI (`crates/lazyhand-cli/src/brand.rs`)
-- `flake.nix` — Nix package, app, overlay, package check, and dev shell (`nix build`, `nix flake check`, `nix develop`)
+- `flake.nix` — Nix package, app, overlay, package check, and dev shell (`nix build`, `nix flake check`, `nix develop`); NixOS and Home Manager modules live in `nix/modules/`
 - `scripts/install.sh`, `scripts/install.ps1` — release installers
-- `packaging/` — nFPM `.deb`/`.rpm` config and package-manager manifests rendered on release
+- `packaging/` — nFPM `.deb`/`.rpm` config, package-manager manifests rendered on release, and `packaging/docker/Dockerfile`
 - `.cargo/deny.toml` — cargo-deny policy (auto-discovered; no `-c` needed)
 - `.github/` — community health files, release-please config, workflows (CI, security, PR titles, release, issue triage)
 
@@ -55,8 +55,8 @@ nix flake check
 - CLI flags and subcommands: `crates/lazyhand-cli/src/cli.rs` and `src/commands/`.
 - TUI: start in `crates/lazyhand-cli/src/commands/tui/`. Layout is `layout.rs` / `ui.rs`, keys are `keymap.rs`, behavior is `app/actions.rs`, panes are `panes/`. See [CONTRIBUTING.md](.github/CONTRIBUTING.md).
 - Templates: edit `crates/lazyhand-cli/templates/<name>/` and the matching `include_str!` lists in `src/commands/new.rs`. Workflow files live under `workflows/root/`; `lazyhand.toml`, `.gitignore`, and `README.md` stay at the template root. The default template is `self-evolving-workflow`.
-- Manifest schema: keep `schema/manifest.schema.json` in sync with `generate_manifest_schema()` (`committed_manifest_schema_matches_generator`).
-- Lua API: update `lua/lazyhand.d.lua` with capability changes.
+- Manifest schema: keep `assets/schema/manifest.schema.json` in sync with `generate_manifest_schema()` (`committed_manifest_schema_matches_generator`).
+- Lua API: update `assets/lua/lazyhand.d.lua` with capability changes.
 - User-facing CLI or Lua behavior: update `docs/reference.md` and the matching man page in `docs/man/`.
 - New backends, channels, capabilities, or transports: implement the matching trait in [Architecture](#architecture). Do not add a parallel registry in the CLI or TUI.
 

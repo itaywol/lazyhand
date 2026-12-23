@@ -2,7 +2,7 @@
 
 Release archives stay the source of truth: `lazyhand-<tag>-<target>.tar.gz` on Unix and `lazyhand-<tag>-x86_64-pc-windows-msvc.zip` on Windows. The release workflow also publishes `.deb` and `.rpm` packages built with [nFPM](https://nfpm.goreleaser.com/) from `packaging/nfpm.yaml`.
 
-`scripts/install.sh`, `scripts/install.ps1`, the Homebrew tap, the GHCR image, and the Nix flake are unchanged.
+`scripts/install.sh`, `scripts/install.ps1`, the Homebrew tap, the GHCR image (`packaging/docker/Dockerfile`), and the Nix flake are unchanged.
 
 ## crates.io and cargo-binstall
 
