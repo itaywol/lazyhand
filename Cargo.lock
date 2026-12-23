@@ -2243,7 +2243,7 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
 name = "lazyhand-channels"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "lazyhand-format",
@@ -2262,7 +2262,7 @@ dependencies = [
 
 [[package]]
 name = "lazyhand-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -2310,7 +2310,7 @@ dependencies = [
 
 [[package]]
 name = "lazyhand-daemon"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -2344,7 +2344,7 @@ dependencies = [
 
 [[package]]
 name = "lazyhand-format"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bytesize",
  "camino",
@@ -2367,7 +2367,7 @@ dependencies = [
 
 [[package]]
 name = "lazyhand-mcp"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "camino",
  "dirs",
@@ -2387,7 +2387,7 @@ dependencies = [
 
 [[package]]
 name = "lazyhand-policy"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "camino",
@@ -2408,7 +2408,7 @@ dependencies = [
 
 [[package]]
 name = "lazyhand-providers"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "indexmap 2.15.0",
@@ -2430,7 +2430,7 @@ dependencies = [
 
 [[package]]
 name = "lazyhand-runtime"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "camino",
@@ -2461,7 +2461,7 @@ dependencies = [
 
 [[package]]
 name = "lazyhand-secrets"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "dirs",
@@ -2476,7 +2476,7 @@ dependencies = [
 
 [[package]]
 name = "lazyhand-telemetry"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "chrono",
  "lazyhand-format",
@@ -2497,7 +2497,7 @@ dependencies = [
 
 [[package]]
 name = "lazyhand-testkit"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "camino",
  "indexmap 2.15.0",
