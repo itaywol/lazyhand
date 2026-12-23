@@ -53,7 +53,7 @@ jobs:
                 while IFS= read -r file; do
                   [ -n "$file" ] || continue
                   case "$file" in
-                    crates/*|examples/*|lua/*|schema/*|assets/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|.cargo/*|.github/workflows/ci.yml)
+                    crates/*|examples/*|assets/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|.cargo/*|.github/workflows/ci.yml)
                       rust=true
                       ;;
                   esac
