@@ -10,7 +10,7 @@
   <strong>Agentic workflows that get shit done.</strong><br>
   <a href="https://lazyhand.ai">lazyhand.ai</a>
   ·
-  <a href="https://docs.lazyhand.ai">docs.lazyhand.ai</a>
+  <a href="https://lazyhand.ai/docs">lazyhand.ai/docs</a>
 </p>
 
 **Lazyhand puts you in control.** Define the work, drop agents in as steps, and keep every capability behind explicit grants.
@@ -32,10 +32,10 @@ nix run https://github.com/itaywol/lazyhand/archive/main.tar.gz
 cargo binstall lazyhand-cli
 ```
 
-Full options: [docs.lazyhand.ai/installation](https://docs.lazyhand.ai/installation)
+Full options: [lazyhand.ai/docs/installation](https://lazyhand.ai/docs/installation)
 
 ## Read the docs
 
-**[docs.lazyhand.ai](https://docs.lazyhand.ai)**
+**[lazyhand.ai/docs](https://lazyhand.ai/docs)**
 
 Contributing: [CONTRIBUTING.md](.github/CONTRIBUTING.md) · License: [Apache-2.0](LICENSE)
