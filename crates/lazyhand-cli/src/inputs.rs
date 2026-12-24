@@ -25,7 +25,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::runtime_setup::parse_approval_channel;
+    use lazyhand_policy::parse_approval_channel;
 
     #[test]
     fn parses_typed_cli_inputs_and_approval_channels() {

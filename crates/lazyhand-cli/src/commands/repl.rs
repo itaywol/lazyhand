@@ -11,7 +11,7 @@ use lazyhand_runtime::Runtime;
 use lazyhand_telemetry::format_trace_tree;
 
 use crate::commands::resolve_workflow_dir;
-use crate::runtime_setup::{build_provider_registry, host_secrets, parse_approval_channel};
+use crate::runtime_setup::{build_provider_registry, host_secrets};
 
 #[derive(Args)]
 pub(crate) struct ReplArgs {
@@ -35,7 +35,8 @@ pub(crate) async fn execute(args: ReplArgs) -> Result<ExitCode> {
     let dir = resolve_workflow_dir(args.dir)?;
     let utf8 = Utf8Path::from_path(&dir).context("workflow path is not UTF-8")?;
     let pkg = WorkflowPackage::load(utf8)?;
-    let approval_channel = parse_approval_channel(&args.approve)?;
+    let approval_channel =
+        lazyhand_policy::parse_approval_channel(&args.approve).map_err(anyhow::Error::msg)?;
     let secrets = host_secrets()?;
     let providers = build_provider_registry(
         &dir,

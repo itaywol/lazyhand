@@ -4,10 +4,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 
 use anyhow::Result;
 use lazyhand_format::{SecretsConfig, WorkflowPackage, Workspace};
-use lazyhand_policy::{
-    ResolvedApprovalChannel, TerminalLeg, parse_approval_channel as parse_channel,
-    resolve_approval_channel,
-};
+use lazyhand_policy::{ResolvedApprovalChannel, TerminalLeg, resolve_approval_channel};
 use lazyhand_providers::ProviderRegistry;
 use lazyhand_runtime::prepare_run;
 use lazyhand_secrets::{ChainSecretProvider, SecretProvider};
@@ -31,12 +28,6 @@ pub(crate) fn resolve_run_approval_channel(
         TerminalLeg::HeadlessDeny
     };
     resolve_approval_channel(cli, configured, terminal, script_base).map_err(anyhow::Error::msg)
-}
-
-pub(crate) fn parse_approval_channel(
-    spec: &str,
-) -> Result<Arc<dyn lazyhand_policy::ApprovalChannel>> {
-    parse_channel(spec).map_err(anyhow::Error::msg)
 }
 
 pub(crate) fn load_secrets_config() -> Result<SecretsConfig> {
