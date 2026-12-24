@@ -65,10 +65,24 @@ impl Activity {
     }
 
     pub fn toggle_all(&mut self) {
-        let collapse = self.entries.iter().any(|entry| !entry.collapsed);
+        let collapse = self
+            .entries
+            .iter()
+            .any(|entry| entry.detail.is_some() && !entry.collapsed);
         for entry in &mut self.entries {
-            entry.collapsed = collapse;
+            if entry.detail.is_some() {
+                entry.collapsed = collapse;
+            }
         }
+    }
+
+    #[cfg(test)]
+    pub fn collapsible_collapsed(&self) -> Vec<bool> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.detail.is_some())
+            .map(|entry| entry.collapsed)
+            .collect()
     }
 
     pub fn select(&mut self, delta: i16) {

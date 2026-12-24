@@ -161,6 +161,18 @@ pub fn plan_resume(
     })
 }
 
+pub fn apply_edited_seed(plan: &mut ResumePlan, steps: &[String], step: &str, value: Value) {
+    plan.seeds.insert(step.to_string(), value);
+    if plan.start_live_at == step {
+        plan.start_live_at = steps
+            .iter()
+            .position(|name| name == step)
+            .and_then(|index| steps.get(index + 1))
+            .cloned()
+            .unwrap_or_default();
+    }
+}
+
 pub fn parse_inject(raw: &str) -> Result<(String, String), String> {
     let (from, to) = raw
         .split_once('=')
@@ -215,5 +227,21 @@ mod tests {
         let err =
             plan_resume(&pkg, &historic, "two", &[("one".into(), "nothere".into())]).unwrap_err();
         assert!(err.contains("unknown current step"), "{err}");
+    }
+
+    #[test]
+    fn edited_seed_replays_selected_step_and_starts_live_after_it() {
+        let mut plan = ResumePlan {
+            seeds: Default::default(),
+            start_live_at: "two".into(),
+        };
+        apply_edited_seed(
+            &mut plan,
+            &["one".into(), "two".into(), "three".into()],
+            "two",
+            serde_json::json!(9),
+        );
+        assert_eq!(plan.seeds.get("two"), Some(&serde_json::json!(9)));
+        assert_eq!(plan.start_live_at, "three");
     }
 }

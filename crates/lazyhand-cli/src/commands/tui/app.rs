@@ -296,33 +296,11 @@ impl App {
             .map(|catalog| catalog.root.as_path());
         match lazyhand_format::load_effective_config(root) {
             Ok(loaded) => {
-                let mut overrides = std::collections::BTreeMap::new();
-                let mut seen = std::collections::BTreeMap::<String, String>::new();
-                for (action, chord) in loaded.tui_keys {
-                    if !super::keymap::valid_override(&action, &chord) {
-                        self.notice = format!("Ignoring invalid key override `{action}`");
-                        continue;
-                    }
-                    if let Some(other) = seen.get(&chord) {
-                        self.notice = format!(
-                            "Ignoring conflicting key override `{action}` and `{other}` on `{chord}`"
-                        );
-                        overrides.remove(other);
-                        continue;
-                    }
-                    if matches!(
-                        chord.as_str(),
-                        "q" | "r" | "h" | "z" | "Z" | "e" | "d" | "a" | "n"
-                    ) && !matches!(action.as_str(), "quit" | "reload" | "history" | "fold_all")
-                    {
-                        self.notice =
-                            format!("Ignoring conflicting key override `{action}` on `{chord}`");
-                        continue;
-                    }
-                    seen.insert(chord.clone(), action.clone());
-                    overrides.insert(action, chord);
-                }
+                let (overrides, warnings) = super::keymap::compile_key_overrides(loaded.tui_keys);
                 self.key_overrides = overrides;
+                if let Some(warning) = warnings.last() {
+                    self.notice = warning.clone();
+                }
             }
             Err(err) => {
                 self.key_overrides.clear();

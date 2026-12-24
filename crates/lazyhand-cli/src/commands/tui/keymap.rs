@@ -529,6 +529,54 @@ pub(super) fn valid_override(action: &str, chord: &str) -> bool {
     action_from_name(action).is_some() && parse_chord(chord).is_some()
 }
 
+const BUILTIN_CHORDS: &[(&str, &str)] = &[
+    ("quit", "q"),
+    ("reload", "r"),
+    ("history", "h"),
+    ("zoom", "z"),
+    ("fold_all", "Z"),
+    ("edit", "e"),
+    ("review", "d"),
+    ("promote", "a"),
+    ("discard", "n"),
+    ("inspector", "i"),
+    ("details", "v"),
+];
+
+pub(super) fn compile_key_overrides(
+    raw: std::collections::BTreeMap<String, String>,
+) -> (std::collections::BTreeMap<String, String>, Vec<String>) {
+    let mut overrides = std::collections::BTreeMap::new();
+    let mut warnings = Vec::new();
+    let mut claimed = std::collections::BTreeMap::<String, String>::new();
+    for (action, chord) in raw {
+        if !valid_override(&action, &chord) {
+            warnings.push(format!("Ignoring invalid key override `{action}`"));
+            continue;
+        }
+        if let Some((builtin, _)) = BUILTIN_CHORDS
+            .iter()
+            .find(|(name, key)| *key == chord && *name != action)
+        {
+            warnings.push(format!(
+                "Ignoring conflicting key override `{action}` on `{chord}` used by `{builtin}`"
+            ));
+            continue;
+        }
+        if let Some(other) = claimed.get(&chord) {
+            warnings.push(format!(
+                "Ignoring conflicting key override `{action}` and `{other}` on `{chord}`"
+            ));
+            overrides.remove(other);
+            claimed.remove(&chord);
+            continue;
+        }
+        claimed.insert(chord.clone(), action.clone());
+        overrides.insert(action, chord);
+    }
+    (overrides, warnings)
+}
+
 fn action_from_name(name: &str) -> Option<Action> {
     Some(match name {
         "run" => Action::Run,

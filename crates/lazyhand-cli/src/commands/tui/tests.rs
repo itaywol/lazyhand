@@ -1996,3 +1996,104 @@ fn resume_json_edit_keeps_previous_seed_when_invalid() {
     app.finish_text_edit(Ok("{\"n\":2}".into()));
     assert_eq!(app.resume_seed.as_ref().unwrap().1, json!({"n": 2}));
 }
+
+#[test]
+fn draft_review_edit_keeps_reopen_after_file_picker() {
+    let (_tmp, mut app) = fixture();
+    app.overlay = Some(app::Overlay::Document(panes::Document::output(
+        "Draft review",
+        "draft body",
+    )));
+    app.dispatch(keymap::Action::EditFile).unwrap();
+    assert!(app.reopen_review);
+    assert!(app.picker().is_some());
+    assert!(app.doc().is_none());
+    let effect = app.dispatch(keymap::Action::Accept).unwrap();
+    assert!(matches!(effect, app::Effect::Edit(_)));
+    assert!(app.reopen_review);
+}
+
+#[test]
+fn history_override_on_builtin_chord_is_warned() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(
+        root.join("lazyhand.toml"),
+        "[workspace]\nworkflows = ['.']\n\n[tui.keys]\nhistory = \"q\"\n",
+    )
+    .unwrap();
+    let app = App::new(Catalog::discover(root).unwrap(), None);
+    assert!(
+        app.notice.contains("Ignoring conflicting key override"),
+        "{}",
+        app.notice
+    );
+    assert!(!app.key_overrides.contains_key("history"));
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(
+        root.join("lazyhand.toml"),
+        "[workspace]\nworkflows = ['.']\n\n[tui.keys]\nhistory = \"z\"\n",
+    )
+    .unwrap();
+    let app = App::new(Catalog::discover(root).unwrap(), None);
+    assert!(
+        app.notice.contains("Ignoring conflicting key override"),
+        "{}",
+        app.notice
+    );
+    assert!(!app.key_overrides.contains_key("history"));
+}
+
+#[test]
+fn compile_key_overrides_reports_invalid_and_conflicting_chords() {
+    let (overrides, warnings) = keymap::compile_key_overrides(
+        [
+            ("run".into(), "not-a-key".into()),
+            ("history".into(), "q".into()),
+            ("reload".into(), "x".into()),
+            ("quit".into(), "x".into()),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    assert!(warnings.iter().any(|w| w.contains("invalid key override")));
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("conflicting key override") && w.contains("history"))
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("conflicting key override") && w.contains("`x`"))
+    );
+    assert!(!overrides.contains_key("history"));
+    assert!(!overrides.contains_key("run"));
+}
+
+#[test]
+fn fold_all_first_press_toggles_collapsible_rows() {
+    use lazyhand_telemetry::{EventKind, GraphEvent};
+    let (_tmp, mut app) = fixture();
+    app.activity.detail("plain row".into());
+    app.activity.event(&GraphEvent {
+        event: EventKind::StepFinished,
+        data: json!({
+            "name": "collect",
+            "status": "ok",
+            "output": {"rows": [{"id": "row-123"}, {"id": "row-456"}]}
+        }),
+        v: 1,
+        seq: 0,
+        ts_ms: 0,
+        parent_span_id: None,
+        run_id: "run".into(),
+        trace_id: "trace".into(),
+        span_id: "root".into(),
+    });
+    assert_eq!(app.activity.collapsible_collapsed(), vec![true]);
+    app.activity.toggle_all();
+    assert_eq!(app.activity.collapsible_collapsed(), vec![false]);
+}

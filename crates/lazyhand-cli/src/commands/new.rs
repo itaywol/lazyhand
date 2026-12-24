@@ -665,6 +665,15 @@ pub(crate) fn create_project(
     let workflow_rel = PathBuf::from(WORKFLOWS_DIR).join(&workflow_name);
 
     let mut planned = Vec::new();
+    if !no_lsp
+        && !local_lsp
+        && let Some(dir) = lazyhand_format::user_share_dir()
+        && !dir.is_dir()
+    {
+        let _ = std::fs::create_dir_all(dir.join("lua"));
+        let _ = std::fs::create_dir_all(dir.join("schemas"));
+        let _ = init_lsp::write_shared_assets(&dir);
+    }
     let sources = template_files(template);
     for &(rel, raw) in sources {
         let mut content = render_file(template, rel, raw, &scaffold);
@@ -682,15 +691,6 @@ pub(crate) fn create_project(
         }
         content = apply_workflow_name(rel, content, &workflow_name);
         planned.push((scaffold_rel(rel, &workflow_name), content));
-    }
-    if !no_lsp
-        && !local_lsp
-        && let Some(dir) = lazyhand_format::user_share_dir()
-        && !dir.is_dir()
-    {
-        let _ = std::fs::create_dir_all(dir.join("lua"));
-        let _ = std::fs::create_dir_all(dir.join("schemas"));
-        let _ = init_lsp::write_shared_assets(&dir);
     }
     if local_lsp {
         for (name, content) in init_lsp::lsp_files()? {
@@ -1476,5 +1476,38 @@ mod tests {
         let err = sanitize_workflow_name("!!!").unwrap_err().to_string();
         assert!(err.contains("cannot derive a valid workflow name"), "{err}");
         assert!(err.contains("!!!"), "{err}");
+    }
+
+    #[test]
+    fn first_new_points_manifest_at_shared_schema() {
+        let data = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("demo-app");
+        let old_data = std::env::var_os("XDG_DATA_HOME");
+        let old_share = std::env::var_os("LAZYHAND_SHARE_DIR");
+        unsafe {
+            std::env::set_var("XDG_DATA_HOME", data.path());
+            std::env::remove_var("LAZYHAND_SHARE_DIR");
+        }
+        let result = create_project(&project, ProjectTemplate::Agent, None, false, false, false);
+        unsafe {
+            match old_data {
+                Some(value) => std::env::set_var("XDG_DATA_HOME", value),
+                None => std::env::remove_var("XDG_DATA_HOME"),
+            }
+            match old_share {
+                Some(value) => std::env::set_var("LAZYHAND_SHARE_DIR", value),
+                None => std::env::remove_var("LAZYHAND_SHARE_DIR"),
+            }
+        }
+        result.unwrap();
+        let manifest =
+            std::fs::read_to_string(project.join("workflows/demo-app/manifest.yaml")).unwrap();
+        let schema = data.path().join("lazyhand/schemas/manifest.schema.json");
+        assert!(
+            manifest.contains(&format!("$schema={}", schema.display())),
+            "{manifest}"
+        );
+        assert!(schema.is_file());
     }
 }

@@ -478,7 +478,8 @@ async fn run_package(
         let mut plan = lazyhand_runtime::plan_resume(pkg, &historic, from, &inject)
             .map_err(anyhow::Error::msg)?;
         if let Some((step, value)) = &args.resume_seed {
-            plan.seeds.insert(step.clone(), value.clone());
+            let steps = lazyhand_runtime::current_step_names(pkg).map_err(anyhow::Error::msg)?;
+            lazyhand_runtime::apply_edited_seed(&mut plan, &steps, step, value.clone());
         }
         opts.resume = Some(plan);
     } else if !args.inject.is_empty() || args.from_step.is_some() {

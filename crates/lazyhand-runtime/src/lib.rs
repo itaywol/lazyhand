@@ -23,8 +23,8 @@ pub use error::RuntimeError;
 pub use prepare::{PreparedRun, prepare_run};
 pub use repl::ReplSession;
 pub use resume::{
-    HistoricRun, ResumePlan, current_step_names, current_workflow_hash, historic_from_spans,
-    load_historic_run, parse_inject, plan_resume,
+    HistoricRun, ResumePlan, apply_edited_seed, current_step_names, current_workflow_hash,
+    historic_from_spans, load_historic_run, parse_inject, plan_resume,
 };
 pub use step::{StepAction, StepController};
 pub use strict::{apply_strict_mode, check_lua_syntax, setup_non_strict_package_path};

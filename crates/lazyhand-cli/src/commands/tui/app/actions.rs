@@ -314,7 +314,16 @@ impl App {
             Discard if self.catalog().selected()?.draft => {
                 self.show(Menu::Confirm { promote: false });
             }
-            EditFile => self.show(Menu::Edit),
+            EditFile => {
+                if self.doc().and_then(Document::review).is_some()
+                    || self
+                        .doc()
+                        .is_some_and(|doc| doc.output_title() == Some("Draft review"))
+                {
+                    self.reopen_review = true;
+                }
+                self.show(Menu::Edit);
+            }
             Target => {
                 let other: Vec<_> = (0..self.catalog().items.len())
                     .filter(|i| *i != self.catalog().index)
@@ -382,10 +391,6 @@ impl App {
                 } else {
                     item.dir.join("workflow.lua")
                 };
-                self.reopen_review = self.doc().and_then(Document::review).is_some()
-                    || self
-                        .doc()
-                        .is_some_and(|doc| doc.output_title() == Some("Draft review"));
                 return Ok(Effect::Edit(path));
             }
             Menu::Actions(items) => {
