@@ -11,7 +11,7 @@
 ---@field target? string
 ---@field span_id? string
 ---@field run_id? string
----@field stop_reason? string
+---@field stop_reason? "finished"|"timeout"|"cancelled"|"invalid_output"|"max_steps"|"max_tokens"
 ---@field steps? AgentStep[]
 ---@field usage? AgentUsage
 ---@field artifact? any
@@ -339,6 +339,8 @@ function step(name, fn) end
 agent = {}
 
 --- Run a tool-calling agent over `prompts/<prompt_id>.md`. Grant the tools, not `agent.run`.
+--- Success returns `AgentRunResult` with `stop_reason` `finished`, `timeout`, `cancelled`, or `invalid_output`.
+--- `pcall` failures raise `LazyhandError`. Limit faults use `kind = "limit"` and `stop_reason` `max_steps` or `max_tokens`.
 --- `allow` is a narrow subset of the parent policy (`fs.*`, `fs.read`, `fs.write`, `fs.list`, `fs.exists`, `shell.run`, `http.request`, `judge`, `workflow.run`, `drafts.write`, `introspect.*`, `introspect.run`, `introspect.spec`, `introspect.workspace`, `mcp.*`, `mcp.<server>`, `mcp.<server>.<tool>`), or grant objects with `when`.
 --- `mcp.*` exposes only `mcp.search` and `mcp.call`, not every MCP schema.
 ---@param prompt_id string

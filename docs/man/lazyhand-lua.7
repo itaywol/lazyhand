@@ -195,11 +195,18 @@ Returns
 .IR usage
 (\fIinput_tokens\fR, \fIoutput_tokens\fR, optional \fIreasoning_tokens\fR and \fIcost\fR),
 .IR stop_reason
-(\fBfinished\fR, \fBtimeout\fR, \fBcancelled\fR, or \fBinvalid_output\fR),
-and
+(\fBfinished\fR, \fBtimeout\fR, \fBcancelled\fR, or \fBinvalid_output\fR).
+Limit faults raise
+.I kind
+\fBlimit\fR with
+.I stop_reason
+\fBmax_steps\fR or \fBmax_tokens\fR.
 .I validation_error
-only for
+is present only for
 .BR invalid_output .
+Typings in
+.I assets/lua/lazyhand.d.lua
+are generated from the Rust source of truth.
 A prompt
 .I output
 schema validates the artifact.

@@ -49,6 +49,7 @@ pub(super) enum Action {
     New,
     Doctor,
     AddWorkspace,
+    ApplyHint,
     Cycle(bool),
 }
 
@@ -357,6 +358,9 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
     }
     if !live && app.runnable() {
         keys.push(bind(Char('h'), History, "run history"));
+    }
+    if !live && app.hints.iter().any(|hint| hint.fix.is_some()) {
+        keys.push(bind(Char('f'), ApplyHint, "apply hint"));
     }
     keys.extend(pages);
     keys.extend([

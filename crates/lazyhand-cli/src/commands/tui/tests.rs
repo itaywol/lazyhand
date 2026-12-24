@@ -1526,6 +1526,8 @@ fn remote_history_attaches_without_cancelling_on_leave() {
         press(&mut app, KeyCode::Char('h'));
         wait_for(&mut app, |app| app.picker().is_some()).await;
         press(&mut app, KeyCode::Enter);
+        wait_for(&mut app, |app| app.picker().is_some()).await;
+        press(&mut app, KeyCode::Enter);
         wait_for(&mut app, |app| app.prompt().is_some()).await;
         assert!(app.live.is_some());
         let footer = render(&mut app, 120, 30);
@@ -1811,4 +1813,55 @@ fn failed_run_with_interrupted_in_the_error_is_not_labeled_interrupted() {
     .unwrap();
     app.tick();
     assert_eq!(app.status, "Interrupted");
+}
+
+#[test]
+fn history_can_rerun_or_edit_recorded_inputs() {
+    use chrono::Utc;
+    use crossterm::event::KeyCode::*;
+    use lazyhand_telemetry::{SpanRecord, SpanStatus};
+    use std::collections::BTreeMap;
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _guard = rt.enter();
+    let (tmp, mut app) = fixture();
+    let runs = tmp.path().join("runs");
+    std::fs::create_dir_all(&runs).unwrap();
+    let span = SpanRecord {
+        trace_id: "t".into(),
+        span_id: "s".into(),
+        parent_span_id: None,
+        name: "lazyhand.run".into(),
+        start_time: Utc::now(),
+        duration_ms: 12,
+        status: SpanStatus::Ok,
+        attributes: BTreeMap::from([
+            ("workflow.name".into(), json!("first")),
+            ("workflow.path".into(), json!(".")),
+            (
+                "inputs".into(),
+                json!({"note": "from-history", "pin": "[sensitive]"}),
+            ),
+        ]),
+        events: vec![],
+    };
+    lazyhand_telemetry::write_spans_jsonl(&runs.join("run1.jsonl"), &[span]).unwrap();
+    press(&mut app, Char('h'));
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while app.loading.is_some() && std::time::Instant::now() < deadline {
+        app.tick();
+    }
+    let history = render(&mut app, 120, 24);
+    assert!(history.contains("Run history"), "{history}");
+    press(&mut app, Enter);
+    let actions = render(&mut app, 120, 24);
+    assert!(actions.contains("Re-run with recorded inputs"), "{actions}");
+    assert!(actions.contains("Edit inputs, then run"), "{actions}");
+    press(&mut app, Down);
+    press(&mut app, Down);
+    press(&mut app, Enter);
+    assert_eq!(app.inputs.editor().unwrap().as_str(), "from-history");
 }

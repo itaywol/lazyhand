@@ -56,7 +56,7 @@ Place contiguous `---` lines immediately above the statement calling `step(id, f
 
 ## Errors
 
-`pcall` around `fs`, `shell`, `http`, `judge`, `agent.run`, `workflow.run`, and `mcp.call` receives a table with `kind`, `message`, and optional `target`, `span_id`, `run_id`, and `detail`. `kind` is `denied`, `capability_error`, `child_failed`, `timeout`, `limit`, or `mcp.drift`. `tostring` on that table is `message`.
+`pcall` around `fs`, `shell`, `http`, `judge`, `agent.run`, `workflow.run`, and `mcp.call` receives a table with `kind`, `message`, and optional `target`, `span_id`, `run_id`, `stop_reason`, and `detail`. `kind` is `denied`, `capability_error`, `child_failed`, `timeout`, `limit`, or `mcp.drift`. A successful `agent.run` returns `artifact`, `steps`, `turns_used`, `usage`, and `stop_reason` (`finished`, `timeout`, `cancelled`, or `invalid_output`). Limit faults raise `kind = "limit"` with `stop_reason` `max_steps` or `max_tokens`. `tostring` on that table is `message`. Typings in `assets/lua/lazyhand.d.lua` are generated from the same Rust source of truth and checked in CI.
 
 ## Tests
 

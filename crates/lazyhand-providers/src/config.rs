@@ -174,6 +174,42 @@ impl UserConfig {
         Ok(())
     }
 
+    /// Replace one provider table and keep every other table, including `[defaults]`.
+    pub fn update_provider_file(path: &Path, alias: &str, def: &ProviderDef) -> Result<(), String> {
+        let mut root: toml::Value = if path.is_file() {
+            let text = std::fs::read_to_string(path)
+                .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+            toml::from_str(&text).map_err(|e| format!("invalid TOML in {}: {e}", path.display()))?
+        } else {
+            toml::Value::Table(toml::Table::new())
+        };
+        let table = root
+            .as_table_mut()
+            .ok_or_else(|| format!("{} is not a TOML table", path.display()))?;
+        let providers = table
+            .entry("providers")
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+        let providers = providers
+            .as_table_mut()
+            .ok_or_else(|| "[providers] is not a table".to_string())?;
+        let fragment =
+            toml::to_string(def).map_err(|e| format!("failed to encode provider: {e}"))?;
+        let value: toml::Value =
+            toml::from_str(&fragment).map_err(|e| format!("failed to encode provider: {e}"))?;
+        providers.insert(alias.to_string(), value);
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+        }
+        let rendered = toml::to_string_pretty(&root)
+            .map_err(|e| format!("failed to encode {}: {e}", path.display()))?;
+        std::fs::write(path, rendered)
+            .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
+        Ok(())
+    }
+
     pub fn save_global_provider(
         alias: &str,
         def: &ProviderDef,

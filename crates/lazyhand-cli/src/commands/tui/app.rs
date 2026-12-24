@@ -63,6 +63,9 @@ pub(super) struct App {
     pub clock: Instant,
     pub reviewed: Option<(PathBuf, Review)>,
     pub pending_promote: bool,
+    pub hints: Vec<lazyhand_providers::ConfigHint>,
+    hint_paths: Vec<PathBuf>,
+    hint_config: Option<lazyhand_providers::UserConfig>,
 }
 
 impl App {
@@ -126,7 +129,11 @@ impl App {
             clock: Instant::now(),
             reviewed: None,
             pending_promote: false,
+            hints: Vec::new(),
+            hint_paths: Vec::new(),
+            hint_config: None,
         };
+        app.refresh_hints();
         app.select(app.catalog().index);
         if focus && app.inputs.has_fields() {
             app.inputs.focus();
@@ -249,6 +256,48 @@ impl App {
         }
     }
 
+    pub(super) fn refresh_hints(&mut self) {
+        let root = self
+            .catalogs
+            .iter()
+            .find(|catalog| !catalog.is_remote() && !catalog.root.as_os_str().is_empty())
+            .map(|catalog| catalog.root.as_path());
+        match lazyhand_providers::UserConfig::load_with_defaults(root) {
+            Ok((cfg, paths)) => {
+                self.hints = lazyhand_providers::collect_config_hints(&cfg);
+                self.hint_paths = paths;
+                self.hint_config = Some(cfg);
+            }
+            Err(_) => {
+                self.hints.clear();
+                self.hint_paths.clear();
+                self.hint_config = None;
+            }
+        }
+    }
+
+    pub(super) fn apply_hint(&mut self) -> Result<()> {
+        let hint = self
+            .hints
+            .iter()
+            .find(|hint| hint.fix.is_some())
+            .cloned()
+            .context("No applicable configuration hint")?;
+        let cfg = self
+            .hint_config
+            .as_ref()
+            .context("Provider config is unavailable")?;
+        let path = lazyhand_providers::apply_hint_fix(cfg, &self.hint_paths, &hint)
+            .map_err(anyhow::Error::msg)?;
+        self.refresh_hints();
+        self.notice = format!(
+            "Applied {} in {}",
+            hint.apply_label().unwrap_or_else(|| hint.id.clone()),
+            path.display()
+        );
+        Ok(())
+    }
+
     pub(super) fn reload(&mut self) -> Result<()> {
         ensure!(
             self.live.is_none(),
@@ -270,6 +319,7 @@ impl App {
             catalog.rediscover(&start)?;
         }
         self.select_available();
+        self.refresh_hints();
         Ok(())
     }
 

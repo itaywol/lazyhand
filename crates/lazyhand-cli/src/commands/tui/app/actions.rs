@@ -216,6 +216,7 @@ impl App {
             Collapse(collapsed) => self.set_group_collapsed(collapsed),
             Reload => self.reload()?,
             Check | Test | New | Doctor | AddWorkspace => self.run_command(action)?,
+            ApplyHint => self.apply_hint()?,
             Workspaces | Promote | Discard | EditFile | Target | Review | Inspector | History
             | Run
                 if self.catalog().items.is_empty() =>
@@ -356,26 +357,11 @@ impl App {
                 self.inputs.prefill(name, value)?;
             }
             Menu::Runs(runs) => {
-                let run = &runs[choice];
-                #[cfg(feature = "remote")]
-                if let Some(id) = run.remote_id.clone() {
-                    return self.follow_remote(id).map(|()| Effect::None);
-                }
-                let events = read_events(&run.path)?;
-                self.graph
-                    .reset(Some(graph::load_graph(&item.load()?, true)?));
-                self.activity = Default::default();
-                self.activity.detail(run.label.clone());
-                self.view.close_details();
-                self.view.replay = true;
-                self.view.focus = Focus::Graph;
-                for event in &events {
-                    self.event(event);
-                }
-                if let Some(error) = &run.error {
-                    self.activity.error(error.clone());
-                }
-                self.activity.detail(run.summary.clone());
+                let run = runs[choice].clone();
+                self.show(Menu::RunHistory { run });
+            }
+            Menu::RunHistory { run } => {
+                self.apply_history_choice(run, choice)?;
             }
             Menu::Confirm { promote } => {
                 let ws = self
@@ -405,6 +391,43 @@ impl App {
             Menu::Drafts { .. } => unreachable!("drafts are handled first"),
         }
         Ok(Effect::None)
+    }
+
+    fn apply_history_choice(&mut self, run: super::Run, choice: usize) -> Result<()> {
+        if choice == 0 {
+            #[cfg(feature = "remote")]
+            if let Some(id) = run.remote_id.clone() {
+                return self.follow_remote(id);
+            }
+            let item = self.catalog().selected()?;
+            let events = read_events(&run.path)?;
+            self.graph
+                .reset(Some(graph::load_graph(&item.load()?, true)?));
+            self.activity = Default::default();
+            self.activity.detail(run.label.clone());
+            self.view.close_details();
+            self.view.replay = true;
+            self.view.focus = Focus::Graph;
+            for event in &events {
+                self.event(event);
+            }
+            if let Some(error) = &run.error {
+                self.activity.error(error.clone());
+            }
+            self.activity.detail(run.summary.clone());
+            return Ok(());
+        }
+        if let Some(inputs) = &run.inputs {
+            self.inputs.prefill_recorded(inputs);
+        }
+        if choice == 2 {
+            if self.inputs.has_fields() {
+                self.inputs.focus();
+            }
+            self.notice = "Edit inputs, then run".into();
+            return Ok(());
+        }
+        self.start()
     }
 
     fn choose_draft(&mut self, menu: Menu, choice: usize) -> Result<Effect> {

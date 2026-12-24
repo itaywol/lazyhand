@@ -160,6 +160,22 @@ impl Inputs {
         Ok(())
     }
 
+    pub fn prefill_recorded(&mut self, inputs: &Value) {
+        let Some(fields) = inputs.as_object() else {
+            return;
+        };
+        for (name, value) in fields {
+            if self.meta.get(name).is_some_and(|meta| meta.sensitive) {
+                continue;
+            }
+            if let Some(text) = lazyhand_telemetry::reusable_input_text(value)
+                && let Some(editor) = self.fields.get_mut(name)
+            {
+                editor.insert(&text);
+            }
+        }
+    }
+
     pub fn parse(&self, pkg: &WorkflowPackage) -> Result<IndexMap<String, Value>> {
         let mut raw = vec![];
         for (name, spec) in &pkg.manifest.inputs {

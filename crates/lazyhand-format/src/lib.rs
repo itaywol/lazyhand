@@ -2,6 +2,7 @@ mod daemon_config;
 mod error;
 mod graph;
 mod input_schema;
+mod lua_typings;
 mod manifest;
 mod merge;
 mod overlay;
@@ -25,6 +26,7 @@ pub use graph::{
     build_expanded_graph, build_graph,
 };
 pub use input_schema::{InputProperty, InputSchema};
+pub use lua_typings::{generate_lua_typings, lua_typings_cover_capabilities};
 pub use manifest::{
     ActionKind, ApprovalChannelSpec, ApprovalChannelType, ApprovalConfigSpec, ApprovalRuleSpec,
     ByteSizeSpec, DurationSpec, FolderLimitsSpec, GrantDuration, GrantSpec, LimitsSpec, Manifest,

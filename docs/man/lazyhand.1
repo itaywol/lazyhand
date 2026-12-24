@@ -110,9 +110,13 @@ modules, and Lua syntax without executing the workflow.
 .TP
 .B tui \fR[[\fIalias\fR=]\fIpath\fR]... [\fB\-\-connect \fR[\fIalias\fR=]\fIurl\fR]...
 Explore workspace workflows, run workflows, and review drafts and traces.
-The default Activity view shows passing checks and approved decisions.
+The default Activity view shows live step and agent work, passing checks, and approved decisions.
 .B v
 opens run details.
+.B h
+lists recorded runs and can replay, re-run, or edit the recorded inputs.
+.B f
+applies a configuration hint when one is shown.
 Text answers for
 .B input.ask
 and workflow run inputs accept multiline paste:

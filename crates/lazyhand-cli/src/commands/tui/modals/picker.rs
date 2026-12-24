@@ -17,6 +17,7 @@ pub(in super::super) enum Menu {
     Actions(Vec<usize>),
     Inputs { runner: usize, names: Vec<String> },
     Runs(Vec<Run>),
+    RunHistory { run: Run },
     Drafts { promote: bool, drafts: Vec<usize> },
     Confirm { promote: bool },
 }
@@ -60,6 +61,7 @@ impl Picker {
             Menu::Actions(items) | Menu::Drafts { drafts: items, .. } => items.len(),
             Menu::Inputs { names, .. } => names.len(),
             Menu::Runs(runs) => runs.len(),
+            Menu::RunHistory { .. } => 3,
             Menu::Confirm { .. } => 0,
         };
         match action {
@@ -131,8 +133,16 @@ impl Picker {
                 names.iter().map(|s| format!("Target input: {s}")).collect(),
             ),
             Menu::Runs(runs) => (
-                "Replay a run".into(),
+                "Run history".into(),
                 runs.iter().map(|r| r.label.clone()).collect(),
+            ),
+            Menu::RunHistory { run } => (
+                run.label.clone(),
+                vec![
+                    "Replay this run".into(),
+                    "Re-run with recorded inputs".into(),
+                    "Edit inputs, then run".into(),
+                ],
             ),
             Menu::Drafts { promote, drafts } => (
                 if *promote {

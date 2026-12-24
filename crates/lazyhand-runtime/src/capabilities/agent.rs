@@ -400,8 +400,43 @@ async fn run_agent(
                     "model": reply.as_ref().map_or(model.as_str(), |turn| turn.model.as_str()),
                     "finish": reply.as_ref().map(|turn| json!(turn.finish)).unwrap_or(json!("error")),
                     "tool_calls": reply.as_ref().map_or(0, |turn| turn.message.tool_calls.len()),
+                    "text": reply.as_ref().ok().map(|turn| cx.trace.redactor().redact(&turn.message.content)).unwrap_or_default(),
+                    "reasoning": reply.as_ref().ok().and_then(|turn| turn.reasoning.as_deref()).map(|text| cx.trace.redactor().redact(text)),
                 }),
             );
+            if let Ok(turn) = &reply {
+                if let Some(reasoning) = turn.reasoning.as_deref().filter(|text| !text.is_empty()) {
+                    cx.trace.emit(
+                        EventKind::AgentProgress,
+                        json!({
+                            "prompt": prompt_id,
+                            "kind": "thinking",
+                            "text": cx.trace.redactor().redact(reasoning),
+                        }),
+                    );
+                }
+                if !turn.message.content.is_empty() {
+                    cx.trace.emit(
+                        EventKind::AgentProgress,
+                        json!({
+                            "prompt": prompt_id,
+                            "kind": "text",
+                            "text": cx.trace.redactor().redact(&turn.message.content),
+                        }),
+                    );
+                }
+                for call in &turn.message.tool_calls {
+                    cx.trace.emit(
+                        EventKind::AgentProgress,
+                        json!({
+                            "prompt": prompt_id,
+                            "kind": "tool",
+                            "text": call.name,
+                            "arguments": redact_json_value(cx.trace.redactor(), call.arguments.clone()),
+                        }),
+                    );
+                }
+            }
             cx.trace.emit(EventKind::UsageUpdated, json!(reported));
         }
         let turn = match reply {

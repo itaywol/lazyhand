@@ -43,6 +43,7 @@ event_kinds! {
     AgentStart => "agent.start",
     AgentEnd => "agent.end",
     AgentTurn => "agent.turn",
+    AgentProgress => "agent.progress",
     UsageUpdated => "usage.updated",
     OutputMessage => "output.message",
     InteractionRequested => "interaction.requested",
@@ -104,9 +105,8 @@ impl crate::GraphEvent {
             RunFinished | StepFinished | CapabilityFinished | McpFinished | JudgeFinished
             | AgentEnd => GraphEffect::SpanEnd(node),
             ApprovalRequested | InteractionRequested => GraphEffect::SpanWait(node),
-            ApprovalResolved | InteractionResolved | CheckRecorded | FlowLine | AgentTurn => {
-                GraphEffect::SpanProgress(node)
-            }
+            ApprovalResolved | InteractionResolved | CheckRecorded | FlowLine | AgentTurn
+            | AgentProgress => GraphEffect::SpanProgress(node),
             UsageUpdated => GraphEffect::UsageDelta(node),
             OutputMessage | GrantProposed | GrantPersisted | LogEmitted | McpDrift
             | McpDriftWarning | FlowCall | FlowReturn | Unknown(_) => GraphEffect::None,

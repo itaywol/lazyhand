@@ -1,7 +1,5 @@
-use lazyhand_runtime::CheckSeverity;
-use lazyhand_telemetry::{EventKind, GraphEvent};
+use lazyhand_telemetry::{ActivityLevel, GraphEvent, format_activity_line};
 use ratatui::prelude::*;
-use serde_json::Value;
 
 use super::super::theme::*;
 use super::Viewport;
@@ -44,51 +42,20 @@ impl Activity {
     }
 
     pub fn event(&mut self, event: &GraphEvent) {
-        use Entry::*;
-        let d = &event.data;
-        let line = match event.event {
-            EventKind::OutputMessage => d["message"].as_str().map(|s| Message(s.to_owned())),
-            EventKind::LogEmitted => d["message"].as_str().map(|s| {
-                match d["level"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_ascii_lowercase()
-                    .as_str()
-                {
-                    "debug" | "info" | "trace" => Detail(s.to_owned()),
-                    "error" => Error(s.to_owned()),
-                    _ => Message(s.to_owned()),
-                }
-            }),
-            EventKind::RunStarted if event.is_root_run() => {
-                Some(Detail(format!("Inputs  {}", d["inputs"])))
-            }
-            EventKind::RunFinished if event.is_root_finished() => {
-                (!d["outputs"].is_null()).then(|| Result {
-                    preview: preview(&d["outputs"]),
-                    json: serde_json::to_string_pretty(&d["outputs"]).unwrap_or_default(),
-                })
-            }
-            EventKind::GrantPersisted => Some(Message(format!("Saved grant · {}", d["path"]))),
-            EventKind::CheckRecorded => Some(check_recorded_line(d)),
-            EventKind::ApprovalResolved => d["outcome"].as_str().map(|s| {
-                let text = match d["source"].as_str() {
-                    Some(source) if !source.is_empty() => {
-                        format!("Approval · {s} via {source}")
-                    }
-                    _ => format!("Approval · {s}"),
-                };
-                if s == "approved" {
-                    Pass(text)
-                } else {
-                    Message(text)
-                }
-            }),
-            _ => None,
+        let Some(line) = format_activity_line(event, true) else {
+            return;
         };
-        if let Some(line) = line {
-            self.entries.push(line);
-        }
+        self.entries.push(match line.level {
+            ActivityLevel::Detail => Entry::Detail(line.text),
+            ActivityLevel::Message => Entry::Message(line.text),
+            ActivityLevel::Pass => Entry::Pass(line.text),
+            ActivityLevel::Warn => Entry::Warn(line.text),
+            ActivityLevel::Error => Entry::Error(line.text),
+            ActivityLevel::Result => Entry::Result {
+                preview: line.text,
+                json: line.json.unwrap_or_default(),
+            },
+        });
     }
 
     pub fn draw(
@@ -155,65 +122,4 @@ impl Activity {
         };
         scroll.draw(frame, area, panel(title, border), lines, anchor);
     }
-}
-
-fn check_recorded_line(data: &Value) -> Entry {
-    let name = data["name"].as_str().unwrap_or_default();
-    let passed = data["passed"] == true;
-    match CheckSeverity::from_event(data["severity"].as_str(), passed) {
-        CheckSeverity::Warn => Entry::Warn(format!("!  {name}")),
-        CheckSeverity::Info if passed => Entry::Pass(format!("✓  {name}")),
-        CheckSeverity::Info => Entry::Detail(format!("i  {name}")),
-        CheckSeverity::Fail => Entry::Error(format!("✗  {name}")),
-    }
-}
-
-fn preview(value: &Value) -> String {
-    fn compact(value: &Value) -> String {
-        match value {
-            Value::Array(items)
-                if !items.is_empty() && items.iter().take(3).all(Value::is_string) =>
-            {
-                let mut rows = items
-                    .iter()
-                    .take(3)
-                    .map(|v| format!("  • {}", v.as_str().unwrap_or_default()))
-                    .collect::<Vec<_>>();
-                if items.len() > rows.len() {
-                    rows.push(format!("  … {} more", items.len() - rows.len()));
-                }
-                format!("\n{}", rows.join("\n"))
-            }
-            Value::Array(items) => format!("{} items", items.len()),
-            Value::Object(fields) => format!("{} fields", fields.len()),
-            Value::String(text) => text.to_owned(),
-            _ => value.to_string(),
-        }
-    }
-    let text = if let Value::Object(fields) = value {
-        let mut keys: Vec<_> = fields.keys().collect();
-        keys.sort_unstable();
-        let mut rows: Vec<_> = keys
-            .iter()
-            .take(5)
-            .map(|key| format!("{key}  {}", compact(&fields[*key])))
-            .collect();
-        if fields.len() > rows.len() {
-            rows.push(format!("… {} more fields", fields.len() - rows.len()));
-        }
-        if rows.is_empty() {
-            return "{}".into();
-        }
-        rows.join("\n")
-    } else {
-        compact(value)
-    };
-    let mut short = text.lines().take(6).collect::<Vec<_>>().join("\n");
-    if let Some((end, _)) = short.char_indices().nth(320) {
-        short.truncate(end);
-    }
-    if short.len() < text.trim_end_matches('\n').len() {
-        short.push('…');
-    }
-    short
 }

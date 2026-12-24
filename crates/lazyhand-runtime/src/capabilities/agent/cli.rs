@@ -4,8 +4,9 @@ use std::time::{Duration, Instant};
 
 use lazyhand_format::PromptTemplate;
 use lazyhand_providers::{
-    AgentToolCall, CliAgent, ToolDefinition, Usage, extract_json_payload, format_cli_failure,
-    json_schema_rejected, prompt_with_schema,
+    AgentToolCall, CliAgent, ToolDefinition, Usage, apply_isolated_env, apply_model_arg,
+    disallowed_tools_for, extract_json_payload, format_cli_failure, json_schema_rejected,
+    max_turns_reached, prompt_with_schema, prompt_with_system, system_prompt_override_applies,
 };
 use lazyhand_telemetry::{EventKind, redact_json_value};
 use mlua::Lua;
@@ -19,7 +20,6 @@ use super::dispatch::{dispatch_tool, record_tool_step, tool_outcome};
 use super::{Limits, token_total, validate_artifact};
 use crate::capabilities::CapabilityCx;
 
-const DISALLOWED_TOOLS: &str = "run_terminal_command,read_file,search_replace,list_dir,grep,kill_command_or_subagent,todo_write,get_command_or_subagent_output,spawn_subagent,scheduler_create,scheduler_delete,scheduler_list,monitor,workflow,enter_plan_mode,exit_plan_mode,ask_user_question,send_feedback,web_fetch,image_gen,image_edit,image_to_video,reference_to_video,write,update_goal";
 const TOOL_TIMEOUT_SEC: u64 = 6000;
 
 pub(super) struct CliOutcome {
@@ -116,12 +116,17 @@ async fn run_cli_agent_once(run: &CliRun<'_>, use_json_schema: bool) -> Result<C
     let home = IsolatedHome::create(&bridge.url, &bridge.token)?;
     let command = resolve_command(&cli.command)?;
     let prompted;
-    let user_prompt = if use_json_schema {
+    let folded;
+    let mut user_prompt = if use_json_schema {
         user
     } else {
         prompted = prompt_with_schema(user, schema);
         prompted.as_str()
     };
+    if !system_prompt_override_applies(cli.model.as_str()) {
+        folded = prompt_with_system(system, user_prompt);
+        user_prompt = folded.as_str();
+    }
     let mut child = spawn_grok(SpawnGrok {
         command: &command,
         grok_home: home.path(),
@@ -197,9 +202,11 @@ async fn run_cli_agent_once(run: &CliRun<'_>, use_json_schema: bool) -> Result<C
                         {
                             outcome.exit_failed = !status.success();
                             outcome.stderr = read_stderr(stderr.take()).await;
+                            note_max_turns(&mut outcome);
                             if outcome.exit_failed
                                 && outcome.artifact_raw.is_none()
                                 && outcome.text.is_empty()
+                                && outcome.stop_reason != "max_steps"
                             {
                                 return Err(format_cli_failure(
                                     status,
@@ -223,9 +230,11 @@ async fn run_cli_agent_once(run: &CliRun<'_>, use_json_schema: bool) -> Result<C
                     Ok(status) => {
                         outcome.exit_failed = !status.success();
                         outcome.stderr = read_stderr(stderr.take()).await;
+                        note_max_turns(&mut outcome);
                         if outcome.exit_failed
                             && outcome.artifact_raw.is_none()
                             && outcome.text.is_empty()
+                            && outcome.stop_reason != "max_steps"
                         {
                             return Err(format_cli_failure(
                                 status,
@@ -280,7 +289,9 @@ async fn run_cli_agent_once(run: &CliRun<'_>, use_json_schema: bool) -> Result<C
     {
         outcome.artifact_raw = Some(payload);
     }
+    note_max_turns(&mut outcome);
     if outcome.artifact_raw.is_none()
+        && outcome.stop_reason != "max_steps"
         && (outcome.exit_failed
             || (!outcome.stderr.trim().is_empty() && outcome.text.trim().is_empty()))
     {
@@ -299,6 +310,18 @@ async fn run_cli_agent_once(run: &CliRun<'_>, use_json_schema: bool) -> Result<C
         ));
     }
     Ok(outcome)
+}
+
+fn note_max_turns(outcome: &mut CliOutcome) {
+    if outcome.artifact_raw.is_some() {
+        return;
+    }
+    if max_turns_reached(&outcome.stderr)
+        || max_turns_reached(&outcome.raw_stdout)
+        || max_turns_reached(&outcome.text)
+    {
+        outcome.stop_reason = "max_steps".into();
+    }
 }
 
 fn outcome_schema_rejected(outcome: &CliOutcome) -> bool {
@@ -365,16 +388,16 @@ fn spawn_grok(spawn: SpawnGrok<'_>) -> Result<tokio::process::Child, String> {
         use_json_schema,
     } = spawn;
     let mut cmd = Command::new(command);
-    cmd.arg("-p")
-        .arg(user)
-        .arg("--system-prompt-override")
-        .arg(system)
-        .arg("--output-format")
+    cmd.arg("-p").arg(user);
+    if system_prompt_override_applies(model) {
+        cmd.arg("--system-prompt-override").arg(system);
+    }
+    cmd.arg("--output-format")
         .arg("stream-json")
         .arg("--max-turns")
         .arg(limits.max_steps.to_string())
         .arg("--disallowed-tools")
-        .arg(DISALLOWED_TOOLS)
+        .arg(disallowed_tools_for(model))
         .arg("--no-subagents")
         .arg("--no-plan")
         .arg("--disable-web-search")
@@ -393,20 +416,8 @@ fn spawn_grok(spawn: SpawnGrok<'_>) -> Result<tokio::process::Child, String> {
         .kill_on_drop(true)
         .env_clear();
     crate::process::isolate_process_group(&mut cmd);
-    if !model.is_empty() && model != "grok" {
-        cmd.arg("-m").arg(model);
-    }
-    if let Ok(path) = std::env::var("PATH") {
-        cmd.env("PATH", path);
-    }
-    if let Some(home) = std::env::var_os("HOME") {
-        cmd.env("HOME", home);
-    }
-    cmd.env("GROK_HOME", grok_home);
-    cmd.env(
-        "TERM",
-        std::env::var("TERM").unwrap_or_else(|_| "dumb".into()),
-    );
+    apply_model_arg(&mut cmd, model);
+    apply_isolated_env(&mut cmd, grok_home);
     cmd.spawn()
         .map_err(|err| format!("failed to spawn grok: {err}"))
 }
@@ -439,10 +450,19 @@ fn apply_stream_event(
     let kind = event["type"].as_str().unwrap_or("");
     match kind {
         "system" | "system/init" => {}
-        "thinking" | "thought" => {}
+        "thinking" | "thought" => {
+            if let Some(text) = event["data"]
+                .as_str()
+                .or_else(|| event["text"].as_str())
+                .filter(|text| !text.is_empty())
+            {
+                emit_agent_progress(cx, prompt_id, "thinking", text, None);
+            }
+        }
         "assistant" => {
             outcome.turns_used = outcome.turns_used.saturating_add(1);
             if let Some(text) = assistant_text(&event) {
+                emit_agent_progress(cx, prompt_id, "text", &text, None);
                 outcome.text = text;
             }
             if let Some(usage) = usage_from(&event) {
@@ -458,10 +478,17 @@ fn apply_stream_event(
                     "model": event["model"].as_str().or_else(|| event["message"]["model"].as_str()).unwrap_or(model),
                     "finish": "tool_calls",
                     "tool_calls": assistant_tool_calls(&event),
+                    "text": outcome.text,
                 }),
             );
         }
-        "tool_call" => {}
+        "tool_call" => {
+            let name = event["name"]
+                .as_str()
+                .or_else(|| event["toolName"].as_str())
+                .unwrap_or("tool");
+            emit_agent_progress(cx, prompt_id, "tool", name, event.get("arguments"));
+        }
         "result" => {
             if let Some(usage) = usage_from(&event) {
                 if outcome.turns_used == 0 {
@@ -496,7 +523,13 @@ fn apply_stream_event(
             if let Some(text) = event["result"].as_str() {
                 outcome.text = text.to_string();
             }
-            if event["is_error"] == true
+            if event["subtype"]
+                .as_str()
+                .is_some_and(|s| s.contains("max_turn"))
+                || max_turns_reached(event["result"].as_str().unwrap_or(""))
+            {
+                outcome.stop_reason = "max_steps".into();
+            } else if event["is_error"] == true
                 || event["subtype"]
                     .as_str()
                     .is_some_and(|s| s.starts_with("error"))
@@ -542,6 +575,24 @@ async fn read_stderr(stderr: Option<tokio::process::ChildStderr>) -> String {
     let mut out = String::new();
     let _ = tokio::io::AsyncReadExt::read_to_string(&mut reader, &mut out).await;
     out
+}
+
+fn emit_agent_progress(
+    cx: &CapabilityCx,
+    prompt_id: &str,
+    kind: &str,
+    text: &str,
+    arguments: Option<&Value>,
+) {
+    let mut data = json!({
+        "prompt": prompt_id,
+        "kind": kind,
+        "text": cx.trace.redactor().redact(text),
+    });
+    if let Some(arguments) = arguments {
+        data["arguments"] = redact_json_value(cx.trace.redactor(), arguments.clone());
+    }
+    cx.trace.emit(EventKind::AgentProgress, data);
 }
 
 fn assistant_text(event: &Value) -> Option<String> {

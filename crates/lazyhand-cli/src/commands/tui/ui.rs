@@ -119,6 +119,17 @@ fn hints(app: &App, width: u16, prompt_scrollable: bool) -> Paragraph<'static> {
             .fg(ATTENTION)
             .wrap(Wrap { trim: false });
     }
+    if app.live.is_none()
+        && let Some(hint) = app.hints.first()
+    {
+        let mut text = hint.message.clone();
+        if hint.fix.is_some() {
+            text.push_str("  ·  f apply");
+        }
+        return Paragraph::new(text)
+            .fg(ATTENTION)
+            .wrap(Wrap { trim: false });
+    }
     let prompt = app.prompt().is_some() || app.form().is_some() || app.inputs.editing();
     let mut line = Line::default();
     if let Some(live) = &app.live {

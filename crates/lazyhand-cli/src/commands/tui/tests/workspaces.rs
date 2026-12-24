@@ -159,6 +159,7 @@ async fn duplicate_local_names_keep_selection_runs_and_history_across_empty_grou
     press(&mut app, Char('h'));
     until(&mut app, |app| app.picker().is_some()).await;
     press(&mut app, Enter);
+    press(&mut app, Enter);
     let replay = render(&mut app, 120, 30);
     assert!(replay.contains("source  one"), "{replay}");
     press(&mut app, Esc);

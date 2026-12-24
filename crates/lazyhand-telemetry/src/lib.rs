@@ -1,3 +1,4 @@
+mod activity;
 mod events;
 mod format;
 mod kind;
@@ -9,6 +10,9 @@ mod status;
 
 use thiserror::Error;
 
+pub use activity::{
+    ActivityLevel, ActivityLine, format_activity_line, recorded_run_inputs, reusable_input_text,
+};
 pub use events::{
     EVENT_PROTOCOL_VERSION, EventSink, EventsTarget, GraphEvent, JsonlEventSink, MemoryEventSink,
     TtyProgressSink,
