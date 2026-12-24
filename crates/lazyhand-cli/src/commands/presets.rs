@@ -40,7 +40,3 @@ impl From<CorePreset> for ProviderPreset {
         }
     }
 }
-
-pub(crate) fn preset_for_alias(alias: &str) -> Option<ProviderPreset> {
-    CorePreset::from_alias(alias).map(Into::into)
-}

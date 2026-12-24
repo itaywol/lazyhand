@@ -143,10 +143,6 @@ impl PresetSpec {
             command: command.filter(|value| *value != "grok").map(str::to_string),
         }
     }
-
-    pub fn raised_limits(&self) -> bool {
-        self.kind.raised_limits()
-    }
 }
 
 pub fn valid_alias(alias: &str) -> bool {
