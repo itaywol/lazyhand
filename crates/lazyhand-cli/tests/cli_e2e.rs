@@ -1244,13 +1244,51 @@ fn cli_new_scaffolds_project_workflow_and_passes_check_test_and_overwrite_guard(
     assert!(!no_lsp.join("lazyhand.toml.schema.json").exists());
     assert!(!no_lsp.join(".vscode").exists());
     let no_lsp_toml = std::fs::read_to_string(no_lsp.join("lazyhand.toml")).unwrap();
+    assert!(!no_lsp_toml.contains("#:schema"), "{no_lsp_toml}");
     assert!(
-        no_lsp_toml.contains(&format!(
-            "#:schema {}",
-            config.join("lazyhand.toml.schema.json").display()
-        )),
+        !no_lsp_toml.contains(config.to_str().unwrap()),
         "{no_lsp_toml}"
     );
+    let no_lsp_manifest =
+        std::fs::read_to_string(no_lsp.join("workflows/no-lsp/manifest.yaml")).unwrap();
+    assert!(
+        !no_lsp_manifest.contains(config.to_str().unwrap()),
+        "{no_lsp_manifest}"
+    );
+}
+
+#[test]
+fn cli_new_provider_grok_raises_default_template_budgets_and_wires_judge() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let ws = tmp.path().join("grok-ws");
+
+    AssertCommand::new(lazyhand_bin())
+        .env("LAZYHAND_CONFIG_DIR", &config)
+        .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
+        .args([
+            "new",
+            ws.to_str().unwrap(),
+            "--provider",
+            "grok",
+            "--no-lsp",
+            "--non-interactive",
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("provider: grok"));
+
+    let toml_text = std::fs::read_to_string(ws.join("lazyhand.toml")).unwrap();
+    assert!(toml_text.contains("[providers.grok]"), "{toml_text}");
+    assert!(toml_text.contains("kind = \"grok_cli\""), "{toml_text}");
+    assert!(!toml_text.contains("#:schema"), "{toml_text}");
+
+    let manifest = std::fs::read_to_string(ws.join("workflows/grok-ws/manifest.yaml")).unwrap();
+    assert!(manifest.contains("default: grok"), "{manifest}");
+    assert!(manifest.contains("provider: [\"grok\"]"), "{manifest}");
+    assert!(manifest.contains("max_agent_tokens: 131072"), "{manifest}");
+    assert!(manifest.contains("timeout: 15m"), "{manifest}");
 }
 
 #[test]
@@ -1924,6 +1962,64 @@ fn cli_init_noninteractive_show_and_new_inherits_the_global_default() {
             assert!(toml.contains("token_secret"), "{toml}");
         }
     }
+}
+
+#[cfg(feature = "setup")]
+#[test]
+fn cli_init_grok_saves_cli_fields_and_rejects_http_flags() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let grok = tmp.path().join("fake-grok");
+    std::fs::write(
+        &grok,
+        "#!/bin/sh\nif [ \"$1\" = whoami ]; then echo 'user@example.test'; exit 0; fi\nexit 1\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&grok).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&grok, perms).unwrap();
+    }
+
+    AssertCommand::new(lazyhand_bin())
+        .env("LAZYHAND_CONFIG_DIR", &config)
+        .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
+        .args([
+            "init",
+            "--non-interactive",
+            "--provider",
+            "grok",
+            "--command",
+            grok.to_str().unwrap(),
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("verify: PASS"));
+
+    let user_toml = std::fs::read_to_string(config.join("lazyhand.toml")).unwrap();
+    assert!(user_toml.contains("[providers.grok]"), "{user_toml}");
+    assert!(user_toml.contains("kind = \"grok_cli\""), "{user_toml}");
+    assert!(user_toml.contains("command = "), "{user_toml}");
+    assert!(!user_toml.contains("base_url"), "{user_toml}");
+    assert!(!user_toml.contains("api_key"), "{user_toml}");
+
+    AssertCommand::new(lazyhand_bin())
+        .env("LAZYHAND_CONFIG_DIR", &config)
+        .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
+        .args([
+            "init",
+            "--non-interactive",
+            "--provider",
+            "grok",
+            "--base-url",
+            "https://api.openai.com/v1",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--base-url is not used"));
 }
 
 #[cfg(all(feature = "tui", feature = "setup"))]

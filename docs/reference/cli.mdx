@@ -14,9 +14,9 @@ Default builds print a grouped command tree. `lazyhand <command> --help` lists f
 | `lazyhand setup` | Install editor support, or report what is already set up |
 | `lazyhand completions [shell]` | Print or install shell completions |
 
-`init` flags: `--show`, `--non-interactive`, `--provider`, `--model`, `--base-url`, `--key-stdin`.
+`init` flags: `--show`, `--non-interactive`, `--provider`, `--model`, `--base-url`, `--command`, `--key-stdin`. `--provider` accepts `openai`, `openrouter`, `ollama`, `openai-compat`, or `grok`. `--base-url` and `--key-stdin` apply to HTTP and API presets. `--command` applies to `grok`.
 
-`new` flags: `--template`, `--provider`, `--force`, `--no-lsp`, `--non-interactive`. Templates: `self-evolving-workflow`, `agent`, `judge`, `router`, `pipeline`, `approval-gate`, `map-reduce`, `diff-watch`, `critic-loop`, `plan-execute-verify`, `best-of-n`, `council`, `guardrail`, `bare`, `daemon`.
+`new` flags: `--template`, `--provider`, `--force`, `--no-lsp`, `--non-interactive`. Templates: `self-evolving-workflow`, `agent`, `judge`, `router`, `pipeline`, `approval-gate`, `map-reduce`, `diff-watch`, `critic-loop`, `plan-execute-verify`, `best-of-n`, `council`, `guardrail`, `bare`, `daemon`. `--provider` accepts a built-in alias (`openai`, `openrouter`, `ollama`, `openai-compat`, `grok`) or an alias already defined in the user config. Cloud and CLI providers raise the default template budgets; `ollama` keeps the local ceilings. `--no-lsp` skips editor files and omits the `lazyhand.toml` `#:schema` header.
 
 `setup` subcommands: `status`, `editors`, `lsp`. `editors` flags: `--print`, `--workspace`, `--uninstall`, `--dry-run`, `--non-interactive`, `--force`, `--dir`.
 

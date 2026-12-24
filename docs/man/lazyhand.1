@@ -49,7 +49,14 @@ When
 is enabled, daemon prompts are also sent to Telegram.
 .TP
 .B init
-Configure the model provider, API key, and editor hints for this machine.
+Configure the model provider and editor hints for this machine.
+Each preset collects only the fields that provider uses.
+HTTP presets take a model and base URL.
+API presets also take a key.
+.B grok
+takes a model and an optional
+.B \-\-command
+for the local CLI.
 .TP
 .B new
 Create a project.
@@ -70,6 +77,19 @@ writes a loopback
 .B [daemon]
 block for
 .B lazyhand daemon .
+.B \-\-provider
+selects a built-in alias
+.RI ( openai , openrouter , ollama , openai\-compat , grok )
+or an alias already defined in the user config.
+Cloud and CLI providers raise the default template budgets.
+Local
+.B ollama
+keeps the smaller ceilings.
+.B \-\-no\-lsp
+skips editor files and omits the
+.B lazyhand.toml
+.B #:schema
+header.
 .TP
 .B completions
 Print or install shell completions.
