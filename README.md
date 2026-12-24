@@ -6,13 +6,29 @@
   </picture>
 </p>
 
-Agents hallucinating on you? Tired of managing context and grinding your teeth keeping their schedules and work sharp?
+<p align="center">
+  <strong>Agentic workflows that get shit done.</strong><br>
+  <a href="https://lazyhand.ai">lazyhand.ai</a>
+  ·
+  <a href="https://docs.lazyhand.ai">docs.lazyhand.ai</a>
+  ·
+  <a href="https://github.com/itaywol/lazyhand/releases">Releases</a>
+</p>
 
-**Lazyhand puts you in control.** Workflows with agents as steps inside them, composable, locked down with explicit permissions and grants, and built for workflows that draft workflows.
+**Lazyhand puts you in control.** Workflows with agents as steps inside them: composable, locked down with explicit permissions and grants, and built for workflows that draft workflows.
 
 <p align="center">
   <img alt="Lazyhand demo" src="https://github.com/user-attachments/assets/81d0fbd2-b15c-4d85-9389-b35b5716eb37" width="100%">
 </p>
+
+## What it does
+
+- **Workflows** — Lua packages (`manifest.yaml` + `workflow.lua`) with agents as steps. Settled work stays in code; the model is called only where a choice is still open.
+- **Workspaces** — A `lazyhand.toml` project lists workflow members. Drafts land in `_drafts/` and join the workspace after a file and permissions review.
+- **Grants and approvals** — Host actions are denied unless a grant, approval, or saved override allows them.
+- **TUI** — Browse local and remote workspaces, run workflows, review drafts, and inspect traces.
+- **Daemon and remote** — `lazyhand daemon` serves workflows over HTTP/SSE. The CLI and TUI connect to a local or remote daemon.
+- **CLI** — `init`, `new`, `check`, `test`, `run`, `tui`, `graph`, `workflow`, and the rest of the command tree.
 
 ## Install
 
@@ -28,15 +44,16 @@ Windows (PowerShell):
 irm https://lazyhand.ai/install.ps1 | iex
 ```
 
-Homebrew: `brew install itaywol/tap/lazyhand`
+| Method | Command |
+| --- | --- |
+| Homebrew | `brew install itaywol/tap/lazyhand` |
+| Cargo | `cargo binstall lazyhand-cli` or `cargo install lazyhand-cli` |
+| Docker | `docker run --rm -it ghcr.io/itaywol/lazyhand --help` |
+| Nix | `nix run https://github.com/itaywol/lazyhand/archive/main.tar.gz` |
+| Debian / Ubuntu | `.deb` from [GitHub Releases](https://github.com/itaywol/lazyhand/releases) |
+| Fedora / RHEL | matching `.rpm` from [GitHub Releases](https://github.com/itaywol/lazyhand/releases) |
 
-Docker: `docker run --rm -it ghcr.io/itaywol/lazyhand --help`
-
-Nix: `nix run https://github.com/itaywol/lazyhand/archive/main.tar.gz`, prebuilt via [lazyhand.cachix.org](https://lazyhand.cachix.org) (see [docs/guides/nix.mdx](docs/guides/nix.mdx))
-
-Debian/Ubuntu: install the `.deb` from [GitHub Releases](https://github.com/itaywol/lazyhand/releases). Fedora/RHEL: install the matching `.rpm`.
-
-`cargo binstall lazyhand-cli` and `cargo install lazyhand-cli` use the published crate. Release binaries and `cargo install` include every command. Optional Cargo features for a smaller build are in the [installation docs](docs/installation.mdx). Scoop, AUR, WinGet, Chocolatey, aqua/mise, and llm-agents.nix manifests are in [packaging/](packaging/README.md).
+Release binaries and `cargo install` include every command. Scoop, AUR, WinGet, Chocolatey, aqua/mise, Nix Cachix, and Cargo features are on the [installation](https://docs.lazyhand.ai/installation) page.
 
 ## Quickstart
 
@@ -44,41 +61,35 @@ Debian/Ubuntu: install the `.deb` from [GitHub Releases](https://github.com/itay
 lazyhand init
 lazyhand new my-workflows
 cd my-workflows
+lazyhand check
+lazyhand test
 lazyhand run "check git status"
+lazyhand tui
 ```
 
-`lazyhand tui` browses the workspace. Commands, flags, and keyboard shortcuts are in the [CLI reference](docs/reference/cli.mdx) and the [TUI guide](docs/guides/tui.mdx).
+`lazyhand init` writes user config and stores the provider API key. The default template declares one `task` input, so the positional value fills it. Full walkthrough: [quickstart](https://docs.lazyhand.ai/quickstart).
 
-More: [examples](examples)
+## Documentation
 
-## FYI
+| Topic | Page |
+| --- | --- |
+| Introduction | [docs.lazyhand.ai/introduction](https://docs.lazyhand.ai/introduction) |
+| Installation | [docs.lazyhand.ai/installation](https://docs.lazyhand.ai/installation) |
+| Quickstart | [docs.lazyhand.ai/quickstart](https://docs.lazyhand.ai/quickstart) |
+| Workflows | [docs.lazyhand.ai/concepts/workflows](https://docs.lazyhand.ai/concepts/workflows) |
+| Grants and approvals | [docs.lazyhand.ai/concepts/grants-and-approvals](https://docs.lazyhand.ai/concepts/grants-and-approvals) |
+| Providers and secrets | [docs.lazyhand.ai/concepts/providers-and-secrets](https://docs.lazyhand.ai/concepts/providers-and-secrets) |
+| Daemon and workspaces | [docs.lazyhand.ai/concepts/daemon-and-workspaces](https://docs.lazyhand.ai/concepts/daemon-and-workspaces) |
+| TUI | [docs.lazyhand.ai/guides/tui](https://docs.lazyhand.ai/guides/tui) |
+| Nix | [docs.lazyhand.ai/guides/nix](https://docs.lazyhand.ai/guides/nix) |
+| IDE setup | [docs.lazyhand.ai/guides/ide-setup](https://docs.lazyhand.ai/guides/ide-setup) |
+| CLI | [docs.lazyhand.ai/reference/cli](https://docs.lazyhand.ai/reference/cli) |
+| Lua API | [docs.lazyhand.ai/reference/lua-api](https://docs.lazyhand.ai/reference/lua-api) |
+| Configuration | [docs.lazyhand.ai/reference/configuration](https://docs.lazyhand.ai/reference/configuration) |
+| Releasing | [docs.lazyhand.ai/reference/releasing](https://docs.lazyhand.ai/reference/releasing) |
 
-<details>
-<summary>Why Lazyhand?</summary>
+Man pages stay in [`docs/man/`](docs/man/). Examples: [`examples/`](examples). Roadmap: [`.github/ROADMAP.md`](.github/ROADMAP.md).
 
-Well i worked with chats, i worked with bots in chats, i worked with terminal harnesses. Eventually any work has structure and agents should play into work and not work re-imagined by agents.
-This project allows me to define work, break it down, let the soft work that is usually hard to describe in program get offloaded to agents and the output streamed back into workflow.
-
-</details>
-
-<details>
-<summary>Why does the glove have four fingers?</summary>
-
-Because five looked too cringy in the illustrations.
-
-</details>
-
-<details>
-<summary>Why gloves?</summary>
-
-Lazy hand. It came naturally, and a glove was the most aesthetic way to draw the mascot and logo.
-
-</details>
-
-## Roadmap
-
-See [the roadmap](.github/ROADMAP.md).
-
-## Contributing
+## Contributing & License
 
 See [CONTRIBUTING.md](.github/CONTRIBUTING.md), [CODE_OF_CONDUCT.md](.github/CODE_OF_CONDUCT.md), and [SECURITY.md](.github/SECURITY.md). Licensed under [Apache-2.0](LICENSE); attribution is in [NOTICE](NOTICE).
