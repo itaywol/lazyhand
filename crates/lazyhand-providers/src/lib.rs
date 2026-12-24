@@ -23,7 +23,10 @@ pub use config::{
     UserDefaults, resolve_ollama_env_url,
 };
 pub use doctor::{DoctorEntry, run_providers_doctor};
-pub use grok_cli::{DEFAULT_GROK_COMMAND, GrokCliProvider};
+pub use grok_cli::{
+    DEFAULT_GROK_COMMAND, GrokCliProvider, extract_json_payload, format_cli_failure,
+    json_schema_rejected, prompt_with_schema,
+};
 pub use mock::{
     AgentScriptStep, MockProvider, RecordedFixture, RecordingProvider, fixture_filename,
 };
@@ -40,6 +43,24 @@ pub use types::{
     Answer, CallContext, CliAgent, DecisionProvider, DecisionRequest, DecisionResponse,
     ProviderCaps, ProviderError, TokenLimits, Usage,
 };
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::path::{Path, PathBuf};
+
+    pub fn write_stub(dir: &Path, body: &str) -> PathBuf {
+        let path = dir.join("fake-grok");
+        std::fs::write(&path, body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&path).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&path, perms).unwrap();
+        }
+        path
+    }
+}
 
 #[cfg(test)]
 mod tests {

@@ -161,9 +161,13 @@ for the most recent run.
 Interactive Lua REPL loaded with the workflow environment in dry-run mode.
 .TP
 .B providers
-Inspect and diagnose configured model providers, including
+Inspect and diagnose configured model providers.
+OpenRouter keys are checked with
+.B GET /api/v1/auth/key .
 .B grok_cli
-when that binary is installed.
+checks that the binary is installed and authenticated, and notes
+.B \-\-json\-schema
+fallback to prompt\-embedded JSON.
 .TP
 .B init\-lsp
 Write LuaLS typings, manifest schema, and

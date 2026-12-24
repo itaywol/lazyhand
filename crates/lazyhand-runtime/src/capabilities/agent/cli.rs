@@ -3,7 +3,10 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use lazyhand_format::PromptTemplate;
-use lazyhand_providers::{AgentToolCall, CliAgent, ToolDefinition, Usage};
+use lazyhand_providers::{
+    AgentToolCall, CliAgent, ToolDefinition, Usage, extract_json_payload, format_cli_failure,
+    json_schema_rejected, prompt_with_schema,
+};
 use lazyhand_telemetry::{EventKind, redact_json_value};
 use mlua::Lua;
 use serde_json::{Value, json};
@@ -22,6 +25,9 @@ const TOOL_TIMEOUT_SEC: u64 = 6000;
 pub(super) struct CliOutcome {
     pub artifact_raw: Option<Value>,
     pub text: String,
+    pub stderr: String,
+    pub raw_stdout: String,
+    pub exit_failed: bool,
     pub steps: Vec<Value>,
     pub usage: Usage,
     pub turns_used: u32,
@@ -66,6 +72,7 @@ impl IsolatedHome {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct CliRun<'a> {
     pub lua: &'a Lua,
     pub cx: &'a CapabilityCx,
@@ -82,6 +89,14 @@ pub(super) struct CliRun<'a> {
 }
 
 pub(super) async fn run_cli_agent(run: CliRun<'_>) -> Result<CliOutcome, String> {
+    match run_cli_agent_once(&run, true).await {
+        Ok(outcome) if outcome_schema_rejected(&outcome) => run_cli_agent_once(&run, false).await,
+        Err(err) if json_schema_rejected(&err) => run_cli_agent_once(&run, false).await,
+        other => other,
+    }
+}
+
+async fn run_cli_agent_once(run: &CliRun<'_>, use_json_schema: bool) -> Result<CliOutcome, String> {
     let CliRun {
         lua,
         cx,
@@ -95,19 +110,28 @@ pub(super) async fn run_cli_agent(run: CliRun<'_>) -> Result<CliOutcome, String>
         schema,
         cli,
         deadline,
-    } = run;
+        ..
+    } = *run;
     let mut bridge = McpBridge::start(tools.to_vec()).await?;
     let home = IsolatedHome::create(&bridge.url, &bridge.token)?;
     let command = resolve_command(&cli.command)?;
+    let prompted;
+    let user_prompt = if use_json_schema {
+        user
+    } else {
+        prompted = prompt_with_schema(user, schema);
+        prompted.as_str()
+    };
     let mut child = spawn_grok(SpawnGrok {
         command: &command,
         grok_home: home.path(),
         cx,
         limits,
         system,
-        user,
+        user: user_prompt,
         schema,
         model: cli.model.as_str(),
+        use_json_schema,
     })?;
     let mut group = crate::process::ProcessGroupGuard::arm(&child);
     let stdout = child
@@ -118,6 +142,9 @@ pub(super) async fn run_cli_agent(run: CliRun<'_>) -> Result<CliOutcome, String>
     let mut outcome = CliOutcome {
         artifact_raw: None,
         text: String::new(),
+        stderr: String::new(),
+        raw_stdout: String::new(),
+        exit_failed: false,
         steps: Vec::new(),
         usage: Usage {
             input_tokens: Some(0),
@@ -157,8 +184,32 @@ pub(super) async fn run_cli_agent(run: CliRun<'_>) -> Result<CliOutcome, String>
             }
             line = lines.next_line() => {
                 match line {
-                    Ok(Some(line)) => apply_stream_event(cx, prompt_id, provider_alias, &cli.model, &line, &mut outcome),
-                    Ok(None) => break,
+                    Ok(Some(line)) => {
+                        if !outcome.raw_stdout.is_empty() {
+                            outcome.raw_stdout.push('\n');
+                        }
+                        outcome.raw_stdout.push_str(&line);
+                        apply_stream_event(cx, prompt_id, provider_alias, &cli.model, &line, &mut outcome);
+                    }
+                    Ok(None) => {
+                        if let Ok(Ok(status)) =
+                            tokio::time::timeout(Duration::from_secs(2), child.wait()).await
+                        {
+                            outcome.exit_failed = !status.success();
+                            outcome.stderr = read_stderr(stderr.take()).await;
+                            if outcome.exit_failed
+                                && outcome.artifact_raw.is_none()
+                                && outcome.text.is_empty()
+                            {
+                                return Err(format_cli_failure(
+                                    status,
+                                    &outcome.stderr,
+                                    &outcome.raw_stdout,
+                                ));
+                            }
+                        }
+                        break;
+                    }
                     Err(err) => {
                         crate::process::terminate_child(&mut child).await;
             group.disarm();
@@ -169,10 +220,19 @@ pub(super) async fn run_cli_agent(run: CliRun<'_>) -> Result<CliOutcome, String>
             status = child.wait() => {
                 drain_lines(cx, prompt_id, provider_alias, &cli.model, &mut lines, &mut outcome).await;
                 match status {
-                    Ok(status) if status.success() || outcome.artifact_raw.is_some() || !outcome.text.is_empty() => {}
                     Ok(status) => {
-                        let err = read_stderr(stderr.take()).await;
-                        return Err(format!("grok exited {status}: {err}"));
+                        outcome.exit_failed = !status.success();
+                        outcome.stderr = read_stderr(stderr.take()).await;
+                        if outcome.exit_failed
+                            && outcome.artifact_raw.is_none()
+                            && outcome.text.is_empty()
+                        {
+                            return Err(format_cli_failure(
+                                status,
+                                &outcome.stderr,
+                                &outcome.raw_stdout,
+                            ));
+                        }
                     }
                     Err(err) => return Err(format!("grok wait failed: {err}")),
                 }
@@ -210,8 +270,50 @@ pub(super) async fn run_cli_agent(run: CliRun<'_>) -> Result<CliOutcome, String>
         .await;
         let _ = request.reply.send(result);
     }
+    if outcome.stderr.is_empty() {
+        outcome.stderr = read_stderr(stderr.take()).await;
+    }
     drop(home);
+    if outcome.artifact_raw.is_none()
+        && let Some(payload) = extract_json_payload(&outcome.text)
+            .or_else(|| extract_json_payload(&outcome.raw_stdout))
+    {
+        outcome.artifact_raw = Some(payload);
+    }
+    if outcome.artifact_raw.is_none()
+        && (outcome.exit_failed
+            || (!outcome.stderr.trim().is_empty() && outcome.text.trim().is_empty()))
+    {
+        return Err(format_cli_failure(
+            if outcome.exit_failed {
+                "with error"
+            } else {
+                "0"
+            },
+            &outcome.stderr,
+            if outcome.raw_stdout.trim().is_empty() {
+                &outcome.text
+            } else {
+                &outcome.raw_stdout
+            },
+        ));
+    }
     Ok(outcome)
+}
+
+fn outcome_schema_rejected(outcome: &CliOutcome) -> bool {
+    if outcome.artifact_raw.is_some() {
+        return false;
+    }
+    let failed = outcome.exit_failed || outcome.stop_reason == "error";
+    let missing_output = extract_json_payload(&outcome.text).is_none()
+        && extract_json_payload(&outcome.raw_stdout).is_none();
+    if !failed && !missing_output {
+        return false;
+    }
+    json_schema_rejected(&outcome.stderr)
+        || json_schema_rejected(&outcome.raw_stdout)
+        || json_schema_rejected(&outcome.text)
 }
 
 async fn dispatch_bridge(
@@ -247,6 +349,7 @@ struct SpawnGrok<'a> {
     user: &'a str,
     schema: &'a Value,
     model: &'a str,
+    use_json_schema: bool,
 }
 
 fn spawn_grok(spawn: SpawnGrok<'_>) -> Result<tokio::process::Child, String> {
@@ -259,6 +362,7 @@ fn spawn_grok(spawn: SpawnGrok<'_>) -> Result<tokio::process::Child, String> {
         user,
         schema,
         model,
+        use_json_schema,
     } = spawn;
     let mut cmd = Command::new(command);
     cmd.arg("-p")
@@ -278,10 +382,11 @@ fn spawn_grok(spawn: SpawnGrok<'_>) -> Result<tokio::process::Child, String> {
         .arg("--permission-mode")
         .arg("default")
         .arg("--allow")
-        .arg("MCPTool(lazyhand__*)")
-        .arg("--json-schema")
-        .arg(schema.to_string())
-        .current_dir(cx.pkg.root.as_std_path())
+        .arg("MCPTool(lazyhand__*)");
+    if use_json_schema {
+        cmd.arg("--json-schema").arg(schema.to_string());
+    }
+    cmd.current_dir(cx.pkg.root.as_std_path())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -326,6 +431,9 @@ fn apply_stream_event(
     outcome: &mut CliOutcome,
 ) {
     let Ok(event) = serde_json::from_str::<Value>(line) else {
+        if outcome.text.is_empty() {
+            outcome.text = line.trim().to_string();
+        }
         return;
     };
     let kind = event["type"].as_str().unwrap_or("");
@@ -418,6 +526,10 @@ async fn drain_lines(
     outcome: &mut CliOutcome,
 ) {
     while let Ok(Some(line)) = lines.next_line().await {
+        if !outcome.raw_stdout.is_empty() {
+            outcome.raw_stdout.push('\n');
+        }
+        outcome.raw_stdout.push_str(&line);
         apply_stream_event(cx, prompt_id, provider_alias, model, &line, outcome);
     }
 }
@@ -503,23 +615,30 @@ pub(super) fn finish_cli_outcome(
     redactor: &lazyhand_secrets::Redactor,
 ) -> Result<CliFinished, CliError> {
     if outcome.stop_reason == "error" {
+        let message = first_cli_error(&outcome);
         return Err(CliError {
-            message: redactor.redact(&outcome.text),
+            message: redactor.redact(&message),
             steps: outcome.steps,
         });
     }
     let mut artifact = Value::Null;
     let mut validation_error = None;
-    let mut stop_reason = outcome.stop_reason;
+    let mut stop_reason = outcome.stop_reason.clone();
     if stop_reason == "finished" {
         let raw = outcome
             .artifact_raw
             .as_ref()
             .map(Value::to_string)
-            .unwrap_or(outcome.text);
+            .unwrap_or_else(|| outcome.text.clone());
         match validate_artifact(tpl, &raw) {
             Ok(value) => artifact = value,
             Err(err) => {
+                if outcome.exit_failed || !outcome.stderr.trim().is_empty() {
+                    return Err(CliError {
+                        message: redactor.redact(&first_cli_error(&outcome)),
+                        steps: outcome.steps,
+                    });
+                }
                 validation_error = Some(err);
                 stop_reason = "invalid_output".into();
             }
@@ -533,4 +652,16 @@ pub(super) fn finish_cli_outcome(
         artifact,
         validation_error,
     })
+}
+
+fn first_cli_error(outcome: &CliOutcome) -> String {
+    let stderr = outcome.stderr.trim();
+    if !stderr.is_empty() {
+        return stderr.to_string();
+    }
+    let text = outcome.text.trim();
+    if !text.is_empty() {
+        return text.to_string();
+    }
+    outcome.raw_stdout.trim().to_string()
 }
