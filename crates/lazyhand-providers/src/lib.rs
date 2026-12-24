@@ -23,7 +23,10 @@ pub use config::{
     UserDefaults, resolve_ollama_env_url,
 };
 pub use doctor::{DoctorEntry, run_providers_doctor};
-pub use grok_cli::{DEFAULT_GROK_COMMAND, GrokCliProvider};
+pub use grok_cli::{
+    DEFAULT_GROK_COMMAND, GrokCliProvider, extract_json_payload, format_cli_failure,
+    json_schema_rejected, prompt_with_schema,
+};
 pub use mock::{
     AgentScriptStep, MockProvider, RecordedFixture, RecordingProvider, fixture_filename,
 };

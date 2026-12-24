@@ -99,6 +99,14 @@ if mode == "hang":
     time.sleep(30)
     sys.exit(0)
 
+if mode == "stderr":
+    sys.stderr.write("auth failed: token expired\n")
+    sys.exit(1)
+
+if mode == "reject-schema" and "--json-schema" in sys.argv:
+    sys.stderr.write("outputSchema (--json-schema) does not apply to Cursor-managed inference\n")
+    sys.exit(1)
+
 import tomllib
 cfg = tomllib.loads(open(os.path.join(os.environ["GROK_HOME"], "config.toml")).read())
 server = cfg["mcp_servers"]["lazyhand"]
@@ -147,7 +155,7 @@ if mode == "secret":
 payload = {
     "type": "result",
     "subtype": "success",
-    "result": "{}",
+    "result": json.dumps(result) if not schema else "{}",
     "usage": {"input_tokens": 3, "output_tokens": 2},
     "num_turns": 1,
 }
@@ -429,6 +437,45 @@ async fn grok_cli_rejects_tools_outside_allow_and_cancels() {
                     || res.outputs["stop_reason"] == json!("cancelled")),
         "{cancelled:?}"
     );
+}
+
+#[tokio::test]
+async fn grok_cli_surfaces_stderr_and_falls_back_without_json_schema() {
+    let tmp = tempfile::tempdir().unwrap();
+    let command = fake_grok(tmp.path());
+    let pkg = workflow(tmp.path());
+
+    std::fs::write(tmp.path().join("fake-grok-mode"), "stderr").unwrap();
+    let failed = runtime(&command)
+        .run(
+            &pkg,
+            RunOptions {
+                inputs: IndexMap::from([("task".into(), json!("look"))]),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(failed.status, RunStatus::Error);
+    let text = failed.error.clone().unwrap_or_default();
+    assert!(text.contains("auth failed: token expired"), "{text}");
+    assert!(!text.contains("EOF while parsing"), "{text}");
+    assert!(!text.contains("invalid_output"), "{text}");
+
+    std::fs::write(tmp.path().join("fake-grok-mode"), "reject-schema").unwrap();
+    let res = runtime(&command)
+        .run(
+            &pkg,
+            RunOptions {
+                inputs: IndexMap::from([("task".into(), json!("look"))]),
+                approval_channel: Some(Arc::new(AutoChannel::allow())),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status, RunStatus::Ok, "schema fallback run failed");
+    assert_eq!(res.outputs["artifact"]["summary"], json!("from-cli"));
 }
 
 #[tokio::test]
