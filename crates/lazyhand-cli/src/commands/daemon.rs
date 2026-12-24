@@ -17,12 +17,11 @@ pub(crate) struct DaemonArgs {
 }
 
 pub(crate) async fn execute(args: DaemonArgs) -> Result<ExitCode> {
-    let daemon = lazyhand_daemon::serve(lazyhand_daemon::DaemonOptions::from_env(
-        args.config,
-        args.bind,
-    ))
-    .await
-    .map_err(|err| anyhow::anyhow!(err))?;
+    let options = lazyhand_daemon::DaemonOptions::from_env(args.config, args.bind)
+        .map_err(|err| anyhow::anyhow!(err))?;
+    let daemon = lazyhand_daemon::serve(options)
+        .await
+        .map_err(|err| anyhow::anyhow!(err))?;
     eprintln!("lazyhand daemon listening on {}", daemon.addr());
     daemon
         .run_until_signal()

@@ -6,10 +6,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use indexmap::IndexMap;
-use lazyhand_format::{WorkflowPackage, Workspace};
+use lazyhand_format::{InputSchema, WorkflowPackage};
 use lazyhand_policy::{ApprovalChannel, InteractionChannel};
-use lazyhand_runtime::{RunOptions, RunStatus, Runtime};
+use lazyhand_runtime::{RunOptions, RunStatus, prepare_run};
 use lazyhand_secrets::Redactor;
+use lazyhand_secrets::SecretProvider;
+use lazyhand_telemetry::RunFinishedStatus;
 use lazyhand_telemetry::{EventSink, GraphEvent, TelemetryError, redact_json_value};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -78,7 +80,7 @@ struct RunInner {
     events: Arc<EventLog>,
     approvals: Arc<ApprovalHub>,
     terminal_channel: Arc<dyn InteractionChannel>,
-    runtime: Runtime,
+    secrets: Arc<dyn SecretProvider>,
     approval_override: Option<Arc<dyn ApprovalChannel>>,
     redactor: Redactor,
     gate: Mutex<Gate>,
@@ -100,7 +102,7 @@ pub struct RunDeps {
     pub events: Arc<EventLog>,
     pub approvals: Arc<ApprovalHub>,
     pub terminal_channel: Arc<dyn InteractionChannel>,
-    pub runtime: Runtime,
+    pub secrets: Arc<dyn SecretProvider>,
     pub approval_override: Option<Arc<dyn ApprovalChannel>>,
     pub redactor: Redactor,
 }
@@ -121,7 +123,7 @@ impl RunService {
             events,
             approvals,
             terminal_channel,
-            runtime,
+            secrets,
             approval_override,
             redactor,
         } = deps;
@@ -137,7 +139,7 @@ impl RunService {
                 events,
                 approvals,
                 terminal_channel,
-                runtime,
+                secrets,
                 approval_override,
                 redactor,
                 gate: Mutex::new(Gate {
@@ -240,33 +242,30 @@ impl RunService {
 
         let service = self.clone();
         let run_id = id.clone();
-        let runtime = Runtime::new(
-            self.inner.runtime.providers.clone(),
-            Arc::clone(&self.inner.runtime.secrets),
-        );
+        let prepared = match prepare_run(&entry.dir, Arc::clone(&self.inner.secrets)) {
+            Ok(prepared) => prepared,
+            Err(err) => {
+                self.fail_now(&id, &err);
+                return Err(StartError::Internal(err));
+            }
+        };
+        let runtime = lazyhand_runtime::Runtime::new(prepared.providers, prepared.secrets);
         let terminal_channel = Arc::clone(&self.inner.terminal_channel);
         let events = Arc::clone(&self.inner.events);
         let approval_override = self.inner.approval_override.clone();
+        let redactor = self.inner.redactor.clone();
         tokio::spawn(async move {
-            let result = runtime
-                .run(
-                    &pkg,
-                    RunOptions {
-                        inputs,
-                        cancel,
-                        run_id: Some(run_id.clone()),
-                        approval_channel: approval_override,
-                        terminal_channel: Some(terminal_channel),
-                        event_sinks: vec![Arc::new(DaemonEventSink {
-                            events,
-                            run_id: run_id.clone(),
-                        })],
-                        workspace: Workspace::discover(&entry.dir),
-                        workflow_root_override: Some(snapshot_dir.clone()),
-                        ..Default::default()
-                    },
-                )
-                .await;
+            let mut opts = RunOptions::default();
+            opts.inputs = inputs;
+            opts.cancel = cancel;
+            opts.run_id = Some(run_id.clone());
+            opts.approval_channel = approval_override;
+            opts.terminal_channel = Some(terminal_channel);
+            opts.event_sinks = vec![Arc::new(DaemonEventSink { events })];
+            opts.workspace = prepared.workspace;
+            opts.workflow_root_override = Some(snapshot_dir.clone());
+            opts.redactor = Some(redactor);
+            let result = runtime.run(&pkg, opts).await;
             service.finish(run_id, result);
         });
         self.get(&id)
@@ -569,10 +568,7 @@ impl RunService {
             return;
         }
         let existing = self.inner.events.read(&record.id);
-        if existing
-            .iter()
-            .any(|event| event.event == lazyhand_telemetry::EventKind::RunFinished)
-        {
+        if existing.iter().any(|event| event.is_root_finished()) {
             return;
         }
         let seq = existing.last().map(|event| event.seq + 1).unwrap_or(1);
@@ -586,7 +582,7 @@ impl RunService {
             .map(|event| event.span_id.clone())
             .unwrap_or_else(|| record.id.clone());
         let mut data = json!({
-            "status": phase_name(record.status),
+            "status": finished_status(record.status).as_str(),
             "workflow": record.workflow,
         });
         if let Some(error) = &record.error {
@@ -620,37 +616,31 @@ impl RunService {
 
 struct DaemonEventSink {
     events: Arc<EventLog>,
-    run_id: String,
 }
 
 impl EventSink for DaemonEventSink {
     fn emit(&self, event: &GraphEvent) -> Result<(), TelemetryError> {
-        if event.event == lazyhand_telemetry::EventKind::RunFinished && event.run_id == self.run_id
-        {
-            return Ok(());
-        }
         self.events.append(event)
     }
 }
 
-fn mask_run_inputs(redactor: &Redactor, schema: &Value, mut inputs: Value) -> Value {
-    if let Some(object) = inputs.as_object_mut()
-        && let Some(properties) = schema.get("properties").and_then(Value::as_object)
-    {
-        for (name, spec) in properties {
-            if spec.get("sensitive").and_then(Value::as_bool) != Some(true) {
-                continue;
-            }
-            let Some(value) = object.get_mut(name) else {
-                continue;
-            };
-            if let Some(text) = value.as_str() {
-                redactor.register_sensitive(text);
-            }
-            *value = json!("[sensitive]");
+fn mask_run_inputs(redactor: &Redactor, schema: &InputSchema, inputs: Value) -> Value {
+    let masked = schema.mask_sensitive(inputs, |_, value| {
+        if let Some(text) = value.as_str() {
+            redactor.register_sensitive(text);
         }
+        *value = json!("[sensitive]");
+    });
+    redact_json_value(redactor, masked)
+}
+
+fn finished_status(phase: RunPhase) -> RunFinishedStatus {
+    match phase {
+        RunPhase::Succeeded => RunFinishedStatus::Ok,
+        RunPhase::Cancelled => RunFinishedStatus::Cancelled,
+        RunPhase::Interrupted => RunFinishedStatus::Interrupted,
+        RunPhase::Failed | RunPhase::Running => RunFinishedStatus::Error,
     }
-    redact_json_value(redactor, inputs)
 }
 
 fn new_run_id() -> String {

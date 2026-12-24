@@ -2,7 +2,6 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand, ValueEnum};
-use indexmap::IndexMap;
 use lazyhand_policy::{ApprovalOutcome, ApprovalScope, InputStatus, PersistTarget};
 use lazyhand_telemetry::EventKind;
 use serde_json::{Value, json};
@@ -249,7 +248,13 @@ pub(crate) async fn execute_run(args: RunArgs) -> Result<ExitCode> {
         .as_deref()
         .context("--remote requires a workflow id")?;
     let client = connect(url, args.token.as_deref()).await?;
-    let record = client.start(workflow, parse_inputs(&args.inputs)?).await?;
+    let schema = client.workflow_inputs(workflow).await?;
+    let record = client
+        .start(
+            workflow,
+            crate::inputs::parse_schema_inputs(&args.inputs, &schema)?,
+        )
+        .await?;
     if args.detach {
         println!("{}", record.id);
         return Ok(ExitCode::SUCCESS);
@@ -268,7 +273,9 @@ pub(crate) async fn execute_run(args: RunArgs) -> Result<ExitCode> {
             FollowItem::Reconnecting => eprintln!("reconnecting"),
             FollowItem::Event(event) => {
                 if event.is_root_finished() {
-                    status = event.finish_status().map(str::to_string);
+                    status = event
+                        .finish_status()
+                        .map(|status| status.as_str().to_string());
                     error = finish_error(&event);
                 }
                 print_event(&args, &event)?;
@@ -306,7 +313,9 @@ async fn logs(client: &RemoteClient, run_id: &str) -> Result<ExitCode> {
             FollowItem::Reconnecting => eprintln!("reconnecting"),
             FollowItem::Event(event) => {
                 if event.is_root_finished() {
-                    status = event.finish_status().map(str::to_string);
+                    status = event
+                        .finish_status()
+                        .map(|status| status.as_str().to_string());
                     error = finish_error(&event);
                 }
                 println!("{}", serde_json::to_string(&event_value(&event)?)?);
@@ -325,16 +334,12 @@ async fn logs(client: &RemoteClient, run_id: &str) -> Result<ExitCode> {
 
 fn finish_error(event: &DaemonEvent) -> Option<String> {
     match event {
-        DaemonEvent::Workflow { event, .. }
-            if event.event == EventKind::RunFinished && event.parent_span_id.is_none() =>
-        {
-            event
-                .data
-                .get("error")
-                .and_then(Value::as_str)
-                .filter(|text| !text.is_empty())
-                .map(str::to_string)
-        }
+        DaemonEvent::Workflow { event, .. } if event.is_root_finished() => event
+            .data
+            .get("error")
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string),
         _ => None,
     }
 }
@@ -345,18 +350,32 @@ async fn finish_if_stream_ended(
     status: Option<String>,
     error: Option<String>,
 ) -> (Option<String>, Option<String>) {
-    if status.is_some() {
+    if status.is_some() && error.is_some() {
         return (status, error);
     }
     match client.run(run_id).await {
-        Ok(record) if record.status != "running" => (Some(record.status), error.or(record.error)),
+        Ok(record) if record.status != "running" => (
+            status.or_else(|| {
+                Some(
+                    lazyhand_telemetry::RunFinishedStatus::parse(&record.status)
+                        .map(|status| status.as_str().to_string())
+                        .unwrap_or(record.status),
+                )
+            }),
+            error.or(record.error),
+        ),
         _ => (status, error),
     }
 }
 
 fn finish_exit(status: Option<&str>, error: Option<&str>) -> Result<ExitCode> {
     match status {
-        Some("succeeded") => Ok(ExitCode::SUCCESS),
+        Some(status)
+            if lazyhand_telemetry::RunFinishedStatus::parse(status)
+                .is_some_and(|status| status.is_ok()) =>
+        {
+            Ok(ExitCode::SUCCESS)
+        }
         Some(other) => {
             if let Some(error) = error.filter(|text| !text.is_empty()) {
                 eprintln!("{error}");
@@ -398,21 +417,6 @@ fn approve_body(
     bail!("pass --outcome for an approval or --value for input")
 }
 
-fn parse_inputs(pairs: &[String]) -> Result<IndexMap<String, Value>> {
-    let mut inputs = IndexMap::new();
-    for pair in pairs {
-        let (key, value) = pair
-            .split_once('=')
-            .with_context(|| format!("--input expects key=value, got `{pair}`"))?;
-        let key = key.trim();
-        if key.is_empty() {
-            bail!("--input is missing a name");
-        }
-        inputs.insert(key.to_string(), parse_input_value(value));
-    }
-    Ok(inputs)
-}
-
 fn print_event(args: &RunArgs, event: &DaemonEvent) -> Result<()> {
     if args.output == RunOutput::Json {
         println!("{}", serde_json::to_string(&event_value(event)?)?);
@@ -444,8 +448,7 @@ fn print_event(args: &RunArgs, event: &DaemonEvent) -> Result<()> {
                 .and_then(Value::as_str)
                 .unwrap_or("");
             println!("{} {} {action} {status}", graph.seq, graph.event.as_str());
-            if graph.event == EventKind::RunFinished
-                && graph.parent_span_id.is_none()
+            if graph.is_root_finished()
                 && let Some(outputs) = graph.data.get("outputs").filter(|value| !value.is_null())
             {
                 println!("{}", serde_json::to_string_pretty(outputs)?);

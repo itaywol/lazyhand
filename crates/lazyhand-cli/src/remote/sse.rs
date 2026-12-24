@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use eventsource_stream::Eventsource;
 use futures_util::StreamExt;
-use lazyhand_telemetry::{EventKind, GraphEvent};
+use lazyhand_telemetry::GraphEvent;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
@@ -41,18 +41,12 @@ impl DaemonEvent {
     }
 
     pub(crate) fn is_root_finished(&self) -> bool {
-        matches!(
-            self,
-            Self::Workflow { event, .. }
-                if event.event == EventKind::RunFinished && event.parent_span_id.is_none()
-        )
+        matches!(self, Self::Workflow { event, .. } if event.is_root_finished())
     }
 
-    pub(crate) fn finish_status(&self) -> Option<&str> {
+    pub(crate) fn finish_status(&self) -> Option<lazyhand_telemetry::RunFinishedStatus> {
         match self {
-            Self::Workflow { event, .. } if self.is_root_finished() => {
-                event.data.get("status").and_then(Value::as_str)
-            }
+            Self::Workflow { event, .. } => event.root_finished_status(),
             _ => None,
         }
     }
@@ -367,6 +361,9 @@ mod parse_tests {
         })
         .unwrap();
         assert!(finished.is_root_finished());
-        assert_eq!(finished.finish_status(), Some("interrupted"));
+        assert_eq!(
+            finished.finish_status(),
+            Some(lazyhand_telemetry::RunFinishedStatus::Interrupted)
+        );
     }
 }

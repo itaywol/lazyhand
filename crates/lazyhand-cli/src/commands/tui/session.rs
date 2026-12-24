@@ -253,14 +253,10 @@ async fn drive_remote(
                         open_prompt = None;
                         let _ = tx.send(Update::Cancel(request_id));
                     }
-                    let finished = event.event == lazyhand_telemetry::EventKind::RunFinished
-                        && event.parent_span_id.is_none();
+                    let finished = event.is_root_finished();
                     let status = event
-                        .data
-                        .get("status")
-                        .and_then(Value::as_str)
-                        .unwrap_or("failed")
-                        .to_string();
+                        .root_finished_status()
+                        .unwrap_or(lazyhand_telemetry::RunFinishedStatus::Error);
                     let error = event
                         .data
                         .get("error")
@@ -269,7 +265,7 @@ async fn drive_remote(
                         .map(str::to_string);
                     let _ = tx.send(Update::Event(event));
                     if finished {
-                        let _ = tx.send(Update::Done(Ok(finish_status(&status, error))));
+                        let _ = tx.send(Update::Done(Ok(finish_status(status, error))));
                         return;
                     }
                 }
@@ -325,7 +321,7 @@ fn resolved_prompt_id(event: &GraphEvent, open: Option<&(String, bool)>) -> Opti
             Some(request_id.clone())
         }
         EventKind::ApprovalResolved if *is_approval => Some(request_id.clone()),
-        EventKind::RunFinished if event.parent_span_id.is_none() => Some(request_id.clone()),
+        EventKind::RunFinished if event.is_root_finished() => Some(request_id.clone()),
         _ => None,
     }
 }
@@ -361,23 +357,30 @@ async fn finish_cancel(client: &crate::remote::RemoteClient, run_id: &str) {
 #[cfg(feature = "remote")]
 async fn finish_from_record(client: &crate::remote::RemoteClient, run_id: &str) -> Result<RunDone> {
     match client.run(run_id).await {
-        Ok(record) => Ok(finish_status(&record.status, record.error)),
+        Ok(record) => Ok(finish_status(
+            lazyhand_telemetry::RunFinishedStatus::parse(&record.status)
+                .unwrap_or(lazyhand_telemetry::RunFinishedStatus::Error),
+            record.error,
+        )),
         Err(err) => Err(err),
     }
 }
 
 #[cfg(feature = "remote")]
-fn finish_status(status: &str, error: Option<String>) -> RunDone {
+fn finish_status(status: lazyhand_telemetry::RunFinishedStatus, error: Option<String>) -> RunDone {
     match status {
-        "succeeded" => RunDone::local(RunStatus::Ok, None),
-        "cancelled" => RunDone::local(RunStatus::Cancelled, error),
-        "interrupted" => RunDone {
+        lazyhand_telemetry::RunFinishedStatus::Ok => RunDone::local(RunStatus::Ok, None),
+        lazyhand_telemetry::RunFinishedStatus::Cancelled => {
+            RunDone::local(RunStatus::Cancelled, error)
+        }
+        lazyhand_telemetry::RunFinishedStatus::Interrupted => RunDone {
             status: RunStatus::Error,
             error: error.or_else(|| Some("interrupted".into())),
             interrupted: true,
         },
-        "failed" => RunDone::local(RunStatus::Error, error.or_else(|| Some("failed".into()))),
-        other => RunDone::local(RunStatus::Error, error.or_else(|| Some(other.to_string()))),
+        lazyhand_telemetry::RunFinishedStatus::Error => {
+            RunDone::local(RunStatus::Error, error.or_else(|| Some("failed".into())))
+        }
     }
 }
 

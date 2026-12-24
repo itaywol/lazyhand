@@ -84,7 +84,7 @@ impl UserConfig {
         if let Some(default_path) = Self::default_config_path() {
             candidates.push(default_path);
         }
-        if let Some(project_toml) = project_root.and_then(discover_project_toml)
+        if let Some(project_toml) = project_root.and_then(discover_workspace_toml)
             && !candidates.iter().any(|existing| existing == &project_toml)
         {
             candidates.push(project_toml);
@@ -186,26 +186,13 @@ impl UserConfig {
     }
 }
 
-fn discover_project_toml(start: &Path) -> Option<PathBuf> {
+fn discover_workspace_toml(start: &Path) -> Option<PathBuf> {
     let start = if start.is_relative() {
         std::env::current_dir().ok()?.join(start)
     } else {
         start.to_path_buf()
     };
-    let mut cur = if start.is_file() {
-        start.parent()?.to_path_buf()
-    } else {
-        start
-    };
-    loop {
-        let candidate = cur.join("lazyhand.toml");
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        if !cur.pop() {
-            return None;
-        }
-    }
+    lazyhand_format::Workspace::discover(&start).map(|workspace| workspace.toml_path())
 }
 
 /// Resolve Ollama URL override from `LAZYHAND_PROVIDER_OLLAMA_URL` or `OLLAMA_HOST`.

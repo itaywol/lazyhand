@@ -133,7 +133,7 @@ async fn event_follow_reconnects_with_last_event_id() {
     assert_eq!(seqs, vec![1, 2], "{events:?}");
     assert_eq!(
         events.last().and_then(DaemonEvent::finish_status),
-        Some("succeeded")
+        Some(lazyhand_telemetry::RunFinishedStatus::Ok)
     );
 }
 
@@ -416,6 +416,13 @@ token_secret = "LAZYHAND_DAEMON_TOKEN"
             .map(|workflow| workflow.id.as_str())
             .collect();
         assert!(ids.contains(&"local/ask"), "{ids:?}");
+        let schema = client.workflow_inputs("local/quick").await.unwrap();
+        let coerced = schema
+            .parse_cli_inputs(&["note=42".into(), r#"{"note":"json"}"#.into()])
+            .unwrap();
+        assert_eq!(coerced["note"], json!("json"));
+        let text = schema.parse_cli_inputs(&["note=42".into()]).unwrap();
+        assert_eq!(text["note"], json!("42"));
         assert!(ids.contains(&"local/permit"), "{ids:?}");
         assert!(ids.contains(&"local/quick"), "{ids:?}");
 
@@ -424,7 +431,7 @@ token_secret = "LAZYHAND_DAEMON_TOKEN"
         let finished = next_matching(&mut follow, DaemonEvent::is_root_finished).await;
         assert_eq!(
             finished.last().and_then(DaemonEvent::finish_status),
-            Some("succeeded"),
+            Some(lazyhand_telemetry::RunFinishedStatus::Ok),
             "{finished:?}"
         );
         drop(follow);
@@ -662,7 +669,9 @@ token_secret = "LAZYHAND_DAEMON_TOKEN"
                 match follow.next().await.unwrap() {
                     None => return status,
                     Some(FollowItem::Event(event)) if event.is_root_finished() => {
-                        status = event.finish_status().map(str::to_string);
+                        status = event
+                            .finish_status()
+                            .map(|status| status.as_str().to_string());
                     }
                     Some(_) => {}
                 }
@@ -670,7 +679,7 @@ token_secret = "LAZYHAND_DAEMON_TOKEN"
         })
         .await
         .expect("follow hung on an already finished run");
-        assert!(ended.as_deref() == Some("succeeded"), "{ended:?}");
+        assert!(ended.as_deref() == Some("ok"), "{ended:?}");
         server.shutdown().await;
     }
 }

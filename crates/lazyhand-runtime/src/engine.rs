@@ -117,18 +117,8 @@ pub struct RunOptions {
     pub events_locals: bool,
     /// Maximum `flow.line` events per run. `0` uses the default of 10_000.
     pub flow_line_cap: u32,
-    /// Parent trace. When set, this run shares `trace_id`, sinks, and the span stack.
-    pub shared_trace: Option<TraceRecorder>,
-    pub depth: u32,
     /// `0` means [`DEFAULT_WORKFLOW_DEPTH`].
     pub max_depth: u32,
-    pub parent_limits: Option<LimitsSpec>,
-    pub parent_enforcer: Option<Arc<dyn LimitEnforcer>>,
-    pub approval_tag: Option<String>,
-    /// Workflow directory relative to the top-level run. Empty means `.`.
-    pub workflow_dir: String,
-    pub allow_grants: Option<Vec<GrantSpec>>,
-    pub timeout_cap: Option<DurationSpec>,
     pub step_controller: Option<Arc<StepController>>,
     /// Interactive confirmation. Absent means grants stay ephemeral.
     pub on_pending_grants: Option<GrantPersistCallback>,
@@ -136,8 +126,20 @@ pub struct RunOptions {
     pub protected_roots: Vec<std::path::PathBuf>,
     /// Explicit workspace. When unset, the runtime walks up to `lazyhand.toml`.
     pub workspace: Option<Workspace>,
+    /// Shared redactor. When unset, the run creates one.
+    pub redactor: Option<Redactor>,
+    /// Parent trace. When set, this run shares `trace_id`, sinks, and the span stack.
+    pub(crate) shared_trace: Option<TraceRecorder>,
+    pub(crate) depth: u32,
+    pub(crate) parent_limits: Option<LimitsSpec>,
+    pub(crate) parent_enforcer: Option<Arc<dyn LimitEnforcer>>,
+    pub(crate) approval_tag: Option<String>,
+    /// Workflow directory relative to the top-level run. Empty means `.`.
+    pub(crate) workflow_dir: String,
+    pub(crate) allow_grants: Option<Vec<GrantSpec>>,
+    pub(crate) timeout_cap: Option<DurationSpec>,
     /// Shared in-memory workflow collector. Nested runs reuse the parent's sink.
-    pub event_memory: Option<MemoryEventSink>,
+    pub(crate) event_memory: Option<MemoryEventSink>,
 }
 
 pub type GrantPersistCallback =
@@ -191,7 +193,8 @@ impl Runtime {
         let trace = match opts.shared_trace.clone() {
             Some(trace) => trace,
             None => {
-                let trace = TraceRecorder::new(Redactor::new());
+                let redactor = opts.redactor.clone().unwrap_or_default();
+                let trace = TraceRecorder::new(redactor);
                 for sink in &opts.event_sinks {
                     trace.add_sink(Arc::clone(sink));
                 }

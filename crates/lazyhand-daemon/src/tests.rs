@@ -1110,12 +1110,10 @@ async fn daemon_resolves_its_bearer_token_through_onepassword() {
         ),
     )
     .unwrap();
-    let daemon = crate::serve(DaemonOptions::from_env(
-        Some(config),
-        Some("127.0.0.1:0".into()),
-    ))
-    .await
-    .expect("daemon starts with a 1Password token");
+    let daemon =
+        crate::serve(DaemonOptions::from_env(Some(config), Some("127.0.0.1:0".into())).unwrap())
+            .await
+            .expect("daemon starts with a 1Password token");
     let response = reqwest::Client::new()
         .get(format!("http://{}/v1/workflows", daemon.addr()))
         .header("authorization", format!("Bearer {TOKEN}"))
@@ -1683,7 +1681,7 @@ async fn lua_failure_finished_event_matches_run_record() {
         .unwrap();
     let live = read_sse(stream, |body| body.contains("run.finished")).await;
     assert!(live.contains("run.finished"), "{live}");
-    assert!(live.contains("\"status\":\"failed\""), "{live}");
+    assert!(live.contains("\"status\":\"error\""), "{live}");
     assert!(live.contains("lua-boom"), "{live}");
     assert!(
         wait_for(|| {
@@ -1712,7 +1710,7 @@ async fn lua_failure_finished_event_matches_run_record() {
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     assert_eq!(finished.len(), 1, "{events}");
-    assert_eq!(finished[0]["data"]["status"], "failed");
+    assert_eq!(finished[0]["data"]["status"], "error");
     assert!(
         finished[0]["data"]["error"]
             .as_str()
@@ -1730,7 +1728,7 @@ async fn lua_failure_finished_event_matches_run_record() {
         .await
         .unwrap();
     let replayed = read_sse(replay, |body| body.contains("run.finished")).await;
-    assert!(replayed.contains("\"status\":\"failed\""), "{replayed}");
+    assert!(replayed.contains("\"status\":\"error\""), "{replayed}");
     assert!(replayed.contains("lua-boom"), "{replayed}");
     server.shutdown().await;
 }
@@ -1792,6 +1790,148 @@ async fn sensitive_inputs_are_masked_in_run_records() {
         std::fs::read_to_string(server.state.join("events").join(format!("{id}.jsonl"))).unwrap();
     assert!(!events.contains("super-secret-token"), "{events}");
     assert!(events.contains("[sensitive]"), "{events}");
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn daemon_run_loads_workflow_workspace_providers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let workspace = tmp.path().join("ws");
+    let workflow = workspace.join("workflows").join("demo");
+    std::fs::create_dir_all(workflow.join("prompts")).unwrap();
+    std::fs::write(
+        workspace.join("lazyhand.toml"),
+        "[workspace]\nworkflows = [\"workflows/*\"]\n\n[providers.workspace_only]\nkind = \"mock\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        workflow.join("manifest.yaml"),
+        "schema: lazyhand/1\nname: demo\nversion: 0.1.0\nproviders:\n  default: workspace_only\n  allow: [workspace_only]\ngrants:\n  - action: judge.call\n    when: { provider: [\"workspace_only\"] }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        workflow.join("prompts/p1.md"),
+        "---\nname: p1\ninputs:\n  text: { type: string }\nquestions:\n  ok: { type: noul, instructions: ok? }\n---\n{{ text }}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        workflow.join("workflow.lua"),
+        "function workflow.main()\n  local v = judge { prompt = \"p1\", inputs = { text = \"hi\" } }\n  return { ok = v.ok.value }\nend\n",
+    )
+    .unwrap();
+    let server = TestServer::start(bearer_spec(&[("local", workspace.as_path())], "")).await;
+    let started = server
+        .post("/v1/runs", &json!({"workflow": "demo", "inputs": {}}))
+        .await;
+    assert_eq!(started.status(), 202);
+    let started: Value = started.json().await.unwrap();
+    let id = started["id"].as_str().unwrap().to_string();
+    assert!(
+        wait_for(|| {
+            let server = &server;
+            let id = id.clone();
+            async move {
+                server
+                    .get(&format!("/v1/runs/{id}"))
+                    .await
+                    .json::<Value>()
+                    .await
+                    .unwrap()["status"]
+                    != "running"
+            }
+        })
+        .await
+    );
+    let record: Value = server
+        .get(&format!("/v1/runs/{id}"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let error = record["error"].as_str().unwrap_or("");
+    assert!(
+        !error.contains("unknown provider alias"),
+        "workspace provider was not loaded: {record}"
+    );
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn daemon_reports_invalid_secrets_toml() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("lazyhand.toml");
+    std::fs::write(
+        &config,
+        "[daemon]\nbind = \"127.0.0.1:0\"\nroots = []\n\n[secrets]\nnope = true\n",
+    )
+    .unwrap();
+    let err = match DaemonOptions::from_env(Some(config), Some("127.0.0.1:0".into())) {
+        Ok(_) => panic!("invalid secrets must fail"),
+        Err(err) => err.to_string(),
+    };
+    assert!(
+        err.contains("invalid TOML") || err.contains("unknown field") || err.contains("nope"),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn finished_event_uses_typed_status_and_input_schema() {
+    let tmp = tempfile::tempdir().unwrap();
+    let workflow = tmp.path().join("workflow");
+    std::fs::create_dir_all(&workflow).unwrap();
+    std::fs::write(
+        workflow.join("manifest.yaml"),
+        "schema: lazyhand/1\nname: demo\nversion: 0.1.0\ninputs:\n  note:\n    type: string\n    required: true\n  token:\n    type: string\n    sensitive: true\n",
+    )
+    .unwrap();
+    std::fs::write(workflow.join("workflow.lua"), RETURN_OK).unwrap();
+    let server = TestServer::start(bearer_spec(&[("local", workflow.as_path())], "")).await;
+    let listed: Value = server.get("/v1/workflows").await.json().await.unwrap();
+    let schema: lazyhand_format::InputSchema =
+        serde_json::from_value(listed["workflows"][0]["inputs"].clone()).unwrap();
+    assert_eq!(
+        schema.property("note").unwrap().declared_type(),
+        lazyhand_format::ParamType::String
+    );
+    assert!(schema.property("token").unwrap().sensitive);
+    let started = server
+        .post(
+            "/v1/runs",
+            &json!({"workflow": "demo", "inputs": {"note": "42", "token": "secret-token"}}),
+        )
+        .await;
+    assert_eq!(started.status(), 202);
+    let started: Value = started.json().await.unwrap();
+    assert_eq!(started["inputs"]["token"], "[sensitive]");
+    let id = started["id"].as_str().unwrap().to_string();
+    let stream = server
+        .auth(
+            server
+                .client()
+                .get(format!("{}/v1/runs/{id}/events", server.base)),
+        )
+        .send()
+        .await
+        .unwrap();
+    let live = read_sse(stream, |body| body.contains("run.finished")).await;
+    assert!(live.contains("\"status\":\"ok\""), "{live}");
+    assert!(
+        wait_for(|| {
+            let server = &server;
+            let id = id.clone();
+            async move {
+                server
+                    .get(&format!("/v1/runs/{id}"))
+                    .await
+                    .json::<Value>()
+                    .await
+                    .unwrap()["status"]
+                    == "succeeded"
+            }
+        })
+        .await
+    );
     server.shutdown().await;
 }
 

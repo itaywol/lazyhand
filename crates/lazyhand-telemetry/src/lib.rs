@@ -5,6 +5,7 @@ mod otel;
 mod projector;
 mod recorder;
 mod replay;
+mod status;
 
 use thiserror::Error;
 
@@ -21,6 +22,7 @@ pub use recorder::{
     write_spans_jsonl,
 };
 pub use replay::read_events;
+pub use status::RunFinishedStatus;
 
 #[derive(Debug, Error)]
 pub enum TelemetryError {

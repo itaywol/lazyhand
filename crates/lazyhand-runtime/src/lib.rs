@@ -1,5 +1,6 @@
 mod capabilities;
 mod engine;
+mod prepare;
 
 mod error;
 #[cfg(test)]
@@ -18,6 +19,7 @@ pub use capabilities::{
 };
 pub use engine::{GrantPersistCallback, RunMode, RunOptions, RunResult, RunStatus, Runtime};
 pub use error::RuntimeError;
+pub use prepare::{PreparedRun, prepare_run};
 pub use repl::ReplSession;
 pub use step::{StepAction, StepController};
 pub use strict::{apply_strict_mode, check_lua_syntax, setup_non_strict_package_path};

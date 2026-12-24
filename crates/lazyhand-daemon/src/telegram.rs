@@ -23,12 +23,8 @@ pub(crate) async fn companion(
     }
     #[cfg(feature = "telegram")]
     {
-        let connected = lazyhand_channels::telegram_companion(cfg, secrets)
+        lazyhand_channels::connect_telegram_companion(cfg, secrets, redactor)
             .await
-            .map_err(DaemonError::Config)?;
-        Ok(connected.map(|(channel, token)| {
-            redactor.register_secret(&token);
-            channel
-        }))
+            .map_err(DaemonError::Config)
     }
 }

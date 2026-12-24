@@ -59,14 +59,15 @@ impl Activity {
                     _ => Message(s.to_owned()),
                 }
             }),
-            EventKind::RunStarted if event.parent_span_id.is_none() => {
+            EventKind::RunStarted if event.is_root_run() => {
                 Some(Detail(format!("Inputs  {}", d["inputs"])))
             }
-            EventKind::RunFinished if event.parent_span_id.is_none() => (!d["outputs"].is_null())
-                .then(|| Result {
+            EventKind::RunFinished if event.is_root_finished() => {
+                (!d["outputs"].is_null()).then(|| Result {
                     preview: preview(&d["outputs"]),
                     json: serde_json::to_string_pretty(&d["outputs"]).unwrap_or_default(),
-                }),
+                })
+            }
             EventKind::GrantPersisted => Some(Message(format!("Saved grant · {}", d["path"]))),
             EventKind::CheckRecorded => Some(check_recorded_line(d)),
             EventKind::ApprovalResolved => d["outcome"].as_str().map(|s| {

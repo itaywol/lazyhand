@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use lazyhand_format::{
     EdgeKind, GRAPH_VERSION, Graph, GraphEdge, GraphNode, NodeKind, WorkflowPackage,
 };
-use lazyhand_telemetry::{EventKind, GraphEvent};
+use lazyhand_telemetry::GraphEvent;
 use tokio::sync::{mpsc::error::TryRecvError, oneshot};
 
 use super::{
@@ -511,8 +511,11 @@ impl App {
 
     fn event(&mut self, event: &GraphEvent) {
         self.graph.apply(event);
-        if event.event == EventKind::RunFinished && event.parent_span_id.is_none() {
-            self.status = event.data["status"].as_str().unwrap_or("Finished").into();
+        if event.is_root_finished() {
+            self.status = event
+                .root_finished_status()
+                .map(|status| status.as_str().to_string())
+                .unwrap_or_else(|| "Finished".into());
         }
         self.activity.event(event);
     }

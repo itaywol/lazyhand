@@ -1,6 +1,7 @@
 mod daemon_config;
 mod error;
 mod graph;
+mod input_schema;
 mod manifest;
 mod merge;
 mod overlay;
@@ -23,6 +24,7 @@ pub use graph::{
     EdgeKind, GRAPH_VERSION, Graph, GraphEdge, GraphNode, GraphView, NodeKind,
     build_expanded_graph, build_graph,
 };
+pub use input_schema::{InputProperty, InputSchema};
 pub use manifest::{
     ActionKind, ApprovalChannelSpec, ApprovalChannelType, ApprovalConfigSpec, ApprovalRuleSpec,
     ByteSizeSpec, DurationSpec, FolderLimitsSpec, GrantDuration, GrantSpec, LimitsSpec, Manifest,
@@ -48,7 +50,9 @@ pub use prompt::{
 };
 pub use registry::{CapabilityDoc, action_covers, capability_doc, capability_docs};
 pub use secret_chain::{onepassword_provider_config, secret_chain_plan};
-pub use secrets_config::{OnePasswordSecretsConfig, SecretsConfig, secrets_from_toml};
+pub use secrets_config::{
+    OnePasswordSecretsConfig, SecretsConfig, load_secrets_config, secrets_from_toml,
+};
 pub use spec::{
     API_SPEC_VERSION, api_spec_json, api_spec_markdown, api_spec_section, api_spec_value,
     compact_capability_index, compact_manifest_lines, compact_prompt_lines, lazyhand_test_lines,

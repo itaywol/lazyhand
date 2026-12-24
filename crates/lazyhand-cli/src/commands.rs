@@ -11,6 +11,7 @@ pub(crate) mod init_lsp;
 pub(crate) mod mcp;
 pub(crate) mod new;
 pub(crate) mod onboard;
+#[cfg(feature = "setup")]
 pub(crate) mod presets;
 pub(crate) mod providers;
 #[cfg(feature = "remote")]

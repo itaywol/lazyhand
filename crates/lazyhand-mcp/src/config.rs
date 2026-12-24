@@ -86,10 +86,10 @@ impl McpConfig {
     pub fn load(start: &Path) -> Result<Self, String> {
         let mut servers = IndexMap::new();
         let mut paths = Vec::new();
-        if let Some(path) = user_config_path() {
+        if let Some(path) = lazyhand_secrets::user_config_path() {
             paths.push(path);
         }
-        if let Some(path) = discover_toml(start)
+        if let Some(path) = discover_workspace_toml(start)
             && !paths.iter().any(|existing| existing == &path)
         {
             paths.push(path);
@@ -111,20 +111,8 @@ impl McpConfig {
     }
 }
 
-fn user_config_path() -> Option<PathBuf> {
-    dirs::config_dir().map(|dir| dir.join("lazyhand").join("lazyhand.toml"))
-}
-
-fn discover_toml(start: &Path) -> Option<PathBuf> {
-    let mut cur = Some(start);
-    while let Some(dir) = cur {
-        let candidate = dir.join("lazyhand.toml");
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        cur = dir.parent();
-    }
-    None
+fn discover_workspace_toml(start: &Path) -> Option<PathBuf> {
+    lazyhand_format::Workspace::discover(start).map(|workspace| workspace.toml_path())
 }
 
 #[cfg(test)]

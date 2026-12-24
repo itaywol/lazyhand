@@ -5,11 +5,10 @@ use std::process::ExitCode;
 use anyhow::{Context, Result, bail};
 use clap::{Args, ValueEnum};
 use lazyhand_format::{DRAFTS_DIR, RUNS_DIR, WORKFLOWS_DIR, validate_workflow_name};
-use lazyhand_providers::{ProviderKind, UserConfig};
+use lazyhand_providers::{ProviderKind, UserConfig, valid_alias};
 
 use crate::commands::check::{self, CheckArgs};
 use crate::commands::init_lsp;
-use crate::commands::presets::{kind_name, preset_for_alias, valid_alias};
 use crate::commands::test::{self, TestArgs};
 
 const SELF_EVOLVING_WORKFLOW_FILES: &[(&str, &str)] = &[
@@ -872,7 +871,7 @@ fn scaffold_from(global: &UserConfig, explicit: Option<&str>) -> Result<Scaffold
         "ollama".to_string()
     };
 
-    let known = preset_for_alias(&alias);
+    let known = lazyhand_providers::ProviderPreset::from_alias(&alias);
     let defined_globally = global.providers.contains_key(&alias);
     let spec = known.map(|preset| preset.spec());
     let kind = global
@@ -933,12 +932,11 @@ fn render_simple(rel: &str, raw: &str, scaffold: &Scaffold) -> String {
 }
 
 fn render_self_evolving_workflow(rel: &str, raw: &str, scaffold: &Scaffold) -> String {
-    let raised = scaffold.kind != ProviderKind::Ollama;
+    let raised = scaffold.kind.raised_limits();
     match rel {
         "lazyhand.toml" if scaffold.include_provider_block => {
-            replace_provider_block(raw, &provider_block(scaffold))
+            format!("{raw}\n{}", provider_block(scaffold))
         }
-        "lazyhand.toml" if !scaffold.include_provider_block => strip_provider_block(raw),
         rel if rel.ends_with("manifest.yaml") => apply_manifest(raw, scaffold, raised),
         rel if rel.ends_with("workflow.lua") && raised => raw
             .replace(
@@ -954,7 +952,13 @@ fn render_self_evolving_workflow(rel: &str, raw: &str, scaffold: &Scaffold) -> S
 }
 
 fn apply_manifest(raw: &str, scaffold: &Scaffold, raised: bool) -> String {
-    let mut rendered = raw.replace("ollama", &scaffold.alias);
+    let mut rendered = raw
+        .replace("default: ollama", &format!("default: {}", scaffold.alias))
+        .replace("allow: [ollama]", &format!("allow: [{}]", scaffold.alias))
+        .replace(
+            "provider: [\"ollama\"]",
+            &format!("provider: [\"{}\"]", scaffold.alias),
+        );
     if raised {
         rendered = rendered
             .replace("timeout: 5m", "timeout: 15m")
@@ -968,9 +972,9 @@ fn apply_manifest(raw: &str, scaffold: &Scaffold, raised: bool) -> String {
 
 fn provider_block(scaffold: &Scaffold) -> String {
     let mut block = format!(
-        "[providers.{alias}]\nkind = \"{kind}\"\n",
-        alias = scaffold.alias,
-        kind = kind_name(scaffold.kind),
+        "[providers.{}]\nkind = \"{}\"\n",
+        scaffold.alias,
+        scaffold.kind.as_str()
     );
     if let Some(base) = scaffold.base_url.as_deref().filter(|base| !base.is_empty()) {
         block.push_str(&format!("base_url = \"{base}\"\n"));
@@ -980,33 +984,10 @@ fn provider_block(scaffold: &Scaffold) -> String {
         block.push_str(&format!("api_key = {{ secret = \"{secret}\" }}\n"));
     }
     block.push_str(&format!(
-        "max_context_tokens = {context}\nmax_output_tokens = {output}\n",
-        context = scaffold.max_context_tokens,
-        output = scaffold.max_output_tokens,
+        "max_context_tokens = {}\nmax_output_tokens = {}\n",
+        scaffold.max_context_tokens, scaffold.max_output_tokens
     ));
     block
-}
-
-fn replace_provider_block(raw: &str, block: &str) -> String {
-    let head = raw.find("[providers.").map(|idx| &raw[..idx]).unwrap_or("");
-    let tail = raw
-        .find("\n# Optional:")
-        .map(|idx| &raw[idx..])
-        .unwrap_or("");
-    format!("{head}{block}{tail}")
-}
-
-fn strip_provider_block(raw: &str) -> String {
-    let Some(start) = raw.find("[providers.") else {
-        return raw.to_string();
-    };
-    let end = raw.find("\n# Optional:").unwrap_or(raw.len());
-    let mut out = String::new();
-    out.push_str(&raw[..start]);
-    if end < raw.len() {
-        out.push_str(&raw[end + 1..]);
-    }
-    out
 }
 
 fn template_files(template: ProjectTemplate) -> &'static [(&'static str, &'static str)] {
@@ -1157,7 +1138,8 @@ mod tests {
     use super::*;
 
     fn scaffold(alias: &str, kind: ProviderKind, include: bool) -> Scaffold {
-        let preset = preset_for_alias(alias).map(|preset| preset.spec());
+        let preset =
+            lazyhand_providers::ProviderPreset::from_alias(alias).map(|preset| preset.spec());
         Scaffold {
             alias: alias.to_string(),
             kind,
@@ -1272,6 +1254,73 @@ mod tests {
         assert!(stripped.contains("[workspace]"));
         assert!(stripped.contains("[approvals]"));
         assert!(stripped.contains("# Optional:"));
+        assert_eq!(stripped, toml_raw);
+    }
+
+    #[test]
+    fn overridden_builtin_alias_uses_the_configured_kind_for_limits() {
+        let manifest_raw = SELF_EVOLVING_WORKFLOW_FILES
+            .iter()
+            .find(|(rel, _)| *rel == "workflows/root/manifest.yaml")
+            .unwrap()
+            .1;
+        let workflow_raw = SELF_EVOLVING_WORKFLOW_FILES
+            .iter()
+            .find(|(rel, _)| *rel == "workflows/root/workflow.lua")
+            .unwrap()
+            .1;
+
+        let mut ollama_as_compat = UserConfig::default();
+        ollama_as_compat.providers.insert(
+            "ollama".into(),
+            lazyhand_providers::ProviderDef {
+                kind: ProviderKind::OpenaiCompat,
+                base_url: Some("https://api.openai.com/v1".into()),
+                model: Some("gpt-4o-mini".into()),
+                api_key: None,
+                reasoning_effort: None,
+                max_context_tokens: None,
+                max_output_tokens: None,
+                command: None,
+            },
+        );
+        let raised = scaffold_from(&ollama_as_compat, Some("ollama")).unwrap();
+        assert_eq!(raised.kind, ProviderKind::OpenaiCompat);
+        let manifest =
+            render_self_evolving_workflow("workflows/root/manifest.yaml", manifest_raw, &raised);
+        let parsed: lazyhand_format::Manifest =
+            lazyhand_format::yaml::parse_yaml(camino::Utf8Path::new("manifest.yaml"), &manifest, 0)
+                .unwrap();
+        assert_eq!(parsed.limits.timeout.to_string(), "15m");
+        let workflow =
+            render_self_evolving_workflow("workflows/root/workflow.lua", workflow_raw, &raised);
+        assert!(workflow.contains("EVOLVE_MAX_TOKENS = 65536"));
+
+        let mut openai_as_ollama = UserConfig::default();
+        openai_as_ollama.providers.insert(
+            "openai".into(),
+            lazyhand_providers::ProviderDef {
+                kind: ProviderKind::Ollama,
+                base_url: Some("http://127.0.0.1:11434".into()),
+                model: Some("gpt-oss:20b".into()),
+                api_key: None,
+                reasoning_effort: None,
+                max_context_tokens: None,
+                max_output_tokens: None,
+                command: None,
+            },
+        );
+        let local = scaffold_from(&openai_as_ollama, Some("openai")).unwrap();
+        assert_eq!(local.kind, ProviderKind::Ollama);
+        let manifest =
+            render_self_evolving_workflow("workflows/root/manifest.yaml", manifest_raw, &local);
+        let parsed: lazyhand_format::Manifest =
+            lazyhand_format::yaml::parse_yaml(camino::Utf8Path::new("manifest.yaml"), &manifest, 0)
+                .unwrap();
+        assert_eq!(parsed.limits.timeout.to_string(), "5m");
+        let workflow =
+            render_self_evolving_workflow("workflows/root/workflow.lua", workflow_raw, &local);
+        assert!(workflow.contains("EVOLVE_MAX_TOKENS = 20480"));
     }
 
     #[test]

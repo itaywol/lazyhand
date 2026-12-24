@@ -67,9 +67,7 @@ impl GraphPane {
     }
 
     pub fn apply(&mut self, event: &GraphEvent) {
-        if event.event == lazyhand_telemetry::EventKind::RunStarted
-            && event.parent_span_id.is_none()
-        {
+        if event.is_root_run() && event.event == lazyhand_telemetry::EventKind::RunStarted {
             self.root = Some((
                 event.run_id.clone(),
                 event.span_id.clone(),

@@ -5,25 +5,25 @@ use anyhow::Result;
 use anyhow::bail;
 use lazyhand_format::TelegramApprovalsConfig;
 use lazyhand_policy::InteractionChannel;
-use lazyhand_secrets::SecretProvider;
+use lazyhand_secrets::{Redactor, SecretProvider};
 
 pub(crate) async fn companion(
     cfg: &TelegramApprovalsConfig,
     secrets: &dyn SecretProvider,
+    redactor: &Redactor,
 ) -> Result<Option<Arc<dyn InteractionChannel>>> {
     if !cfg.enabled {
         return Ok(None);
     }
     #[cfg(not(feature = "telegram"))]
     {
-        let _ = (cfg, secrets);
+        let _ = (cfg, secrets, redactor);
         bail!("Telegram approvals are not compiled into this lazyhand build");
     }
     #[cfg(feature = "telegram")]
     {
-        let connected = lazyhand_channels::telegram_companion(cfg, secrets)
+        lazyhand_channels::connect_telegram_companion(cfg, secrets, redactor)
             .await
-            .map_err(anyhow::Error::msg)?;
-        Ok(connected.map(|(channel, _token)| channel))
+            .map_err(anyhow::Error::msg)
     }
 }

@@ -13,16 +13,14 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use indexmap::IndexMap;
 use lazyhand_format::{
-    ApprovalChannelSetting, ApprovalsConfig, DaemonConfig, LoadedDaemonFile, SecretsConfig,
-    Workspace, headless_approval_warning, load_daemon_file, secret_chain_plan, secrets_from_toml,
+    ApprovalsConfig, DaemonConfig, LoadedDaemonFile, Workspace, headless_approval_warning,
+    load_daemon_file, load_secrets_config, secret_chain_plan,
 };
 use lazyhand_policy::{
-    ApprovalChannel, ApprovalOutcome, ApprovalScope, AutoChannel, CompositeInteractionChannel,
-    InputStatus, InteractionChannel, InteractionPayload, InteractionRequest, InteractionResponse,
-    PersistTarget, ScriptedChannel,
+    ApprovalChannel, ApprovalOutcome, ApprovalScope, CompositeInteractionChannel, InputStatus,
+    InteractionChannel, InteractionPayload, InteractionRequest, InteractionResponse, PersistTarget,
+    TerminalLeg, resolve_approval_channel,
 };
-use lazyhand_providers::{ProviderRegistry, UserConfig};
-use lazyhand_runtime::Runtime;
 use lazyhand_secrets::{ChainSecretProvider, Redactor, Secret, SecretName, SecretProvider};
 use lazyhand_telemetry::{GraphEvent, redact_json_value};
 use serde::Deserialize;
@@ -61,13 +59,13 @@ pub struct DaemonOptions {
 }
 
 impl DaemonOptions {
-    pub fn from_env(config: Option<PathBuf>, bind: Option<String>) -> Self {
-        Self {
-            secrets: Arc::new(secret_chain(config.as_deref())),
+    pub fn from_env(config: Option<PathBuf>, bind: Option<String>) -> Result<Self, DaemonError> {
+        Ok(Self {
+            secrets: Arc::new(secret_chain(config.as_deref())?),
             config,
             bind,
             authenticators: Vec::new(),
-        }
+        })
     }
 }
 
@@ -163,10 +161,6 @@ pub async fn serve(options: DaemonOptions) -> Result<RunningDaemon, DaemonError>
     }
     let events = Arc::new(EventLog::new(state_dir.join("events")));
     let approvals = ApprovalHub::new();
-    let (user_cfg, _) =
-        UserConfig::load_with_defaults(Some(&loaded.directory)).map_err(DaemonError::Config)?;
-    let providers = ProviderRegistry::from_user_config(&user_cfg, Arc::clone(&options.secrets));
-    let runtime = Runtime::new(providers, Arc::clone(&options.secrets));
     let approval_override = approval_override(&loaded.approvals, &loaded.directory)?;
     let companion = if approval_override.is_none() {
         crate::telegram::companion(
@@ -194,7 +188,7 @@ pub async fn serve(options: DaemonOptions) -> Result<RunningDaemon, DaemonError>
         events,
         approvals,
         terminal_channel,
-        runtime,
+        secrets: Arc::clone(&options.secrets),
         approval_override,
         redactor,
     });
@@ -738,7 +732,7 @@ fn run_finished(runs: &RunService, run_id: &str) -> bool {
 
 fn delivered_finished(events: &EventLog, run_id: &str, sent: u64) -> bool {
     events.read(run_id).iter().any(|event| {
-        event.event == lazyhand_telemetry::EventKind::RunFinished
+        event.is_root_finished()
             && events::frames_for(event)
                 .last()
                 .is_some_and(|frame| frame.id <= sent)
@@ -831,22 +825,10 @@ fn reset_event() -> Event {
         .expect("retention reset payload")
 }
 
-fn secret_chain(config: Option<&Path>) -> ChainSecretProvider {
-    ChainSecretProvider::from_plan(secret_chain_plan(&secrets_config(config)))
-}
-
-fn secrets_config(config: Option<&Path>) -> SecretsConfig {
-    let user_path = lazyhand_secrets::user_config_path();
-    let mut selected = user_path
-        .as_ref()
-        .and_then(|path| read_secrets_file(path).ok().flatten());
-    if let Some(path) = daemon_config_path(config) {
-        let same_file = user_path.as_ref().is_some_and(|user| user == &path);
-        if !same_file && let Ok(Some(project)) = read_secrets_file(&path) {
-            selected = Some(project);
-        }
-    }
-    selected.unwrap_or_default()
+fn secret_chain(config: Option<&Path>) -> Result<ChainSecretProvider, DaemonError> {
+    let cfg =
+        load_secrets_config(daemon_config_path(config).as_deref()).map_err(DaemonError::Config)?;
+    Ok(ChainSecretProvider::from_plan(secret_chain_plan(&cfg)))
 }
 
 fn daemon_config_path(config: Option<&Path>) -> Option<PathBuf> {
@@ -859,14 +841,6 @@ fn daemon_config_path(config: Option<&Path>) -> Option<PathBuf> {
         return Some(workspace.toml_path());
     }
     lazyhand_secrets::user_config_path().filter(|path| path.is_file())
-}
-
-fn read_secrets_file(path: &Path) -> Result<Option<SecretsConfig>, String> {
-    if !path.is_file() {
-        return Ok(None);
-    }
-    let text = std::fs::read_to_string(path).map_err(|err| err.to_string())?;
-    secrets_from_toml(&text)
 }
 
 fn load_config(config: Option<PathBuf>) -> Result<(LoadedDaemonFile, bool), DaemonError> {
@@ -987,22 +961,9 @@ fn approval_override(
     approvals: &lazyhand_format::ApprovalsConfig,
     base: &Path,
 ) -> Result<Option<Arc<dyn ApprovalChannel>>, DaemonError> {
-    match &approvals.channel {
-        Some(ApprovalChannelSetting::Deny) => Ok(Some(Arc::new(AutoChannel::deny()))),
-        Some(ApprovalChannelSetting::Script(path)) => {
-            let script = {
-                let raw = Path::new(path);
-                if raw.is_absolute() {
-                    raw.to_path_buf()
-                } else {
-                    base.join(raw)
-                }
-            };
-            let channel = ScriptedChannel::from_file(&script).map_err(DaemonError::Config)?;
-            Ok(Some(Arc::new(channel)))
-        }
-        Some(ApprovalChannelSetting::Terminal) | None => Ok(None),
-    }
+    resolve_approval_channel(None, approvals.channel.as_ref(), TerminalLeg::Surface, base)
+        .map(|resolved| resolved.channel)
+        .map_err(DaemonError::Config)
 }
 
 async fn build_chain(

@@ -3,12 +3,11 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use camino::Utf8PathBuf;
-use lazyhand_format::{ParamType, WorkflowPackage, Workspace, is_workflow_dir};
+use lazyhand_format::{InputSchema, WorkflowPackage, Workspace, is_workflow_dir};
 use lazyhand_runtime::{DEFAULT_DEBOUNCE_MS, is_ignored_watch_path};
 use notify::RecursiveMode;
 use notify_debouncer_mini::{DebounceEventResult, DebouncedEventBatch, Debouncer, new_debouncer};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
@@ -43,7 +42,7 @@ pub struct CatalogEntry {
     pub root: String,
     pub name: String,
     pub description: Option<String>,
-    pub inputs: Value,
+    pub inputs: InputSchema,
     pub trust: TrustState,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub load_error: Option<String>,
@@ -431,7 +430,7 @@ fn load_entry(root: &WatchedRoot, dir: &Path, name: &str) -> CatalogEntry {
                 root: root.id.clone(),
                 name: pkg.manifest.name.clone(),
                 description: pkg.manifest.description.clone(),
-                inputs: input_schema(&pkg),
+                inputs: InputSchema::from_package(&pkg),
                 trust,
                 load_error,
                 content_hash: content_hash(dir),
@@ -443,7 +442,7 @@ fn load_entry(root: &WatchedRoot, dir: &Path, name: &str) -> CatalogEntry {
             root: root.id.clone(),
             name: name.to_string(),
             description: None,
-            inputs: json!({"type": "object", "properties": {}, "required": []}),
+            inputs: InputSchema::default(),
             trust: TrustState::Quarantined,
             load_error: Some(err),
             content_hash: String::new(),
@@ -456,49 +455,6 @@ fn load_package(dir: &Path) -> Result<WorkflowPackage, String> {
     let utf8 = Utf8PathBuf::from_path_buf(dir.to_path_buf())
         .map_err(|_| format!("workflow path `{}` is not UTF-8", dir.display()))?;
     WorkflowPackage::load(&utf8).map_err(|err| err.to_string())
-}
-
-fn input_schema(pkg: &WorkflowPackage) -> Value {
-    let mut properties = Map::new();
-    let mut required = Vec::new();
-    for (name, spec) in &pkg.manifest.inputs {
-        let mut property = Map::new();
-        if let Some(json_type) = json_type(spec.param_type) {
-            property.insert("type".into(), json!(json_type));
-        }
-        if let Some(description) = &spec.description {
-            property.insert("description".into(), json!(description));
-        }
-        if spec.sensitive {
-            property.insert("sensitive".into(), json!(true));
-            if spec.default.is_some() {
-                property.insert("has_default".into(), json!(true));
-            }
-        } else if let Some(default) = &spec.default {
-            property.insert("default".into(), default.clone());
-        }
-        if spec.required {
-            required.push(Value::String(name.clone()));
-        }
-        properties.insert(name.clone(), Value::Object(property));
-    }
-    json!({
-        "type": "object",
-        "properties": properties,
-        "required": required,
-    })
-}
-
-fn json_type(ty: ParamType) -> Option<&'static str> {
-    match ty {
-        ParamType::String | ParamType::Path => Some("string"),
-        ParamType::Number => Some("number"),
-        ParamType::Integer => Some("integer"),
-        ParamType::Boolean => Some("boolean"),
-        ParamType::Array => Some("array"),
-        ParamType::Object => Some("object"),
-        ParamType::Any => None,
-    }
 }
 
 async fn watch_loop(

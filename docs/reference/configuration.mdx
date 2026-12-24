@@ -45,7 +45,7 @@ Required key: `kind` (`mock`, `systemone`, `ollama`, `openai_compat`, `grok_cli`
 
 | Key | Meaning |
 | --- | --- |
-| `order` | Backend order: `env`, `1password`, `keychain`, `file` |
+| `order` | Backend order: `env`, `1password`, `keychain`, `file`. Invalid `[secrets]` TOML is an error for the CLI and the daemon |
 | `onepassword.enabled` | Insert 1Password between env and keychain when `order` is omitted |
 | `onepassword.vault` | Vault for `op://<vault>/<name>/<field>` |
 | `onepassword.account` | Desktop account forwarded as `op --account` |
