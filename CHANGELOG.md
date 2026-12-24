@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0](https://github.com/itaywol/lazyhand/compare/v0.4.0...v0.5.0) (2026-12-24)
+
+
+### Features
+
+* **tui:** show inline checks/decisions and support multiline input ([#112](https://github.com/itaywol/lazyhand/issues/112)) ([4e3e29f](https://github.com/itaywol/lazyhand/commit/4e3e29faaa4f526f55bda0f98ffc94b95463a55c4c7116afc0750b493301a889))
+
+
+### Bug Fixes
+
+* **cli:** unify lazyhand new provider defaults and omit schema header on --no-lsp ([#106](https://github.com/itaywol/lazyhand/issues/106)) ([19d9601](https://github.com/itaywol/lazyhand/commit/19d960116755fc5e99eaf58269333084039652075122ac43c43d44671d27a30c))
+* **providers:** add grok_cli judge, schema fallback, and real doctor auth checks ([#104](https://github.com/itaywol/lazyhand/issues/104)) ([933e7af](https://github.com/itaywol/lazyhand/commit/933e7afeb7bef47cefc22a807d0416878221ca67ec9c5430e37b2abe26c77ffb))
+* **runtime:** anchor path_within at workspace root, improve fs.read/input.ask errors, and add check.record severity ([#107](https://github.com/itaywol/lazyhand/issues/107)) ([330d949](https://github.com/itaywol/lazyhand/commit/330d949d1657cc0847e94c88f5e6ff088c7fae86611c4066b1b31667bf95d3c2))
+
 ## [0.4.0](https://github.com/itaywol/lazyhand/compare/v0.3.0...v0.4.0) (2026-12-23)
 
 
