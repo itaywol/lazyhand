@@ -20,7 +20,7 @@
 - A TUI, CLI, and daemon so you can run, inspect, and lock the work down.
 
 <p align="center">
-  <img alt="Lazyhand demo" src="https://github.com/user-attachments/assets/81d0fbd2-b15c-4d85-9389-b35b5716eb37" width="100%">
+  <img alt="Lazyhand demo" src="assets/brand/demo.gif" width="100%">
 </p>
 
 ## Install
