@@ -4,9 +4,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use tokio::sync::mpsc;
 
-use crate::interaction::{
-    InteractionChannel, InteractionPayload, InteractionRequest, InteractionResponse, PromptEnd,
-};
+use crate::interaction::{InteractionChannel, InteractionRequest, InteractionResponse, PromptEnd};
 
 /// Fan one interaction out to every leg. The first decisive answer wins and
 /// the other legs are cancelled.
@@ -135,8 +133,7 @@ impl InteractionChannel for CompositeInteractionChannel {
 }
 
 fn closed_for(req: &InteractionRequest, timed_out: bool) -> InteractionResponse {
-    let approval = matches!(req.payload, InteractionPayload::Approval { .. });
-    InteractionResponse::closed(approval, timed_out)
+    InteractionResponse::closed_for(&req.payload, timed_out)
 }
 
 fn is_decisive(response: &InteractionResponse) -> bool {
@@ -153,6 +150,7 @@ fn is_decisive(response: &InteractionResponse) -> bool {
                 crate::InputStatus::Answered | crate::InputStatus::Cancelled
             )
         }
+        InteractionResponse::PlanReview { .. } | InteractionResponse::StepDebug { .. } => true,
     }
 }
 
@@ -164,6 +162,7 @@ fn is_unavailable(response: &InteractionResponse) -> bool {
         InteractionResponse::UserInput { status, .. } => {
             matches!(status, crate::InputStatus::Unavailable)
         }
+        InteractionResponse::PlanReview { .. } | InteractionResponse::StepDebug { .. } => false,
     }
 }
 
@@ -217,7 +216,7 @@ mod tests {
     use crate::engine::PolicyEngine;
     use crate::limits::HostEnforcer;
     use crate::resolver::PathResolver;
-    use crate::{ApprovalScope, InputKind, InputSpec, InputStatus};
+    use crate::{ApprovalScope, InputKind, InputSpec, InputStatus, InteractionPayload};
 
     struct Probe {
         id: &'static str,

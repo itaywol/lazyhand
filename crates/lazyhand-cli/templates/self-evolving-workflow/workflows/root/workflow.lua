@@ -363,10 +363,51 @@ function workflow.main(inputs)
   end)
 
   if intent == "build" then
+    --- Brainstorm integrations and the user vision before drafting
+    --- @group Planning
+    local plan = step("brainstorm", function()
+      local spec = introspect.spec()
+      local workspace = introspect.workspace()
+      local vision = input.ask {
+        prompt = "What should this workflow do, and which integrations matter?",
+        default = inputs.task,
+        fallback_default = true,
+      }
+      local rounds = 0
+      while rounds < 3 do
+        rounds = rounds + 1
+        local review = input.plan {
+          title = "Proposed workflow plan",
+          summary = string.format(
+            "%s · %d capabilities · %d workflows",
+            vision.value or inputs.task,
+            #(spec.capabilities or {}),
+            #((workspace and workspace.workflows) or {})
+          ),
+          content = tostring(vision.value or inputs.task),
+          path_hint = "plans/workflow-plan.md",
+        }
+        if review.decision == "accept" then
+          return review
+        end
+        if not review.feedback or review.feedback == "" then
+          return review
+        end
+        vision = { value = review.feedback, status = "answered" }
+      end
+      return { decision = "deny", content = "", feedback = "plan review rounds exhausted" }
+    end)
+    if plan.decision ~= "accept" then
+      return {
+        result = plan,
+        next_step = "Plan was not accepted. Describe the workflow you want and try again.",
+      }
+    end
+
     --- Draft requested workflow
     --- @group Drafting
     local parent, artifact = step("draft_workflow", function()
-      return evolve_job(inputs.task, nil, nil, nil)
+      return evolve_job(plan.content, nil, nil, nil)
     end)
     return {
       result = artifact,

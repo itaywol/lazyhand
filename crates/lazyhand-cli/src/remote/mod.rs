@@ -303,6 +303,20 @@ pub(crate) fn response_body(response: &lazyhand_policy::InteractionResponse) -> 
             "status": status,
             "value": value,
         }),
+        lazyhand_policy::InteractionResponse::PlanReview {
+            decision,
+            content,
+            feedback,
+            ..
+        } => json!({
+            "decision": decision,
+            "content": content,
+            "feedback": feedback,
+        }),
+        lazyhand_policy::InteractionResponse::StepDebug { action, note, .. } => json!({
+            "action": action,
+            "note": note,
+        }),
     }
 }
 

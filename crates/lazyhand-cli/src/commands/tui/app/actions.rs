@@ -55,6 +55,30 @@ impl App {
         self.notice.clear();
         match self.overlay.take() {
             Some(Overlay::Prompt(mut prompt)) => {
+                if action == EditFile
+                    && let Some(content) = prompt.plan_content().map(str::to_string)
+                {
+                    match super::super::external_editor::edit_text(&content, ".md") {
+                        Ok(edited) => prompt.set_plan_content(edited),
+                        Err(err) => self.notice = err.to_string(),
+                    }
+                    self.overlay = Some(Overlay::Prompt(prompt));
+                    return Ok(Effect::None);
+                }
+                if action == ApplyHint
+                    && let Some(content) = prompt.plan_content().map(str::to_string)
+                {
+                    let path = std::path::PathBuf::from("plans/plan.md");
+                    if let Some(parent) = path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    match std::fs::write(&path, content) {
+                        Ok(()) => self.notice = format!("Saved {}", path.display()),
+                        Err(err) => self.notice = err.to_string(),
+                    }
+                    self.overlay = Some(Overlay::Prompt(prompt));
+                    return Ok(Effect::None);
+                }
                 if let Some(answer) = prompt.handle(action) {
                     let _ = prompt.reply.send(answer);
                 } else {
@@ -190,7 +214,10 @@ impl App {
             }
             Scale(more) => self.graph.zoom(more),
             Pan(x, y) => self.graph.pan(x, y),
+            Fold if self.view.focus == Focus::Activity => self.activity.toggle_selected(),
             Fold => self.graph.toggle_children(),
+            FoldAll => self.activity.toggle_all(),
+            Line(n) if self.view.focus == Focus::Activity => self.activity.select(n),
             GraphLine(n) if self.graph.canvas() && self.view.focus != Focus::Graph => {
                 self.view.focus = Focus::Graph;
                 self.graph.select(0, n);

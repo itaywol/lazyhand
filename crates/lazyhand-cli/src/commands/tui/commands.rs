@@ -323,7 +323,7 @@ impl App {
 }
 
 async fn create_and_verify(path: PathBuf, template: ProjectTemplate) -> Result<Loaded> {
-    let created = new::create_project(&path, template, None, false, false)?;
+    let created = new::create_project(&path, template, None, false, true, false)?;
     let mut text = created.summary();
     let check = check::run_check_once(&created.workflow_dir);
     text.push_str(&check::format_check_summary(

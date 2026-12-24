@@ -141,6 +141,22 @@ pub(crate) struct RunArgs {
     #[cfg(feature = "remote")]
     #[arg(long, requires = "remote")]
     pub(crate) detach: bool,
+
+    /// Pause before every `step()` for continue, override, skip, or abort.
+    #[arg(long)]
+    pub(crate) debug: bool,
+
+    /// Resume a recorded run id or trace path.
+    #[arg(long, value_name = "RUN")]
+    pub(crate) resume: Option<String>,
+
+    /// Start live execution at this step when resuming.
+    #[arg(long, value_name = "STEP", requires = "resume")]
+    pub(crate) from_step: Option<String>,
+
+    /// Map a historic step onto a current step (`historic=current`). Repeatable.
+    #[arg(long = "inject", value_name = "FROM=TO")]
+    pub(crate) inject: Vec<String>,
 }
 
 impl RunArgs {
@@ -153,6 +169,8 @@ impl RunArgs {
             && self.events.trim() != "jsonl"
             && !self.step
             && !self.step_lines
+            && !self.debug
+            && self.resume.is_none()
             && !self.hot
             && !matches!(self.trace.as_str(), "console" | "stdout-otel")
     }
@@ -441,6 +459,26 @@ async fn run_package(
     opts.stubs = stubs;
     opts.step_mode = args.step;
     opts.step_lines = args.step_lines;
+    opts.debug = args.debug;
+    if let Some(run) = &args.resume {
+        let from = args
+            .from_step
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("--resume requires --from-step"))?;
+        let path = resolve_resume_path(pkg, run)?;
+        let historic = lazyhand_runtime::load_historic_run(&path).map_err(anyhow::Error::msg)?;
+        let inject = args
+            .inject
+            .iter()
+            .map(|raw| lazyhand_runtime::parse_inject(raw).map_err(anyhow::Error::msg))
+            .collect::<Result<Vec<_>>>()?;
+        opts.resume = Some(
+            lazyhand_runtime::plan_resume(pkg, &historic, from, &inject)
+                .map_err(anyhow::Error::msg)?,
+        );
+    } else if !args.inject.is_empty() || args.from_step.is_some() {
+        bail!("--from-step and --inject require --resume");
+    }
     opts.cancel = cancel;
     opts.approval_channel = resolved.channel;
     opts.terminal_channel = events.tui.clone();
@@ -569,6 +607,24 @@ fn write_run_summary(result: &RunResult, to_stderr: bool, output: RunOutput) -> 
         print!("{lines}");
     }
     Ok(())
+}
+
+fn resolve_resume_path(pkg: &WorkflowPackage, run: &str) -> Result<PathBuf> {
+    let as_path = PathBuf::from(run);
+    if as_path.is_file() {
+        return Ok(as_path);
+    }
+    if let Some(workspace) = Workspace::discover(pkg.root.as_std_path()) {
+        let path = workspace.run_trace_path(run);
+        if path.is_file() {
+            return Ok(path);
+        }
+    }
+    let last = crate::trace_io::default_last_trace_path();
+    if last.is_file() && run == "last" {
+        return Ok(last);
+    }
+    bail!("run `{run}` was not found")
 }
 
 #[cfg(test)]

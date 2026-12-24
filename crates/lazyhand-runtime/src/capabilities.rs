@@ -168,6 +168,7 @@ pub struct DraftsMock {
 #[derive(Debug, Default)]
 pub struct TestMockState {
     pub(crate) inputs: Mutex<Vec<(lazyhand_policy::InputStatus, JsonValue)>>,
+    pub(crate) plans: Mutex<Vec<JsonValue>>,
     pub shell_mocks: Mutex<Vec<ShellStub>>,
     pub http_mocks: Mutex<Vec<HttpStub>>,
     pub workflow_mocks: Mutex<Vec<WorkflowStub>>,
@@ -375,6 +376,9 @@ pub(crate) struct CapabilityCx {
     pub(crate) mcp_state: Mutex<mcp::McpState>,
     pub(crate) pending_fault: Mutex<Option<fault::Fault>>,
     pub(crate) raised_detail: Mutex<Option<serde_json::Value>>,
+    pub(crate) resume: Option<crate::ResumePlan>,
+    pub(crate) debug: bool,
+    pub(crate) step_outputs: Mutex<BTreeMap<String, JsonValue>>,
 }
 
 impl CapabilityCx {

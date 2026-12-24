@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use lazyhand_policy::{
     InputKind, InputSpec, InputStatus, InteractionPayload, InteractionRequest, InteractionResponse,
+    PlanDecision,
 };
 use mlua::{Lua, LuaSerdeExt, Table, Value as LuaValue};
 use serde::Deserialize;
@@ -30,16 +31,24 @@ struct Options {
 impl Capability for InputCapability {
     fn register(&self, lua: &Lua, cx: Arc<CapabilityCx>) -> mlua::Result<()> {
         let input = lua.create_table()?;
+        let cx_ask = Arc::clone(&cx);
         input.set(
             "ask",
             lua.create_async_function(move |lua, opts: Table| {
-                let cx = Arc::clone(&cx);
+                let cx = Arc::clone(&cx_ask);
                 async move {
                     let opts = lua
                         .from_value::<Options>(LuaValue::Table(opts))
                         .map_err(|e| mlua::Error::RuntimeError(format!("input.ask: {e}")))?;
                     ask(&lua, &cx, opts).await
                 }
+            })?,
+        )?;
+        input.set(
+            "plan",
+            lua.create_async_function(move |lua, spec: Table| {
+                let cx = Arc::clone(&cx);
+                async move { plan(&lua, &cx, spec).await }
             })?,
         )?;
         lua.globals().set("input", input)
@@ -136,6 +145,110 @@ async fn ask(lua: &Lua, cx: &CapabilityCx, opts: Options) -> mlua::Result<Table>
     result.set("status", lua.to_value(&status)?)?;
     if status == InputStatus::Answered {
         result.set("value", lua.to_value(&value)?)?;
+    }
+    Ok(result)
+}
+
+#[derive(Deserialize)]
+struct PlanSpec {
+    title: String,
+    summary: Option<String>,
+    content: String,
+    path_hint: Option<String>,
+}
+
+async fn plan(lua: &Lua, cx: &CapabilityCx, spec: Table) -> mlua::Result<Table> {
+    let spec = lua
+        .from_value::<PlanSpec>(LuaValue::Table(spec))
+        .map_err(|e| mlua::Error::RuntimeError(format!("input.plan: {e}")))?;
+    if spec.title.trim().is_empty() {
+        return Err(mlua::Error::runtime(
+            "input.plan requires a non-empty title",
+        ));
+    }
+    if spec.content.trim().is_empty() {
+        return Err(mlua::Error::runtime(
+            "input.plan requires non-empty content",
+        ));
+    }
+    cx.check_step("input.plan", &spec.title)?;
+    if let Some(mocks) = &cx.test_mocks {
+        mocks.calls.lock().unwrap().input += 1;
+        mocks.record(
+            cx.trace.redactor(),
+            CallRecord {
+                capability: "input.plan".into(),
+                prompt: Some(spec.title.clone()),
+                ..Default::default()
+            },
+        );
+        let queued = mocks.plans.lock().unwrap();
+        let answer = queued.first().cloned();
+        drop(queued);
+        if let Some(answer) = answer {
+            mocks.plans.lock().unwrap().remove(0);
+            return plan_result(lua, answer);
+        }
+        return plan_result(
+            lua,
+            serde_json::json!({
+                "decision": "accept",
+                "content": spec.content,
+            }),
+        );
+    }
+    let channel = cx.policy.input_channel(cx.terminal_channel.clone());
+    let timeout = cx.effective.limits.timeout.as_duration();
+    let payload = InteractionPayload::PlanReview {
+        title: spec.title,
+        summary: spec.summary,
+        content: spec.content.clone(),
+        path_hint: spec.path_hint,
+    };
+    let req = InteractionRequest::new(&cx.run_id, payload, timeout);
+    match lazyhand_policy::await_prompt(channel.as_ref(), req, timeout, Some(&cx.cancel)).await {
+        InteractionResponse::PlanReview {
+            decision,
+            content,
+            feedback,
+            ..
+        } => {
+            let result = lua.create_table()?;
+            result.set(
+                "decision",
+                match decision {
+                    PlanDecision::Accept => "accept",
+                    PlanDecision::Deny => "deny",
+                },
+            )?;
+            result.set("content", content)?;
+            if let Some(feedback) = feedback {
+                result.set("feedback", feedback)?;
+            }
+            Ok(result)
+        }
+        _ => Err(mlua::Error::runtime(
+            "input.plan received an unexpected response",
+        )),
+    }
+}
+
+fn plan_result(lua: &Lua, answer: Value) -> mlua::Result<Table> {
+    let result = lua.create_table()?;
+    let decision = answer
+        .get("decision")
+        .and_then(Value::as_str)
+        .unwrap_or("accept");
+    result.set("decision", decision)?;
+    result.set(
+        "content",
+        answer
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    )?;
+    if let Some(feedback) = answer.get("feedback").and_then(Value::as_str) {
+        result.set("feedback", feedback)?;
     }
     Ok(result)
 }

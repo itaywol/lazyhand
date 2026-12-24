@@ -161,8 +161,7 @@ impl InteractionChannel for UnavailableTerminalChannel {
     }
 
     async fn request(&self, req: InteractionRequest, _deadline: Duration) -> InteractionResponse {
-        let approval = matches!(req.payload, InteractionPayload::Approval { .. });
-        InteractionResponse::closed(approval, false)
+        InteractionResponse::closed_for(&req.payload, false)
     }
 
     async fn finish(&self, _request_id: &str, _end: crate::PromptEnd) {}
@@ -235,6 +234,7 @@ impl InteractionChannel for AutoChannel {
             InteractionPayload::UserInput { .. } => {
                 InteractionResponse::unanswered(InputStatus::Unavailable)
             }
+            other => InteractionResponse::closed_for(&other, false),
         }
     }
 

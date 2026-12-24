@@ -1,11 +1,13 @@
 use std::io::{self, IsTerminal};
 use std::path::Path;
-use std::process::Command;
 use std::time::Duration;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use crossterm::cursor::Show;
-use crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind};
+use crossterm::event::{
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind,
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -21,6 +23,10 @@ impl Screen {
         let screen = Self;
         enable_raw_mode()?;
         execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
+        let _ = execute!(
+            io::stdout(),
+            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+        );
         Ok(screen)
     }
 }
@@ -35,6 +41,7 @@ fn restore() {
     let _ = disable_raw_mode();
     let _ = execute!(
         io::stdout(),
+        PopKeyboardEnhancementFlags,
         DisableBracketedPaste,
         Show,
         LeaveAlternateScreen
@@ -95,18 +102,5 @@ pub(super) fn run(mut app: App) -> Result<()> {
 }
 
 fn edit(path: &Path) -> Result<()> {
-    let editor = ["VISUAL", "EDITOR"]
-        .into_iter()
-        .filter_map(|k| std::env::var(k).ok())
-        .find(|v| !v.trim().is_empty())
-        .context("Set $VISUAL or $EDITOR to edit workflow files")?;
-    let parts = shlex::split(&editor).context("invalid $VISUAL/$EDITOR")?;
-    let program = parts.first().context("empty editor")?;
-    let mut command = Command::new(program);
-    command.args(&parts[1..]).arg(path);
-    let status = command
-        .status()
-        .with_context(|| format!("cannot start {editor}"))?;
-    ensure!(status.success(), "editor exited with {status}");
-    Ok(())
+    super::external_editor::edit_path(path)
 }

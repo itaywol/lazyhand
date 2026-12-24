@@ -7,7 +7,9 @@ Schemas live in `assets/schema/lazyhand.toml.schema.json` and `assets/schema/man
 
 ## lazyhand.toml
 
-User config is `$LAZYHAND_CONFIG_DIR/lazyhand.toml`, or the platform config directory plus `lazyhand/lazyhand.toml`. A workspace `lazyhand.toml` is discovered by walking up from the current directory.
+User config is `$LAZYHAND_CONFIG_DIR/lazyhand.toml`, or the platform config directory plus `lazyhand/lazyhand.toml`. A workspace `lazyhand.toml` is discovered by walking up from the current directory and overrides the user file. `[providers.*]`, `[mcp.*]`, and `[tui.keys]` merge by key. `lazyhand config` edits those files from the shared form spec. Malformed TOML names the exact file.
+
+`lazyhand new` writes a clean workspace and points `#:schema` at the shared schema. `lazyhand init-lsp` refreshes `$XDG_DATA_HOME/lazyhand/`. Pass `--local` to write per-repo typings and schemas.
 
 ### `[workspace]`
 

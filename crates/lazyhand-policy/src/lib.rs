@@ -27,8 +27,8 @@ pub use grants::{GrantRecordSource, RecordedGrant, action_to_grant, constrain_gr
 pub use interaction::{
     INTERACTION_VERSION, InputKind, InputSpec, InputStatus, InteractionChannel,
     InteractionChannel as ApprovalChannel, InteractionPayload, InteractionRequest,
-    InteractionResponse, PROMPT_CLEANUP_CAP, PersistTarget, PromptEnd, await_prompt,
-    interaction_resolution, settle_prompt,
+    InteractionResponse, PROMPT_CLEANUP_CAP, PersistTarget, PlanDecision, PromptEnd,
+    StepDebugAction, await_prompt, interaction_resolution, settle_prompt,
 };
 pub use limits::{
     AccessMode, BoundedEnforcer, EnforcerHandle, FolderRule, HostEnforcer, LimitEnforcer,

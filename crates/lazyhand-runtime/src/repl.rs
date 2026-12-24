@@ -132,6 +132,9 @@ impl Runtime {
             mcp_state: Mutex::new(crate::capabilities::mcp::McpState::default()),
             pending_fault: Mutex::new(None),
             raised_detail: Mutex::new(None),
+            resume: None,
+            debug: false,
+            step_outputs: Mutex::new(std::collections::BTreeMap::new()),
         });
 
         register_all_capabilities(&lua, Arc::clone(&cx))?;

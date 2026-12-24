@@ -263,12 +263,16 @@ fn split_resizes_in_both_orientations_and_survives_zoom() {
     let (_tmp, mut app) = fixture();
     let split = |app: &mut App, width| {
         let text = render(app, width, 32);
-        let (row, line) = text
+        let (row, _line) = text
             .lines()
             .enumerate()
             .find(|(_, s)| s.contains("Graph ·"))
             .unwrap();
-        (row, line.find("Graph ·").unwrap())
+        let activity = text
+            .lines()
+            .find_map(|s| s.find("Overview").or_else(|| s.find("Activity")))
+            .unwrap_or(0);
+        (row, activity)
     };
     let wide = split(&mut app, 140);
     let narrow = split(&mut app, 60);
@@ -276,7 +280,7 @@ fn split_resizes_in_both_orientations_and_survives_zoom() {
         press(&mut app, Char(']'));
     }
     let resized = split(&mut app, 140);
-    assert!(resized.1 > wide.1 && split(&mut app, 60).0 > narrow.0);
+    assert!(resized.1 < wide.1 && split(&mut app, 60).0 >= narrow.0);
     press(&mut app, Char('z'));
     let graph = render(&mut app, 140, 32);
     assert!(graph.contains("Graph ·") && !graph.contains("Activity"));

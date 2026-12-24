@@ -174,6 +174,7 @@ impl InteractionChannel for SaveChannel {
                 value: serde_json::Value::Null,
                 source: None,
             },
+            other => InteractionResponse::closed_for(&other, false),
         }
     }
 }
@@ -316,6 +317,7 @@ impl InteractionChannel for AnswerChannel {
                 value: json!("north"),
                 source: None,
             },
+            other => InteractionResponse::closed_for(&other, false),
         }
     }
 }
@@ -488,6 +490,7 @@ impl InteractionChannel for ReasonLog {
                 value: json!("private answer"),
                 source: None,
             },
+            other => InteractionResponse::closed_for(&other, false),
         }
     }
 }

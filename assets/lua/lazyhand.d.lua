@@ -187,6 +187,22 @@ input = {}
 ---@return LazyhandInputResult
 function input.ask(opts) end
 
+---@class LazyhandPlanSpec
+---@field title string
+---@field summary? string
+---@field content string
+---@field path_hint? string
+
+---@class LazyhandPlanResult
+---@field decision "accept"|"deny"
+---@field content string
+---@field feedback? string
+
+--- Review a plan before drafting. Local edit/save stay in the UI.
+---@param spec LazyhandPlanSpec
+---@return LazyhandPlanResult
+function input.plan(spec) end
+
 ---@class PermissionRequestArgs
 ---@field action string
 ---@field path? string
@@ -296,10 +312,11 @@ function check.record(name, passed, details, severity) end
 --- Use consecutive `---` comments immediately before the call for the graph:
 --- first plain line = label, remaining lines = description, `--- @group Name` = group.
 --- The literal step name remains its ID.
----@generic T
+---@generic T, I
 ---@param name string
 ---@param fn fun(): T
 ---@return T
+---@overload fun(name: string, input: I, fn: fun(input: I): T): T
 function step(name, fn) end
 
 ---@class AgentRunOpts
@@ -517,6 +534,15 @@ function LazyhandTestMock.approvals(rules) end
 --- Exhausted or absent mocks return unavailable.
 ---@param answers LazyhandMockAnswer|LazyhandMockAnswer[]
 function LazyhandTestMock.input(answers) end
+
+---@class LazyhandPlanAnswer
+---@field decision? "accept"|"deny"
+---@field content? string
+---@field feedback? string
+
+--- Queue answers to input.plan. Exhausted or absent mocks accept the submitted content.
+---@param answers LazyhandPlanAnswer|LazyhandPlanAnswer[]
+function LazyhandTestMock.plan(answers) end
 
 --- Opt out of the strict unmocked `shell` or `http` failure for this test.
 --- `enabled` defaults to true. The flag resets between tests.

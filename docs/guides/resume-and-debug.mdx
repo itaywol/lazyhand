@@ -1,0 +1,18 @@
+---
+title: Resume and debug
+description: Replay completed steps from a recorded run, or pause before each step to inspect and override input.
+---
+
+A long run that fails near the end should not repeat earlier side effects. Recorded traces now store `workflow.hash` and each step output, so a later run can seed those steps and continue live.
+
+```bash
+lazyhand run --resume <run-id> --from-step draft_workflow
+lazyhand run --resume <run-id> --from-step draft_workflow --inject old_name=draft_workflow
+lazyhand run --debug
+```
+
+Resume fails before any side effect when the run id is missing, the step is unknown, the workflow hash or step list drifted, or a dependency is sensitive or not JSON-serializable. Drift needs `--inject historic=current`.
+
+`--debug` pauses before each `step()`. `step(name, input, fn)` passes `input` into `fn(input)` and still accepts the older `step(name, fn)` form. Continue, override the input, skip, or abort. Overrides are recorded on the step span as `step.input_overridden`, with redacted original and override JSON.
+
+In the TUI, **h** Run history can replay a run or resume from a step. Overridden steps show an `OVERRIDDEN` badge and expand to the original versus override values.

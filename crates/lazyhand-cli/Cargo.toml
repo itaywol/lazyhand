@@ -87,6 +87,7 @@ shlex = { version = "2.0.1", optional = true }
 similar = "3.3.0"
 tokio.workspace = true
 tokio-util.workspace = true
+toml.workspace = true
 which.workspace = true
 zeroize.workspace = true
 

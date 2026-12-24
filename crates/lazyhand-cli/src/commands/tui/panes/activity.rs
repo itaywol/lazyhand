@@ -1,4 +1,6 @@
-use lazyhand_telemetry::{ActivityLevel, GraphEvent, format_activity_line};
+use lazyhand_telemetry::{
+    ActivityEntry, ActivityLevel, GraphEvent, activity_entry, coalesce_activity,
+};
 use ratatui::prelude::*;
 
 use super::super::theme::*;
@@ -8,16 +10,8 @@ use super::Viewport;
 pub(in super::super) struct Activity {
     summary_scroll: Viewport,
     detail_scroll: Viewport,
-    entries: Vec<Entry>,
-}
-
-enum Entry {
-    Message(String),
-    Pass(String),
-    Detail(String),
-    Result { preview: String, json: String },
-    Warn(String),
-    Error(String),
+    entries: Vec<ActivityEntry>,
+    selected: usize,
 }
 
 impl Activity {
@@ -34,28 +28,57 @@ impl Activity {
     }
 
     pub fn error(&mut self, line: String) {
-        self.entries.push(Entry::Error(line));
+        self.push(ActivityEntry {
+            kind: ActivityLevel::Error,
+            summary: line,
+            detail: None,
+            collapsed: false,
+            repeat_count: 1,
+        });
     }
 
     pub fn detail(&mut self, line: String) {
-        self.entries.push(Entry::Detail(line));
+        self.push(ActivityEntry {
+            kind: ActivityLevel::Detail,
+            summary: line,
+            detail: None,
+            collapsed: false,
+            repeat_count: 1,
+        });
     }
 
     pub fn event(&mut self, event: &GraphEvent) {
-        let Some(line) = format_activity_line(event, true) else {
+        if let Some(entry) = activity_entry(event) {
+            self.push(entry);
+        }
+    }
+
+    fn push(&mut self, entry: ActivityEntry) {
+        coalesce_activity(&mut self.entries, entry);
+        self.selected = self.entries.len().saturating_sub(1);
+    }
+
+    pub fn toggle_selected(&mut self) {
+        if let Some(entry) = self.entries.get_mut(self.selected) {
+            entry.collapsed = !entry.collapsed;
+        }
+    }
+
+    pub fn toggle_all(&mut self) {
+        let collapse = self.entries.iter().any(|entry| !entry.collapsed);
+        for entry in &mut self.entries {
+            if entry.detail.is_some() {
+                entry.collapsed = collapse;
+            }
+        }
+    }
+
+    pub fn select(&mut self, delta: i16) {
+        if self.entries.is_empty() {
             return;
-        };
-        self.entries.push(match line.level {
-            ActivityLevel::Detail => Entry::Detail(line.text),
-            ActivityLevel::Message => Entry::Message(line.text),
-            ActivityLevel::Pass => Entry::Pass(line.text),
-            ActivityLevel::Warn => Entry::Warn(line.text),
-            ActivityLevel::Error => Entry::Error(line.text),
-            ActivityLevel::Result => Entry::Result {
-                preview: line.text,
-                json: line.json.unwrap_or_default(),
-            },
-        });
+        }
+        let next = self.selected as i16 + delta;
+        self.selected = next.clamp(0, self.entries.len() as i16 - 1) as usize;
     }
 
     pub fn draw(
@@ -90,23 +113,42 @@ impl Activity {
             }
             "Overview"
         } else {
-            for entry in &self.entries {
-                let (text, color) = match entry {
-                    Entry::Detail(_) if !detailed => continue,
-                    Entry::Detail(text) => (text, MUTED),
-                    Entry::Message(text) => (text, Color::Reset),
-                    Entry::Pass(text) => (text, SUCCESS),
-                    Entry::Warn(text) => (text, ATTENTION),
-                    Entry::Error(text) => (text, ERROR),
-                    Entry::Result { preview, json } => {
-                        if !lines.is_empty() {
-                            lines.push(Line::default());
-                        }
-                        lines.push(Line::from("Result").fg(ACCENT).bold());
-                        (if detailed { json } else { preview }, Color::Reset)
-                    }
+            for (index, entry) in self.entries.iter().enumerate() {
+                if entry.kind == ActivityLevel::Detail && !detailed && entry.detail.is_none() {
+                    continue;
+                }
+                let color = match entry.kind {
+                    ActivityLevel::Detail => MUTED,
+                    ActivityLevel::Message => Color::Reset,
+                    ActivityLevel::Pass => SUCCESS,
+                    ActivityLevel::Warn => ATTENTION,
+                    ActivityLevel::Error => ERROR,
+                    ActivityLevel::Result => Color::Reset,
                 };
-                lines.extend(text.lines().map(|s| Line::from(s).fg(color)));
+                let marker = if entry.detail.is_some() {
+                    if entry.collapsed { "▸ " } else { "▾ " }
+                } else {
+                    ""
+                };
+                let repeat = if entry.repeat_count > 1 {
+                    format!(" (×{})", entry.repeat_count)
+                } else {
+                    String::new()
+                };
+                let mut line = Line::from(format!("{marker}{}{repeat}", entry.summary)).fg(color);
+                if index == self.selected && focused {
+                    line = line.bold();
+                }
+                lines.push(line);
+                if (!entry.collapsed || detailed)
+                    && let Some(detail) = &entry.detail
+                {
+                    lines.extend(
+                        detail
+                            .lines()
+                            .map(|text| Line::from(format!("  {text}")).fg(MUTED)),
+                    );
+                }
             }
             if lines.is_empty() {
                 lines.push(Line::from("No output yet").fg(MUTED));

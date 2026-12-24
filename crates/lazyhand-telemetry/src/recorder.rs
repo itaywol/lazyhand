@@ -300,7 +300,9 @@ impl TraceRecorder {
             if trimmed.is_empty() {
                 continue;
             }
-            out.push(serde_json::from_str(trimmed)?);
+            if let Ok(span) = serde_json::from_str(trimmed) {
+                out.push(span);
+            }
         }
         Ok(out)
     }

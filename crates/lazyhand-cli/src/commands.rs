@@ -1,5 +1,6 @@
 pub(crate) mod check;
 pub(crate) mod completions;
+pub(crate) mod config;
 #[cfg(feature = "daemon")]
 pub(crate) mod daemon;
 pub(crate) mod drafts;
@@ -302,6 +303,7 @@ pub(crate) async fn dispatch(command: Commands) -> Result<ExitCode> {
         #[cfg(feature = "daemon")]
         Commands::Daemon(args) => daemon::execute(args).await,
         Commands::New(args) => new::execute(args).await,
+        Commands::Config(args) => config::execute(args),
         Commands::Completions(args) => completions::execute(args),
         #[cfg(feature = "setup")]
         Commands::Setup(args) => setup::execute(args),
@@ -309,7 +311,7 @@ pub(crate) async fn dispatch(command: Commands) -> Result<ExitCode> {
         Commands::Graph(args) => graph::execute(args),
         #[cfg(feature = "tui")]
         Commands::Tui(args) => tui::execute(args).await,
-        Commands::Run(args) => run::execute(args).await,
+        Commands::Run(args) => run::execute(*args).await,
         #[cfg(feature = "remote")]
         Commands::Remote(args) => remote::execute(args).await,
         Commands::Test(args) => test::execute(args).await,

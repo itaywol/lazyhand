@@ -118,11 +118,17 @@ Grant:
 .SH STEP
 .TP
 .BI step( name ,\  fn )
+.TQ
+.BI step( name ,\  input ,\  fn )
 Run
 .I fn
 under a named
 .B lazyhand.step
 span and return its result.
+The three-argument form passes
+.I input
+into
+.IR fn .
 Place consecutive
 .B \-\-\-
 comments immediately above the call:
@@ -485,6 +491,15 @@ is number.
 Grant:
 .BR judge.call .
 .SS input
+.TP
+.BI input.plan( spec )
+Review a plan before drafting.
+Returns
+.IR decision ,
+.IR content ,
+and optional
+.IR feedback .
+Local edit and save stay in the UI.
 .TP
 .BI input.ask( opts )
 Ask for input.

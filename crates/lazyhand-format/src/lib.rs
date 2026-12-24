@@ -1,5 +1,7 @@
 mod daemon_config;
+mod effective;
 mod error;
+mod forms;
 mod graph;
 mod input_schema;
 mod lua_api;
@@ -12,6 +14,7 @@ mod prompt;
 mod registry;
 mod secret_chain;
 mod secrets_config;
+mod share;
 mod spec;
 mod workspace;
 pub mod yaml;
@@ -21,7 +24,14 @@ pub use daemon_config::{
     DaemonBearerConfig, DaemonConfig, DaemonRootConfig, LoadedDaemonFile,
     headless_approval_warning, load_daemon_file,
 };
+pub use effective::{
+    ConfigLayer, EffectiveWorkspaceConfig, load_effective_config, user_config_file, workflow_hash,
+};
 pub use error::{Diagnostic, DiagnosticLevel, FormatError, SourceLocation};
+pub use forms::{
+    ConfigFormSpec, FormField, FormFieldKind, ManifestFormSpec, config_form_spec,
+    manifest_form_spec, validate_form_value,
+};
 pub use graph::{
     EdgeKind, GRAPH_VERSION, Graph, GraphEdge, GraphNode, GraphView, NodeKind,
     build_expanded_graph, build_graph,
@@ -60,6 +70,10 @@ pub use registry::{CapabilityDoc, action_covers, capability_doc, capability_docs
 pub use secret_chain::{onepassword_provider_config, secret_chain_plan};
 pub use secrets_config::{
     OnePasswordSecretsConfig, SecretsConfig, load_secrets_config, secrets_from_toml,
+};
+pub use share::{
+    SHARE_DIR_ENV, resolve_share_dir, schema_header_path, share_lua_path, share_schema_path,
+    user_share_dir, write_share_assets,
 };
 pub use spec::{
     API_SPEC_VERSION, api_spec_json, api_spec_markdown, api_spec_section, api_spec_value,

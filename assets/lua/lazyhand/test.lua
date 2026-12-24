@@ -42,6 +42,10 @@ function M.mock.input(answers)
   __lh_test_mock_input(answers)
 end
 
+function M.mock.plan(answers)
+  __lh_test_mock_plan(answers)
+end
+
 function M.mock.workflow(matcher, result)
   __lh_test_mock_workflow(matcher, result or {})
 end

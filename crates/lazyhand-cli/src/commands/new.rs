@@ -581,6 +581,14 @@ pub(crate) struct NewArgs {
     #[arg(long)]
     pub(crate) no_lsp: bool,
 
+    /// Write per-repo LuaLS typings and schemas.
+    #[arg(long)]
+    pub(crate) local_lsp: bool,
+
+    /// Prompt for template and provider using the shared form spec.
+    #[arg(long)]
+    pub(crate) interactive: bool,
+
     /// Never prompt.
     #[arg(long)]
     pub(crate) non_interactive: bool,
@@ -643,6 +651,7 @@ pub(crate) fn create_project(
     provider: Option<&str>,
     force: bool,
     no_lsp: bool,
+    local_lsp: bool,
 ) -> Result<CreatedProject> {
     let global = UserConfig::load_global().map_err(anyhow::Error::msg)?;
     let scaffold = scaffold_from(&global, provider)?;
@@ -657,16 +666,18 @@ pub(crate) fn create_project(
     for &(rel, raw) in sources {
         let mut content = render_file(template, rel, raw, &scaffold);
         if rel == "lazyhand.toml" {
-            content = if no_lsp {
+            content = if no_lsp && !local_lsp {
                 crate::setup::schema::omit_schema_header(&content)
-            } else {
+            } else if local_lsp {
                 crate::setup::schema::ensure_schema_header(&content)
+            } else {
+                crate::setup::schema::ensure_shared_schema_header(&content)
             };
         }
         content = apply_workflow_name(rel, content, &workflow_name);
         planned.push((scaffold_rel(rel, &workflow_name), content));
     }
-    if !no_lsp {
+    if local_lsp {
         for (name, content) in init_lsp::lsp_files()? {
             planned.push((PathBuf::from(name), content));
         }
@@ -726,6 +737,7 @@ pub(crate) async fn execute(args: NewArgs) -> Result<ExitCode> {
         args.provider.as_deref(),
         args.force,
         args.no_lsp,
+        args.local_lsp,
     )?;
     print!("{}", created.summary());
 

@@ -381,6 +381,19 @@ fn register_mock_bridges(
 
     let m = Arc::clone(&state.mocks);
     lua.globals().set(
+        "__lh_test_mock_plan",
+        lua.create_function(move |lua, value: LuaValue| {
+            let answers = match lua.from_value::<JsonValue>(value)? {
+                JsonValue::Array(answers) => answers,
+                one => vec![one],
+            };
+            m.plans.lock().unwrap().extend(answers);
+            Ok(())
+        })?,
+    )?;
+
+    let m = Arc::clone(&state.mocks);
+    lua.globals().set(
         "__lh_test_mock_input",
         lua.create_function(move |lua, value: LuaValue| {
             let answers = match lua.from_value::<JsonValue>(value)? {

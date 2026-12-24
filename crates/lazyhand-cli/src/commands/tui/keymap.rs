@@ -51,6 +51,7 @@ pub(super) enum Action {
     AddWorkspace,
     ApplyHint,
     Cycle(bool),
+    FoldAll,
 }
 
 #[derive(Clone, Copy)]
@@ -115,11 +116,17 @@ fn bind_ctrl(key: KeyCode, action: Action, label: &'static str) -> Binding {
     }
 }
 
-fn text_submit(label: &'static str) -> [Binding; 3] {
+fn text_submit(label: &'static str) -> [Binding; 4] {
     [
         bind(KeyCode::Enter, Action::Edit(Edit::Type('\n')), "newline"),
         bind_ctrl(KeyCode::Char('s'), Action::Accept, label),
         bind_ctrl(KeyCode::Enter, Action::Accept, label),
+        Binding {
+            key: KeyCode::Enter,
+            modifiers: KeyModifiers::ALT,
+            action: Action::Accept,
+            label,
+        },
     ]
 }
 
@@ -265,6 +272,22 @@ fn prompt_bindings(payload: &InteractionPayload) -> Vec<Binding> {
             }
             keys.push(bind(Char('n'), Deny, "deny"));
         }
+        InteractionPayload::PlanReview { .. } => {
+            keys.push(bind(
+                Char('a'),
+                Approve(ApprovalScope::Once, None),
+                "accept",
+            ));
+            keys.push(bind(Char('e'), EditFile, "edit"));
+            keys.push(bind(Char('s'), ApplyHint, "save"));
+            keys.push(bind(Char('d'), Deny, "deny"));
+        }
+        InteractionPayload::StepDebug { .. } => {
+            keys.push(bind(Char('c'), Accept, "continue"));
+            keys.push(bind(Char('e'), EditFile, "edit input"));
+            keys.push(bind(Char('s'), Deny, "skip"));
+            keys.push(bind(Char('a'), Back, "abort"));
+        }
         InteractionPayload::UserInput { input, .. } => match input.kind {
             InputKind::Text => keys.extend(text_submit("submit")),
             InputKind::Choice => {
@@ -365,7 +388,8 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
     keys.extend(pages);
     keys.extend([
         bind(End, Follow, "follow activity"),
-        bind(Char(' '), Fold, "fold / expand children"),
+        bind(Char(' '), Fold, "fold / expand"),
+        bind(Char('Z'), FoldAll, "fold all activity"),
         bind(BackTab, FocusPrevious, "previous pane"),
     ]);
     if canvas {

@@ -27,9 +27,10 @@ pub fn read_events(path: &Path) -> Result<Vec<GraphEvent>, TelemetryError> {
         }
         let invalid =
             |why: &str| TelemetryError::Events(format!("{}:{}: {why}", path.display(), index + 1));
-        match serde_json::from_str(&line)
-            .map_err(|_| invalid("invalid graph event or span record"))?
-        {
+        let Ok(record) = serde_json::from_str(&line) else {
+            continue;
+        };
+        match record {
             Record::Event(event) if spans.is_empty() => {
                 if event.v != EVENT_PROTOCOL_VERSION {
                     return Err(invalid(&format!(

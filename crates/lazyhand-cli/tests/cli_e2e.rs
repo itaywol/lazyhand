@@ -298,6 +298,7 @@ fn cli_init_lsp_writes_typings_luarc_and_schema() {
     let tmp = tempfile::tempdir().unwrap();
     AssertCommand::new(lazyhand_bin())
         .arg("init-lsp")
+        .arg("--local")
         .arg(tmp.path())
         .assert()
         .success();
@@ -1117,14 +1118,11 @@ fn cli_new_scaffolds_project_workflow_and_passes_check_test_and_overwrite_guard(
     assert!(ws.join("README.md").is_file());
     assert!(ws.join("_drafts").is_dir());
     assert!(ws.join("runs").is_dir());
-    assert!(ws.join("lazyhand.d.lua").is_file());
-    assert!(ws.join(".luarc.json").is_file());
-    assert!(ws.join("manifest.schema.json").is_file());
-    assert!(ws.join("lazyhand.toml.schema.json").is_file());
-    assert!(
-        init_toml.contains("#:schema ./lazyhand.toml.schema.json\n"),
-        "{init_toml}"
-    );
+    assert!(!ws.join("lazyhand.d.lua").is_file());
+    assert!(!ws.join(".luarc.json").is_file());
+    assert!(!ws.join("manifest.schema.json").is_file());
+    assert!(!ws.join("lazyhand.toml.schema.json").is_file());
+    assert!(init_toml.contains("#:schema "), "{init_toml}");
     assert!(!ws.join(".vscode").exists());
 
     AssertCommand::new(lazyhand_bin())
@@ -1169,14 +1167,7 @@ fn cli_new_scaffolds_project_workflow_and_passes_check_test_and_overwrite_guard(
         manifest.contains("$schema=../../manifest.schema.json"),
         "{manifest}"
     );
-    assert!(
-        workflow
-            .join("../../manifest.schema.json")
-            .canonicalize()
-            .unwrap()
-            .ends_with("manifest.schema.json")
-    );
-    assert!(ws.join("manifest.schema.json").is_file());
+    assert!(!ws.join("manifest.schema.json").is_file());
     assert!(manifest.contains("default: ollama"), "{manifest}");
 
     AssertCommand::new(lazyhand_bin())

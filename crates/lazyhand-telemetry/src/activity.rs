@@ -19,6 +19,55 @@ pub struct ActivityLine {
     pub json: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivityEntry {
+    pub kind: ActivityLevel,
+    pub summary: String,
+    pub detail: Option<String>,
+    pub collapsed: bool,
+    pub repeat_count: u32,
+}
+
+pub fn activity_entry(event: &GraphEvent) -> Option<ActivityEntry> {
+    let line = format_activity_line(event, true)?;
+    let summary = format_activity_line(event, false)
+        .map(|line| line.text)
+        .unwrap_or_else(|| line.text.clone());
+    let detail = line
+        .json
+        .or_else(|| (line.text != summary && !line.text.is_empty()).then_some(line.text.clone()));
+    let collapsed = detail
+        .as_ref()
+        .is_some_and(|text| text.contains('\n') || text.len() > 80)
+        || matches!(
+            event.event,
+            EventKind::StepFinished
+                | EventKind::CapabilityFinished
+                | EventKind::JudgeFinished
+                | EventKind::AgentTurn
+                | EventKind::McpFinished
+        );
+    Some(ActivityEntry {
+        kind: line.level,
+        summary,
+        detail,
+        collapsed,
+        repeat_count: 1,
+    })
+}
+
+pub fn coalesce_activity(entries: &mut Vec<ActivityEntry>, next: ActivityEntry) {
+    if let Some(last) = entries.last_mut()
+        && last.kind == next.kind
+        && last.summary == next.summary
+        && last.detail == next.detail
+    {
+        last.repeat_count = last.repeat_count.saturating_add(1);
+        return;
+    }
+    entries.push(next);
+}
+
 pub fn format_activity_line(event: &GraphEvent, detailed: bool) -> Option<ActivityLine> {
     let d = &event.data;
     match event.event {

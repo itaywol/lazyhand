@@ -7,7 +7,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use lazyhand_policy::{
     ApprovalDecision, ApprovalOutcome, ApprovalScope, InputKind, InteractionChannel,
-    InteractionPayload, InteractionRequest, InteractionResponse, PROMPT_CLEANUP_CAP, PromptEnd,
+    InteractionPayload, InteractionRequest, InteractionResponse, PROMPT_CLEANUP_CAP, PlanDecision,
+    PromptEnd, StepDebugAction,
 };
 use serde_json::Value;
 use teloxide_core::errors::ApiError;
@@ -41,6 +42,8 @@ enum PromptKind {
     Confirm,
     Choice(Vec<String>),
     Text,
+    PlanReview { content: String },
+    StepDebug,
 }
 
 struct Pending {
@@ -288,10 +291,18 @@ impl Inner {
         let Some(request_id) = self.text_reply_id(chat_id, reply_to) else {
             return;
         };
-        let response = InteractionResponse::UserInput {
-            status: lazyhand_policy::InputStatus::Answered,
-            value: Value::String(text.to_string()),
-            source: None,
+        let response = match self.pending_kind(&request_id) {
+            Some(PromptKind::PlanReview { content }) => InteractionResponse::PlanReview {
+                decision: PlanDecision::Deny,
+                content,
+                feedback: Some(text.to_string()),
+                source: None,
+            },
+            _ => InteractionResponse::UserInput {
+                status: lazyhand_policy::InputStatus::Answered,
+                value: Value::String(text.to_string()),
+                source: None,
+            },
         };
         let _ = self.accept(&request_id, response);
     }
@@ -325,7 +336,11 @@ impl Inner {
     fn text_reply_id(&self, chat_id: i64, reply_to: Option<i64>) -> Option<String> {
         let state = self.state.lock().unwrap();
         let matches = |pending: &Pending| {
-            let PromptKind::Text = pending.kind else {
+            let text_reply = matches!(
+                pending.kind,
+                PromptKind::Text | PromptKind::PlanReview { .. }
+            );
+            if !text_reply {
                 return false;
             };
             if pending.notify.is_none() {
@@ -527,6 +542,39 @@ fn decode_action(kind: &PromptKind, action: &str) -> Option<InteractionResponse>
             Some(answered(Value::String(option)))
         }
         PromptKind::Text => None,
+        PromptKind::PlanReview { content } => match action {
+            "a" => Some(InteractionResponse::PlanReview {
+                decision: PlanDecision::Accept,
+                content: content.clone(),
+                feedback: None,
+                source: None,
+            }),
+            "n" => Some(InteractionResponse::PlanReview {
+                decision: PlanDecision::Deny,
+                content: content.clone(),
+                feedback: None,
+                source: None,
+            }),
+            _ => None,
+        },
+        PromptKind::StepDebug => match action {
+            "c" => Some(InteractionResponse::StepDebug {
+                action: StepDebugAction::Continue,
+                note: None,
+                source: None,
+            }),
+            "s" => Some(InteractionResponse::StepDebug {
+                action: StepDebugAction::Skip { value: None },
+                note: None,
+                source: None,
+            }),
+            "n" => Some(InteractionResponse::StepDebug {
+                action: StepDebugAction::Abort,
+                note: None,
+                source: None,
+            }),
+            _ => None,
+        },
     }
 }
 
@@ -579,6 +627,21 @@ fn approval_markup(token: &str) -> Option<InlineKeyboardMarkup> {
         button("Approve once", &callback_data(token, "1")?),
         button("Approve run", &callback_data(token, "a")?),
         button("Deny", &callback_data(token, "n")?),
+    ]]))
+}
+
+fn plan_markup(token: &str) -> Option<InlineKeyboardMarkup> {
+    Some(InlineKeyboardMarkup::new([[
+        button("Accept", &callback_data(token, "a")?),
+        button("Deny", &callback_data(token, "n")?),
+    ]]))
+}
+
+fn debug_markup(token: &str) -> Option<InlineKeyboardMarkup> {
+    Some(InlineKeyboardMarkup::new([[
+        button("Continue", &callback_data(token, "c")?),
+        button("Skip", &callback_data(token, "s")?),
+        button("Abort", &callback_data(token, "n")?),
     ]]))
 }
 
@@ -639,8 +702,7 @@ async fn sleep_or_stop(stop: &CancellationToken, delay: Duration) -> bool {
 }
 
 fn closed_for(req: &InteractionRequest, timed_out: bool) -> InteractionResponse {
-    let approval = matches!(req.payload, InteractionPayload::Approval { .. });
-    InteractionResponse::closed(approval, timed_out)
+    InteractionResponse::closed_for(&req.payload, timed_out)
 }
 
 #[async_trait]
@@ -663,6 +725,49 @@ impl InteractionChannel for TelegramInteractionChannel {
                 (
                     PromptKind::Approval,
                     approval_text(request),
+                    ReplyMarkup::InlineKeyboard(markup),
+                )
+            }
+            InteractionPayload::PlanReview {
+                title,
+                summary,
+                content,
+                path_hint,
+            } => {
+                let Some(markup) = plan_markup(&token) else {
+                    return closed_for(&req, false);
+                };
+                let mut text = format!("Plan\n{title}");
+                if let Some(summary) = summary {
+                    text.push('\n');
+                    text.push_str(summary);
+                }
+                if let Some(path) = path_hint {
+                    text.push_str(&format!("\nSave hint: {path}"));
+                }
+                text.push('\n');
+                text.push_str(content);
+                text.push_str("\nReply with feedback to deny, or use Accept / Deny.");
+                (
+                    PromptKind::PlanReview {
+                        content: content.clone(),
+                    },
+                    truncate_chars(&text, MAX_TEXT_CHARS),
+                    ReplyMarkup::InlineKeyboard(markup),
+                )
+            }
+            InteractionPayload::StepDebug { name, input, prior } => {
+                let Some(markup) = debug_markup(&token) else {
+                    return closed_for(&req, false);
+                };
+                let mut text = format!("Debug step `{name}`");
+                if let Some(input) = input {
+                    text.push_str(&format!("\nInput: {input}"));
+                }
+                text.push_str(&format!("\nPrior: {prior}"));
+                (
+                    PromptKind::StepDebug,
+                    truncate_chars(&text, MAX_TEXT_CHARS),
                     ReplyMarkup::InlineKeyboard(markup),
                 )
             }
@@ -704,7 +809,7 @@ impl InteractionChannel for TelegramInteractionChannel {
         }
         let chats: Vec<i64> = self.inner.allowed.iter().copied().collect();
         let request_id = req.request_id.clone();
-        let approval = matches!(req.payload, InteractionPayload::Approval { .. });
+        let payload = req.payload.clone();
         let send = async {
             let mut delivered = false;
             for chat_id in chats {
@@ -731,10 +836,10 @@ impl InteractionChannel for TelegramInteractionChannel {
             }
             if !delivered {
                 self.inner.take(&request_id);
-                return InteractionResponse::closed(approval, false);
+                return InteractionResponse::closed_for(&payload, false);
             }
             rx.await
-                .unwrap_or_else(|_| InteractionResponse::closed(approval, false))
+                .unwrap_or_else(|_| InteractionResponse::closed_for(&payload, false))
         };
         send.await
     }

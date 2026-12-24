@@ -3,6 +3,7 @@ mod catalog;
 mod commands;
 mod drafts;
 mod editor;
+mod external_editor;
 mod keymap;
 mod layout;
 mod modals;

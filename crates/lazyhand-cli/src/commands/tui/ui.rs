@@ -107,8 +107,20 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
         {
             footer = hints(app, area.width, true);
         }
-    } else if regions.dock.height > 0 && app.inputs.has_fields() {
+    } else if regions.dock.height > 0 && app.inputs.editing() {
         app.inputs.draw(frame, regions.dock);
+    } else if regions.dock.height > 0 && app.live.is_none() && !app.hints.is_empty() {
+        let mut lines = vec![Line::from("Hints").fg(ACCENT).bold()];
+        for hint in &app.hints {
+            lines.push(Line::from(hint.message.clone()).fg(ATTENTION));
+            if let Some(label) = hint.apply_label() {
+                lines.push(Line::from(format!("f apply · {label}")).fg(MUTED));
+            }
+        }
+        frame.render_widget(
+            Paragraph::new(lines).wrap(Wrap { trim: false }),
+            regions.dock,
+        );
     }
     frame.render_widget(footer, regions.hints);
 }
@@ -116,17 +128,6 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
 fn hints(app: &App, width: u16, prompt_scrollable: bool) -> Paragraph<'static> {
     if !app.notice.is_empty() {
         return Paragraph::new(app.notice.clone())
-            .fg(ATTENTION)
-            .wrap(Wrap { trim: false });
-    }
-    if app.live.is_none()
-        && let Some(hint) = app.hints.first()
-    {
-        let mut text = hint.message.clone();
-        if hint.fix.is_some() {
-            text.push_str("  ·  f apply");
-        }
-        return Paragraph::new(text)
             .fg(ATTENTION)
             .wrap(Wrap { trim: false });
     }

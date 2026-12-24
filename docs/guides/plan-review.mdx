@@ -1,0 +1,21 @@
+---
+title: Plan review
+description: Review a workflow plan before drafting, then accept, edit, or deny it.
+---
+
+Drafting a workflow from a one-line task often invents an input contract the user never asked for. `input.plan` pauses the run, shows the proposed plan, and returns only the decision plus the final markdown.
+
+```lua
+local review = input.plan {
+  title = "Proposed workflow plan",
+  summary = "Triage advisories and open a report",
+  content = "# Plan\n\n...",
+  path_hint = "plans/advisory-triage.md",
+}
+```
+
+The Lua result is `{ decision = "accept"|"deny", content, feedback? }`. Local **edit** and **save** stay in the TUI or CLI and never appear in that table.
+
+In the TUI, **a** accepts, **e** opens `$EDITOR`, **s** saves a local copy, and **d** denies. A deny with feedback can send the evolver back to brainstorming.
+
+The default `self-evolving-workflow` template now brainstorms with `introspect.spec`, the workspace inventory, and `input.ask`, then submits `input.plan` before writing Lua, manifests, or tests.

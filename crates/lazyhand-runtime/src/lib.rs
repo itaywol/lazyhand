@@ -1,6 +1,7 @@
 mod capabilities;
 mod engine;
 mod prepare;
+mod resume;
 
 mod error;
 #[cfg(test)]
@@ -21,6 +22,10 @@ pub use engine::{GrantPersistCallback, RunMode, RunOptions, RunResult, RunStatus
 pub use error::RuntimeError;
 pub use prepare::{PreparedRun, prepare_run};
 pub use repl::ReplSession;
+pub use resume::{
+    HistoricRun, ResumePlan, current_step_names, current_workflow_hash, historic_from_spans,
+    load_historic_run, parse_inject, plan_resume,
+};
 pub use step::{StepAction, StepController};
 pub use strict::{apply_strict_mode, check_lua_syntax, setup_non_strict_package_path};
 pub use stubs::{DryRunStubs, HttpStub, ShellStub};
@@ -154,6 +159,97 @@ mod tests {
             std::fs::write(p, content).unwrap();
         }
         WorkflowPackage::load(Utf8Path::from_path(dir).unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn input_plan_and_three_arg_step_record_outputs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = write_workflow(
+            tmp.path(),
+            "schema: lazyhand/1\nname: plan-step\nversion: 0.1.0\n",
+            r#"
+function workflow.main()
+  local review = input.plan {
+    title = "Ship it",
+    content = "Plan: do the work",
+    path_hint = "plans/ship.md",
+  }
+  local value = step("compute", { n = 2 }, function(input)
+    return input.n + 1
+  end)
+  return { decision = review.decision, content = review.content, value = value }
+end
+"#,
+            &[],
+            &[],
+        );
+        let rt = Runtime::new(ProviderRegistry::new(), Arc::new(MapSecretProvider::new()));
+        let denied = rt.run(&pkg, RunOptions::default()).await.unwrap();
+        assert_eq!(denied.outputs["decision"], json!("deny"));
+        let accepted = rt
+            .run(
+                &pkg,
+                RunOptions {
+                    test_mocks: Some(Arc::new(TestMockState::default())),
+                    mode: RunMode::Test,
+                    ..RunOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(accepted.status, RunStatus::Ok);
+        assert_eq!(accepted.outputs["decision"], json!("accept"));
+        assert_eq!(accepted.outputs["value"], json!(3));
+        let step = accepted
+            .spans
+            .iter()
+            .find(|span| span.name == "lazyhand.step")
+            .unwrap();
+        assert_eq!(step.attributes["step.output"], json!(3));
+        assert!(
+            accepted
+                .spans
+                .iter()
+                .any(|span| span.attributes.contains_key("workflow.hash"))
+        );
+    }
+
+    #[tokio::test]
+    async fn resume_replays_seeded_steps_and_rejects_unknown_or_drifted_runs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = write_workflow(
+            tmp.path(),
+            "schema: lazyhand/1\nname: resume-step\nversion: 0.1.0\n",
+            r#"
+function workflow.main()
+  local first = step("one", function() return 1 end)
+  local second = step("two", function() return first + 1 end)
+  return { first = first, second = second }
+end
+"#,
+            &[],
+            &[],
+        );
+        let rt = Runtime::new(ProviderRegistry::new(), Arc::new(MapSecretProvider::new()));
+        let first = rt.run(&pkg, RunOptions::default()).await.unwrap();
+        let historic = historic_from_spans(&first.spans).unwrap();
+        let plan = plan_resume(&pkg, &historic, "two", &[]).unwrap();
+        let resumed = rt
+            .run(
+                &pkg,
+                RunOptions {
+                    resume: Some(plan),
+                    ..RunOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(resumed.outputs["second"], json!(2));
+        assert!(plan_resume(&pkg, &historic, "missing", &[]).is_err());
+        let mut drifted = historic.clone();
+        drifted.hash = Some("deadbeef".into());
+        assert!(plan_resume(&pkg, &drifted, "two", &[]).is_err());
+        assert!(parse_inject("nope").is_err());
     }
 
     #[tokio::test]

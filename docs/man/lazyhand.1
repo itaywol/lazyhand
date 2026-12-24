@@ -70,6 +70,19 @@ then leading and trailing
 are removed.
 .B new
 prints the workflow name.
+.B new
+writes a clean workspace and points
+.B #:schema
+at the shared schema.
+.B \-\-local\-lsp
+writes per-repo typings and schemas.
+.TP
+.B config
+Edit user or workspace configuration from the shared form spec.
+.B \-\-user
+and
+.B \-\-workspace
+choose the file.
 .B [workspace].default
 selects that workflow from the project folder.
 .B \-\-template daemon
@@ -116,7 +129,11 @@ opens run details.
 .B h
 lists recorded runs and can replay, re-run, or edit the recorded inputs.
 .B f
-applies a configuration hint when one is shown.
+applies a configuration hint from the idle hints deck.
+.B Space
+folds the selected activity row, and
+.B Z
+folds or expands every activity row.
 Text answers for
 .B input.ask
 and workflow run inputs accept multiline paste:
@@ -166,6 +183,15 @@ for that run.
 prints the run id without streaming.
 .B \-\-token \fIsecret\fR
 selects the bearer-token secret name.
+.B \-\-debug
+pauses before each
+.BR step() .
+.B \-\-resume \fIrun\fR
+and
+.B \-\-from\-step \fIstep\fR
+replay completed steps from a recorded run.
+.B \-\-inject \fIhistoric\fR=\fIcurrent\fR
+maps a drifted step name.
 .TP
 .B remote
 Call a running daemon:
@@ -206,9 +232,9 @@ checks that the binary is installed and authenticated, and notes
 fallback to prompt\-embedded JSON.
 .TP
 .B init\-lsp
-Write LuaLS typings, manifest schema, and
-.I lazyhand.toml
-schema into a workflow directory.
+Refresh shared LuaLS typings and schemas in the user data directory.
+.B \-\-local
+writes those files into a workflow directory.
 Default builds hide this command from top-level help;
 .B setup lsp
 is the same writer.

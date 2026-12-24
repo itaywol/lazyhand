@@ -93,13 +93,13 @@ impl View {
     fn split(&self, main: Rect) -> [Rect; 2] {
         if self.zoom {
             return match self.focus {
-                Focus::Activity => [main, Rect::default()],
-                _ => [Rect::default(), main],
+                Focus::Activity => [Rect::default(), main],
+                _ => [main, Rect::default()],
             };
         }
         let stacked = main.width < SPLIT_WIDTH;
-        let activity = (if stacked { 40 } else { 48 } + self.split_delta) as u16;
-        let ratio = [Percentage(activity), Percentage(100 - activity)];
+        let left = (if stacked { 40 } else { 35 } - self.split_delta).clamp(20, 70) as u16;
+        let ratio = [Percentage(left), Percentage(100 - left)];
         if stacked {
             Layout::vertical(ratio)
         } else {
@@ -137,14 +137,20 @@ impl Regions {
         };
         let height = dock_height.min((body.height / 2).max(5)).min(body.height);
         let [main, dock] = Layout::vertical([Min(0), Length(height)]).areas(content);
-        let [activity, graph] = view.split(main);
+        let [left, activity] = view.split(main);
+        let deck = if dock.height == 0 && !view.zoom {
+            (left.height / 3).max(3).min(left.height)
+        } else {
+            0
+        };
+        let [graph, deck_area] = Layout::vertical([Min(0), Length(deck)]).areas(left);
         Self {
             header,
             sidebar,
             main,
             activity,
             graph,
-            dock,
+            dock: if dock.height > 0 { dock } else { deck_area },
             hints,
         }
     }

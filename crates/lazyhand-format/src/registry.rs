@@ -130,6 +130,12 @@ const DOCS: &[CapabilityDoc] = &[
         None,
     ),
     doc(
+        "input.plan",
+        "input.plan({ title, summary?, content, path_hint? }) -> { decision, content, feedback? }",
+        "review a plan before drafting; decision is accept or deny. Local edit and save stay in the UI and are not returned to Lua.",
+        None,
+    ),
+    doc(
         "permissions.request",
         "permissions.request({ action, ... }) -> { status }",
         "request approval for the specified action; not itself a grant",
@@ -191,8 +197,8 @@ const DOCS: &[CapabilityDoc] = &[
     ),
     doc(
         "step",
-        "step(name, fn) -> T",
-        "named step; place consecutive --- comments immediately above the call: first line is the graph label, subsequent lines are the description, and --- @group Name sets the group. The literal name remains the step ID.",
+        "step(name, fn) -> T | step(name, input, fn) -> T",
+        "named step; the 3-arg form passes input into fn(input). Place consecutive --- comments immediately above the call: first line is the graph label, subsequent lines are the description, and --- @group Name sets the group. The literal name remains the step ID.",
         None,
     ),
     doc(

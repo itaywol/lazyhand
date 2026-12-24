@@ -3,6 +3,8 @@ title: Interactive TUI
 description: Browse local and remote workspaces, use the collapsible sidebar, and run command palette actions.
 ---
 
+The TUI is the operator view for a workspace: graph and prompts on the left, activity on the right, and a footer that only shows keys. Idle provider hints sit in the left deck so the footer stays clean. Activity rows start collapsed (`▸ Step · brainstorm`) and expand with **Enter** or **Space**. **z** folds or expands every row.
+
 Run `lazyhand` or `lazyhand tui [path]` in a terminal when the `tui` feature is compiled in. `lazyhand tui --connect <url>` opens the same view against a daemon.
 
 ```bash

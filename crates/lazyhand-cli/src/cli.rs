@@ -30,7 +30,10 @@ use crate::commands::tui::TuiArgs;
 use crate::commands::workflow::WorkflowArgs;
 
 const HELP_GROUPS: &[(&str, &[&str])] = &[
-    ("Getting started", &["init", "new", "setup", "completions"]),
+    (
+        "Getting started",
+        &["init", "new", "config", "setup", "completions"],
+    ),
     ("Build and run", &["run", "tui", "test", "check", "repl"]),
     ("Inspect", &["graph", "trace", "workflow", "spec", "schema"]),
     ("Drafts / permissions", &["grants"]),
@@ -58,6 +61,9 @@ pub(crate) enum Commands {
     /// Create a project from a built-in template.
     New(NewArgs),
 
+    /// Edit user or workspace configuration from the shared form spec.
+    Config(crate::commands::config::ConfigArgs),
+
     /// Install editor support, or report what is already set up.
     #[cfg(feature = "setup")]
     Setup(SetupArgs),
@@ -66,7 +72,7 @@ pub(crate) enum Commands {
     Completions(CompletionsArgs),
 
     /// Run a workflow package.
-    Run(RunArgs),
+    Run(Box<RunArgs>),
 
     /// Explore workspace workflows, run workflows, and review drafts and traces.
     #[cfg(feature = "tui")]

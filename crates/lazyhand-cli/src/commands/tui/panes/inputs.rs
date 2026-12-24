@@ -1,5 +1,7 @@
 use super::super::{editor::Editor, next, theme::*};
-use crate::inputs::{parse_cli_inputs, parse_schema_inputs};
+use crate::inputs::parse_cli_inputs;
+#[cfg(feature = "remote")]
+use crate::inputs::parse_schema_inputs;
 use anyhow::{Context, Result, ensure};
 use indexmap::IndexMap;
 use lazyhand_format::{InputSchema, WorkflowPackage};
