@@ -10,7 +10,7 @@ pub(crate) enum ProviderPreset {
     Ollama,
     #[value(name = "openai-compat", alias = "openai_compat")]
     OpenaiCompat,
-    #[value(skip)]
+    #[value(alias = "grok_cli", alias = "grok-cli")]
     Grok,
 }
 
@@ -89,10 +89,15 @@ pub(crate) fn preset_for_alias(alias: &str) -> Option<ProviderPreset> {
 }
 
 #[cfg(feature = "setup")]
-pub(crate) fn provider_def(spec: &PresetSpec, model: &str, base_url: &str) -> ProviderDef {
+pub(crate) fn provider_def(
+    spec: &PresetSpec,
+    model: &str,
+    base_url: Option<&str>,
+    command: Option<&str>,
+) -> ProviderDef {
     ProviderDef {
         kind: spec.kind,
-        base_url: Some(base_url.to_string()),
+        base_url: base_url.map(str::to_string),
         model: Some(model.to_string()),
         api_key: spec.secret.map(|secret| ApiKeyConfig {
             secret: secret.to_string(),
@@ -100,7 +105,7 @@ pub(crate) fn provider_def(spec: &PresetSpec, model: &str, base_url: &str) -> Pr
         reasoning_effort: None,
         max_context_tokens: Some(spec.max_context_tokens),
         max_output_tokens: Some(spec.max_output_tokens),
-        command: None,
+        command: command.filter(|value| *value != "grok").map(str::to_string),
     }
 }
 

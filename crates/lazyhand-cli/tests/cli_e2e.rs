@@ -1964,6 +1964,64 @@ fn cli_init_noninteractive_show_and_new_inherits_the_global_default() {
     }
 }
 
+#[cfg(feature = "setup")]
+#[test]
+fn cli_init_grok_saves_cli_fields_and_rejects_http_flags() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let grok = tmp.path().join("fake-grok");
+    std::fs::write(
+        &grok,
+        "#!/bin/sh\nif [ \"$1\" = whoami ]; then echo 'user@example.test'; exit 0; fi\nexit 1\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&grok).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&grok, perms).unwrap();
+    }
+
+    AssertCommand::new(lazyhand_bin())
+        .env("LAZYHAND_CONFIG_DIR", &config)
+        .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
+        .args([
+            "init",
+            "--non-interactive",
+            "--provider",
+            "grok",
+            "--command",
+            grok.to_str().unwrap(),
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("verify: PASS"));
+
+    let user_toml = std::fs::read_to_string(config.join("lazyhand.toml")).unwrap();
+    assert!(user_toml.contains("[providers.grok]"), "{user_toml}");
+    assert!(user_toml.contains("kind = \"grok_cli\""), "{user_toml}");
+    assert!(user_toml.contains("command = "), "{user_toml}");
+    assert!(!user_toml.contains("base_url"), "{user_toml}");
+    assert!(!user_toml.contains("api_key"), "{user_toml}");
+
+    AssertCommand::new(lazyhand_bin())
+        .env("LAZYHAND_CONFIG_DIR", &config)
+        .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
+        .args([
+            "init",
+            "--non-interactive",
+            "--provider",
+            "grok",
+            "--base-url",
+            "https://api.openai.com/v1",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--base-url is not used"));
+}
+
 #[cfg(all(feature = "tui", feature = "setup"))]
 #[test]
 fn cli_missing_workspace_opens_tui_or_prints_help() {

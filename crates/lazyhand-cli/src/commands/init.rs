@@ -5,12 +5,12 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use clap::Args;
-use lazyhand_providers::{UserConfig, run_providers_doctor};
+use lazyhand_providers::{ProviderKind, UserConfig, run_providers_doctor};
 use lazyhand_secrets::{ChainSecretProvider, Secret, SecretName, StoredAt, store_secret};
 use zeroize::Zeroize;
 
 use crate::commands::init_lsp;
-use crate::commands::presets::{ProviderPreset, kind_name, provider_def};
+use crate::commands::presets::{PresetSpec, ProviderPreset, kind_name, provider_def};
 use crate::runtime_setup::{host_chain, load_secrets_config};
 
 #[derive(Args)]
@@ -35,6 +35,10 @@ pub(crate) struct InitArgs {
     #[arg(long)]
     pub(crate) base_url: Option<String>,
 
+    /// Grok CLI binary. Defaults to `grok` on `PATH`.
+    #[arg(long)]
+    pub(crate) command: Option<String>,
+
     /// Read the API key from stdin. Secrets are never accepted as arguments.
     #[arg(long)]
     pub(crate) key_stdin: bool,
@@ -49,9 +53,20 @@ pub(crate) async fn execute(args: InitArgs) -> Result<ExitCode> {
     let interactive = prompts_enabled(args.non_interactive || args.key_stdin);
     let preset = choose_preset(args.provider, interactive)?;
     let spec = preset.spec();
+    reject_inapplicable_flags(&spec, &args)?;
     let model = choose_model(spec.model, args.model.as_deref(), interactive)?;
-    let base_url = choose_base_url(spec.base_url, args.base_url.as_deref(), interactive)?;
-    require_http_url(&base_url)?;
+    let base_url = if uses_base_url(spec.kind) {
+        let url = choose_base_url(spec.base_url, args.base_url.as_deref(), interactive)?;
+        require_http_url(&url)?;
+        Some(url)
+    } else {
+        None
+    };
+    let command = if uses_command(spec.kind) {
+        Some(choose_command(args.command.as_deref(), interactive)?)
+    } else {
+        None
+    };
 
     let secrets = host_chain()?;
     if let Some(name) = spec.secret {
@@ -61,7 +76,7 @@ pub(crate) async fn execute(args: InitArgs) -> Result<ExitCode> {
         cliclack::outro("Saving the provider")?;
     }
 
-    let def = provider_def(&spec, &model, &base_url);
+    let def = provider_def(&spec, &model, base_url.as_deref(), command.as_deref());
     let path = UserConfig::save_global_provider(spec.alias, &def, spec.alias)
         .map_err(anyhow::Error::msg)?;
     println!(
@@ -98,7 +113,7 @@ fn choose_preset(explicit: Option<ProviderPreset>, interactive: bool) -> Result<
     if !interactive {
         return explicit.or(detected).ok_or_else(|| {
             anyhow::anyhow!(
-                "no provider selected. Pass --provider openai|openrouter|ollama|openai-compat (no OPENAI_API_KEY, OPENROUTER_API_KEY, or Ollama at 127.0.0.1:11434)"
+                "no provider selected. Pass --provider openai|openrouter|ollama|openai-compat|grok (no OPENAI_API_KEY, OPENROUTER_API_KEY, Ollama at 127.0.0.1:11434, or grok on PATH)"
             )
         });
     }
@@ -116,6 +131,7 @@ fn choose_preset(explicit: Option<ProviderPreset>, interactive: bool) -> Result<
             "OpenAI-compatible",
             "custom base URL",
         )
+        .item(ProviderPreset::Grok, "Grok CLI", "local grok login")
         .initial_value(initial)
         .interact()?;
     Ok(preset)
@@ -166,6 +182,46 @@ fn require_http_url(url: &str) -> Result<()> {
     } else {
         bail!("base url `{url}` must start with http:// or https://")
     }
+}
+
+fn uses_base_url(kind: ProviderKind) -> bool {
+    kind != ProviderKind::GrokCli
+}
+
+fn uses_command(kind: ProviderKind) -> bool {
+    kind == ProviderKind::GrokCli
+}
+
+fn reject_inapplicable_flags(spec: &PresetSpec, args: &InitArgs) -> Result<()> {
+    if args.base_url.is_some() && !uses_base_url(spec.kind) {
+        bail!("--base-url is not used by --provider grok");
+    }
+    if args.command.is_some() && !uses_command(spec.kind) {
+        bail!("--command is only used by --provider grok");
+    }
+    if args.key_stdin && spec.secret.is_none() {
+        bail!("--key-stdin is not used by --provider {}", spec.alias);
+    }
+    Ok(())
+}
+
+fn choose_command(explicit: Option<&str>, interactive: bool) -> Result<String> {
+    if let Some(command) = explicit {
+        if command.trim().is_empty() {
+            bail!("--command is empty");
+        }
+        return Ok(command.trim().to_string());
+    }
+    if !interactive {
+        return Ok("grok".to_string());
+    }
+    let command: String = cliclack::input("Grok CLI command")
+        .default_input("grok")
+        .interact()?;
+    if command.trim().is_empty() {
+        bail!("command is empty");
+    }
+    Ok(command.trim().to_string())
 }
 
 async fn ensure_secret(
@@ -245,6 +301,9 @@ fn detect_preset() -> Option<ProviderPreset> {
     }
     if ollama_port_open() {
         return Some(ProviderPreset::Ollama);
+    }
+    if which::which("grok").is_ok() {
+        return Some(ProviderPreset::Grok);
     }
     None
 }
@@ -331,6 +390,9 @@ async fn print_show() -> Result<()> {
         if let Some(model) = &def.model {
             println!("  model: {model}");
         }
+        if let Some(command) = &def.command {
+            println!("  command: {command}");
+        }
         if let Some(secret) = &def.api_key {
             let backend = secrets
                 .locate(&SecretName::new(&secret.secret))
@@ -366,9 +428,15 @@ mod tests {
         );
         assert_eq!(ProviderPreset::Ollama.spec().model, "gpt-oss:20b");
         assert!(ProviderPreset::OpenaiCompat.spec().base_url.is_none());
+        assert!(ProviderPreset::Grok.spec().base_url.is_none());
+        assert!(ProviderPreset::Grok.spec().secret.is_none());
         assert_eq!(
             ProviderPreset::Openai.spec().kind,
             lazyhand_providers::ProviderKind::OpenaiCompat
+        );
+        assert_eq!(
+            ProviderPreset::Grok.spec().kind,
+            lazyhand_providers::ProviderKind::GrokCli
         );
     }
 }
