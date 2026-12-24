@@ -90,7 +90,13 @@ Plug new features into these extension points. Later work should implement the s
 | Daemon auth | `DaemonAuthenticator` (`crates/lazyhand-daemon/src/auth.rs`) | `[daemon.auth]` |
 | Local vs remote | in-process runtime, or `RemoteClient` (`crates/lazyhand-cli/src/remote/`) against the daemon `/v1` HTTP/SSE API | `[daemon]` |
 
-Crate direction: `lazyhand-secrets` has no internal crate dependencies. Library crates may depend on lower crates (`format`, `secrets`, `policy`, and so on). `lazyhand-cli` and the TUI are presentation layers. Keep shared domain logic and structured results in the library crates so CLI and TUI reuse them. Library crates must not depend on `lazyhand-cli` or `lazyhand-daemon`.
+Crate direction: `lazyhand-secrets` has no internal crate dependencies. Library crates may depend on lower crates (`format`, `secrets`, `policy`, and so on). `lazyhand-cli`, the TUI, and the daemon are presentation layers. Keep shared domain logic and structured results in the library crates so every surface reuses them. Library crates must not depend on `lazyhand-cli` or `lazyhand-daemon`.
+
+### Abstraction ownership and thin surfaces
+
+When adding a feature, variant, or component would scatter branching or special-case handling across callers, or would expose misaligned callers, do a small refactor first so the component owns its setup and behavior behind a shared abstraction. Then build the feature on that abstraction. Callers stay thin instantiators and consumers.
+
+Domain behavior such as run setup, path resolution, typed events and severities, and provider or preset setup lives in shared core abstractions. CLI, TUI, daemon, and any future GUI stay thin adapters and presenters that consume that core.
 
 ### New core feature checklist
 
