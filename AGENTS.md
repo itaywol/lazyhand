@@ -48,6 +48,7 @@ cargo run -p lazyhand-cli -- check examples/ci-issue-triage
 cargo run -p lazyhand-cli -- test examples/ci-issue-triage
 for template in crates/lazyhand-cli/templates/*; do cargo run -p lazyhand-cli -- check "$template" && cargo run -p lazyhand-cli -- test "$template"; done
 nix flake check
+python3 scripts/check-docs-json.py
 ```
 
 ## Where to edit
@@ -57,8 +58,23 @@ nix flake check
 - Templates: edit `crates/lazyhand-cli/templates/<name>/` and the matching `include_str!` lists in `src/commands/new.rs`. Workflow files live under `workflows/root/`; `lazyhand.toml`, `.gitignore`, and `README.md` stay at the template root. The default template is `self-evolving-workflow`.
 - Manifest schema: keep `assets/schema/manifest.schema.json` in sync with `generate_manifest_schema()` (`committed_manifest_schema_matches_generator`).
 - Lua API: update `assets/lua/lazyhand.d.lua` with capability changes.
-- User-facing CLI or Lua behavior: update the matching `docs/**/*.mdx` page and the matching man page in `docs/man/`.
+- User-facing behavior: follow [Doc sync](#doc-sync).
 - New backends, channels, capabilities, or transports: implement the matching trait in [Architecture](#architecture). Do not add a parallel registry in the CLI or TUI.
+
+## Doc sync
+
+Docs are published to https://docs.lazyhand.ai via the Docs7 CLI (not GitHub Actions).
+
+| Change | Update |
+| --- | --- |
+| CLI flags or subcommands | `docs/reference/cli.mdx`, `docs/man/lazyhand.1` |
+| TUI keys, panes, or palette commands | `docs/guides/tui.mdx`, `docs/man/lazyhand.1` |
+| Lua capabilities or host API | `assets/lua/lazyhand.d.lua`, `docs/reference/lua-api.mdx`, `docs/man/lazyhand-lua.7` |
+| `manifest.yaml` or `lazyhand.toml` fields | `assets/schema/*.schema.json`, `docs/reference/configuration.mdx` |
+| Workflows, grants/approvals, providers/secrets, daemon/workspaces | matching `docs/concepts/*.mdx` |
+| Nix flake or modules | `docs/guides/nix.mdx` |
+| Install methods or release assets | `docs/installation.mdx`, `docs/reference/releasing.mdx`, and the `README.md` install block (keep `README.md` to pitch, demo, install, and docs CTA) |
+| Adding, removing, or renaming any `docs/**/*.mdx` page | `docs/docs.json` navigation; add a redirect in `docs/docs.json` if an existing slug moved |
 
 ## Architecture
 
