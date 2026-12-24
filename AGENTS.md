@@ -63,7 +63,7 @@ python3 scripts/check-docs-json.py
 
 ## Doc sync
 
-Docs are published to https://docs.lazyhand.ai via the Docs7 CLI (not GitHub Actions).
+Docs are published to https://lazyhand.ai/docs via the Docs7 CLI (not GitHub Actions).
 
 | Change | Update |
 | --- | --- |
