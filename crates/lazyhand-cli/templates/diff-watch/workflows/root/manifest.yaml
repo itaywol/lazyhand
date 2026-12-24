@@ -14,17 +14,17 @@ limits:
   timeout: 2m
   memory: 256MiB
   folders:
-    read: ["./"]
-    write: ["./"]
+    read: ["workflow://"]
+    write: ["workflow://"]
   hosts: []
   max_agent_steps: 2
   max_agent_tokens: 8192
 
 grants:
   - action: fs.read
-    when: { path_within: ["./"] }
+    when: { path_within: ["workflow://"] }
   - action: fs.write
-    when: { path_within: ["./snapshot.txt"] }
+    when: { path_within: ["workflow://snapshot.txt"] }
 
 providers:
   default: __PROVIDER__

@@ -23,6 +23,8 @@ Actions include `fs.read`, `fs.write`, `shell.run`, `http.request`, `judge.call`
 
 `duration` is `once` or `ongoing`. `max_uses` caps how many times a grant can fire.
 
+Relative `path_within`, `dir`, and `limits.folders` paths resolve from the workspace root. Use `workflow://` or `workflow://prompts` for workflow-local files. With no workspace, relative paths fall back to the workflow directory.
+
 Lua can request or propose grants:
 
 - `permissions.request` asks for a one-shot or run-scoped grant
@@ -42,11 +44,13 @@ lazyhand grants apply [dir] --from-events <jsonl> --mode manifest
 
 `lazyhand run` picks an approval channel in this order:
 
-1. `--approve deny|allow|terminal|<script>` wins, including when there is no TTY.
+1. `--approve deny|allow|terminal|<script>` wins, including when there is no TTY. `--approve allow` answers permission grants only; it does not answer `input.ask`.
 2. Otherwise `[approvals].channel` in `lazyhand.toml`: `terminal`, `deny`, or a script path.
 3. Otherwise the workflow manifest's `approvals.channels`.
 
 `lazyhand new` writes `channel = "terminal"`. `terminal` prompts when both stdin and stdout are terminals. With no TTY the run prints one line and denies.
+
+`input.ask` needs an interactive TTY, the TUI, a daemon approval endpoint, or `fallback_default = true`. A non-interactive run returns `status = "unavailable"` and logs that `input.ask` requires user input. `--approve allow` does not supply that answer.
 
 In the TUI, **y** approves once, **a** approves for this run, and **n** denies. When available, **o** or **m** approves for the run and saves a grant to `overrides/` or `manifest.yaml` on completion.
 

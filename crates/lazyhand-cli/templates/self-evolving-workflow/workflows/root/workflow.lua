@@ -108,7 +108,7 @@ local function review_drafts(state, task, parent)
     files = state.files,
   })
   local passed = review.contract and review.typical and review.edge
-  check.record("draft.acceptance", passed, review)
+  check.record("draft.acceptance", passed, review, passed and "info" or "warn")
   if not passed then
     return { slug = parent, acceptance = review }
   end

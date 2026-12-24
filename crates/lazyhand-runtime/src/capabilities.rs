@@ -50,11 +50,60 @@ use shell::ShellCapability;
 
 pub(crate) use interaction::prepare_prompts;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CheckSeverity {
+    Info,
+    Warn,
+    Fail,
+}
+
+impl CheckSeverity {
+    pub fn default_for(passed: bool) -> Self {
+        if passed { Self::Info } else { Self::Fail }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "info" => Some(Self::Info),
+            "warn" => Some(Self::Warn),
+            "fail" => Some(Self::Fail),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Warn => "warn",
+            Self::Fail => "fail",
+        }
+    }
+
+    pub fn summary_label(self, passed: bool) -> &'static str {
+        match self {
+            Self::Fail => "FAIL",
+            Self::Warn => "WARN",
+            Self::Info if passed => "PASS",
+            Self::Info => "INFO",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CheckRecord {
     pub name: String,
     pub passed: bool,
     pub details: JsonValue,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub severity: Option<CheckSeverity>,
+}
+
+impl CheckRecord {
+    pub fn severity(&self) -> CheckSeverity {
+        self.severity
+            .unwrap_or_else(|| CheckSeverity::default_for(self.passed))
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

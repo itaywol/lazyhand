@@ -2,8 +2,8 @@ function workflow.main()
   --- Read state
   --- Load the current state and the previous snapshot.
   local current, previous = step("read_state", function()
-    local current = fs.read("state.txt")
-    local previous = fs.exists("snapshot.txt") and fs.read("snapshot.txt") or ""
+    local current = fs.read("workflow://state.txt")
+    local previous = fs.exists("workflow://snapshot.txt") and fs.read("workflow://snapshot.txt") or ""
     return current, previous
   end)
 
@@ -28,6 +28,6 @@ function workflow.main()
     end
     return result.artifact.summary
   end)
-  fs.write("snapshot.txt", current)
+  fs.write("workflow://snapshot.txt", current)
   return { changed = true, summary = summary }
 end

@@ -2347,3 +2347,57 @@ fn cli_promoted_draft_can_be_run_from_the_project_workflow() {
         );
     }
 }
+
+#[test]
+fn cli_workspace_paths_directory_reads_input_ask_and_check_warn() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path();
+    std::fs::write(
+        ws.join("lazyhand.toml"),
+        "[workspace]\nworkflows = [\"workflows/*\"]\ndefault = \"root\"\n",
+    )
+    .unwrap();
+    std::fs::write(ws.join("workspace.txt"), "from-workspace").unwrap();
+    let workflow = ws.join("workflows/root");
+    std::fs::create_dir_all(&workflow).unwrap();
+    std::fs::write(
+        workflow.join("manifest.yaml"),
+        "schema: lazyhand/1\nname: root\nversion: 0.1.0\nlimits:\n  folders:\n    read: [\"./\"]\ngrants:\n  - action: fs.read\n    when: { path_within: [\"./\"] }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        workflow.join("workflow.lua"),
+        r#"function workflow.main()
+  local dir_ok, dir_err = pcall(fs.read, "./")
+  local ask = input.ask { prompt = "Name?" }
+  check.record("review", false, { note = "nits" }, "warn")
+  return {
+    workspace = fs.read("./workspace.txt"),
+    dir_ok = dir_ok,
+    dir_err = tostring(dir_err),
+    ask = ask.status,
+  }
+end
+"#,
+    )
+    .unwrap();
+
+    let output = AssertCommand::new(lazyhand_bin())
+        .current_dir(ws)
+        .args(["run", "--no-tui", "--approve", "allow"])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stdout.contains("from-workspace"), "{stdout}");
+    assert!(stdout.contains("unavailable"), "{stdout}");
+    assert!(
+        stdout.contains("fs.list") || stderr.contains("fs.list"),
+        "stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(stdout.contains("check review: WARN"), "{stdout}");
+    assert!(stderr.contains("input.ask requires user input"), "{stderr}");
+    assert!(stderr.contains("permission grants"), "{stderr}");
+}

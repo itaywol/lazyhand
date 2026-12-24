@@ -15,22 +15,30 @@ pub enum ResolverError {
     UnresolvableProgram { program: String, reason: String },
 }
 
+pub const WORKFLOW_URL_PREFIX: &str = "workflow://";
+
 #[derive(Debug, Clone)]
 pub struct PathResolver {
     base_dir: PathBuf,
+    workflow_dir: PathBuf,
     inputs: HashMap<String, String>,
     allow_unresolved_programs: bool,
 }
 
 impl PathResolver {
     pub fn new(base_dir: impl AsRef<Path>, inputs: HashMap<String, String>) -> Self {
-        let base = dunce::canonicalize(base_dir.as_ref())
-            .unwrap_or_else(|_| base_dir.as_ref().to_path_buf());
+        let base = canonicalize_dir(base_dir.as_ref());
         Self {
+            workflow_dir: base.clone(),
             base_dir: base,
             inputs,
             allow_unresolved_programs: false,
         }
+    }
+
+    pub fn with_workflow_dir(mut self, workflow_dir: impl AsRef<Path>) -> Self {
+        self.workflow_dir = canonicalize_dir(workflow_dir.as_ref());
+        self
     }
 
     pub fn with_unresolved_programs(mut self, allow: bool) -> Self {
@@ -40,6 +48,18 @@ impl PathResolver {
 
     pub fn base_dir(&self) -> &Path {
         &self.base_dir
+    }
+
+    pub fn workflow_dir(&self) -> &Path {
+        &self.workflow_dir
+    }
+
+    pub fn anchored_path<'a>(&'a self, expanded: &'a str) -> (&'a Path, &'a str) {
+        if let Some(rest) = strip_workflow_prefix(expanded) {
+            (&self.workflow_dir, rest)
+        } else {
+            (&self.base_dir, expanded)
+        }
     }
 
     pub fn expand_input_ref(&self, raw: &str) -> Result<String, ResolverError> {
@@ -62,11 +82,12 @@ impl PathResolver {
     /// For non-existent targets, canonicalizes the nearest existing ancestor and reattaches the tail.
     pub fn resolve_path(&self, raw: &str) -> Result<PathBuf, ResolverError> {
         let expanded = self.expand_input_ref(raw)?;
-        let candidate = Path::new(&expanded);
+        let (anchor, relative) = self.anchored_path(&expanded);
+        let candidate = Path::new(relative);
         let joined = if candidate.is_absolute() {
             candidate.to_path_buf()
         } else {
-            self.base_dir.join(candidate)
+            anchor.join(candidate)
         };
 
         if let Ok(canon) = dunce::canonicalize(&joined) {
@@ -144,6 +165,15 @@ impl PathResolver {
             }
         }
     }
+}
+
+fn canonicalize_dir(path: &Path) -> PathBuf {
+    dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+pub fn strip_workflow_prefix(raw: &str) -> Option<&str> {
+    raw.strip_prefix(WORKFLOW_URL_PREFIX)
+        .map(|rest| rest.trim_start_matches(['/', '\\']))
 }
 
 fn lexical_normalize(path: &Path) -> PathBuf {

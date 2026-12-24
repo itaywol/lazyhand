@@ -29,7 +29,7 @@ pub use limits::{
     AccessMode, BoundedEnforcer, EnforcerHandle, FolderRule, HostEnforcer, LimitEnforcer,
     LimitError, narrow_limits,
 };
-pub use resolver::{PathResolver, ResolverError};
+pub use resolver::{PathResolver, ResolverError, WORKFLOW_URL_PREFIX, strip_workflow_prefix};
 
 #[cfg(test)]
 mod tests {
@@ -525,6 +525,34 @@ mod tests {
         assert!(enforcer.check_judge_call().is_err());
         assert!(enforcer.check_output_bytes(100).is_ok());
         assert!(enforcer.check_output_bytes(101).is_err());
+    }
+
+    #[test]
+    fn relative_paths_use_workspace_root_and_workflow_urls_stay_local() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = tmp.path();
+        let workflow = workspace.join("workflows").join("root");
+        std::fs::create_dir_all(&workflow).unwrap();
+        std::fs::write(workspace.join("readme.md"), "workspace").unwrap();
+        std::fs::write(workflow.join("state.txt"), "local").unwrap();
+
+        let resolver = PathResolver::new(workspace, HashMap::new()).with_workflow_dir(&workflow);
+        assert_eq!(
+            resolver.resolve_path("./readme.md").unwrap(),
+            dunce::canonicalize(workspace.join("readme.md")).unwrap()
+        );
+        assert_eq!(
+            resolver.resolve_path("workflow://state.txt").unwrap(),
+            dunce::canonicalize(workflow.join("state.txt")).unwrap()
+        );
+        assert_eq!(
+            resolver.resolve_path("workflow://").unwrap(),
+            dunce::canonicalize(&workflow).unwrap()
+        );
+
+        let rule = FolderRule::compile("workflow://", &resolver).unwrap();
+        assert!(rule.matches(&dunce::canonicalize(workflow.join("state.txt")).unwrap()));
+        assert!(!rule.matches(&dunce::canonicalize(workspace.join("readme.md")).unwrap()));
     }
 
     fn shell_action(program: &str) -> Action {

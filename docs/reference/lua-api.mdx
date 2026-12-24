@@ -19,7 +19,7 @@ end
 
 | API | Grant | Notes |
 | --- | --- | --- |
-| `fs.read`, `fs.write`, `fs.list`, `fs.exists` | `fs.read` / `fs.write` | Paths are policy-checked |
+| `fs.read`, `fs.write`, `fs.list`, `fs.exists` | `fs.read` / `fs.write` | Paths are policy-checked. Relative paths resolve from the workspace root; `workflow://` is workflow-local. `fs.read` on a directory fails and points to `fs.list` |
 | `shell.run { program, args, cwd, env, timeout }` | `shell.run` | Returns `exit_code`, `stdout`, `stderr` |
 | `http.request { method, url, headers, body, timeout }` | `http.request` | Hosts are limited by the manifest |
 | `judge { prompt, inputs, provider }` | `judge.call` | Structured answers from a prompt file |
@@ -29,11 +29,11 @@ end
 | `introspect.run`, `introspect.spec`, `introspect.workspace`, `introspect.policy` | `introspect` or the specific method | No secret values |
 | `drafts.write`, `drafts.check`, `drafts.test` | matching `drafts.*` grant | Drafts live under `_drafts/` |
 
-`input.ask` does not require a grant. It accepts `text` (default), `confirm`, or `choice`. Status is `answered`, `cancelled`, `timeout`, or `unavailable`. `secret = true` hides text and registers it for redaction. A default is used without an interactive channel only with `fallback_default = true`.
+`input.ask` does not require a grant. It accepts `text` (default), `confirm`, or `choice`. Status is `answered`, `cancelled`, `timeout`, or `unavailable`. `secret = true` hides text and registers it for redaction. A default is used without an interactive channel only with `fallback_default = true`. `--approve allow` does not answer `input.ask`. Non-interactive runs (`--no-tui`, no TTY) return `unavailable` unless a default fallback is set.
 
 `permissions.request` asks for a grant. `permissions.propose` nominates a grant for end-of-run review.
 
-`json.encode`, `json.decode`, `json.validate`, `json.array`, `json.null`, and `json.is_null` are always available. `log.info`, `log.warn`, `log.error`, and `log.debug` write telemetry. `sensitive(value)` marks a value for redaction. `check.record(name, passed, details)` records a named check.
+`json.encode`, `json.decode`, `json.validate`, `json.array`, `json.null`, and `json.is_null` are always available. `log.info`, `log.warn`, `log.error`, and `log.debug` write telemetry. `sensitive(value)` marks a value for redaction. `check.record(name, passed, details, severity)` records a named check. `severity` is `info`, `warn`, or `fail`. Passed checks default to `info`; failed checks default to `fail`. Use `warn` or `info` for non-fatal findings so a completed run does not look broken.
 
 ## Steps
 

@@ -63,6 +63,7 @@ pub(crate) struct RunArgs {
     pub(crate) stubs: Option<PathBuf>,
 
     /// Override approvals: `deny`, `allow`, `terminal`, or a script path.
+    /// Applies only to permission grants, not `input.ask`.
     /// When omitted, `[approvals].channel` in `lazyhand.toml` is used (`terminal`, `deny`, or a
     /// script path). With neither, manifest channels apply. `terminal` prompts only when stdin
     /// and stdout are TTYs; otherwise those approvals are denied. A missing or invalid script
@@ -255,6 +256,13 @@ impl EventSink for PlainOutput {
             && let Some(text) = event.data["message"].as_str()
         {
             writeln!(std::io::stdout().lock(), "{text}")?;
+        }
+        if event.event == EventKind::LogEmitted
+            && event.data["level"] == "warn"
+            && let Some(text) = event.data["message"].as_str()
+            && text.contains("input.ask requires user input")
+        {
+            writeln!(std::io::stderr().lock(), "{text}")?;
         }
         Ok(())
     }
@@ -536,7 +544,7 @@ fn write_run_summary(result: &RunResult, to_stderr: bool, output: RunOutput) -> 
         lines.push_str(&format!(
             "  check {}: {}\n",
             c.name,
-            if c.passed { "PASS" } else { "FAIL" }
+            c.severity().summary_label(c.passed)
         ));
     }
     if let Some(error) = &result.error {

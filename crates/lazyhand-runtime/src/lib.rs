@@ -13,7 +13,9 @@ mod stubs;
 mod test_runner;
 mod watcher;
 
-pub use capabilities::{CallCounts, CheckRecord, SecretHandle, SensitiveValue, TestMockState};
+pub use capabilities::{
+    CallCounts, CheckRecord, CheckSeverity, SecretHandle, SensitiveValue, TestMockState,
+};
 pub use engine::{GrantPersistCallback, RunMode, RunOptions, RunResult, RunStatus, Runtime};
 pub use error::RuntimeError;
 pub use repl::ReplSession;
@@ -52,10 +54,11 @@ fn scripted_approval_diagnostics(
     use std::collections::HashMap;
     use std::sync::Arc;
 
-    use lazyhand_policy::{HostEnforcer, PathResolver, PolicyEngine};
+    use lazyhand_policy::{HostEnforcer, PolicyEngine};
 
     let root = pkg.root.as_std_path();
-    let resolver = PathResolver::new(root, HashMap::new());
+    let workspace = lazyhand_format::Workspace::discover(root);
+    let resolver = engine::path_resolver_for_run(pkg, workspace.as_ref(), None, HashMap::new());
     let enforcer = Arc::new(HostEnforcer::new(
         &lazyhand_format::LimitsSpec::default(),
         &resolver,
@@ -565,6 +568,7 @@ end
         assert_eq!(res.outputs["reply"], json!("seen [redacted]"));
         assert_eq!(res.checks.len(), 1);
         assert!(res.checks[0].passed);
+        assert_eq!(res.checks[0].severity(), crate::CheckSeverity::Info);
 
         let repl = rt.build_repl_session(&pkg, None, None).unwrap();
         assert_eq!(repl.eval_line("1 + 2").await.unwrap(), Some("3".into()));
@@ -3851,5 +3855,88 @@ providers:
             overlap_err.contains("does not overlap the parent policy"),
             "{overlap_err}"
         );
+    }
+
+    #[tokio::test]
+    async fn workspace_paths_directory_reads_and_check_severity() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("lazyhand.toml"),
+            "[workspace]\nworkflows = [\"workflows/*\"]\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("workspace.txt"), "from-workspace").unwrap();
+        let workflow = root.join("workflows").join("root");
+        std::fs::create_dir_all(&workflow).unwrap();
+        std::fs::write(workflow.join("local.txt"), "from-workflow").unwrap();
+        let pkg = write_workflow(
+            &workflow,
+            r#"
+schema: lazyhand/1
+name: root
+version: 0.1.0
+limits:
+  folders:
+    read: ["./"]
+    write: []
+grants:
+  - action: fs.read
+    when: { path_within: ["./"] }
+"#,
+            r#"
+function workflow.main()
+  local dir_ok, dir_err = pcall(fs.read, "./")
+  check.record("review", false, { note = "nits" }, "warn")
+  check.record("note", false, nil, "info")
+  return {
+    workspace = fs.read("./workspace.txt"),
+    local_file = fs.read("workflow://local.txt"),
+    dir_ok = dir_ok,
+    dir_err = tostring(dir_err),
+  }
+end
+"#,
+            &[],
+            &[],
+        );
+        let rt = Runtime::new(ProviderRegistry::new(), Arc::new(MapSecretProvider::new()));
+        let res = rt.run(&pkg, RunOptions::default()).await.unwrap();
+        assert_eq!(res.status, RunStatus::Ok, "{:?}", res.error);
+        assert_eq!(res.outputs["workspace"], json!("from-workspace"));
+        assert_eq!(res.outputs["local_file"], json!("from-workflow"));
+        assert_eq!(res.outputs["dir_ok"], json!(false));
+        let dir_err = res.outputs["dir_err"].as_str().unwrap_or_default();
+        assert!(dir_err.contains("is a directory"), "{dir_err}");
+        assert!(dir_err.contains("fs.list"), "{dir_err}");
+        assert_eq!(res.checks[0].severity(), CheckSeverity::Warn);
+        assert_eq!(res.checks[1].severity(), CheckSeverity::Info);
+
+        let local_only = write_workflow(
+            &workflow,
+            r#"
+schema: lazyhand/1
+name: root
+version: 0.1.0
+limits:
+  folders:
+    read: ["workflow://"]
+grants:
+  - action: fs.read
+    when: { path_within: ["workflow://"] }
+"#,
+            r#"
+function workflow.main()
+  local ok, err = pcall(fs.read, "./workspace.txt")
+  return { local_file = fs.read("workflow://local.txt"), denied = not ok, err = tostring(err) }
+end
+"#,
+            &[],
+            &[],
+        );
+        let denied = rt.run(&local_only, RunOptions::default()).await.unwrap();
+        assert_eq!(denied.status, RunStatus::Ok, "{:?}", denied.error);
+        assert_eq!(denied.outputs["local_file"], json!("from-workflow"));
+        assert_eq!(denied.outputs["denied"], json!(true));
     }
 }

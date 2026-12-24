@@ -63,6 +63,8 @@ fs = {}
 
 ---@param path string
 ---@return string
+--- Reads a file. Relative paths resolve from the workspace root; `workflow://` is workflow-local.
+--- Raises if `path` is a directory; use `fs.list` instead.
 function fs.read(path) end
 
 ---@param path string
@@ -287,7 +289,8 @@ check = {}
 ---@param name string
 ---@param passed boolean
 ---@param details? table<string, any>
-function check.record(name, passed, details) end
+---@param severity? "info"|"warn"|"fail"
+function check.record(name, passed, details, severity) end
 
 --- Group work under a named `lazyhand.step` telemetry span.
 --- Use consecutive `---` comments immediately before the call for the graph:

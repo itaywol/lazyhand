@@ -122,6 +122,13 @@ async fn ask(lua: &Lua, cx: &CapabilityCx, opts: Options) -> mlua::Result<Table>
     if cx.cancel.is_cancelled() {
         return Err(mlua::Error::runtime("run cancelled"));
     }
+    if status == InputStatus::Unavailable {
+        cx.trace.record_event(
+            "warn",
+            "input.ask requires user input; run interactively on a TTY or in the TUI, set fallback_default = true, or mock the answer in tests. --approve allow answers permission grants only",
+            std::collections::BTreeMap::new(),
+        );
+    }
     let result = lua.create_table()?;
     result.set("status", lua.to_value(&status)?)?;
     if status == InputStatus::Answered {

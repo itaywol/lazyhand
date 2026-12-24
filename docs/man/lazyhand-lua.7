@@ -243,7 +243,10 @@ and
 may list
 .IR program ,
 .IR dir ,
-.IR path_within ,
+.IR path_within
+(relative to the workspace root, or
+.B workflow://
+for workflow-local paths),
 .IR host ,
 .IR provider ,
 .IR secret ,
@@ -339,6 +342,11 @@ or
 .TP
 .BI fs.read( path )
 Read a file.
+Relative paths resolve from the workspace root.
+.B workflow://
+is workflow-local.
+A directory path fails and points to
+.BR fs.list .
 Grant:
 .BR fs.read .
 .TP
@@ -494,6 +502,14 @@ Returns
 and
 .I value
 when answered.
+.B \-\-approve allow
+does not answer
+.BR input.ask .
+Without an interactive channel the status is
+.B unavailable
+unless
+.B fallback_default
+is true.
 .SS secrets
 .TP
 .BI secrets.ref( name )
@@ -525,8 +541,18 @@ Record a redacted log event.
 .BI sensitive( value )
 Mark a value so logs, traces, errors, and fixtures censor it.
 .TP
-.BI check.record( name ,\  passed ,\  details )
+.BI check.record( name ,\  passed ,\  details ,\  severity )
 Record a named check.
+.I severity
+is
+.BR info ,
+.BR warn ,
+or
+.BR fail .
+Passed checks default to
+.BR info ;
+failed checks default to
+.BR fail .
 .TP
 .BI print( ... )
 Record an output message.

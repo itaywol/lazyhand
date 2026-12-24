@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use lazyhand_format::{WorkflowPackage, Workspace};
-use lazyhand_policy::{ApprovalChannel, PathResolver, PolicyEngine};
+use lazyhand_policy::{ApprovalChannel, PolicyEngine};
 use lazyhand_secrets::Redactor;
 use lazyhand_telemetry::{MemoryEventSink, TraceRecorder, TtyProgressSink};
 use mlua::chunk::ChunkMode;
@@ -68,8 +68,9 @@ impl Runtime {
         let events = MemoryEventSink::new();
         trace.add_sink(Arc::new(events.clone()));
         let workspace = Workspace::discover(pkg.root.as_std_path());
-        let resolver = PathResolver::new(pkg.root.as_std_path(), HashMap::new())
-            .with_unresolved_programs(true);
+        let resolver =
+            crate::engine::path_resolver_for_run(pkg, workspace.as_ref(), None, HashMap::new())
+                .with_unresolved_programs(true);
         let mut engine = PolicyEngine::from_effective(
             &effective,
             resolver,

@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -226,11 +226,12 @@ impl Runtime {
         let effective = Arc::new(resolved);
         let trace_id = trace.trace_id().to_string();
 
-        let base_dir = opts
-            .work_base_override
-            .clone()
-            .unwrap_or_else(|| pkg.root.as_std_path().to_path_buf());
-        let mut resolver = PathResolver::new(&base_dir, validated.string_map);
+        let mut resolver = path_resolver_for_run(
+            pkg,
+            workspace.as_ref(),
+            opts.work_base_override.as_deref(),
+            validated.string_map,
+        );
         if opts.mode == RunMode::Test || opts.mode == RunMode::DryRun {
             resolver = resolver.with_unresolved_programs(true);
         }
@@ -874,6 +875,25 @@ fn validate_outputs(
         }
     }
     Ok(())
+}
+
+pub(crate) fn path_resolver_for_run(
+    pkg: &WorkflowPackage,
+    workspace: Option<&Workspace>,
+    work_base_override: Option<&Path>,
+    inputs: HashMap<String, String>,
+) -> PathResolver {
+    let workflow_dir = work_base_override
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| pkg.root.as_std_path().to_path_buf());
+    let base_dir = if let Some(base) = work_base_override {
+        base.to_path_buf()
+    } else if let Some(workspace) = workspace {
+        workspace.root.as_std_path().to_path_buf()
+    } else {
+        workflow_dir.clone()
+    };
+    PathResolver::new(base_dir, inputs).with_workflow_dir(workflow_dir)
 }
 
 async fn authorize_disable_strict(
