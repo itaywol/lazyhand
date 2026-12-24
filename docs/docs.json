@@ -1,13 +1,32 @@
 {
   "$schema": "https://context7.com/schema/docs7.json",
-  "theme": "maple",
+  "theme": "mint",
   "name": "Lazyhand",
   "description": "Composable, self-evolving agentic workflows powered by an embedded Lua workflow runtime.",
   "colors": {
-    "primary": "#C45C26",
-    "light": "#E8A06A",
-    "dark": "#8A3E16"
+    "primary": "#15803d",
+    "light": "#25805a",
+    "dark": "#105338"
   },
+  "background": {
+    "color": {
+      "light": "#FAF9F6",
+      "dark": "#141517"
+    }
+  },
+  "appearance": {
+    "default": "light"
+  },
+  "fonts": {
+    "heading": {
+      "family": "Instrument Serif"
+    },
+    "body": {
+      "family": "Plus Jakarta Sans"
+    }
+  },
+  "logo": "/images/logo.png",
+  "favicon": "/images/favicon.png",
   "navbar": {
     "links": [
       {
