@@ -402,13 +402,14 @@ async fn run_package(
         None => DryRunStubs::default(),
     };
     let secrets = host_secrets()?;
+    let redactor = lazyhand_secrets::Redactor::new();
     let companion = if telegram
         && resolved
             .channel
             .as_ref()
             .is_none_or(|channel| channel.is_terminal())
     {
-        super::telegram::companion(&approvals.telegram, secrets.as_ref()).await?
+        super::telegram::companion(&approvals.telegram, secrets.as_ref(), &redactor).await?
     } else {
         None
     };
@@ -432,32 +433,24 @@ async fn run_package(
         None
     };
 
-    let result = rt
-        .run(
-            pkg,
-            RunOptions {
-                inputs,
-                mode,
-                provider_override: args.provider.clone(),
-                no_strict: args.no_strict,
-                stubs,
-                step_mode: args.step,
-                step_lines: args.step_lines,
-                cancel,
-                approval_channel: resolved.channel,
-                terminal_channel: events.tui.clone(),
-                companion_channel: companion,
-                test_mocks: None,
-                work_base_override: None,
-                event_sinks: events.sinks.clone(),
-                events_flow: events.flow,
-                events_locals: events.locals,
-                flow_line_cap: 0,
-                on_pending_grants,
-                ..Default::default()
-            },
-        )
-        .await?;
+    let mut opts = RunOptions::default();
+    opts.inputs = inputs;
+    opts.mode = mode;
+    opts.provider_override = args.provider.clone();
+    opts.no_strict = args.no_strict;
+    opts.stubs = stubs;
+    opts.step_mode = args.step;
+    opts.step_lines = args.step_lines;
+    opts.cancel = cancel;
+    opts.approval_channel = resolved.channel;
+    opts.terminal_channel = events.tui.clone();
+    opts.companion_channel = companion;
+    opts.event_sinks = events.sinks.clone();
+    opts.events_flow = events.flow;
+    opts.events_locals = events.locals;
+    opts.on_pending_grants = on_pending_grants;
+    opts.redactor = Some(redactor);
+    let result = rt.run(pkg, opts).await?;
 
     let last_path = default_last_trace_path();
     let _ = write_spans_jsonl(&last_path, &result.spans);

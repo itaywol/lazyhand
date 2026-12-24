@@ -16,7 +16,6 @@ workspace = true
 
 [dependencies]
 camino.workspace = true
-dirs.workspace = true
 indexmap.workspace = true
 lazyhand-format.workspace = true
 lazyhand-secrets.workspace = true

@@ -94,6 +94,33 @@ pub fn secrets_from_toml(text: &str) -> Result<Option<SecretsConfig>, String> {
     Ok(parsed.secrets)
 }
 
+/// Load `[secrets]` from the user config, then overlay `project_toml` when it is a different file.
+pub fn load_secrets_config(
+    project_toml: Option<&std::path::Path>,
+) -> Result<SecretsConfig, String> {
+    let user_path = lazyhand_secrets::user_config_path();
+    let mut selected = match user_path.as_ref() {
+        Some(path) => read_secrets_file(path)?,
+        None => None,
+    };
+    if let Some(path) = project_toml {
+        let same_file = user_path.as_ref().is_some_and(|user| user == path);
+        if !same_file && let Some(project) = read_secrets_file(path)? {
+            selected = Some(project);
+        }
+    }
+    Ok(selected.unwrap_or_default())
+}
+
+fn read_secrets_file(path: &std::path::Path) -> Result<Option<SecretsConfig>, String> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(path)
+        .map_err(|err| format!("failed to read {}: {err}", path.display()))?;
+    secrets_from_toml(&text).map_err(|err| format!("invalid TOML in {}: {err}", path.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

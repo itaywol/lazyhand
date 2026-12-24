@@ -197,6 +197,7 @@ fn shape_span_data(
             copy_attr(&mut data, attrs, "inputs", "inputs");
             if finished {
                 copy_attr(&mut data, attrs, "outputs", "outputs");
+                copy_attr(&mut data, attrs, "error", "error");
             }
         }
         "lazyhand.step" => {

@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use camino::Utf8Path;
+use lazyhand_format::InputSchema;
 use lazyhand_format::{WorkflowPackage, Workspace, is_workflow_dir};
-use serde_json::Value;
 
 pub(super) mod history;
 pub(super) mod inspect;
@@ -20,7 +20,7 @@ pub(super) struct RemoteMeta {
     pub description: Option<String>,
     pub quarantined: bool,
     pub load_error: Option<String>,
-    pub inputs: Value,
+    pub inputs: InputSchema,
 }
 
 pub(super) struct Item {

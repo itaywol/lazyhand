@@ -1484,7 +1484,7 @@ fn remote_reset_does_not_reapply_activity() {
         description: None,
         quarantined: false,
         load_error: None,
-        inputs: json!({}),
+        inputs: lazyhand_format::InputSchema::default(),
     }]);
     let mut app = App::new(catalog, None);
     let event = GraphEvent {

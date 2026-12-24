@@ -1,7 +1,6 @@
 use clap::ValueEnum;
-use lazyhand_providers::ProviderKind;
-#[cfg(feature = "setup")]
-use lazyhand_providers::{ApiKeyConfig, ProviderDef};
+pub(crate) use lazyhand_providers::PresetSpec;
+use lazyhand_providers::ProviderPreset as CorePreset;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum ProviderPreset {
@@ -14,78 +13,36 @@ pub(crate) enum ProviderPreset {
     Grok,
 }
 
-pub(crate) struct PresetSpec {
-    #[cfg_attr(not(feature = "setup"), allow(dead_code))]
-    pub(crate) alias: &'static str,
-    pub(crate) kind: ProviderKind,
-    pub(crate) model: &'static str,
-    pub(crate) base_url: Option<&'static str>,
-    pub(crate) secret: Option<&'static str>,
-    pub(crate) max_context_tokens: u64,
-    pub(crate) max_output_tokens: u64,
-}
-
 impl ProviderPreset {
     pub(crate) fn spec(self) -> PresetSpec {
+        self.core().spec()
+    }
+
+    fn core(self) -> CorePreset {
         match self {
-            ProviderPreset::Openai => PresetSpec {
-                alias: "openai",
-                kind: ProviderKind::OpenaiCompat,
-                model: "gpt-4o-mini",
-                base_url: Some("https://api.openai.com/v1"),
-                secret: Some("OPENAI_API_KEY"),
-                max_context_tokens: 128_000,
-                max_output_tokens: 16_384,
-            },
-            ProviderPreset::Openrouter => PresetSpec {
-                alias: "openrouter",
-                kind: ProviderKind::OpenaiCompat,
-                model: "openai/gpt-4o-mini",
-                base_url: Some("https://openrouter.ai/api/v1"),
-                secret: Some("OPENROUTER_API_KEY"),
-                max_context_tokens: 128_000,
-                max_output_tokens: 16_384,
-            },
-            ProviderPreset::Ollama => PresetSpec {
-                alias: "ollama",
-                kind: ProviderKind::Ollama,
-                model: "gpt-oss:20b",
-                base_url: Some("http://127.0.0.1:11434"),
-                secret: None,
-                max_context_tokens: 32_768,
-                max_output_tokens: 4_096,
-            },
-            ProviderPreset::OpenaiCompat => PresetSpec {
-                alias: "openai-compat",
-                kind: ProviderKind::OpenaiCompat,
-                model: "gpt-4o-mini",
-                base_url: None,
-                secret: Some("OPENAI_API_KEY"),
-                max_context_tokens: 128_000,
-                max_output_tokens: 16_384,
-            },
-            ProviderPreset::Grok => PresetSpec {
-                alias: "grok",
-                kind: ProviderKind::GrokCli,
-                model: "grok",
-                base_url: None,
-                secret: None,
-                max_context_tokens: 128_000,
-                max_output_tokens: 16_384,
-            },
+            Self::Openai => CorePreset::Openai,
+            Self::Openrouter => CorePreset::Openrouter,
+            Self::Ollama => CorePreset::Ollama,
+            Self::OpenaiCompat => CorePreset::OpenaiCompat,
+            Self::Grok => CorePreset::Grok,
+        }
+    }
+}
+
+impl From<CorePreset> for ProviderPreset {
+    fn from(value: CorePreset) -> Self {
+        match value {
+            CorePreset::Openai => Self::Openai,
+            CorePreset::Openrouter => Self::Openrouter,
+            CorePreset::Ollama => Self::Ollama,
+            CorePreset::OpenaiCompat => Self::OpenaiCompat,
+            CorePreset::Grok => Self::Grok,
         }
     }
 }
 
 pub(crate) fn preset_for_alias(alias: &str) -> Option<ProviderPreset> {
-    match alias {
-        "openai" => Some(ProviderPreset::Openai),
-        "openrouter" => Some(ProviderPreset::Openrouter),
-        "ollama" => Some(ProviderPreset::Ollama),
-        "openai-compat" | "openai_compat" => Some(ProviderPreset::OpenaiCompat),
-        "grok" | "grok-cli" | "grok_cli" => Some(ProviderPreset::Grok),
-        _ => None,
-    }
+    CorePreset::from_alias(alias).map(Into::into)
 }
 
 #[cfg(feature = "setup")]
@@ -94,36 +51,18 @@ pub(crate) fn provider_def(
     model: &str,
     base_url: Option<&str>,
     command: Option<&str>,
-) -> ProviderDef {
-    ProviderDef {
-        kind: spec.kind,
-        base_url: base_url.map(str::to_string),
-        model: Some(model.to_string()),
-        api_key: spec.secret.map(|secret| ApiKeyConfig {
-            secret: secret.to_string(),
-        }),
-        reasoning_effort: None,
-        max_context_tokens: Some(spec.max_context_tokens),
-        max_output_tokens: Some(spec.max_output_tokens),
-        command: command.filter(|value| *value != "grok").map(str::to_string),
-    }
+) -> lazyhand_providers::ProviderDef {
+    spec.provider_def(model, base_url, command)
 }
 
-pub(crate) fn kind_name(kind: ProviderKind) -> &'static str {
-    match kind {
-        ProviderKind::Mock => "mock",
-        ProviderKind::Systemone => "systemone",
-        ProviderKind::Ollama => "ollama",
-        ProviderKind::OpenaiCompat => "openai_compat",
-        ProviderKind::GrokCli => "grok_cli",
-    }
+pub(crate) fn kind_name(kind: lazyhand_providers::ProviderKind) -> &'static str {
+    kind.as_str()
 }
 
 pub(crate) fn valid_alias(alias: &str) -> bool {
-    let mut chars = alias.chars();
-    match chars.next() {
-        Some(first) if first.is_ascii_alphanumeric() => {}
-        _ => return false,
-    }
-    chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '.' || ch == '-')
+    lazyhand_providers::valid_alias(alias)
+}
+
+pub(crate) fn detect_preset() -> Option<ProviderPreset> {
+    CorePreset::detect().map(Into::into)
 }

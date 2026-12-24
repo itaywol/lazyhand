@@ -9,7 +9,7 @@ use lazyhand_providers::{ProviderKind, UserConfig};
 
 use crate::commands::check::{self, CheckArgs};
 use crate::commands::init_lsp;
-use crate::commands::presets::{kind_name, preset_for_alias, valid_alias};
+use crate::commands::presets::{preset_for_alias, valid_alias};
 use crate::commands::test::{self, TestArgs};
 
 const SELF_EVOLVING_WORKFLOW_FILES: &[(&str, &str)] = &[
@@ -936,9 +936,8 @@ fn render_self_evolving_workflow(rel: &str, raw: &str, scaffold: &Scaffold) -> S
     let raised = scaffold.kind != ProviderKind::Ollama;
     match rel {
         "lazyhand.toml" if scaffold.include_provider_block => {
-            replace_provider_block(raw, &provider_block(scaffold))
+            format!("{raw}\n{}", provider_block(scaffold))
         }
-        "lazyhand.toml" if !scaffold.include_provider_block => strip_provider_block(raw),
         rel if rel.ends_with("manifest.yaml") => apply_manifest(raw, scaffold, raised),
         rel if rel.ends_with("workflow.lua") && raised => raw
             .replace(
@@ -954,7 +953,13 @@ fn render_self_evolving_workflow(rel: &str, raw: &str, scaffold: &Scaffold) -> S
 }
 
 fn apply_manifest(raw: &str, scaffold: &Scaffold, raised: bool) -> String {
-    let mut rendered = raw.replace("ollama", &scaffold.alias);
+    let mut rendered = raw
+        .replace("default: ollama", &format!("default: {}", scaffold.alias))
+        .replace("allow: [ollama]", &format!("allow: [{}]", scaffold.alias))
+        .replace(
+            "provider: [\"ollama\"]",
+            &format!("provider: [\"{}\"]", scaffold.alias),
+        );
     if raised {
         rendered = rendered
             .replace("timeout: 5m", "timeout: 15m")
@@ -968,9 +973,9 @@ fn apply_manifest(raw: &str, scaffold: &Scaffold, raised: bool) -> String {
 
 fn provider_block(scaffold: &Scaffold) -> String {
     let mut block = format!(
-        "[providers.{alias}]\nkind = \"{kind}\"\n",
-        alias = scaffold.alias,
-        kind = kind_name(scaffold.kind),
+        "[providers.{}]\nkind = \"{}\"\n",
+        scaffold.alias,
+        scaffold.kind.as_str()
     );
     if let Some(base) = scaffold.base_url.as_deref().filter(|base| !base.is_empty()) {
         block.push_str(&format!("base_url = \"{base}\"\n"));
@@ -980,33 +985,10 @@ fn provider_block(scaffold: &Scaffold) -> String {
         block.push_str(&format!("api_key = {{ secret = \"{secret}\" }}\n"));
     }
     block.push_str(&format!(
-        "max_context_tokens = {context}\nmax_output_tokens = {output}\n",
-        context = scaffold.max_context_tokens,
-        output = scaffold.max_output_tokens,
+        "max_context_tokens = {}\nmax_output_tokens = {}\n",
+        scaffold.max_context_tokens, scaffold.max_output_tokens
     ));
     block
-}
-
-fn replace_provider_block(raw: &str, block: &str) -> String {
-    let head = raw.find("[providers.").map(|idx| &raw[..idx]).unwrap_or("");
-    let tail = raw
-        .find("\n# Optional:")
-        .map(|idx| &raw[idx..])
-        .unwrap_or("");
-    format!("{head}{block}{tail}")
-}
-
-fn strip_provider_block(raw: &str) -> String {
-    let Some(start) = raw.find("[providers.") else {
-        return raw.to_string();
-    };
-    let end = raw.find("\n# Optional:").unwrap_or(raw.len());
-    let mut out = String::new();
-    out.push_str(&raw[..start]);
-    if end < raw.len() {
-        out.push_str(&raw[end + 1..]);
-    }
-    out
 }
 
 fn template_files(template: ProjectTemplate) -> &'static [(&'static str, &'static str)] {
@@ -1272,6 +1254,7 @@ mod tests {
         assert!(stripped.contains("[workspace]"));
         assert!(stripped.contains("[approvals]"));
         assert!(stripped.contains("# Optional:"));
+        assert_eq!(stripped, toml_raw);
     }
 
     #[test]

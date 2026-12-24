@@ -1,77 +1,22 @@
-use std::path::Path;
-
-use anyhow::{Context, Result, bail};
+use anyhow::Result;
 use indexmap::IndexMap;
-use lazyhand_format::{ParamType, WorkflowPackage};
+use lazyhand_format::{InputSchema, WorkflowPackage};
 use serde_json::Value;
 
 pub(crate) fn parse_cli_inputs(
     raw_inputs: &[String],
     pkg: &WorkflowPackage,
 ) -> Result<IndexMap<String, Value>> {
-    let mut map = IndexMap::new();
-    for item in raw_inputs {
-        let trimmed = item.trim();
-        if trimmed.starts_with('{') {
-            let parsed: Value = serde_json::from_str(trimmed)
-                .with_context(|| format!("invalid JSON --input `{item}`"))?;
-            let obj = parsed
-                .as_object()
-                .ok_or_else(|| anyhow::anyhow!("JSON --input must be an object, got `{item}`"))?;
-            for (k, v) in obj {
-                map.insert(k.clone(), coerce_json_input(k, v.clone(), pkg));
-            }
-            continue;
-        }
-        let Some((k, v)) = item.split_once('=') else {
-            bail!("invalid --input `{item}`: expected KEY=VALUE or JSON object");
-        };
-        let coerced = match pkg.manifest.inputs.get(k).map(|s| s.param_type) {
-            Some(ParamType::Boolean) => match v {
-                "true" => Value::Bool(true),
-                "false" => Value::Bool(false),
-                _ => bail!("input `{k}` expects boolean (`true` or `false`), got `{v}`"),
-            },
-            Some(ParamType::Integer) => Value::Number(
-                v.parse::<i64>()
-                    .with_context(|| format!("input `{k}` expects integer, got `{v}`"))?
-                    .into(),
-            ),
-            Some(ParamType::Number) => {
-                let f: f64 = v
-                    .parse()
-                    .with_context(|| format!("input `{k}` expects number, got `{v}`"))?;
-                serde_json::Number::from_f64(f)
-                    .map(Value::Number)
-                    .context("non-finite float")?
-            }
-            Some(ParamType::Array | ParamType::Object) => serde_json::from_str(v)
-                .with_context(|| format!("input `{k}` expects JSON value"))?,
-            Some(ParamType::Path) => resolve_cli_path(v),
-            _ => Value::String(v.to_string()),
-        };
-        map.insert(k.to_string(), coerced);
-    }
-    Ok(map)
+    parse_schema_inputs(raw_inputs, &InputSchema::from_package(pkg))
 }
 
-fn coerce_json_input(key: &str, value: Value, pkg: &WorkflowPackage) -> Value {
-    if pkg.manifest.inputs.get(key).map(|s| s.param_type) == Some(ParamType::Path)
-        && let Some(raw) = value.as_str()
-    {
-        return resolve_cli_path(raw);
-    }
-    value
-}
-
-fn resolve_cli_path(v: &str) -> Value {
-    let p = Path::new(v);
-    if !p.is_absolute() && p.exists() {
-        let abs = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-        Value::String(abs.display().to_string())
-    } else {
-        Value::String(v.to_string())
-    }
+pub(crate) fn parse_schema_inputs(
+    raw_inputs: &[String],
+    schema: &InputSchema,
+) -> Result<IndexMap<String, Value>> {
+    schema
+        .parse_cli_inputs(raw_inputs)
+        .map_err(anyhow::Error::msg)
 }
 
 #[cfg(test)]
@@ -135,6 +80,10 @@ inputs:
         assert_eq!(from_json["note"], json!("hi"));
         assert_eq!(from_json["flag"], json!(true));
         assert_eq!(from_json["count"], json!(7));
+
+        let coerced =
+            parse_schema_inputs(&["note=42".into()], &InputSchema::from_package(&pkg)).unwrap();
+        assert_eq!(coerced["note"], json!("42"));
 
         for bad in [
             "no_equals",

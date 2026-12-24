@@ -6,6 +6,7 @@ mod grok_cli;
 mod mock;
 mod ollama;
 mod openai_compat;
+mod presets;
 mod registry;
 mod systemone;
 mod tool_names;
@@ -32,6 +33,7 @@ pub use mock::{
 };
 pub use ollama::{OllamaProvider, wsl_ollama_hints};
 pub use openai_compat::OpenAiCompatProvider;
+pub use presets::{PresetSpec, ProviderPreset, valid_alias};
 pub use registry::{ProviderRegistry, extract_host_from_url};
 pub use systemone::SystemOneProvider;
 pub fn missing_provider_message() -> &'static str {

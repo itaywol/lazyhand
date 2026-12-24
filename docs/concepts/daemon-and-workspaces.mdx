@@ -38,6 +38,10 @@ token_secret = "LAZYHAND_DAEMON_TOKEN"
 
 When `[daemon].roots` is omitted, the directory containing `lazyhand.toml` is the only root. `roots = []` starts with an empty catalog. `POST /v1/registry/roots` adds a runtime root and writes it to `state_dir/roots.json` without changing `lazyhand.toml`. Canonical workflow ids are `<root_id>/<workflow_name>`.
 
+Each run loads `[providers.<alias>]` from that workflow's workspace `lazyhand.toml`, the same way `lazyhand run` does. Invalid `[secrets]` TOML fails daemon startup instead of falling back to defaults.
+
+`run.finished` events use `ok`, `error`, `cancelled`, and `interrupted`. Older `succeeded` and `failed` values still deserialize. `GET /v1/runs/{id}` keeps `succeeded` and `failed` on the run record.
+
 `GET /v1/health` does not require authentication. Other routes require `Authorization: Bearer <token>` when `bearer` is configured.
 
 | Method | Path | Scope |

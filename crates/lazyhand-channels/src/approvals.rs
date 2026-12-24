@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use lazyhand_format::TelegramApprovalsConfig;
 use lazyhand_policy::InteractionChannel;
-use lazyhand_secrets::{Secret, SecretName, SecretProvider};
+use lazyhand_secrets::{Redactor, Secret, SecretName, SecretProvider};
 
 use crate::{DEFAULT_API_BASE, TelegramConfig, TelegramInteractionChannel};
 
@@ -47,4 +47,20 @@ pub async fn telegram_companion(
     })
     .await?;
     Ok(Some((channel, secret)))
+}
+
+/// Connect Telegram and register the bot token with `redactor`.
+pub async fn connect_telegram_companion(
+    cfg: &TelegramApprovalsConfig,
+    secrets: &dyn SecretProvider,
+    redactor: &Redactor,
+) -> Result<Option<Arc<dyn InteractionChannel>>, String> {
+    if !cfg.enabled {
+        return Ok(None);
+    }
+    let connected = telegram_companion(cfg, secrets).await?;
+    Ok(connected.map(|(channel, token)| {
+        redactor.register_secret(&token);
+        channel
+    }))
 }

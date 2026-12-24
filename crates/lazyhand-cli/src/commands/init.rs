@@ -1,11 +1,9 @@
 use std::io::{IsTerminal, Read};
-use std::net::{SocketAddr, TcpStream};
 use std::process::ExitCode;
-use std::time::Duration;
 
 use anyhow::{Result, bail};
 use clap::Args;
-use lazyhand_providers::{ProviderKind, UserConfig, run_providers_doctor};
+use lazyhand_providers::{UserConfig, run_providers_doctor};
 use lazyhand_secrets::{ChainSecretProvider, Secret, SecretName, StoredAt, store_secret};
 use zeroize::Zeroize;
 
@@ -55,14 +53,14 @@ pub(crate) async fn execute(args: InitArgs) -> Result<ExitCode> {
     let spec = preset.spec();
     reject_inapplicable_flags(&spec, &args)?;
     let model = choose_model(spec.model, args.model.as_deref(), interactive)?;
-    let base_url = if uses_base_url(spec.kind) {
+    let base_url = if spec.kind.uses_base_url() {
         let url = choose_base_url(spec.base_url, args.base_url.as_deref(), interactive)?;
         require_http_url(&url)?;
         Some(url)
     } else {
         None
     };
-    let command = if uses_command(spec.kind) {
+    let command = if spec.kind.uses_command() {
         Some(choose_command(args.command.as_deref(), interactive)?)
     } else {
         None
@@ -108,7 +106,7 @@ fn choose_preset(explicit: Option<ProviderPreset>, interactive: bool) -> Result<
     {
         return Ok(preset);
     }
-    let detected = detect_preset();
+    let detected = crate::commands::presets::detect_preset();
     let initial = explicit.or(detected).unwrap_or(ProviderPreset::Openai);
     if !interactive {
         return explicit.or(detected).ok_or_else(|| {
@@ -184,19 +182,11 @@ fn require_http_url(url: &str) -> Result<()> {
     }
 }
 
-fn uses_base_url(kind: ProviderKind) -> bool {
-    kind != ProviderKind::GrokCli
-}
-
-fn uses_command(kind: ProviderKind) -> bool {
-    kind == ProviderKind::GrokCli
-}
-
 fn reject_inapplicable_flags(spec: &PresetSpec, args: &InitArgs) -> Result<()> {
-    if args.base_url.is_some() && !uses_base_url(spec.kind) {
+    if args.base_url.is_some() && !spec.kind.uses_base_url() {
         bail!("--base-url is not used by --provider grok");
     }
-    if args.command.is_some() && !uses_command(spec.kind) {
+    if args.command.is_some() && !spec.kind.uses_command() {
         bail!("--command is only used by --provider grok");
     }
     if args.key_stdin && spec.secret.is_none() {
@@ -290,31 +280,6 @@ fn read_key_stdin() -> Result<Secret> {
     let secret = Secret::new(trimmed);
     buf.zeroize();
     Ok(secret)
-}
-
-fn detect_preset() -> Option<ProviderPreset> {
-    if env_set("OPENAI_API_KEY") {
-        return Some(ProviderPreset::Openai);
-    }
-    if env_set("OPENROUTER_API_KEY") {
-        return Some(ProviderPreset::Openrouter);
-    }
-    if ollama_port_open() {
-        return Some(ProviderPreset::Ollama);
-    }
-    if which::which("grok").is_ok() {
-        return Some(ProviderPreset::Grok);
-    }
-    None
-}
-
-fn env_set(name: &str) -> bool {
-    std::env::var(name).is_ok_and(|value| !value.trim().is_empty())
-}
-
-fn ollama_port_open() -> bool {
-    let addr = SocketAddr::from(([127, 0, 0, 1], 11434));
-    TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok()
 }
 
 fn write_editor_files(dir: &std::path::Path) -> Result<()> {

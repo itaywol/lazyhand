@@ -2370,7 +2370,6 @@ name = "lazyhand-mcp"
 version = "0.4.0"
 dependencies = [
  "camino",
- "dirs",
  "indexmap 2.15.0",
  "lazyhand-format",
  "lazyhand-secrets",

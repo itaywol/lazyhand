@@ -58,6 +58,28 @@ impl RemoteClient {
         self.listed("/v1/workflows", "workflows").await
     }
 
+    pub(crate) async fn workflow_inputs(
+        &self,
+        workflow: &str,
+    ) -> Result<lazyhand_format::InputSchema> {
+        let workflows = self.workflows().await?;
+        if let Some(found) = workflows.iter().find(|entry| entry.id == workflow) {
+            return Ok(found.inputs.clone());
+        }
+        if workflow.contains('/') {
+            bail!("workflow `{workflow}` was not found");
+        }
+        let matches: Vec<_> = workflows
+            .iter()
+            .filter(|entry| entry.name == workflow)
+            .collect();
+        match matches.as_slice() {
+            [found] => Ok(found.inputs.clone()),
+            [] => bail!("workflow `{workflow}` was not found"),
+            _ => bail!("workflow `{workflow}` matches more than one root"),
+        }
+    }
+
     #[cfg(any(feature = "tui", all(test, feature = "daemon")))]
     pub(crate) async fn graph(&self, id: &str) -> Result<lazyhand_format::Graph> {
         let mut segments = vec!["v1", "workflows"];
@@ -324,7 +346,7 @@ pub(crate) struct RemoteWorkflow {
     #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]
-    pub inputs: Value,
+    pub inputs: lazyhand_format::InputSchema,
     #[serde(default)]
     pub trust: String,
     #[serde(default)]

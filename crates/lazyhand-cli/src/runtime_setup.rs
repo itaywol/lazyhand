@@ -2,26 +2,19 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
 
-use anyhow::{Context, Result};
-use lazyhand_format::{
-    ApprovalChannelSetting, SecretsConfig, WorkflowPackage, Workspace, secret_chain_plan,
-    secrets_from_toml,
-};
+use anyhow::Result;
+use lazyhand_format::{SecretsConfig, WorkflowPackage, Workspace};
 use lazyhand_policy::{
-    ApprovalChannel, AutoChannel, ScriptedChannel, TerminalChannel, UnavailableTerminalChannel,
+    TerminalLeg, parse_approval_channel as parse_channel, resolve_approval_channel,
 };
-use lazyhand_providers::{ProviderRegistry, UserConfig};
-use lazyhand_secrets::{ChainSecretProvider, SecretProvider, user_config_path};
+use lazyhand_providers::ProviderRegistry;
+use lazyhand_runtime::prepare_run;
+use lazyhand_secrets::{ChainSecretProvider, SecretProvider};
 use tokio_util::sync::CancellationToken;
-
-pub(crate) const NON_TTY_TERMINAL_NOTE: &str =
-    "approvals.channel is \"terminal\" but stdin/stdout is not a TTY; denying approvals";
-pub(crate) const TELEGRAM_HEADLESS_NOTE: &str =
-    "terminal is not attached; approval requests go to Telegram";
 
 pub(crate) struct ResolvedApprovalChannel {
     /// `None` leaves the manifest channels in effect.
-    pub(crate) channel: Option<Arc<dyn ApprovalChannel>>,
+    pub(crate) channel: Option<Arc<dyn lazyhand_policy::ApprovalChannel>>,
     pub(crate) note: Option<&'static str>,
 }
 
@@ -30,108 +23,48 @@ pub(crate) struct ResolvedApprovalChannel {
 /// `telegram` keeps a terminal leg when stdin is not a TTY so a Telegram companion can answer.
 pub(crate) fn resolve_run_approval_channel(
     cli: Option<&str>,
-    configured: Option<&ApprovalChannelSetting>,
+    configured: Option<&lazyhand_format::ApprovalChannelSetting>,
     stdio_is_tty: bool,
     script_base: &Path,
     telegram: bool,
 ) -> Result<ResolvedApprovalChannel> {
-    if let Some(mode) = cli {
-        return Ok(ResolvedApprovalChannel {
-            channel: Some(parse_approval_channel(mode)?),
-            note: None,
-        });
-    }
-    match (configured, stdio_is_tty, telegram) {
-        (Some(ApprovalChannelSetting::Terminal), true, _) => Ok(ResolvedApprovalChannel {
-            channel: Some(Arc::new(TerminalChannel::default())),
-            note: None,
-        }),
-        (Some(ApprovalChannelSetting::Terminal), false, true) => Ok(ResolvedApprovalChannel {
-            channel: Some(Arc::new(UnavailableTerminalChannel::new("terminal"))),
-            note: Some(TELEGRAM_HEADLESS_NOTE),
-        }),
-        (Some(ApprovalChannelSetting::Terminal), false, false) => Ok(ResolvedApprovalChannel {
-            channel: Some(Arc::new(AutoChannel::deny())),
-            note: Some(NON_TTY_TERMINAL_NOTE),
-        }),
-        (Some(ApprovalChannelSetting::Deny), _, _) => Ok(ResolvedApprovalChannel {
-            channel: Some(Arc::new(AutoChannel::deny())),
-            note: None,
-        }),
-        (Some(ApprovalChannelSetting::Script(path)), _, _) => {
-            let script = config_script_path(script_base, path);
-            let channel =
-                ScriptedChannel::from_file(&script).map_err(|err| anyhow::anyhow!(err))?;
-            Ok(ResolvedApprovalChannel {
-                channel: Some(Arc::new(channel)),
-                note: None,
-            })
-        }
-        (None, _, _) => Ok(ResolvedApprovalChannel {
-            channel: None,
-            note: None,
-        }),
-    }
-}
-
-fn config_script_path(base: &Path, script: &str) -> PathBuf {
-    let path = Path::new(script);
-    if path.is_absolute() {
-        path.to_path_buf()
+    let terminal = if stdio_is_tty {
+        TerminalLeg::Interactive
+    } else if telegram {
+        TerminalLeg::HeadlessTelegram
     } else {
-        base.join(path)
-    }
+        TerminalLeg::HeadlessDeny
+    };
+    let resolved = resolve_approval_channel(cli, configured, terminal, script_base)
+        .map_err(anyhow::Error::msg)?;
+    Ok(ResolvedApprovalChannel {
+        channel: resolved.channel,
+        note: resolved.note,
+    })
 }
 
-pub(crate) fn parse_approval_channel(spec: &str) -> Result<Arc<dyn ApprovalChannel>> {
-    match spec.trim() {
-        "deny" => Ok(Arc::new(AutoChannel::deny())),
-        "allow" => Ok(Arc::new(AutoChannel::allow())),
-        "terminal" => Ok(Arc::new(TerminalChannel::default())),
-        path_str => {
-            let ch =
-                ScriptedChannel::from_file(Path::new(path_str)).map_err(|e| anyhow::anyhow!(e))?;
-            Ok(Arc::new(ch))
-        }
-    }
+pub(crate) fn parse_approval_channel(
+    spec: &str,
+) -> Result<Arc<dyn lazyhand_policy::ApprovalChannel>> {
+    parse_channel(spec).map_err(anyhow::Error::msg)
 }
 
 pub(crate) fn load_secrets_config() -> Result<SecretsConfig> {
-    let user_path = user_config_path();
-    let mut selected = match user_path.as_ref() {
-        Some(path) => read_secrets_file(path)?,
-        None => None,
-    };
-    if let Ok(cwd) = std::env::current_dir()
-        && let Some(workspace) = Workspace::discover(&cwd)
-    {
-        let path = workspace.toml_path();
-        let same_file = user_path.as_ref().is_some_and(|user| user == &path);
-        if !same_file && let Some(project) = workspace.secrets().map_err(anyhow::Error::msg)? {
-            selected = Some(project);
-        }
-    }
-    Ok(selected.unwrap_or_default())
+    let project = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| Workspace::discover(&cwd))
+        .map(|workspace| workspace.toml_path());
+    lazyhand_format::load_secrets_config(project.as_deref()).map_err(anyhow::Error::msg)
 }
 
 pub(crate) fn host_chain() -> Result<ChainSecretProvider> {
-    Ok(ChainSecretProvider::from_plan(secret_chain_plan(
-        &load_secrets_config()?,
-    )))
+    Ok(ChainSecretProvider::from_plan(
+        lazyhand_format::secret_chain_plan(&load_secrets_config()?),
+    ))
 }
 
 pub(crate) fn host_secrets() -> Result<Arc<dyn SecretProvider>> {
     Ok(Arc::new(host_chain()?))
-}
-
-fn read_secrets_file(path: &Path) -> Result<Option<SecretsConfig>> {
-    if !path.is_file() {
-        return Ok(None);
-    }
-    let text = std::fs::read_to_string(path)
-        .with_context(|| format!("failed to read {}", path.display()))?;
-    secrets_from_toml(&text)
-        .map_err(|err| anyhow::anyhow!("invalid TOML in {}: {err}", path.display()))
 }
 
 pub(crate) fn build_provider_registry(
@@ -141,19 +74,17 @@ pub(crate) fn build_provider_registry(
     record_judge: &Option<PathBuf>,
     secrets: Arc<dyn SecretProvider>,
 ) -> Result<ProviderRegistry> {
-    let (user_cfg, _paths) =
-        UserConfig::load_with_defaults(Some(workflow_dir)).map_err(|e| anyhow::anyhow!(e))?;
-    let mut reg = ProviderRegistry::from_user_config(&user_cfg, secrets);
+    let mut prepared = prepare_run(workflow_dir, secrets).map_err(anyhow::Error::msg)?;
     if let Some(fix_dir) = judge_fixtures {
         let mut aliases = pkg.manifest.providers.allow.clone();
         if let Some(def) = &pkg.manifest.providers.default {
             aliases.push(def.clone());
         }
-        reg.override_with_fixtures(fix_dir, &aliases);
+        prepared.providers.override_with_fixtures(fix_dir, &aliases);
     } else if let Some(rec_dir) = record_judge {
-        reg.wrap_with_recorder(rec_dir);
+        prepared.providers.wrap_with_recorder(rec_dir);
     }
-    Ok(reg)
+    Ok(prepared.providers)
 }
 
 static SIGNAL_EXIT: AtomicI32 = AtomicI32::new(0);
@@ -201,6 +132,8 @@ async fn wait_for_stop_signal() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lazyhand_format::ApprovalChannelSetting;
+    use lazyhand_policy::{NON_TTY_TERMINAL_NOTE, TELEGRAM_HEADLESS_NOTE};
 
     #[test]
     fn approval_channel_prefers_cli_then_config_then_manifest() {

@@ -1,5 +1,6 @@
 mod action;
 mod approval;
+mod channel;
 mod composite;
 mod engine;
 mod grants;
@@ -13,6 +14,10 @@ pub use approval::{
     ApprovalDecision, ApprovalKind, ApprovalOutcome, ApprovalRequest, ApprovalScope,
     ApprovalScript, AutoChannel, ScriptRule, ScriptedChannel, TerminalChannel,
     UnavailableTerminalChannel,
+};
+pub use channel::{
+    NON_TTY_TERMINAL_NOTE, ResolvedApprovalChannel, TELEGRAM_HEADLESS_NOTE, TerminalLeg,
+    config_script_path, parse_approval_channel, resolve_approval_channel,
 };
 pub use composite::CompositeInteractionChannel;
 pub use engine::{

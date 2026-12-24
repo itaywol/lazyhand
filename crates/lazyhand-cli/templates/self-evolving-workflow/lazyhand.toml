@@ -5,13 +5,6 @@ promote_to = "workflows"
 [approvals]
 channel = "terminal"
 
-[providers.ollama]
-kind = "ollama"
-base_url = "http://127.0.0.1:11434"
-model = "gpt-oss:20b"
-max_context_tokens = 32768
-max_output_tokens = 4096
-
 # Optional: connect MCP tool servers when you are ready.
 # [mcp.github]
 # command = "npx"
