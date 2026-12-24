@@ -7,19 +7,13 @@ pub(crate) fn toml_schema_text() -> String {
     }
 }
 
-pub(crate) fn ensure_schema_header(toml_text: &str, project_local: bool) -> String {
-    let header = if project_local {
-        "#:schema ./lazyhand.toml.schema.json".to_string()
-    } else if let Some(dir) = lazyhand_secrets::user_config_dir() {
-        format!(
-            "#:schema {}",
-            dir.join("lazyhand.toml.schema.json").display()
-        )
-    } else {
-        "#:schema ./lazyhand.toml.schema.json".to_string()
-    };
+pub(crate) fn ensure_schema_header(toml_text: &str) -> String {
     let body = strip_schema_header(toml_text);
-    format!("{header}\n\n{body}")
+    format!("#:schema ./lazyhand.toml.schema.json\n\n{body}")
+}
+
+pub(crate) fn omit_schema_header(toml_text: &str) -> String {
+    strip_schema_header(toml_text).to_string()
 }
 
 fn strip_schema_header(text: &str) -> &str {
@@ -82,7 +76,7 @@ mod tests {
             include_str!("../../templates/judge/lazyhand.toml"),
             include_str!("../../../../examples/ci-issue-triage/lazyhand.toml"),
         ] {
-            let with_header = ensure_schema_header(raw, true);
+            let with_header = ensure_schema_header(raw);
             assert!(with_header.starts_with("#:schema ./lazyhand.toml.schema.json\n\n"));
             let parsed: toml::Value = toml::from_str(&with_header).unwrap();
             assert_valid(&validator, &toml_to_json(parsed));
@@ -155,12 +149,13 @@ mod tests {
     }
 
     #[test]
-    fn header_points_at_the_user_schema_when_the_project_copy_is_skipped() {
-        let header = ensure_schema_header("[workspace]\n", false);
-        assert!(header.contains("lazyhand.toml.schema.json"), "{header}");
-        assert!(header.contains("[workspace]"), "{header}");
-        let again = ensure_schema_header(&header, true);
-        assert!(again.starts_with("#:schema ./lazyhand.toml.schema.json\n\n[workspace]\n"));
+    fn header_is_project_local_and_can_be_omitted() {
+        let header = ensure_schema_header("[workspace]\n");
+        assert!(header.starts_with("#:schema ./lazyhand.toml.schema.json\n\n[workspace]\n"));
+        let again = ensure_schema_header(&header);
         assert_eq!(again.matches("#:schema ").count(), 1);
+        let omitted = omit_schema_header(&header);
+        assert_eq!(omitted, "[workspace]\n");
+        assert!(!omitted.contains("#:schema"));
     }
 }

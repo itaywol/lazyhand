@@ -16,6 +16,22 @@ pub enum ProviderKind {
     GrokCli,
 }
 
+impl ProviderKind {
+    /// Whether this kind can answer `judge` / `DecisionProvider::decide`.
+    pub fn supports_judge(self) -> bool {
+        match self {
+            Self::Mock | Self::Systemone | Self::Ollama | Self::OpenaiCompat | Self::GrokCli => {
+                true
+            }
+        }
+    }
+
+    /// Local runtimes keep the default template's smaller token and time ceilings.
+    pub fn uses_local_template_budgets(self) -> bool {
+        matches!(self, Self::Ollama)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApiKeyConfig {
     pub secret: String,
@@ -233,6 +249,22 @@ pub fn resolve_ollama_env_url() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shipped_kinds_support_judge_and_only_ollama_keeps_local_budgets() {
+        for kind in [
+            ProviderKind::Mock,
+            ProviderKind::Systemone,
+            ProviderKind::Ollama,
+            ProviderKind::OpenaiCompat,
+            ProviderKind::GrokCli,
+        ] {
+            assert!(kind.supports_judge(), "{kind:?}");
+        }
+        assert!(ProviderKind::Ollama.uses_local_template_budgets());
+        assert!(!ProviderKind::OpenaiCompat.uses_local_template_budgets());
+        assert!(!ProviderKind::GrokCli.uses_local_template_budgets());
+    }
 
     #[test]
     fn grok_cli_accepts_command_and_bin_alias() {

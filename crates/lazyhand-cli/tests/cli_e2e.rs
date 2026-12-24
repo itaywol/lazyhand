@@ -1244,13 +1244,51 @@ fn cli_new_scaffolds_project_workflow_and_passes_check_test_and_overwrite_guard(
     assert!(!no_lsp.join("lazyhand.toml.schema.json").exists());
     assert!(!no_lsp.join(".vscode").exists());
     let no_lsp_toml = std::fs::read_to_string(no_lsp.join("lazyhand.toml")).unwrap();
+    assert!(!no_lsp_toml.contains("#:schema"), "{no_lsp_toml}");
     assert!(
-        no_lsp_toml.contains(&format!(
-            "#:schema {}",
-            config.join("lazyhand.toml.schema.json").display()
-        )),
+        !no_lsp_toml.contains(config.to_str().unwrap()),
         "{no_lsp_toml}"
     );
+    let no_lsp_manifest =
+        std::fs::read_to_string(no_lsp.join("workflows/no-lsp/manifest.yaml")).unwrap();
+    assert!(
+        !no_lsp_manifest.contains(config.to_str().unwrap()),
+        "{no_lsp_manifest}"
+    );
+}
+
+#[test]
+fn cli_new_provider_grok_raises_default_template_budgets_and_wires_judge() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let ws = tmp.path().join("grok-ws");
+
+    AssertCommand::new(lazyhand_bin())
+        .env("LAZYHAND_CONFIG_DIR", &config)
+        .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
+        .args([
+            "new",
+            ws.to_str().unwrap(),
+            "--provider",
+            "grok",
+            "--no-lsp",
+            "--non-interactive",
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("provider: grok"));
+
+    let toml_text = std::fs::read_to_string(ws.join("lazyhand.toml")).unwrap();
+    assert!(toml_text.contains("[providers.grok]"), "{toml_text}");
+    assert!(toml_text.contains("kind = \"grok_cli\""), "{toml_text}");
+    assert!(!toml_text.contains("#:schema"), "{toml_text}");
+
+    let manifest = std::fs::read_to_string(ws.join("workflows/grok-ws/manifest.yaml")).unwrap();
+    assert!(manifest.contains("default: grok"), "{manifest}");
+    assert!(manifest.contains("provider: [\"grok\"]"), "{manifest}");
+    assert!(manifest.contains("max_agent_tokens: 131072"), "{manifest}");
+    assert!(manifest.contains("timeout: 15m"), "{manifest}");
 }
 
 #[test]

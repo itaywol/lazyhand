@@ -9,7 +9,7 @@ use lazyhand_providers::{ProviderKind, UserConfig};
 
 use crate::commands::check::{self, CheckArgs};
 use crate::commands::init_lsp;
-use crate::commands::presets::{kind_name, preset_for_alias, valid_alias};
+use crate::commands::presets::{builtin_kind_for_alias, kind_name, preset_for_alias, valid_alias};
 use crate::commands::test::{self, TestArgs};
 
 const SELF_EVOLVING_WORKFLOW_FILES: &[(&str, &str)] = &[
@@ -547,10 +547,14 @@ pub(crate) enum ProjectTemplate {
     Daemon,
 }
 
+#[derive(Debug)]
 struct Scaffold {
     alias: String,
     kind: ProviderKind,
     include_provider_block: bool,
+    supports_judge: bool,
+    judge_alias: String,
+    warning: Option<String>,
     base_url: String,
     model: String,
     secret: Option<String>,
@@ -594,6 +598,7 @@ pub(crate) struct CreatedProject {
     pub(crate) template: ProjectTemplate,
     pub(crate) provider: String,
     pub(crate) provider_missing: bool,
+    pub(crate) warning: Option<String>,
 }
 
 impl CreatedProject {
@@ -610,6 +615,12 @@ impl CreatedProject {
                 "No [providers.{}] in the user config. Run `lazyhand init` before a live model call.\n",
                 self.provider
             ));
+        }
+        if let Some(warning) = &self.warning {
+            out.push_str(warning);
+            if !warning.ends_with('\n') {
+                out.push('\n');
+            }
         }
         out
     }
@@ -645,7 +656,8 @@ pub(crate) fn create_project(
     no_lsp: bool,
 ) -> Result<CreatedProject> {
     let global = UserConfig::load_global().map_err(anyhow::Error::msg)?;
-    let scaffold = scaffold_from(&global, provider)?;
+    let mut scaffold = scaffold_from(&global, provider)?;
+    resolve_judge_alias(&global, template, &mut scaffold)?;
     let provider_missing =
         !scaffold.include_provider_block && !global.providers.contains_key(&scaffold.alias);
 
@@ -657,7 +669,11 @@ pub(crate) fn create_project(
     for &(rel, raw) in sources {
         let mut content = render_file(template, rel, raw, &scaffold);
         if rel == "lazyhand.toml" {
-            content = crate::setup::schema::ensure_schema_header(&content, !no_lsp);
+            content = if no_lsp {
+                crate::setup::schema::omit_schema_header(&content)
+            } else {
+                crate::setup::schema::ensure_schema_header(&content)
+            };
         }
         content = apply_workflow_name(rel, content, &workflow_name);
         planned.push((scaffold_rel(rel, &workflow_name), content));
@@ -711,6 +727,7 @@ pub(crate) fn create_project(
         template,
         provider: scaffold.alias,
         provider_missing,
+        warning: scaffold.warning,
     })
 }
 
@@ -869,17 +886,26 @@ fn scaffold_from(global: &UserConfig, explicit: Option<&str>) -> Result<Scaffold
 
     let known = preset_for_alias(&alias);
     let defined_globally = global.providers.contains_key(&alias);
+    let builtin_kind = builtin_kind_for_alias(&alias);
     let kind = global
         .providers
         .get(&alias)
         .map(|def| def.kind)
-        .or_else(|| known.map(|preset| preset.spec().kind))
-        .unwrap_or(ProviderKind::Ollama);
+        .or(builtin_kind)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "unknown provider `{alias}`; add [providers.{alias}] to the user config or pass a built-in alias (openai, openrouter, ollama, openai-compat, grok)"
+            )
+        })?;
     let spec = known.map(|preset| preset.spec());
+    let grok = kind == ProviderKind::GrokCli;
     Ok(Scaffold {
-        alias,
+        alias: alias.clone(),
         kind,
-        include_provider_block: !defined_globally && spec.is_some(),
+        include_provider_block: !defined_globally && builtin_kind.is_some(),
+        supports_judge: kind.supports_judge(),
+        judge_alias: alias.clone(),
+        warning: None,
         base_url: spec
             .as_ref()
             .and_then(|spec| spec.base_url)
@@ -887,9 +913,14 @@ fn scaffold_from(global: &UserConfig, explicit: Option<&str>) -> Result<Scaffold
             .to_string(),
         model: spec
             .as_ref()
-            .map(|spec| spec.model)
-            .unwrap_or("gpt-4o-mini")
-            .to_string(),
+            .map(|spec| spec.model.to_string())
+            .or_else(|| {
+                global
+                    .providers
+                    .get(&alias)
+                    .and_then(|def| def.model.clone())
+            })
+            .unwrap_or_else(|| if grok { "grok" } else { "gpt-4o-mini" }.to_string()),
         secret: spec
             .as_ref()
             .and_then(|spec| spec.secret)
@@ -897,12 +928,65 @@ fn scaffold_from(global: &UserConfig, explicit: Option<&str>) -> Result<Scaffold
         max_context_tokens: spec
             .as_ref()
             .map(|spec| spec.max_context_tokens)
-            .unwrap_or(32_768),
+            .unwrap_or(if grok { 128_000 } else { 32_768 }),
         max_output_tokens: spec
             .as_ref()
             .map(|spec| spec.max_output_tokens)
-            .unwrap_or(4_096),
+            .unwrap_or(if grok { 16_384 } else { 4_096 }),
     })
+}
+
+fn template_uses_judge(template: ProjectTemplate) -> bool {
+    matches!(
+        template,
+        ProjectTemplate::SelfEvolvingWorkflow
+            | ProjectTemplate::Guardrail
+            | ProjectTemplate::Router
+    )
+}
+
+fn kind_for_alias(global: &UserConfig, alias: &str) -> Option<ProviderKind> {
+    global
+        .providers
+        .get(alias)
+        .map(|def| def.kind)
+        .or_else(|| builtin_kind_for_alias(alias))
+}
+
+fn resolve_judge_alias(
+    global: &UserConfig,
+    template: ProjectTemplate,
+    scaffold: &mut Scaffold,
+) -> Result<()> {
+    if !template_uses_judge(template) || scaffold.supports_judge {
+        scaffold.judge_alias = scaffold.alias.clone();
+        return Ok(());
+    }
+
+    let fallback = global
+        .defaults
+        .provider
+        .as_deref()
+        .filter(|alias| *alias != scaffold.alias)
+        .into_iter()
+        .chain(global.providers.keys().map(String::as_str))
+        .find(|alias| kind_for_alias(global, alias).is_some_and(ProviderKind::supports_judge));
+
+    let Some(judge_alias) = fallback else {
+        bail!(
+            "provider `{}` ({}) does not support judge, which the `{}` template requires; pass a judge-capable --provider or add one to the user config",
+            scaffold.alias,
+            kind_name(scaffold.kind),
+            template_name(template)
+        );
+    };
+
+    scaffold.judge_alias = judge_alias.to_string();
+    scaffold.warning = Some(format!(
+        "Provider `{}` does not support judge; judge grants stay on `{judge_alias}`.\n",
+        scaffold.alias
+    ));
+    Ok(())
 }
 
 fn render_file(template: ProjectTemplate, rel: &str, raw: &str, scaffold: &Scaffold) -> String {
@@ -914,7 +998,7 @@ fn render_file(template: ProjectTemplate, rel: &str, raw: &str, scaffold: &Scaff
 
 fn render_simple(rel: &str, raw: &str, scaffold: &Scaffold) -> String {
     match rel {
-        rel if rel.ends_with("manifest.yaml") => raw.replace("__PROVIDER__", &scaffold.alias),
+        rel if rel.ends_with("manifest.yaml") => apply_simple_manifest(raw, scaffold),
         "lazyhand.toml" if scaffold.include_provider_block => {
             format!("{raw}\n{}", provider_block(scaffold))
         }
@@ -922,15 +1006,27 @@ fn render_simple(rel: &str, raw: &str, scaffold: &Scaffold) -> String {
     }
 }
 
+fn apply_simple_manifest(raw: &str, scaffold: &Scaffold) -> String {
+    let rendered = raw.replace("__PROVIDER__", &scaffold.alias);
+    if scaffold.judge_alias == scaffold.alias {
+        rendered
+    } else {
+        rendered.replace(
+            &format!("provider: [\"{}\"]", scaffold.alias),
+            &format!("provider: [\"{}\"]", scaffold.judge_alias),
+        )
+    }
+}
+
 fn render_self_evolving_workflow(rel: &str, raw: &str, scaffold: &Scaffold) -> String {
-    let api = scaffold.kind == ProviderKind::OpenaiCompat;
+    let raised = !scaffold.kind.uses_local_template_budgets();
     match rel {
-        "lazyhand.toml" if scaffold.include_provider_block && api => {
+        "lazyhand.toml" if scaffold.include_provider_block => {
             replace_provider_block(raw, &provider_block(scaffold))
         }
         "lazyhand.toml" if !scaffold.include_provider_block => strip_provider_block(raw),
-        rel if rel.ends_with("manifest.yaml") => apply_manifest(raw, scaffold, api),
-        rel if rel.ends_with("workflow.lua") && api => raw
+        rel if rel.ends_with("manifest.yaml") => apply_manifest(raw, scaffold, raised),
+        rel if rel.ends_with("workflow.lua") && raised => raw
             .replace(
                 "local EVOLVE_MAX_TOKENS = 20480",
                 "local EVOLVE_MAX_TOKENS = 65536",
@@ -943,10 +1039,17 @@ fn render_self_evolving_workflow(rel: &str, raw: &str, scaffold: &Scaffold) -> S
     }
 }
 
-fn apply_manifest(raw: &str, scaffold: &Scaffold, api: bool) -> String {
+fn apply_manifest(raw: &str, scaffold: &Scaffold, raised: bool) -> String {
     let mut rendered = raw.replace("ollama", &scaffold.alias);
-    if api {
+    if scaffold.judge_alias != scaffold.alias {
+        rendered = rendered.replace(
+            &format!("provider: [\"{}\"]", scaffold.alias),
+            &format!("provider: [\"{}\"]", scaffold.judge_alias),
+        );
+    }
+    if raised {
         rendered = rendered
+            .replace("timeout: 5m", "timeout: 15m")
             .replace("max_agent_steps: 12", "max_agent_steps: 16")
             .replace("max_agent_tokens: 24576", "max_agent_tokens: 131072")
             .replace("max_context_tokens: 16384", "max_context_tokens: 65536")
@@ -956,6 +1059,15 @@ fn apply_manifest(raw: &str, scaffold: &Scaffold, api: bool) -> String {
 }
 
 fn provider_block(scaffold: &Scaffold) -> String {
+    if scaffold.kind == ProviderKind::GrokCli {
+        return format!(
+            "[providers.{alias}]\nkind = \"grok_cli\"\nmodel = \"{model}\"\nmax_context_tokens = {context}\nmax_output_tokens = {output}\n",
+            alias = scaffold.alias,
+            model = scaffold.model,
+            context = scaffold.max_context_tokens,
+            output = scaffold.max_output_tokens,
+        );
+    }
     let mut block = format!(
         "[providers.{alias}]\nkind = \"{kind}\"\nbase_url = \"{base}\"\nmodel = \"{model}\"\n",
         alias = scaffold.alias,
@@ -1144,19 +1256,35 @@ mod tests {
     use super::*;
 
     fn scaffold(alias: &str, kind: ProviderKind, include: bool) -> Scaffold {
-        let preset = preset_for_alias(alias).unwrap().spec();
+        let preset = preset_for_alias(alias).map(|preset| preset.spec());
         Scaffold {
             alias: alias.to_string(),
             kind,
             include_provider_block: include,
+            supports_judge: kind.supports_judge(),
+            judge_alias: alias.to_string(),
+            warning: None,
             base_url: preset
-                .base_url
+                .as_ref()
+                .and_then(|preset| preset.base_url)
                 .unwrap_or("https://example.test/v1")
                 .to_string(),
-            model: preset.model.to_string(),
-            secret: preset.secret.map(str::to_string),
-            max_context_tokens: preset.max_context_tokens,
-            max_output_tokens: preset.max_output_tokens,
+            model: preset
+                .as_ref()
+                .map(|preset| preset.model.to_string())
+                .unwrap_or_else(|| "grok".to_string()),
+            secret: preset
+                .as_ref()
+                .and_then(|preset| preset.secret)
+                .map(str::to_string),
+            max_context_tokens: preset
+                .as_ref()
+                .map(|preset| preset.max_context_tokens)
+                .unwrap_or(128_000),
+            max_output_tokens: preset
+                .as_ref()
+                .map(|preset| preset.max_output_tokens)
+                .unwrap_or(16_384),
         }
     }
 
@@ -1189,6 +1317,8 @@ mod tests {
             lazyhand_format::yaml::parse_yaml(camino::Utf8Path::new("manifest.yaml"), &manifest, 0)
                 .unwrap();
         assert_eq!(parsed.limits.max_agent_steps, 12);
+        assert_eq!(parsed.limits.max_agent_tokens, 24_576);
+        assert_eq!(parsed.limits.timeout.to_string(), "5m");
 
         let openai = scaffold("openai", ProviderKind::OpenaiCompat, true);
         let rendered_toml = render_self_evolving_workflow("lazyhand.toml", toml_raw, &openai);
@@ -1208,10 +1338,35 @@ mod tests {
         .unwrap();
         assert_eq!(parsed.limits.max_agent_steps, 16);
         assert_eq!(parsed.limits.max_agent_tokens, 131_072);
+        assert_eq!(parsed.limits.timeout.to_string(), "15m");
         let workflow =
             render_self_evolving_workflow("workflows/root/workflow.lua", workflow_raw, &openai);
         assert!(workflow.contains("EVOLVE_MAX_TOKENS = 65536"));
         assert!(workflow.contains("REPAIR_MAX_TOKENS = 49152"));
+
+        let grok = scaffold("grok", ProviderKind::GrokCli, true);
+        let grok_toml = render_self_evolving_workflow("lazyhand.toml", toml_raw, &grok);
+        assert!(grok_toml.contains("[providers.grok]"), "{grok_toml}");
+        assert!(grok_toml.contains("kind = \"grok_cli\""), "{grok_toml}");
+        assert!(!grok_toml.contains("[providers.ollama]"), "{grok_toml}");
+        let grok_manifest =
+            render_self_evolving_workflow("workflows/root/manifest.yaml", manifest_raw, &grok);
+        assert!(grok_manifest.contains("default: grok"), "{grok_manifest}");
+        assert!(
+            grok_manifest.contains("provider: [\"grok\"]"),
+            "{grok_manifest}"
+        );
+        let parsed: lazyhand_format::Manifest = lazyhand_format::yaml::parse_yaml(
+            camino::Utf8Path::new("manifest.yaml"),
+            &grok_manifest,
+            0,
+        )
+        .unwrap();
+        assert_eq!(parsed.limits.max_agent_tokens, 131_072);
+        assert_eq!(parsed.limits.timeout.to_string(), "15m");
+        let grok_workflow =
+            render_self_evolving_workflow("workflows/root/workflow.lua", workflow_raw, &grok);
+        assert!(grok_workflow.contains("EVOLVE_MAX_TOKENS = 65536"));
 
         let omitted = scaffold("openai", ProviderKind::OpenaiCompat, false);
         let stripped = render_self_evolving_workflow("lazyhand.toml", toml_raw, &omitted);
@@ -1251,6 +1406,98 @@ mod tests {
         let empty = scaffold_from(&UserConfig::default(), None).unwrap();
         assert_eq!(empty.alias, "ollama");
         assert!(empty.include_provider_block);
+
+        let grok = scaffold_from(&UserConfig::default(), Some("grok")).unwrap();
+        assert_eq!(grok.kind, ProviderKind::GrokCli);
+        assert!(grok.include_provider_block);
+        assert!(!grok.kind.uses_local_template_budgets());
+
+        let mut configured = UserConfig::default();
+        configured.providers.insert(
+            "grok".into(),
+            lazyhand_providers::ProviderDef {
+                kind: ProviderKind::GrokCli,
+                base_url: None,
+                model: Some("grok".into()),
+                api_key: None,
+                reasoning_effort: None,
+                max_context_tokens: None,
+                max_output_tokens: None,
+                command: None,
+            },
+        );
+        let inherited = scaffold_from(&configured, Some("grok")).unwrap();
+        assert_eq!(inherited.kind, ProviderKind::GrokCli);
+        assert!(!inherited.include_provider_block);
+
+        let unknown = scaffold_from(&UserConfig::default(), Some("missing-llm"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            unknown.contains("unknown provider `missing-llm`"),
+            "{unknown}"
+        );
+    }
+
+    #[test]
+    fn judge_grants_follow_capability_and_can_fall_back() {
+        let mut grok = scaffold("grok", ProviderKind::GrokCli, true);
+        resolve_judge_alias(
+            &UserConfig::default(),
+            ProjectTemplate::SelfEvolvingWorkflow,
+            &mut grok,
+        )
+        .unwrap();
+        assert_eq!(grok.judge_alias, "grok");
+        assert!(grok.warning.is_none());
+
+        let mut incapable = scaffold("grok", ProviderKind::GrokCli, false);
+        incapable.alias = "cli-only".into();
+        incapable.supports_judge = false;
+        let mut global = UserConfig::default();
+        global.defaults.provider = Some("ollama".into());
+        global.providers.insert(
+            "ollama".into(),
+            lazyhand_providers::ProviderDef {
+                kind: ProviderKind::Ollama,
+                base_url: None,
+                model: None,
+                api_key: None,
+                reasoning_effort: None,
+                max_context_tokens: None,
+                max_output_tokens: None,
+                command: None,
+            },
+        );
+        resolve_judge_alias(&global, ProjectTemplate::Guardrail, &mut incapable).unwrap();
+        assert_eq!(incapable.judge_alias, "ollama");
+        assert!(
+            incapable
+                .warning
+                .as_deref()
+                .is_some_and(|warning| warning.contains("does not support judge")),
+            "{:?}",
+            incapable.warning
+        );
+
+        let manifest_raw = GUARDRAIL_FILES
+            .iter()
+            .find(|(rel, _)| *rel == "workflows/root/manifest.yaml")
+            .unwrap()
+            .1;
+        let rendered = render_simple("workflows/root/manifest.yaml", manifest_raw, &incapable);
+        assert!(rendered.contains("default: cli-only"), "{rendered}");
+        assert!(rendered.contains("provider: [\"ollama\"]"), "{rendered}");
+
+        incapable.warning = None;
+        let err = resolve_judge_alias(
+            &UserConfig::default(),
+            ProjectTemplate::Router,
+            &mut incapable,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("does not support judge"), "{err}");
     }
 
     #[test]

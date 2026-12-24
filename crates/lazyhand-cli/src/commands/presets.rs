@@ -76,6 +76,16 @@ pub(crate) fn preset_for_alias(alias: &str) -> Option<ProviderPreset> {
     }
 }
 
+/// Built-in aliases `lazyhand new` can scaffold without a user-config entry.
+pub(crate) fn builtin_kind_for_alias(alias: &str) -> Option<ProviderKind> {
+    preset_for_alias(alias)
+        .map(|preset| preset.spec().kind)
+        .or(match alias {
+            "grok" | "grok-cli" | "grok_cli" => Some(ProviderKind::GrokCli),
+            _ => None,
+        })
+}
+
 #[cfg(feature = "setup")]
 pub(crate) fn provider_def(spec: &PresetSpec, model: &str, base_url: &str) -> ProviderDef {
     ProviderDef {

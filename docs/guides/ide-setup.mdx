@@ -27,7 +27,7 @@ lazyhand setup editors --workspace
 
 `lazyhand setup lsp` writes the same files as `init-lsp`: LuaLS typings, `.luarc.json`, `manifest.schema.json`, and `lazyhand.toml.schema.json`. Default builds hide `init-lsp` from top-level help. A build without `setup` still lists it.
 
-`lazyhand new` writes those files at the project root unless `--no-lsp` is set. Generated `manifest.yaml` files start with `# yaml-language-server: $schema=../../manifest.schema.json`. Generated `lazyhand.toml` files start with `#:schema ./lazyhand.toml.schema.json` when the project schema is written.
+`lazyhand new` writes those files at the project root unless `--no-lsp` is set. Generated `manifest.yaml` files start with `# yaml-language-server: $schema=../../manifest.schema.json`. Generated `lazyhand.toml` files start with `#:schema ./lazyhand.toml.schema.json` when the project schema is written. `--no-lsp` omits that `#:schema` line and keeps generated project files portable.
 
 `lazyhand init` copies the schemas and `lazyhand.d.lua` next to the user config. On a TTY it can also offer shell completions and editor setup.
 
