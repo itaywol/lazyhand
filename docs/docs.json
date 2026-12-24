@@ -107,5 +107,8 @@
       "source": "/releasing",
       "destination": "/reference/releasing"
     }
-  ]
+  ],
+  "feedback": {
+    "thumbsRating": true
+  }
 }
