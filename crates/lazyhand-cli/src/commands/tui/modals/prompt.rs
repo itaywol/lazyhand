@@ -123,7 +123,7 @@ impl Prompt {
         }
     }
 
-    pub fn sheet(&self, width: u16) -> Sheet {
+    pub fn sheet(&self, _width: u16) -> Sheet {
         let mut rows = vec![];
         let mut focus = 0;
         match self.payload() {
@@ -148,11 +148,15 @@ impl Prompt {
                 }
                 match input.kind {
                     InputKind::Text => {
-                        focus = rows.len();
-                        let value = self
-                            .text
-                            .display(input.secret, true, width.saturating_sub(6));
-                        rows.push(Line::from(format!("› {value}")).fg(ACCENT));
+                        let input_rows = self.text.rows(input.secret, true);
+                        focus = rows.len() + self.text.cursor_row();
+                        for (i, value) in input_rows.into_iter().enumerate() {
+                            let prefix = if i == 0 { "› " } else { "  " };
+                            rows.push(Line::from(format!("{prefix}{value}")).fg(ACCENT));
+                        }
+                        rows.push(
+                            Line::from("Enter newline · Ctrl+S / Ctrl+Enter submit").fg(MUTED),
+                        );
                     }
                     InputKind::Confirm => {}
                     InputKind::Choice => {

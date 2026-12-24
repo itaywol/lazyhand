@@ -24,7 +24,8 @@ impl Editor {
     }
 
     pub fn insert(&mut self, text: &str) {
-        self.text.insert_str(self.cursor, text);
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        self.text.insert_str(self.cursor, &text);
         self.cursor += text.len();
     }
 
@@ -78,5 +79,28 @@ impl Editor {
             start = i;
         }
         format!("{}{}", &left[start..], render(&self.text[self.cursor..]))
+    }
+
+    pub fn rows(&self, secret: bool, focused: bool) -> Vec<String> {
+        let mask = |s: &str| -> String {
+            s.chars()
+                .map(|c| match c {
+                    '\n' => '\n',
+                    '\t' if !secret => ' ',
+                    _ if secret => '•',
+                    c => c,
+                })
+                .collect()
+        };
+        let mut text = mask(&self.text[..self.cursor]);
+        if focused {
+            text.push('▏');
+        }
+        text.push_str(&mask(&self.text[self.cursor..]));
+        text.split('\n').map(str::to_owned).collect()
+    }
+
+    pub fn cursor_row(&self) -> usize {
+        self.text[..self.cursor].matches('\n').count()
     }
 }

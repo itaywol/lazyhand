@@ -38,7 +38,7 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     let dock_height = if let Some(sheet) = &sheet {
         sheet.desired_height(width)
     } else if app.inputs.editing() {
-        app.inputs.desired_height()
+        app.inputs.desired_height(width)
     } else {
         0
     };
@@ -119,7 +119,7 @@ fn hints(app: &App, width: u16, prompt_scrollable: bool) -> Paragraph<'static> {
             .fg(ATTENTION)
             .wrap(Wrap { trim: false });
     }
-    let prompt = app.prompt().is_some() || app.form().is_some();
+    let prompt = app.prompt().is_some() || app.form().is_some() || app.inputs.editing();
     let mut line = Line::default();
     if let Some(live) = &app.live {
         line.spans.push(if live.owned {

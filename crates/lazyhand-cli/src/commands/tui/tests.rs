@@ -208,7 +208,7 @@ fn run_details_reveal_diagnostics_and_full_output_without_hiding_failures() {
         }
         assert_eq!(summary.contains("Workspaces"), !replay);
         for hidden in ["diagnostic", "report.md", "row-123"] {
-            assert!(!summary.contains(hidden));
+            assert!(!summary.contains(hidden), "{summary}");
         }
         press(&mut app, Char('v'));
         let detail = render(&mut app, 132, 32);
@@ -546,6 +546,11 @@ fn input_prompts_mask_text_select_choices_and_cancel() {
         (InputKind::Confirm, Char('n'), json!(false)),
         (InputKind::Text, Esc, Value::Null),
     ] {
+        let submit = if kind == InputKind::Text && key == Enter {
+            KeyEvent::new(Char('s'), KeyModifiers::CONTROL)
+        } else {
+            KeyEvent::new(key, KeyModifiers::NONE)
+        };
         let mut rx = prompt(
             &mut app,
             InteractionPayload::UserInput {
@@ -566,7 +571,7 @@ fn input_prompts_mask_text_select_choices_and_cancel() {
             text.contains("Your answer?") && !text.contains("private"),
             "{text}"
         );
-        press(&mut app, key);
+        send(&mut app, submit);
         let InteractionResponse::UserInput { status, value, .. } = rx.try_recv().unwrap() else {
             panic!()
         };
@@ -858,16 +863,113 @@ fn approval_activity_shows_the_answering_channel() {
         .event(&event(json!({"outcome":"denied","source":"terminal"})));
     let summary = render(&mut app, 80, 24);
     assert!(
-        summary.contains("Approval · denied via terminal"),
+        summary.contains("Approval · approved")
+            && summary.contains("Approval · approved via telegram")
+            && summary.contains("Approval · denied via terminal")
+            && !summary.contains("No output yet"),
+        "{summary}"
+    );
+}
+
+#[test]
+fn activity_shows_passing_checks_without_verbose_mode() {
+    use lazyhand_telemetry::{EventKind::*, GraphEvent};
+    let (_tmp, mut app) = fixture();
+    let event = |event, data| GraphEvent {
+        event,
+        data,
+        v: 1,
+        seq: 1,
+        ts_ms: 1,
+        parent_span_id: None,
+        run_id: "run".into(),
+        trace_id: "trace".into(),
+        span_id: "root".into(),
+    };
+    app.activity.event(&event(
+        CheckRecorded,
+        json!({"passed":true,"name":"schema ok"}),
+    ));
+    app.activity.event(&event(
+        CheckRecorded,
+        json!({"passed":false,"name":"needs review","severity":"warn"}),
+    ));
+    app.activity.event(&event(
+        LogEmitted,
+        json!({"level":"debug","message":"trace noise"}),
+    ));
+    let summary = render(&mut app, 80, 24);
+    assert!(
+        summary.contains("schema ok")
+            && summary.contains("needs review")
+            && !summary.contains("trace noise")
+            && !summary.contains("No output yet"),
         "{summary}"
     );
     press(&mut app, KeyCode::Char('v'));
     let detail = render(&mut app, 80, 24);
-    assert!(detail.contains("Approval · approved"), "{detail}");
     assert!(
-        detail.contains("Approval · approved via telegram"),
+        detail.contains("schema ok") && detail.contains("trace noise"),
         "{detail}"
     );
+}
+
+#[test]
+fn text_prompts_keep_newlines_wrap_and_submit_with_ctrl() {
+    use KeyCode::*;
+    let (_tmp, mut app) = fixture();
+    let mut rx = prompt(
+        &mut app,
+        InteractionPayload::UserInput {
+            prompt: "Paste the full release notes, including every bullet and the rollback plan for operators.".into(),
+            input: InputSpec {
+                kind: InputKind::Text,
+                secret: false,
+                default: None,
+                options: vec![],
+                fallback_default: false,
+            },
+        },
+    );
+    app.paste("first line\nsecond line with a long pasted answer that should wrap");
+    press(&mut app, Enter);
+    app.paste("third");
+    let screen = render(&mut app, 56, 24);
+    assert!(
+        screen.contains("release notes")
+            && screen.contains("first line")
+            && screen.contains("second line")
+            && screen.contains("third")
+            && screen.contains("Enter newline")
+            && screen.contains("Ctrl+S")
+            && screen.contains("Ctrl+Enter"),
+        "{screen}"
+    );
+    send(&mut app, KeyEvent::new(Char('s'), KeyModifiers::CONTROL));
+    let InteractionResponse::UserInput { status, value, .. } = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    assert_eq!(status, InputStatus::Answered);
+    assert_eq!(
+        value,
+        json!("first line\nsecond line with a long pasted answer that should wrap\nthird")
+    );
+
+    press(&mut app, Enter);
+    app.paste("alpha\nbeta");
+    press(&mut app, Enter);
+    let form = render(&mut app, 56, 24);
+    assert!(
+        form.contains("alpha")
+            && form.contains("beta")
+            && form.contains("Enter newline")
+            && form.contains("Ctrl+S"),
+        "{form}"
+    );
+    assert_eq!(app.inputs.editor().unwrap().as_str(), "alpha\nbeta\n");
+    send(&mut app, KeyEvent::new(Char('s'), KeyModifiers::CONTROL));
+    assert!(app.inputs.editing());
+    assert_eq!(app.inputs.editor().unwrap().as_str(), "");
 }
 
 #[test]

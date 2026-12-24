@@ -3,8 +3,13 @@ use crate::inputs::{parse_cli_inputs, parse_schema_inputs};
 use anyhow::{Context, Result, ensure};
 use indexmap::IndexMap;
 use lazyhand_format::{InputSchema, WorkflowPackage};
-use ratatui::{prelude::*, widgets::Paragraph};
+use ratatui::{
+    prelude::*,
+    widgets::{Paragraph, Wrap},
+};
 use serde_json::Value;
+
+use super::Viewport;
 
 struct FieldMeta {
     required: bool,
@@ -20,6 +25,7 @@ pub(in super::super) struct Inputs {
     meta: IndexMap<String, FieldMeta>,
     field: Option<usize>,
     schema: InputSchema,
+    scroll: Viewport,
 }
 
 impl Inputs {
@@ -29,6 +35,7 @@ impl Inputs {
             meta: IndexMap::new(),
             field: None,
             schema: InputSchema::from_package(pkg),
+            scroll: Viewport::default(),
         };
         for (name, spec) in &pkg.manifest.inputs {
             let hint = match &spec.default {
@@ -93,8 +100,27 @@ impl Inputs {
         !self.fields.is_empty()
     }
 
-    pub fn desired_height(&self) -> u16 {
-        self.fields.len().clamp(1, 4) as u16 + 2
+    pub fn desired_height(&self, width: u16) -> u16 {
+        let inner = width.saturating_sub(2).max(1);
+        let wrap = Wrap { trim: false };
+        let rows = self
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(i, (name, value))| {
+                self.field_lines(i, name, value)
+                    .iter()
+                    .map(|line| Paragraph::new(line.clone()).wrap(wrap).line_count(inner))
+                    .sum::<usize>()
+            })
+            .sum::<usize>()
+            .saturating_add(usize::from(self.editing()))
+            .clamp(1, 10);
+        rows as u16 + 2
+    }
+
+    pub fn pages(&mut self, delta: i16) {
+        self.scroll.pages(delta);
     }
 
     pub fn focus(&mut self) {
@@ -110,6 +136,7 @@ impl Inputs {
     }
 
     pub fn editor(&mut self) -> Option<&mut Editor> {
+        self.scroll.follow();
         self.fields
             .get_index_mut(self.field?)
             .map(|(_, field)| field)
@@ -117,6 +144,7 @@ impl Inputs {
 
     pub fn advance(&mut self, forward: bool) {
         self.field = self.field.map(|i| next(i, self.fields.len(), forward));
+        self.scroll.follow();
     }
 
     pub fn last(&self) -> bool {
@@ -154,44 +182,53 @@ impl Inputs {
         })
     }
 
-    pub fn draw(&self, frame: &mut Frame, area: Rect) {
+    pub fn draw(&mut self, frame: &mut Frame, area: Rect) {
         let mut rows = vec![];
+        let mut focus = 0;
         for (i, (name, value)) in self.fields.iter().enumerate() {
-            let meta = self.meta.get(name);
-            let focused = self.field == Some(i);
-            let mut text = value.display(
-                meta.is_some_and(|meta| meta.sensitive),
-                focused,
-                area.width
-                    .saturating_sub((Line::from(name.as_str()).width() + 9) as u16),
-            );
-            if value.as_str().is_empty() {
-                if focused {
-                    text.push(' ');
-                }
-                if let Some(meta) = meta {
-                    text.push_str(&meta.hint);
-                }
+            if self.field == Some(i) {
+                focus = rows.len() + value.cursor_row();
             }
-            rows.push(selected(
-                format!(
-                    "{name}{}  {text}",
-                    if meta.is_some_and(|meta| meta.required) {
-                        "*"
-                    } else {
-                        ""
-                    }
-                ),
-                focused,
-            ));
+            rows.extend(self.field_lines(i, name, value));
         }
-        let offset =
-            (self.field.unwrap_or(0) + 1).saturating_sub(area.height.saturating_sub(2) as usize);
-        let block = panel("Input", ACCENT);
-        frame.render_widget(
-            Paragraph::new(rows).scroll((offset as u16, 0)).block(block),
-            area,
-        );
+        if self.editing() {
+            rows.push(Line::from("Enter newline · Ctrl+S / Ctrl+Enter submit").fg(MUTED));
+        }
+        self.scroll
+            .draw(frame, area, panel("Input", ACCENT), rows, focus);
+    }
+
+    fn field_lines(&self, index: usize, name: &str, value: &Editor) -> Vec<Line<'static>> {
+        let meta = self.meta.get(name);
+        let focused = self.field == Some(index);
+        let required = if meta.is_some_and(|meta| meta.required) {
+            "*"
+        } else {
+            ""
+        };
+        let secret = meta.is_some_and(|meta| meta.sensitive);
+        let mut body = value.rows(secret, focused);
+        if value.as_str().is_empty() {
+            if focused && body.first().is_some_and(|line| line.is_empty()) {
+                body[0].push(' ');
+            }
+            if let Some(meta) = meta
+                && let Some(first) = body.first_mut()
+            {
+                first.push_str(&meta.hint);
+            }
+        }
+        body.into_iter()
+            .enumerate()
+            .map(|(line, text)| {
+                let label = if line == 0 {
+                    format!("{name}{required}  {text}")
+                } else {
+                    format!("  {text}")
+                };
+                selected(label, focused)
+            })
+            .collect()
     }
 }
 
