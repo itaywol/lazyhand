@@ -37,6 +37,10 @@ const SELF_EVOLVING_WORKFLOW_FILES: &[(&str, &str)] = &[
         include_str!("../../templates/self-evolving-workflow/workflows/root/prompts/route.md"),
     ),
     (
+        "workflows/root/prompts/brainstorm.md",
+        include_str!("../../templates/self-evolving-workflow/workflows/root/prompts/brainstorm.md"),
+    ),
+    (
         "workflows/root/prompts/explore.md",
         include_str!("../../templates/self-evolving-workflow/workflows/root/prompts/explore.md"),
     ),
@@ -623,7 +627,6 @@ impl CreatedProject {
     }
 }
 
-#[cfg(feature = "tui")]
 pub(crate) fn parse_template(name: &str) -> Result<ProjectTemplate> {
     ProjectTemplate::from_str(name, true).map_err(|_| {
         anyhow::anyhow!(
@@ -676,6 +679,15 @@ pub(crate) fn create_project(
         }
         content = apply_workflow_name(rel, content, &workflow_name);
         planned.push((scaffold_rel(rel, &workflow_name), content));
+    }
+    if !no_lsp
+        && !local_lsp
+        && let Some(dir) = lazyhand_format::user_share_dir()
+        && !dir.is_dir()
+    {
+        let _ = std::fs::create_dir_all(dir.join("lua"));
+        let _ = std::fs::create_dir_all(dir.join("schemas"));
+        let _ = init_lsp::write_shared_assets(&dir);
     }
     if local_lsp {
         for (name, content) in init_lsp::lsp_files()? {
@@ -730,7 +742,26 @@ pub(crate) fn create_project(
 }
 
 pub(crate) async fn execute(args: NewArgs) -> Result<ExitCode> {
-    let template = choose_template(args.template, prompts_enabled(args.non_interactive))?;
+    let mut template = args.template;
+    if args.interactive && !args.non_interactive {
+        let spec = lazyhand_format::manifest_form_spec();
+        for field in spec.fields {
+            print!("{} [{}]: ", field.label, field.default.unwrap_or(""));
+            std::io::Write::flush(&mut std::io::stdout())?;
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line)?;
+            let value = if line.trim().is_empty() {
+                field.default.unwrap_or("").to_string()
+            } else {
+                line.trim().to_string()
+            };
+            lazyhand_format::validate_form_value(field, &value).map_err(anyhow::Error::msg)?;
+            if field.id == "template" && !value.is_empty() {
+                template = Some(parse_template(&value)?);
+            }
+        }
+    }
+    let template = choose_template(template, prompts_enabled(args.non_interactive))?;
     let created = create_project(
         &args.dir,
         template,

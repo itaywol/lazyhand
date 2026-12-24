@@ -15,6 +15,7 @@ pub(in super::super) struct Prompt {
     text: Editor,
     choice: usize,
     pub scroll: super::super::panes::Viewport,
+    deny_feedback: bool,
 }
 
 impl Prompt {
@@ -33,7 +34,37 @@ impl Prompt {
             text: Editor::default(),
             choice,
             scroll: Default::default(),
+            deny_feedback: false,
         }
+    }
+
+    pub fn collecting_feedback(&self) -> bool {
+        self.deny_feedback
+    }
+
+    pub fn plan_path_hint(&self) -> Option<&str> {
+        match &self.req.payload {
+            InteractionPayload::PlanReview { path_hint, .. } => path_hint.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub fn debug_input_json(&self) -> Option<String> {
+        match &self.req.payload {
+            InteractionPayload::StepDebug { input, .. } => Some(
+                serde_json::to_string_pretty(input.as_ref().unwrap_or(&Value::Null))
+                    .unwrap_or_default(),
+            ),
+            _ => None,
+        }
+    }
+
+    pub fn apply_debug_override(&mut self, value: Value) -> Option<InteractionResponse> {
+        Some(InteractionResponse::StepDebug {
+            action: StepDebugAction::Override { value },
+            note: None,
+            source: None,
+        })
     }
 
     pub fn payload(&self) -> &InteractionPayload {
@@ -67,7 +98,8 @@ impl Prompt {
     }
 
     pub fn accepts_text(&self) -> bool {
-        matches!(self.payload(), InteractionPayload::UserInput { input, .. } if input.kind == InputKind::Text)
+        self.deny_feedback
+            || matches!(self.payload(), InteractionPayload::UserInput { input, .. } if input.kind == InputKind::Text)
     }
 
     pub fn paste(&mut self, text: &str) {
@@ -135,28 +167,52 @@ impl Prompt {
                     source: None,
                 })
             }
-            InteractionPayload::PlanReview { content, .. } => match action {
-                Action::Approve(_, _) | Action::Accept => Some(InteractionResponse::PlanReview {
-                    decision: PlanDecision::Accept,
-                    content: content.clone(),
-                    feedback: None,
-                    source: None,
-                }),
-                Action::Back | Action::Deny => Some(InteractionResponse::PlanReview {
-                    decision: PlanDecision::Deny,
-                    content: content.clone(),
-                    feedback: {
-                        let text = self.text.as_str().trim();
-                        (!text.is_empty()).then(|| text.to_string())
-                    },
-                    source: None,
-                }),
-                Action::Edit(edit) => {
-                    self.text.edit(edit);
-                    None
+            InteractionPayload::PlanReview { content, .. } => {
+                if self.deny_feedback {
+                    return match action {
+                        Action::Back => {
+                            self.deny_feedback = false;
+                            self.text.replace("");
+                            None
+                        }
+                        Action::Accept => Some(InteractionResponse::PlanReview {
+                            decision: PlanDecision::Deny,
+                            content: content.clone(),
+                            feedback: {
+                                let text = self.text.as_str().trim();
+                                (!text.is_empty()).then(|| text.to_string())
+                            },
+                            source: None,
+                        }),
+                        Action::Edit(edit) => {
+                            self.text.edit(edit);
+                            None
+                        }
+                        _ => None,
+                    };
                 }
-                _ => None,
-            },
+                match action {
+                    Action::Approve(_, _) | Action::Accept => {
+                        Some(InteractionResponse::PlanReview {
+                            decision: PlanDecision::Accept,
+                            content: content.clone(),
+                            feedback: None,
+                            source: None,
+                        })
+                    }
+                    Action::Deny => {
+                        self.deny_feedback = true;
+                        None
+                    }
+                    Action::Back => Some(InteractionResponse::PlanReview {
+                        decision: PlanDecision::Deny,
+                        content: content.clone(),
+                        feedback: None,
+                        source: None,
+                    }),
+                    _ => None,
+                }
+            }
             InteractionPayload::StepDebug { input, .. } => match action {
                 Action::Accept | Action::Approve(_, _) => Some(InteractionResponse::StepDebug {
                     action: StepDebugAction::Continue,
@@ -217,7 +273,16 @@ impl Prompt {
                 for line in content.lines() {
                     rows.push(Line::from(line.to_string()));
                 }
-                rows.push(Line::from("a accept · e edit · s save · d deny").fg(MUTED));
+                if self.deny_feedback {
+                    rows.push(Line::from("Deny feedback").bold());
+                    for (i, value) in self.text.rows(false, true).into_iter().enumerate() {
+                        let prefix = if i == 0 { "› " } else { "  " };
+                        rows.push(Line::from(format!("{prefix}{value}")).fg(ACCENT));
+                    }
+                    rows.push(Line::from("Enter deny · Esc cancel feedback").fg(MUTED));
+                } else {
+                    rows.push(Line::from("a accept · e edit · s save · d deny").fg(MUTED));
+                }
             }
             InteractionPayload::StepDebug { name, input, prior } => {
                 rows.push(Line::from(format!("Step · {name}")).bold());

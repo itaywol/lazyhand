@@ -293,6 +293,7 @@ async fn run_step(
     );
     span.set_status(SpanStatus::Cancelled);
     if let Some(plan) = &cx.resume
+        && name != plan.start_live_at
         && let Some(seed) = plan.seeds.get(&name)
     {
         span.set_attr("step.replayed", json!(true));

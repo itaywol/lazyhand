@@ -18,8 +18,10 @@ pub(crate) fn omit_schema_header(toml_text: &str) -> String {
 
 pub(crate) fn ensure_shared_schema_header(toml_text: &str) -> String {
     let body = strip_schema_header(toml_text);
-    let path = lazyhand_format::schema_header_path("lazyhand.toml.schema.json");
-    format!("#:schema {path}\n\n{body}")
+    match lazyhand_format::schema_header_path("lazyhand.toml.schema.json") {
+        Some(path) => format!("#:schema {path}\n\n{body}"),
+        None => body.to_string(),
+    }
 }
 
 fn strip_schema_header(text: &str) -> &str {

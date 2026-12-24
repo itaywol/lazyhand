@@ -56,7 +56,7 @@ pub(crate) fn execute(args: ConfigArgs) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn write_fields(path: &PathBuf, values: &[(&str, String)]) -> Result<()> {
+pub(crate) fn write_fields(path: &PathBuf, values: &[(&str, String)]) -> Result<()> {
     let mut root: toml::Value = if path.is_file() {
         toml::from_str(&std::fs::read_to_string(path)?)?
     } else {
@@ -87,6 +87,18 @@ fn write_fields(path: &PathBuf, values: &[(&str, String)]) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(path, toml::to_string_pretty(&root)?)?;
+    let mut body = toml::to_string_pretty(&root)?;
+    if path.is_file() {
+        let existing = std::fs::read_to_string(path)?;
+        let header: String = existing
+            .lines()
+            .take_while(|line| line.starts_with("#:schema ") || line.trim().is_empty())
+            .map(|line| format!("{line}\n"))
+            .collect();
+        if header.contains("#:schema ") {
+            body = format!("{header}{body}");
+        }
+    }
+    std::fs::write(path, body)?;
     Ok(())
 }

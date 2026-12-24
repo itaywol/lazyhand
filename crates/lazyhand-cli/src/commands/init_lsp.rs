@@ -74,17 +74,7 @@ pub(crate) fn execute(args: InitLspArgs) -> Result<ExitCode> {
             .ok_or_else(|| anyhow::anyhow!("no user data directory is available"))?
     };
     if !args.local {
-        std::fs::create_dir_all(dir.join("lua").join("lazyhand"))?;
-        std::fs::create_dir_all(dir.join("schemas"))?;
-        std::fs::write(dir.join("lua").join("lazyhand.d.lua"), LAZYHAND_D_LUA)?;
-        std::fs::write(
-            dir.join("schemas").join("manifest.schema.json"),
-            serde_json::to_string_pretty(&generate_manifest_schema())? + "\n",
-        )?;
-        std::fs::write(
-            dir.join("schemas").join("lazyhand.toml.schema.json"),
-            crate::setup::schema::toml_schema_text(),
-        )?;
+        write_shared_assets(&dir)?;
         println!("Wrote shared editor assets to {}", dir.display());
         return Ok(ExitCode::SUCCESS);
     }
@@ -94,4 +84,19 @@ pub(crate) fn execute(args: InitLspArgs) -> Result<ExitCode> {
         println!("  {}", path.display());
     }
     Ok(ExitCode::SUCCESS)
+}
+
+pub(crate) fn write_shared_assets(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir.join("lua").join("lazyhand"))?;
+    std::fs::create_dir_all(dir.join("schemas"))?;
+    std::fs::write(dir.join("lua").join("lazyhand.d.lua"), LAZYHAND_D_LUA)?;
+    std::fs::write(
+        dir.join("schemas").join("manifest.schema.json"),
+        serde_json::to_string_pretty(&generate_manifest_schema())? + "\n",
+    )?;
+    std::fs::write(
+        dir.join("schemas").join("lazyhand.toml.schema.json"),
+        crate::setup::schema::toml_schema_text(),
+    )?;
+    Ok(())
 }

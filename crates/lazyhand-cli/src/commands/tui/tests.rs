@@ -1872,3 +1872,66 @@ fn history_can_rerun_or_edit_recorded_inputs() {
     press(&mut app, Enter);
     assert_eq!(app.inputs.editor().unwrap().as_str(), "from-history");
 }
+
+#[test]
+fn plan_review_feedback_does_not_accept_on_letter_a() {
+    let (_tmp, mut app) = fixture();
+    let mut rx = prompt(
+        &mut app,
+        InteractionPayload::PlanReview {
+            title: "Ship it".into(),
+            summary: None,
+            content: "Plan".into(),
+            path_hint: Some("plans/ship.md".into()),
+        },
+    );
+    press(&mut app, KeyCode::Char('d'));
+    app.paste("too vague");
+    assert!(rx.try_recv().is_err());
+    press(&mut app, KeyCode::Enter);
+    let answer = rx.try_recv().unwrap();
+    match answer {
+        InteractionResponse::PlanReview {
+            decision, feedback, ..
+        } => {
+            assert_eq!(decision, lazyhand_policy::PlanDecision::Deny);
+            assert_eq!(feedback.as_deref(), Some("too vague"));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn activity_enter_and_space_toggle_fold() {
+    use lazyhand_telemetry::{EventKind, GraphEvent};
+    let (_tmp, mut app) = fixture();
+    app.activity.event(&GraphEvent {
+        v: 1,
+        seq: 0,
+        ts_ms: 0,
+        trace_id: "t".into(),
+        run_id: "r".into(),
+        span_id: "s".into(),
+        parent_span_id: None,
+        event: EventKind::StepFinished,
+        data: json!({
+            "name": "collect",
+            "status": "ok",
+            "input_overridden": true,
+            "input_original": {"n": 1},
+            "input_override": {"n": 2}
+        }),
+    });
+    app.view.focus = layout::Focus::Activity;
+    let collapsed = render(&mut app, 120, 24);
+    assert!(collapsed.contains("OVERRIDDEN"), "{collapsed}");
+    press(&mut app, KeyCode::Enter);
+    let expanded = render(&mut app, 120, 24);
+    assert!(expanded.contains("Original"), "{expanded}");
+    press(&mut app, KeyCode::Char(' '));
+    let folded = render(&mut app, 120, 24);
+    assert!(
+        !folded.contains("Original") || folded.contains("▸"),
+        "{folded}"
+    );
+}

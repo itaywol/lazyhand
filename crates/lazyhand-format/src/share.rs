@@ -46,10 +46,8 @@ pub fn share_lua_path(name: &str) -> Option<PathBuf> {
     resolve_share_dir().map(|dir| dir.join("lua").join(name))
 }
 
-pub fn schema_header_path(name: &str) -> String {
-    share_schema_path(name)
-        .map(|path| path.display().to_string())
-        .unwrap_or_else(|| format!("./{name}"))
+pub fn schema_header_path(name: &str) -> Option<String> {
+    share_schema_path(name).map(|path| path.display().to_string())
 }
 
 pub fn write_share_assets(dir: &Path, files: &[(&str, &str)]) -> Result<Vec<PathBuf>, String> {
@@ -80,6 +78,16 @@ mod tests {
         assert_eq!(resolve_share_dir().as_deref(), Some(tmp.path()));
         unsafe {
             std::env::remove_var(SHARE_DIR_ENV);
+        }
+    }
+
+    #[test]
+    fn schema_header_is_absent_without_share_dir() {
+        unsafe {
+            std::env::remove_var(SHARE_DIR_ENV);
+        }
+        if resolve_share_dir().is_none() {
+            assert!(schema_header_path("lazyhand.toml.schema.json").is_none());
         }
     }
 }

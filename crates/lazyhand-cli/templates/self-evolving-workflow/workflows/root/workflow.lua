@@ -368,6 +368,7 @@ function workflow.main(inputs)
     local plan = step("brainstorm", function()
       local spec = introspect.spec()
       local workspace = introspect.workspace()
+      local policy = introspect.policy()
       local vision = input.ask {
         prompt = "What should this workflow do, and which integrations matter?",
         default = inputs.task,
@@ -376,15 +377,24 @@ function workflow.main(inputs)
       local rounds = 0
       while rounds < 3 do
         rounds = rounds + 1
+        local drafted = agent.run("brainstorm", {
+          inputs = {
+            task = tostring(vision.value or inputs.task),
+            spec = json.encode(spec),
+            workspace = json.encode(workspace or {}),
+            providers = json.encode(policy.providers or {}),
+            mcp = json.encode(policy.mcp or {}),
+          },
+          allow = { "introspect.spec", "introspect.workspace" },
+        })
+        if drafted.stop_reason ~= "finished" or type(drafted.artifact) ~= "table" then
+          error("brainstorm stopped without a plan")
+        end
+        local draft = drafted.artifact
         local review = input.plan {
-          title = "Proposed workflow plan",
-          summary = string.format(
-            "%s · %d capabilities · %d workflows",
-            vision.value or inputs.task,
-            #(spec.capabilities or {}),
-            #((workspace and workspace.workflows) or {})
-          ),
-          content = tostring(vision.value or inputs.task),
+          title = draft.title or "Proposed workflow plan",
+          summary = draft.summary,
+          content = draft.content,
           path_hint = "plans/workflow-plan.md",
         }
         if review.decision == "accept" then
@@ -478,6 +488,7 @@ function workflow.main(inputs)
     return evolve_job(inputs.task, explored.artifact, drift, {
       run_id = trace.run_id,
       steps = trace.steps,
+      agent_steps = trace.agent_steps,
       usage = trace.usage,
       grants = trace.grants,
     })

@@ -11,8 +11,8 @@ lazyhand run --resume <run-id> --from-step draft_workflow --inject old_name=draf
 lazyhand run --debug
 ```
 
-Resume fails before any side effect when the run id is missing, the step is unknown, the workflow hash or step list drifted, or a dependency is sensitive or not JSON-serializable. Drift needs `--inject historic=current`.
+Resume fails before any side effect when the run id is missing, the step is unknown, the workflow hash or step list drifted, an `--inject` source or target is unknown, or a dependency is sensitive or not JSON-serializable. Drift needs `--inject historic=current`. Live execution starts at `--from-step`.
 
-`--debug` pauses before each `step()`. `step(name, input, fn)` passes `input` into `fn(input)` and still accepts the older `step(name, fn)` form. Continue, override the input, skip, or abort. Overrides are recorded on the step span as `step.input_overridden`, with redacted original and override JSON.
+`--debug` pauses before each `step()`. `step(name, input, fn)` passes `input` into `fn(input)` and still accepts the older `step(name, fn)` form. Continue, override the input, skip, or abort. Invalid JSON re-prompts and keeps the original input. **e** opens `$EDITOR`. Overrides are recorded on the step span as `step.input_overridden`, with redacted original and override JSON.
 
-In the TUI, **h** Run history can replay a run or resume from a step. Overridden steps show an `OVERRIDDEN` badge and expand to the original versus override values.
+In the TUI, **h** Run history can replay a run or resume from a step, including a drift warning, source-to-target mapping, and an optional `$EDITOR` JSON tweak. Command palette **debug run** enables `--debug` for the next TUI run. Overridden steps show an `OVERRIDDEN` badge and expand to the original versus override values.

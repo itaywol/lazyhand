@@ -113,6 +113,16 @@ pub fn plan_resume(
             historic.run_id
         ));
     }
+    if !inject.is_empty() {
+        for (from, to) in inject {
+            if !historic.steps.iter().any(|step| step == from) {
+                return Err(format!("unknown historic step `{from}`"));
+            }
+            if !current_steps.iter().any(|step| step == to) {
+                return Err(format!("unknown current step `{to}`"));
+            }
+        }
+    }
     let mapping: BTreeMap<_, _> = if inject.is_empty() {
         historic
             .steps
@@ -173,5 +183,37 @@ mod tests {
             parse_inject("old=new").unwrap(),
             ("old".into(), "new".into())
         );
+    }
+
+    #[test]
+    fn inject_rejects_unknown_source_and_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("manifest.yaml"),
+            "schema: lazyhand/1\nname: resume\nversion: 0.1.0\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("workflow.lua"),
+            "function workflow.main()\n  step(\"one\", function() return 1 end)\n  step(\"two\", function() return 2 end)\nend\n",
+        )
+        .unwrap();
+        let pkg = lazyhand_format::WorkflowPackage::load(
+            camino::Utf8Path::from_path(tmp.path()).unwrap(),
+        )
+        .unwrap();
+        let historic = HistoricRun {
+            run_id: "run".into(),
+            hash: Some("old".into()),
+            steps: vec!["one".into(), "two".into()],
+            outputs: Default::default(),
+            replayable: Default::default(),
+        };
+        let err =
+            plan_resume(&pkg, &historic, "two", &[("fetch".into(), "one".into())]).unwrap_err();
+        assert!(err.contains("unknown historic step"), "{err}");
+        let err =
+            plan_resume(&pkg, &historic, "two", &[("one".into(), "nothere".into())]).unwrap_err();
+        assert!(err.contains("unknown current step"), "{err}");
     }
 }

@@ -77,29 +77,21 @@ impl UserConfig {
     }
 
     pub fn load_with_defaults(project_root: Option<&Path>) -> Result<(Self, Vec<PathBuf>), String> {
-        let mut cfg = Self::default();
+        let workspace = project_root
+            .and_then(discover_workspace_toml)
+            .and_then(|path| path.parent().map(Path::to_path_buf));
+        let loaded = lazyhand_format::load_effective_config(workspace.as_deref().or(project_root))?;
         let mut loaded_paths = Vec::new();
-
-        let mut candidates = Vec::new();
-        if let Some(default_path) = Self::default_config_path() {
-            candidates.push(default_path);
-        }
-        if let Some(project_toml) = project_root.and_then(discover_workspace_toml)
-            && !candidates.iter().any(|existing| existing == &project_toml)
-        {
-            candidates.push(project_toml);
-        }
-        for path in candidates {
-            if !path.exists() {
-                continue;
-            }
-            let text = std::fs::read_to_string(&path)
-                .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-            let parsed: UserConfig = toml::from_str(&text)
-                .map_err(|e| format!("invalid TOML in {}: {e}", path.display()))?;
-            cfg.merge_from(parsed);
+        if let Some(path) = loaded.user_path.filter(|path| path.is_file()) {
             loaded_paths.push(path);
         }
+        if let Some(path) = loaded.workspace_path.filter(|path| path.is_file()) {
+            loaded_paths.push(path);
+        }
+        let mut cfg: UserConfig = loaded
+            .raw
+            .try_into()
+            .map_err(|e| format!("invalid merged provider config: {e}"))?;
 
         let ollama_env_url = resolve_ollama_env_url();
         if let Some(existing) = cfg.providers.get_mut("ollama") {
@@ -113,6 +105,7 @@ impl UserConfig {
         Ok((cfg, loaded_paths))
     }
 
+    #[cfg(test)]
     fn merge_from(&mut self, parsed: UserConfig) {
         self.providers.extend(parsed.providers);
         if parsed.defaults.provider.is_some() {

@@ -58,17 +58,30 @@ impl App {
                 if action == EditFile
                     && let Some(content) = prompt.plan_content().map(str::to_string)
                 {
-                    match super::super::external_editor::edit_text(&content, ".md") {
-                        Ok(edited) => prompt.set_plan_content(edited),
-                        Err(err) => self.notice = err.to_string(),
-                    }
+                    self.pending_text_edit = Some(super::PendingTextEdit::Plan);
                     self.overlay = Some(Overlay::Prompt(prompt));
-                    return Ok(Effect::None);
+                    return Ok(Effect::EditText {
+                        initial: content,
+                        suffix: ".md",
+                    });
+                }
+                if action == EditFile
+                    && let Some(input) = prompt.debug_input_json()
+                {
+                    self.pending_text_edit = Some(super::PendingTextEdit::Debug);
+                    self.overlay = Some(Overlay::Prompt(prompt));
+                    return Ok(Effect::EditText {
+                        initial: input,
+                        suffix: ".json",
+                    });
                 }
                 if action == ApplyHint
                     && let Some(content) = prompt.plan_content().map(str::to_string)
                 {
-                    let path = std::path::PathBuf::from("plans/plan.md");
+                    let path = prompt
+                        .plan_path_hint()
+                        .map(std::path::PathBuf::from)
+                        .unwrap_or_else(|| std::path::PathBuf::from("plans/plan.md"));
                     if let Some(parent) = path.parent() {
                         let _ = std::fs::create_dir_all(parent);
                     }
@@ -107,6 +120,14 @@ impl App {
                     return Ok(Effect::None);
                 }
                 Accept => return self.choose(picker.menu, picker.choice),
+                EditFile if matches!(picker.menu, Menu::ResumeSteps { .. }) => {
+                    self.pending_text_edit = Some(super::PendingTextEdit::ResumeJson);
+                    self.overlay = Some(Overlay::Picker(picker));
+                    return Ok(Effect::EditText {
+                        initial: "{}".into(),
+                        suffix: ".json",
+                    });
+                }
                 _ => {
                     picker.navigate(action, self.item_count());
                     self.overlay = Some(Overlay::Picker(picker));
@@ -242,7 +263,9 @@ impl App {
             }
             Collapse(collapsed) => self.set_group_collapsed(collapsed),
             Reload => self.reload()?,
-            Check | Test | New | Doctor | AddWorkspace => self.run_command(action)?,
+            Check | Test | New | Doctor | AddWorkspace | Configure | DebugRun => {
+                self.run_command(action)?
+            }
             ApplyHint => self.apply_hint()?,
             Workspaces | Promote | Discard | EditFile | Target | Review | Inspector | History
             | Run
@@ -259,7 +282,7 @@ impl App {
             Workspaces => {
                 let mut picker = super::Picker::new(Menu::Workspaces);
                 picker.choice = self.flat_index();
-                self.overlay = Some(Overlay::Picker(picker));
+                self.overlay = Some(Overlay::Picker(Box::new(picker)));
             }
             Promote if self.catalog().selected()?.draft => {
                 if self.reviewed.is_none() && self.doc().and_then(Document::review).is_none() {
@@ -344,6 +367,7 @@ impl App {
                 } else {
                     item.dir.join("workflow.lua")
                 };
+                self.pending_promote = self.doc().and_then(Document::review).is_some();
                 return Ok(Effect::Edit(path));
             }
             Menu::Actions(items) => {
@@ -389,6 +413,42 @@ impl App {
             }
             Menu::RunHistory { run } => {
                 self.apply_history_choice(run, choice)?;
+            }
+            Menu::ResumeSteps {
+                run,
+                steps,
+                drifted,
+            } => {
+                let from_step = steps[choice].clone();
+                if drifted {
+                    let pkg = self.catalog().selected()?.load()?;
+                    let historic = lazyhand_runtime::load_historic_run(&run.path)
+                        .map_err(anyhow::Error::msg)?;
+                    let current =
+                        lazyhand_runtime::current_step_names(&pkg).map_err(anyhow::Error::msg)?;
+                    self.show(Menu::ResumeMap {
+                        run,
+                        from_step,
+                        historic: historic.steps,
+                        current,
+                    });
+                } else {
+                    self.start_resume(run, from_step, Vec::new())?;
+                }
+            }
+            Menu::ResumeMap {
+                run,
+                from_step,
+                historic,
+                current,
+            } => {
+                let inject = historic
+                    .iter()
+                    .zip(current.iter())
+                    .map(|(from, to)| (from.clone(), to.clone()))
+                    .collect();
+                let _ = choice;
+                self.start_resume(run, from_step, inject)?;
             }
             Menu::Confirm { promote } => {
                 let ws = self
@@ -454,6 +514,40 @@ impl App {
             self.notice = "Edit inputs, then run".into();
             return Ok(());
         }
+        if choice == 3 {
+            let pkg = self.catalog().selected()?.load()?;
+            let historic =
+                lazyhand_runtime::load_historic_run(&run.path).map_err(anyhow::Error::msg)?;
+            let current = lazyhand_runtime::current_step_names(&pkg).map_err(anyhow::Error::msg)?;
+            let drifted = historic.hash.as_deref()
+                != Some(
+                    lazyhand_runtime::current_workflow_hash(&pkg)
+                        .map_err(anyhow::Error::msg)?
+                        .as_str(),
+                )
+                || historic.steps != current;
+            self.show(Menu::ResumeSteps {
+                run,
+                steps: current,
+                drifted,
+            });
+            return Ok(());
+        }
+        self.start()
+    }
+
+    fn start_resume(
+        &mut self,
+        run: super::Run,
+        from_step: String,
+        inject: Vec<(String, String)>,
+    ) -> Result<()> {
+        self.args.resume = Some(run.path.display().to_string());
+        self.args.from_step = Some(from_step);
+        self.args.inject = inject
+            .into_iter()
+            .map(|(from, to)| format!("{from}={to}"))
+            .collect();
         self.start()
     }
 

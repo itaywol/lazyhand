@@ -120,15 +120,27 @@ pub fn format_activity_line(event: &GraphEvent, detailed: bool) -> Option<Activi
         EventKind::StepStarted => d["name"]
             .as_str()
             .map(|name| line(ActivityLevel::Message, format!("Step · {name}"))),
-        EventKind::StepFinished if detailed => d["name"].as_str().map(|name| {
+        EventKind::StepFinished => d["name"].as_str().map(|name| {
             let status = d["status"].as_str().unwrap_or("ok");
+            let overridden = d["input_overridden"].as_bool() == Some(true);
+            let badge = if overridden { " OVERRIDDEN" } else { "" };
+            if !detailed {
+                return line(ActivityLevel::Message, format!("Step · {name}{badge}"));
+            }
+            let mut text = format!("Step · {name} {status}{badge}");
+            if overridden {
+                text.push_str(&format!(
+                    "\nOriginal  {}\nOverride  {}",
+                    d["input_original"], d["input_override"]
+                ));
+            }
             line(
                 if status == "ok" {
                     ActivityLevel::Detail
                 } else {
                     ActivityLevel::Error
                 },
-                format!("Step · {name} {status}"),
+                text,
             )
         }),
         EventKind::CapabilityStarted => capability_line(d, false),
@@ -349,6 +361,40 @@ mod tests {
         )
         .unwrap();
         assert_eq!(step.text, "Step · collect");
+        let overridden = format_activity_line(
+            &event(
+                EventKind::StepFinished,
+                json!({
+                    "name": "collect",
+                    "status": "ok",
+                    "input_overridden": true,
+                    "input_original": {"n": 1},
+                    "input_override": {"n": 2}
+                }),
+            ),
+            false,
+        )
+        .unwrap();
+        assert!(
+            overridden.text.contains("OVERRIDDEN"),
+            "{}",
+            overridden.text
+        );
+        let detail = format_activity_line(
+            &event(
+                EventKind::StepFinished,
+                json!({
+                    "name": "collect",
+                    "status": "ok",
+                    "input_overridden": true,
+                    "input_original": {"n": 1},
+                    "input_override": {"n": 2}
+                }),
+            ),
+            true,
+        )
+        .unwrap();
+        assert!(detail.text.contains("Original"), "{}", detail.text);
         let think = format_activity_line(
             &event(
                 EventKind::AgentProgress,

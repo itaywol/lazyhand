@@ -24,6 +24,10 @@ pub(super) enum Effect {
     None,
     Quit,
     Edit(PathBuf),
+    EditText {
+        initial: String,
+        suffix: &'static str,
+    },
 }
 
 pub(super) enum Loaded {
@@ -35,7 +39,7 @@ pub(super) enum Loaded {
 
 pub(super) enum Overlay {
     Prompt(Box<Prompt>),
-    Picker(Picker),
+    Picker(Box<Picker>),
     Form(Form),
     Document(Document),
     Node(super::panes::Viewport),
@@ -66,6 +70,15 @@ pub(super) struct App {
     pub hints: Vec<lazyhand_providers::ConfigHint>,
     hint_paths: Vec<PathBuf>,
     hint_config: Option<lazyhand_providers::UserConfig>,
+    pub key_overrides: std::collections::BTreeMap<String, String>,
+    pub pending_text_edit: Option<PendingTextEdit>,
+    pub debug_run: bool,
+}
+
+pub(super) enum PendingTextEdit {
+    Plan,
+    Debug,
+    ResumeJson,
 }
 
 impl App {
@@ -132,8 +145,13 @@ impl App {
             hints: Vec::new(),
             hint_paths: Vec::new(),
             hint_config: None,
+            key_overrides: Default::default(),
+            pending_text_edit: None,
+            debug_run: false,
         };
         app.refresh_hints();
+        app.refresh_keys();
+        app.debug_run = app.args.debug;
         app.select(app.catalog().index);
         if focus && app.inputs.has_fields() {
             app.inputs.focus();
@@ -253,6 +271,71 @@ impl App {
                 self.pkg = Some(pkg);
             }
             Err(err) => self.notice = err.to_string(),
+        }
+    }
+
+    pub(super) fn reopen_draft_review(&mut self) {
+        let _ = self.run_command(super::keymap::Action::Review);
+    }
+
+    pub(super) fn refresh_keys(&mut self) {
+        let root = self
+            .catalogs
+            .iter()
+            .find(|catalog| !catalog.is_remote() && !catalog.root.as_os_str().is_empty())
+            .map(|catalog| catalog.root.as_path());
+        match lazyhand_format::load_effective_config(root) {
+            Ok(loaded) => {
+                let mut overrides = std::collections::BTreeMap::new();
+                for (action, chord) in loaded.tui_keys {
+                    if super::keymap::valid_override(&action, &chord) {
+                        overrides.insert(action, chord);
+                    } else {
+                        self.notice = format!("Ignoring invalid key override `{action}`");
+                    }
+                }
+                self.key_overrides = overrides;
+            }
+            Err(err) => {
+                self.key_overrides.clear();
+                self.notice = err;
+            }
+        }
+    }
+
+    pub(super) fn finish_text_edit(&mut self, result: anyhow::Result<String>) {
+        let Some(pending) = self.pending_text_edit.take() else {
+            return;
+        };
+        let edited = match result {
+            Ok(text) => text,
+            Err(err) => {
+                self.notice = err.to_string();
+                return;
+            }
+        };
+        match pending {
+            PendingTextEdit::Plan => {
+                if let Some(prompt) = self.prompt_mut() {
+                    prompt.set_plan_content(edited);
+                }
+            }
+            PendingTextEdit::Debug => match serde_json::from_str(&edited) {
+                Ok(value) => {
+                    if let Some(prompt) = self.prompt_mut()
+                        && let Some(answer) = prompt.apply_debug_override(value)
+                        && let Some(Overlay::Prompt(prompt)) = self.overlay.take()
+                    {
+                        let _ = prompt.reply.send(answer);
+                    }
+                }
+                Err(_) => {
+                    self.notice = "Invalid JSON · press e to edit again".into();
+                }
+            },
+            PendingTextEdit::ResumeJson => {
+                self.notice = "Resume payload updated".into();
+            }
         }
     }
 
@@ -407,9 +490,10 @@ impl App {
                             self.overlay = Some(Overlay::Document(doc));
                             if self.pending_promote {
                                 self.pending_promote = false;
-                                self.overlay = Some(Overlay::Picker(Picker::new(Menu::Confirm {
-                                    promote: true,
-                                })));
+                                self.overlay =
+                                    Some(Overlay::Picker(Box::new(Picker::new(Menu::Confirm {
+                                        promote: true,
+                                    }))));
                             }
                         }
                         Ok(Loaded::Runs(runs)) => self.show(Menu::Runs(runs)),
@@ -609,6 +693,7 @@ impl App {
         self.inputs = Inputs::new(&pkg);
         self.status = "Running".into();
         let mut args = self.args.clone();
+        args.debug = self.debug_run;
         if let Some(path) = &self.catalog().standalone_trace {
             args.trace = format!("file:{}", path.display());
         }
@@ -661,7 +746,7 @@ impl App {
     }
 
     pub(super) fn show(&mut self, menu: Menu) {
-        self.overlay = Some(Overlay::Picker(Picker::new(menu)));
+        self.overlay = Some(Overlay::Picker(Box::new(Picker::new(menu))));
     }
 
     pub(super) fn form(&self) -> Option<&Form> {
@@ -694,7 +779,7 @@ impl App {
 
     pub(super) fn picker(&self) -> Option<&Picker> {
         match &self.overlay {
-            Some(Overlay::Picker(picker)) => Some(picker),
+            Some(Overlay::Picker(picker)) => Some(picker.as_ref()),
             _ => None,
         }
     }

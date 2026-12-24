@@ -388,6 +388,9 @@ reasoning_effort = "none"
             .await;
 
         let tmp = tempfile::tempdir().unwrap();
+        unsafe {
+            std::env::set_var("LAZYHAND_CONFIG_DIR", tmp.path().join("user-config"));
+        }
         std::fs::write(
             tmp.path().join("lazyhand.toml"),
             format!(
@@ -433,6 +436,9 @@ api_key = {{ secret = "OPENAI_KEY" }}
                 .api_key_present,
             Some(true)
         );
+        unsafe {
+            std::env::remove_var("LAZYHAND_CONFIG_DIR");
+        }
     }
 
     #[tokio::test]

@@ -978,6 +978,11 @@ fn self_evolving_workflow_recovers_only_the_interrupted_pass_writes() {
 local t = require("lazyhand.test")
 local function mock_review()
   t.mock.judge("route", { intent = { value = "build" }, matches = { value = false } })
+  t.mock.agent("brainstorm", { turns = { { content = {
+    title = "Proposed workflow plan",
+    summary = "Draft from the requested task",
+    content = "Plan: build the requested workflow.",
+  } } } })
   t.mock.agent("criteria", { turns = { { content = {
     contract = "Report totals", typical = "Sum two amounts", edge = "No amounts",
   } } } })
@@ -1763,8 +1768,11 @@ fn cli_init_noninteractive_show_and_new_inherits_the_global_default() {
     let base = format!("http://127.0.0.1:{port}/v1");
     let secret = "sk-test-secret-value";
 
+    let data = tmp.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
     let output = AssertCommand::new(lazyhand_bin())
         .env("LAZYHAND_CONFIG_DIR", &config)
+        .env("XDG_DATA_HOME", &data)
         .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
         .args([
             "init",
@@ -1806,9 +1814,11 @@ fn cli_init_noninteractive_show_and_new_inherits_the_global_default() {
     assert!(user_toml.contains("provider = \"openai\""), "{user_toml}");
     assert!(user_toml.contains("[providers.openai]"), "{user_toml}");
     assert!(!user_toml.contains(secret), "{user_toml}");
-    assert!(config.join("manifest.schema.json").is_file());
-    assert!(config.join("lazyhand.toml.schema.json").is_file());
-    assert!(config.join("lazyhand.d.lua").is_file());
+    let share = tmp.path().join("data").join("lazyhand");
+    assert!(share.join("schemas/manifest.schema.json").is_file());
+    assert!(share.join("schemas/lazyhand.toml.schema.json").is_file());
+    assert!(share.join("lua/lazyhand.d.lua").is_file());
+    assert!(!config.join("manifest.schema.json").is_file());
     assert!(!config.join("Code").exists());
 
     let shown = AssertCommand::new(lazyhand_bin())

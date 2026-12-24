@@ -78,6 +78,8 @@ async fn new_rejects_an_empty_name_and_creates_a_project_from_the_form() {
     assert!(render(&mut app, 100, 24).contains("New workflow"));
     press(&mut app, Enter);
     press(&mut app, Enter);
+    press(&mut app, Enter);
+    press(&mut app, Enter);
     assert!(
         app.notice.contains("directory name is required"),
         "{}",
@@ -88,8 +90,10 @@ async fn new_rejects_an_empty_name_and_creates_a_project_from_the_form() {
     let dest = tmp.path().join("created");
     app.paste(dest.to_str().unwrap());
     press(&mut app, Enter);
+    press(&mut app, Enter);
+    press(&mut app, Enter);
     for _ in 0..20 {
-        if app.form().is_some_and(|form| form.choice(1) == "bare") {
+        if app.form().is_some_and(|form| form.choice(3) == "bare") {
             break;
         }
         press(&mut app, Right);

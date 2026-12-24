@@ -77,7 +77,14 @@ const MANIFEST_FIELDS: &[FormField] = &[
         label: "Template",
         kind: FormFieldKind::Choice,
         default: Some("self-evolving-workflow"),
-        choices: &["self-evolving-workflow", "minimal", "shell-script"],
+        choices: &[
+            "self-evolving-workflow",
+            "agent",
+            "judge",
+            "router",
+            "pipeline",
+            "bare",
+        ],
         required: true,
     },
 ];

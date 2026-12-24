@@ -93,7 +93,16 @@ pub(super) fn run(mut app: App) -> Result<()> {
                 terminal.clear()?;
                 if let Err(e) = app.reload().and(result) {
                     app.notice = e.to_string();
+                } else if app.pending_promote || app.reviewed.is_some() {
+                    app.reopen_draft_review();
                 }
+            }
+            Ok(Effect::EditText { initial, suffix }) => {
+                drop(screen);
+                let result = super::external_editor::edit_text(&initial, suffix);
+                screen = Screen::enter()?;
+                terminal.clear()?;
+                app.finish_text_edit(result);
             }
             Ok(Effect::None) => {}
             Err(e) => app.notice = format!("{e:#}"),

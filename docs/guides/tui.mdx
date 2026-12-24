@@ -3,7 +3,7 @@ title: Interactive TUI
 description: Browse local and remote workspaces, use the collapsible sidebar, and run command palette actions.
 ---
 
-The TUI is the operator view for a workspace: graph and prompts on the left, activity on the right, and a footer that only shows keys. Idle provider hints sit in the left deck so the footer stays clean. Activity rows start collapsed (`▸ Step · brainstorm`) and expand with **Enter** or **Space**. **z** folds or expands every row.
+The TUI is the operator view for a workspace: graph and prompts on the left, activity on the right, and a footer that only shows keys. Idle provider hints sit in the left Hints Deck so the footer stays clean. Activity rows start collapsed (`▸ Step · brainstorm`) and expand with **Enter** or **Space**. **Z** folds or expands every row.
 
 Run `lazyhand` or `lazyhand tui [path]` in a terminal when the `tui` feature is compiled in. `lazyhand tui --connect <url>` opens the same view against a daemon.
 
@@ -39,6 +39,8 @@ Local editing and draft actions apply only within the selected local workspace. 
 | `review draft` | Previews the shared file and permissions diff |
 | `promote draft` | Promotes a reviewed draft |
 | `add workspace` | Asks for an optional alias plus a local directory or remote daemon URL and a token secret name |
+| `configure` | Edits workspace or user configuration through the shared config form |
+| `debug run` | Toggles step-by-step debug for the next run |
 
 Palette commands reuse the same `check`, `test`, `new`, `providers doctor`, and draft helpers as the CLI. Local-only commands say so on a remote workspace. An empty folder can still run `new`, `providers doctor`, and `add workspace`. Forms use **Tab** / **Shift-Tab** to change fields, **←/→** to change a choice, and **Enter** to submit.
 
@@ -50,7 +52,7 @@ Palette commands reuse the same `check`, `test`, `new`, `providers doctor`, and 
 - **v** switches Activity to Run details. The default Activity view shows live step entry, capability work, agent reasoning, writing, and tool calls, plus messages, results, warnings, failures, passing checks, and approved decisions. Run details adds debug logs, inputs, and lower-level event text. **g** switches the graph between steps and detailed nodes. **Space** folds child graphs.
 - **c** switches between canvas and list when both fit. **+** and **-** change node scale. Pan with **H/J/K/L**.
 - **i** opens the inspector. **h** lists recorded runs. Choose a run to replay it, re-run it with the recorded inputs, or edit those inputs first. Sensitive values stay blank. On a daemon catalog, replaying a run follows it and does not cancel it when you leave.
-- When a provider or config advisory is present, the footer shows the hint. **f** applies the recommended fix and writes it through the existing config helpers.
+- When a provider or config advisory is present, the idle Hints Deck shows the hint. **f** applies the recommended fix and writes it through the existing config helpers.
 - **e** opens source or manifest in `$VISUAL` or `$EDITOR`. **x** selects another workflow to prefill with this workflow's name or path.
 - **d** reviews a draft, **a** requests promotion, **n** requests deletion. **r** reloads. **q** quits.
 - **Ctrl-C** cancels a run this session started. On an attached daemon run it stops following and leaves the run running.
