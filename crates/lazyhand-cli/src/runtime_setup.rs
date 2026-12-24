@@ -5,18 +5,13 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use anyhow::Result;
 use lazyhand_format::{SecretsConfig, WorkflowPackage, Workspace};
 use lazyhand_policy::{
-    TerminalLeg, parse_approval_channel as parse_channel, resolve_approval_channel,
+    ResolvedApprovalChannel, TerminalLeg, parse_approval_channel as parse_channel,
+    resolve_approval_channel,
 };
 use lazyhand_providers::ProviderRegistry;
 use lazyhand_runtime::prepare_run;
 use lazyhand_secrets::{ChainSecretProvider, SecretProvider};
 use tokio_util::sync::CancellationToken;
-
-pub(crate) struct ResolvedApprovalChannel {
-    /// `None` leaves the manifest channels in effect.
-    pub(crate) channel: Option<Arc<dyn lazyhand_policy::ApprovalChannel>>,
-    pub(crate) note: Option<&'static str>,
-}
 
 /// `--approve` wins over `[approvals].channel`. When neither is set, manifest channels apply.
 /// `script_base` is the workspace root used for a relative script path in `lazyhand.toml`.
@@ -35,12 +30,7 @@ pub(crate) fn resolve_run_approval_channel(
     } else {
         TerminalLeg::HeadlessDeny
     };
-    let resolved = resolve_approval_channel(cli, configured, terminal, script_base)
-        .map_err(anyhow::Error::msg)?;
-    Ok(ResolvedApprovalChannel {
-        channel: resolved.channel,
-        note: resolved.note,
-    })
+    resolve_approval_channel(cli, configured, terminal, script_base).map_err(anyhow::Error::msg)
 }
 
 pub(crate) fn parse_approval_channel(

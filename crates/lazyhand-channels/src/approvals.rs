@@ -11,7 +11,7 @@ use crate::{DEFAULT_API_BASE, TelegramConfig, TelegramInteractionChannel};
 ///
 /// Returns the channel and the resolved bot token so the caller can register
 /// the token with a redactor. The token is never included in error text.
-pub async fn telegram_companion(
+pub(crate) async fn telegram_companion(
     cfg: &TelegramApprovalsConfig,
     secrets: &dyn SecretProvider,
 ) -> Result<Option<(Arc<dyn InteractionChannel>, Secret)>, String> {

@@ -8,7 +8,7 @@ use lazyhand_secrets::{ChainSecretProvider, Secret, SecretName, StoredAt, store_
 use zeroize::Zeroize;
 
 use crate::commands::init_lsp;
-use crate::commands::presets::{PresetSpec, ProviderPreset, kind_name, provider_def};
+use crate::commands::presets::{PresetSpec, ProviderPreset};
 use crate::runtime_setup::{host_chain, load_secrets_config};
 
 #[derive(Args)]
@@ -74,7 +74,7 @@ pub(crate) async fn execute(args: InitArgs) -> Result<ExitCode> {
         cliclack::outro("Saving the provider")?;
     }
 
-    let def = provider_def(&spec, &model, base_url.as_deref(), command.as_deref());
+    let def = spec.provider_def(&model, base_url.as_deref(), command.as_deref());
     let path = UserConfig::save_global_provider(spec.alias, &def, spec.alias)
         .map_err(anyhow::Error::msg)?;
     println!(
@@ -106,7 +106,7 @@ fn choose_preset(explicit: Option<ProviderPreset>, interactive: bool) -> Result<
     {
         return Ok(preset);
     }
-    let detected = crate::commands::presets::detect_preset();
+    let detected = lazyhand_providers::ProviderPreset::detect().map(Into::into);
     let initial = explicit.or(detected).unwrap_or(ProviderPreset::Openai);
     if !interactive {
         return explicit.or(detected).ok_or_else(|| {
@@ -348,7 +348,7 @@ async fn print_show() -> Result<()> {
     let secrets = host_chain()?;
     for (alias, def) in &cfg.providers {
         println!("\n[providers.{alias}]");
-        println!("  kind: {}", kind_name(def.kind));
+        println!("  kind: {}", def.kind.as_str());
         if let Some(url) = &def.base_url {
             println!("  base_url: {url}");
         }

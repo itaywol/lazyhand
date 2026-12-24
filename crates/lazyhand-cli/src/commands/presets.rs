@@ -44,25 +44,3 @@ impl From<CorePreset> for ProviderPreset {
 pub(crate) fn preset_for_alias(alias: &str) -> Option<ProviderPreset> {
     CorePreset::from_alias(alias).map(Into::into)
 }
-
-#[cfg(feature = "setup")]
-pub(crate) fn provider_def(
-    spec: &PresetSpec,
-    model: &str,
-    base_url: Option<&str>,
-    command: Option<&str>,
-) -> lazyhand_providers::ProviderDef {
-    spec.provider_def(model, base_url, command)
-}
-
-pub(crate) fn kind_name(kind: lazyhand_providers::ProviderKind) -> &'static str {
-    kind.as_str()
-}
-
-pub(crate) fn valid_alias(alias: &str) -> bool {
-    lazyhand_providers::valid_alias(alias)
-}
-
-pub(crate) fn detect_preset() -> Option<ProviderPreset> {
-    CorePreset::detect().map(Into::into)
-}

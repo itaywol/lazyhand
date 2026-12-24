@@ -38,6 +38,10 @@ impl ProviderKind {
     pub fn uses_command(self) -> bool {
         matches!(self, Self::GrokCli)
     }
+
+    pub fn raised_limits(self) -> bool {
+        !matches!(self, Self::Ollama)
+    }
 }
 
 impl ProviderPreset {
@@ -140,8 +144,8 @@ impl PresetSpec {
         }
     }
 
-    pub fn raised_limits(self) -> bool {
-        self.kind != ProviderKind::Ollama
+    pub fn raised_limits(&self) -> bool {
+        self.kind.raised_limits()
     }
 }
 

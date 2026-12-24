@@ -2,7 +2,7 @@ use std::path::Path;
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::manifest::{ParamSpec, ParamType};
 
@@ -170,23 +170,14 @@ impl InputSchema {
 
 impl InputProperty {
     pub fn from_spec(spec: &ParamSpec) -> Self {
-        let mut property = Self {
+        Self {
             json_type: json_type(spec.param_type).map(str::to_string),
             param_type: Some(spec.param_type),
             description: spec.description.clone(),
             sensitive: spec.sensitive,
             has_default: spec.default.is_some(),
-            default: None,
-        };
-        if spec.sensitive {
-            property.default = None;
-        } else {
-            property.default = spec.default.clone();
-            if property.default.is_some() {
-                property.has_default = true;
-            }
+            default: (!spec.sensitive).then(|| spec.default.clone()).flatten(),
         }
-        property
     }
 
     pub fn declared_type(&self) -> ParamType {
@@ -247,25 +238,6 @@ fn resolve_cli_path(v: &str) -> Value {
     }
 }
 
-impl InputSchema {
-    pub fn as_json(&self) -> Value {
-        serde_json::to_value(self).unwrap_or_else(|_| {
-            let mut properties = Map::new();
-            for (name, spec) in &self.properties {
-                properties.insert(
-                    name.clone(),
-                    serde_json::to_value(spec).unwrap_or(Value::Null),
-                );
-            }
-            serde_json::json!({
-                "type": "object",
-                "properties": properties,
-                "required": self.required,
-            })
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,7 +270,7 @@ mod tests {
         );
         inputs.insert("count".into(), spec(ParamType::Integer));
         let schema = InputSchema::from_params(&inputs);
-        let json = schema.as_json();
+        let json = serde_json::to_value(&schema).unwrap();
         assert_eq!(json["properties"]["pin"]["sensitive"], true);
         assert_eq!(json["properties"]["pin"]["has_default"], true);
         assert!(json["properties"]["pin"].get("default").is_none());

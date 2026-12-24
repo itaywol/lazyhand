@@ -5,11 +5,11 @@ use std::process::ExitCode;
 use anyhow::{Context, Result, bail};
 use clap::{Args, ValueEnum};
 use lazyhand_format::{DRAFTS_DIR, RUNS_DIR, WORKFLOWS_DIR, validate_workflow_name};
-use lazyhand_providers::{ProviderKind, UserConfig};
+use lazyhand_providers::{ProviderKind, UserConfig, valid_alias};
 
 use crate::commands::check::{self, CheckArgs};
 use crate::commands::init_lsp;
-use crate::commands::presets::{preset_for_alias, valid_alias};
+use crate::commands::presets::preset_for_alias;
 use crate::commands::test::{self, TestArgs};
 
 const SELF_EVOLVING_WORKFLOW_FILES: &[(&str, &str)] = &[
@@ -552,6 +552,7 @@ struct Scaffold {
     alias: String,
     kind: ProviderKind,
     include_provider_block: bool,
+    raised_limits: bool,
     base_url: Option<String>,
     model: String,
     secret: Option<String>,
@@ -889,6 +890,10 @@ fn scaffold_from(global: &UserConfig, explicit: Option<&str>) -> Result<Scaffold
         alias,
         kind,
         include_provider_block: !defined_globally && spec.is_some(),
+        raised_limits: spec
+            .as_ref()
+            .map(lazyhand_providers::PresetSpec::raised_limits)
+            .unwrap_or_else(|| kind.raised_limits()),
         base_url: spec.as_ref().and_then(|spec| {
             spec.base_url.map(str::to_string).or_else(|| {
                 (spec.kind == ProviderKind::OpenaiCompat)
@@ -933,7 +938,7 @@ fn render_simple(rel: &str, raw: &str, scaffold: &Scaffold) -> String {
 }
 
 fn render_self_evolving_workflow(rel: &str, raw: &str, scaffold: &Scaffold) -> String {
-    let raised = scaffold.kind != ProviderKind::Ollama;
+    let raised = scaffold.raised_limits;
     match rel {
         "lazyhand.toml" if scaffold.include_provider_block => {
             format!("{raw}\n{}", provider_block(scaffold))
@@ -1144,6 +1149,10 @@ mod tests {
             alias: alias.to_string(),
             kind,
             include_provider_block: include,
+            raised_limits: preset
+                .as_ref()
+                .map(lazyhand_providers::PresetSpec::raised_limits)
+                .unwrap_or_else(|| kind.raised_limits()),
             base_url: preset
                 .as_ref()
                 .and_then(|preset| preset.base_url)
