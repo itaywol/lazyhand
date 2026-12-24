@@ -2,6 +2,7 @@ mod daemon_config;
 mod error;
 mod graph;
 mod input_schema;
+mod lua_api;
 mod lua_typings;
 mod manifest;
 mod merge;
@@ -26,6 +27,11 @@ pub use graph::{
     build_expanded_graph, build_graph,
 };
 pub use input_schema::{InputProperty, InputSchema};
+pub use lua_api::{
+    AGENT_ERROR_STOP_REASONS, AGENT_RESULT_STOP_REASONS, LUA_ERROR_CAPABILITY, LUA_ERROR_CHILD,
+    LUA_ERROR_DENIED, LUA_ERROR_DRIFT, LUA_ERROR_KINDS, LUA_ERROR_LIMIT, LUA_ERROR_TIMEOUT,
+    lua_literal_union,
+};
 pub use lua_typings::{generate_lua_typings, lua_typings_cover_capabilities};
 pub use manifest::{
     ActionKind, ApprovalChannelSpec, ApprovalChannelType, ApprovalConfigSpec, ApprovalRuleSpec,

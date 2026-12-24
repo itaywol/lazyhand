@@ -26,11 +26,10 @@ pub use config::{
 };
 pub use doctor::{DoctorEntry, run_providers_doctor};
 pub use grok_cli::{
-    CURSOR_MANAGED_GROK_MODEL, DEFAULT_GROK_COMMAND, GROK_DISALLOWED_TOOLS,
-    GROK_SYSTEM_PROMPT_MODEL, GrokCliProvider, apply_isolated_env, apply_model_arg,
-    cursor_managed_inference, disallowed_tools_for, extract_json_payload, format_cli_failure,
-    grok_model_id, json_schema_rejected, max_turns_reached, prompt_with_schema, prompt_with_system,
-    system_prompt_override_applies, system_prompt_override_rejected,
+    DEFAULT_GROK_COMMAND, GrokCliProvider, apply_isolated_env, apply_model_arg,
+    disallowed_tools_for_route, extract_json_payload, format_cli_failure, json_schema_rejected,
+    max_turns_reached, prompt_with_schema, prompt_with_system, system_prompt_override_applies,
+    system_prompt_override_rejected,
 };
 pub use hints::{
     ConfigHint, HintFix, HintSeverity, apply_hint_fix, collect_config_hints, format_config_hints,

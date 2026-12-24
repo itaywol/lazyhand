@@ -1849,6 +1849,9 @@ fn history_can_rerun_or_edit_recorded_inputs() {
         events: vec![],
     };
     lazyhand_telemetry::write_spans_jsonl(&runs.join("run1.jsonl"), &[span]).unwrap();
+    press(&mut app, Enter);
+    app.paste("draft-note");
+    press(&mut app, Esc);
     press(&mut app, Char('h'));
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     while app.loading.is_some() && std::time::Instant::now() < deadline {

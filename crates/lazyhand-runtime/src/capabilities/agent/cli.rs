@@ -5,8 +5,9 @@ use std::time::{Duration, Instant};
 use lazyhand_format::PromptTemplate;
 use lazyhand_providers::{
     AgentToolCall, CliAgent, ToolDefinition, Usage, apply_isolated_env, apply_model_arg,
-    disallowed_tools_for, extract_json_payload, format_cli_failure, json_schema_rejected,
+    disallowed_tools_for_route, extract_json_payload, format_cli_failure, json_schema_rejected,
     max_turns_reached, prompt_with_schema, prompt_with_system, system_prompt_override_applies,
+    system_prompt_override_rejected,
 };
 use lazyhand_telemetry::{EventKind, redact_json_value};
 use mlua::Lua;
@@ -89,14 +90,43 @@ pub(super) struct CliRun<'a> {
 }
 
 pub(super) async fn run_cli_agent(run: CliRun<'_>) -> Result<CliOutcome, String> {
-    match run_cli_agent_once(&run, true).await {
-        Ok(outcome) if outcome_schema_rejected(&outcome) => run_cli_agent_once(&run, false).await,
-        Err(err) if json_schema_rejected(&err) => run_cli_agent_once(&run, false).await,
+    let fold = !system_prompt_override_applies(run.cli.model.as_str());
+    match run_cli_with_schema(&run, true, fold).await {
+        Ok(outcome) if outcome_schema_rejected(&outcome) => {
+            run_cli_with_schema(&run, false, fold || outcome_override_rejected(&outcome)).await
+        }
+        Err(err) if json_schema_rejected(&err) => run_cli_with_schema(&run, false, fold).await,
         other => other,
     }
 }
 
-async fn run_cli_agent_once(run: &CliRun<'_>, use_json_schema: bool) -> Result<CliOutcome, String> {
+async fn run_cli_with_schema(
+    run: &CliRun<'_>,
+    use_json_schema: bool,
+    fold_system: bool,
+) -> Result<CliOutcome, String> {
+    match run_cli_agent_once(run, use_json_schema, fold_system).await {
+        Ok(outcome) if !fold_system && outcome_override_rejected(&outcome) => {
+            run_cli_agent_once(run, use_json_schema, true).await
+        }
+        Err(err) if !fold_system && system_prompt_override_rejected(&err) => {
+            run_cli_agent_once(run, use_json_schema, true).await
+        }
+        other => other,
+    }
+}
+
+fn outcome_override_rejected(outcome: &CliOutcome) -> bool {
+    system_prompt_override_rejected(&outcome.stderr)
+        || system_prompt_override_rejected(&outcome.raw_stdout)
+        || system_prompt_override_rejected(&outcome.text)
+}
+
+async fn run_cli_agent_once(
+    run: &CliRun<'_>,
+    use_json_schema: bool,
+    fold_system: bool,
+) -> Result<CliOutcome, String> {
     let CliRun {
         lua,
         cx,
@@ -123,7 +153,7 @@ async fn run_cli_agent_once(run: &CliRun<'_>, use_json_schema: bool) -> Result<C
         prompted = prompt_with_schema(user, schema);
         prompted.as_str()
     };
-    if !system_prompt_override_applies(cli.model.as_str()) {
+    if fold_system {
         folded = prompt_with_system(system, user_prompt);
         user_prompt = folded.as_str();
     }
@@ -137,6 +167,7 @@ async fn run_cli_agent_once(run: &CliRun<'_>, use_json_schema: bool) -> Result<C
         schema,
         model: cli.model.as_str(),
         use_json_schema,
+        fold_system,
     })?;
     let mut group = crate::process::ProcessGroupGuard::arm(&child);
     let stdout = child
@@ -373,6 +404,7 @@ struct SpawnGrok<'a> {
     schema: &'a Value,
     model: &'a str,
     use_json_schema: bool,
+    fold_system: bool,
 }
 
 fn spawn_grok(spawn: SpawnGrok<'_>) -> Result<tokio::process::Child, String> {
@@ -386,10 +418,11 @@ fn spawn_grok(spawn: SpawnGrok<'_>) -> Result<tokio::process::Child, String> {
         schema,
         model,
         use_json_schema,
+        fold_system,
     } = spawn;
     let mut cmd = Command::new(command);
     cmd.arg("-p").arg(user);
-    if system_prompt_override_applies(model) {
+    if !fold_system {
         cmd.arg("--system-prompt-override").arg(system);
     }
     cmd.arg("--output-format")
@@ -397,7 +430,7 @@ fn spawn_grok(spawn: SpawnGrok<'_>) -> Result<tokio::process::Child, String> {
         .arg("--max-turns")
         .arg(limits.max_steps.to_string())
         .arg("--disallowed-tools")
-        .arg(disallowed_tools_for(model))
+        .arg(disallowed_tools_for_route(fold_system))
         .arg("--no-subagents")
         .arg("--no-plan")
         .arg("--disable-web-search")

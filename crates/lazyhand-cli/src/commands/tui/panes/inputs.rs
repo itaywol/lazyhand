@@ -171,7 +171,7 @@ impl Inputs {
             if let Some(text) = lazyhand_telemetry::reusable_input_text(value)
                 && let Some(editor) = self.fields.get_mut(name)
             {
-                editor.insert(&text);
+                editor.replace(&text);
             }
         }
     }

@@ -2,7 +2,7 @@ use std::path::Path;
 
 use tokio::process::Command;
 
-pub const GROK_DISALLOWED_TOOLS: &str = "run_terminal_command,read_file,search_replace,list_dir,grep,kill_command_or_subagent,todo_write,get_command_or_subagent_output,spawn_subagent,scheduler_create,scheduler_delete,scheduler_list,monitor,workflow,enter_plan_mode,exit_plan_mode,ask_user_question,send_feedback,web_fetch,image_gen,image_edit,image_to_video,reference_to_video,write,update_goal";
+pub(crate) const GROK_DISALLOWED_TOOLS: &str = "run_terminal_command,read_file,search_replace,list_dir,grep,kill_command_or_subagent,todo_write,get_command_or_subagent_output,spawn_subagent,scheduler_create,scheduler_delete,scheduler_list,monitor,workflow,enter_plan_mode,exit_plan_mode,ask_user_question,send_feedback,web_fetch,image_gen,image_edit,image_to_video,reference_to_video,write,update_goal";
 
 const CURSOR_ROUTE_UNSUPPORTED_TOOLS: &[&str] = &[
     "get_command_or_subagent_output",
@@ -15,16 +15,16 @@ const CURSOR_ROUTE_UNSUPPORTED_TOOLS: &[&str] = &[
     "exit_plan_mode",
 ];
 
-pub const CURSOR_MANAGED_GROK_MODEL: &str = "grok-4.7";
-pub const GROK_SYSTEM_PROMPT_MODEL: &str = "grok-4";
+pub(crate) const CURSOR_MANAGED_GROK_MODEL: &str = "grok-4.7";
+pub(crate) const GROK_SYSTEM_PROMPT_MODEL: &str = "grok-4";
 
-pub fn cursor_managed_inference() -> bool {
+fn cursor_managed_inference() -> bool {
     std::env::var("CURSOR_API_KEY")
         .ok()
         .is_some_and(|value| !value.trim().is_empty())
 }
 
-pub fn grok_model_id(model: &str) -> &str {
+fn grok_model_id(model: &str) -> &str {
     let trimmed = model.trim();
     if trimmed.is_empty() || trimmed == "grok" {
         if cursor_managed_inference() {
@@ -50,8 +50,8 @@ pub fn prompt_with_system(system: &str, user: &str) -> String {
     }
 }
 
-pub fn disallowed_tools_for(model: &str) -> String {
-    if system_prompt_override_applies(model) {
+pub fn disallowed_tools_for_route(cursor_route: bool) -> String {
+    if !cursor_route {
         return GROK_DISALLOWED_TOOLS.to_string();
     }
     GROK_DISALLOWED_TOOLS

@@ -108,6 +108,11 @@ if mode == "reject-schema" and "--json-schema" in sys.argv:
     sys.stderr.write("outputSchema (--json-schema) does not apply to Cursor-managed inference\n")
     sys.exit(1)
 
+if mode == "reject-override" and "--system-prompt-override" in sys.argv:
+    sys.stderr.write("This session's replaced system prompt does not apply to grok-4.7 on Cursor-managed inference\n")
+    sys.stderr.write("Error: max turns reached\n")
+    sys.exit(1)
+
 import tomllib
 cfg = tomllib.loads(open(os.path.join(os.environ["GROK_HOME"], "config.toml")).read())
 server = cfg["mcp_servers"]["lazyhand"]
@@ -546,6 +551,50 @@ async fn grok_cli_folds_system_prompt_when_override_does_not_apply() {
     );
     assert!(!joined.contains("scheduler_create"), "{joined}");
     assert!(joined.contains("run_terminal_command"), "{joined}");
+}
+
+#[tokio::test]
+async fn grok_cli_retries_when_system_prompt_override_is_rejected() {
+    let tmp = tempfile::tempdir().unwrap();
+    let command = fake_grok(tmp.path());
+    let pkg = workflow(tmp.path());
+    std::fs::write(tmp.path().join("fake-grok-mode"), "reject-override").unwrap();
+    let res = runtime(&command)
+        .run(
+            &pkg,
+            RunOptions {
+                inputs: IndexMap::from([("task".into(), json!("look"))]),
+                approval_channel: Some(Arc::new(AutoChannel::allow())),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status, RunStatus::Ok, "override fallback run failed");
+    let calls = std::fs::read_to_string(tmp.path().join("fake-grok-calls.log")).unwrap();
+    assert_eq!(calls.lines().count(), 2, "{calls}");
+    assert!(
+        calls
+            .lines()
+            .next()
+            .unwrap()
+            .contains("--system-prompt-override")
+    );
+    assert!(
+        !calls
+            .lines()
+            .nth(1)
+            .unwrap()
+            .contains("--system-prompt-override")
+    );
+    assert!(
+        calls
+            .lines()
+            .nth(1)
+            .unwrap()
+            .contains("You are an agent running inside a Lazyhand workflow"),
+        "{calls}"
+    );
 }
 
 #[tokio::test]

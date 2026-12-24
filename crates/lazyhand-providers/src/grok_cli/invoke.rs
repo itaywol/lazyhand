@@ -8,8 +8,8 @@ use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
 use super::launch::{
-    apply_isolated_env, apply_model_arg, disallowed_tools_for, prompt_with_system,
-    system_prompt_override_applies,
+    apply_isolated_env, apply_model_arg, disallowed_tools_for_route, prompt_with_system,
+    system_prompt_override_applies, system_prompt_override_rejected,
 };
 use crate::chat_schema::strip_code_fences;
 use crate::types::Usage;
@@ -91,11 +91,15 @@ pub async fn run_structured_prompt(
     cancel: &CancellationToken,
 ) -> Result<HeadlessReply, String> {
     let bin = resolve_command(command)?;
-    match invoke_headless(&bin, model, system, user, Some(schema), cancel).await {
+    let fold = !system_prompt_override_applies(model);
+    match invoke_headless(&bin, model, system, user, Some(schema), cancel, fold).await {
         Ok(reply) => Ok(reply),
+        Err(err) if !fold && system_prompt_override_rejected(&err) => {
+            invoke_headless(&bin, model, system, user, Some(schema), cancel, true).await
+        }
         Err(err) if json_schema_rejected(&err) => {
             let prompted = prompt_with_schema(user, schema);
-            invoke_headless(&bin, model, system, &prompted, None, cancel).await
+            invoke_headless(&bin, model, system, &prompted, None, cancel, fold).await
         }
         Err(err) => Err(err),
     }
@@ -125,18 +129,19 @@ async fn invoke_headless(
     user: &str,
     schema: Option<&Value>,
     cancel: &CancellationToken,
+    fold_system: bool,
 ) -> Result<HeadlessReply, String> {
     let home = IsolatedHome::create()?;
     let folded;
-    let user_prompt = if system_prompt_override_applies(model) {
-        user
-    } else {
+    let user_prompt = if fold_system {
         folded = prompt_with_system(system, user);
         folded.as_str()
+    } else {
+        user
     };
     let mut cmd = Command::new(command);
     cmd.arg("-p").arg(user_prompt);
-    if system_prompt_override_applies(model) {
+    if !fold_system {
         cmd.arg("--system-prompt-override").arg(system);
     }
     cmd.arg("--output-format")
@@ -144,7 +149,7 @@ async fn invoke_headless(
         .arg("--max-turns")
         .arg("1")
         .arg("--disallowed-tools")
-        .arg(disallowed_tools_for(model))
+        .arg(disallowed_tools_for_route(fold_system))
         .arg("--no-subagents")
         .arg("--no-plan")
         .arg("--disable-web-search")
@@ -201,6 +206,9 @@ async fn invoke_headless(
 
     if !status.success() {
         return Err(format_cli_failure(status, &stderr, &stdout));
+    }
+    if !fold_system && system_prompt_override_rejected(&stderr) {
+        return Err(stderr);
     }
     parse_headless_stdout(&stdout).map_err(|err| {
         let detail = first_nonempty(&stderr, &stdout).unwrap_or(err.as_str());

@@ -8,12 +8,12 @@ use serde_json::Value as JsonValue;
 
 use crate::capabilities::CapabilityCx;
 
-pub(crate) const KIND_DENIED: &str = "denied";
-pub(crate) const KIND_TIMEOUT: &str = "timeout";
-pub(crate) const KIND_LIMIT: &str = "limit";
-pub(crate) const KIND_CAPABILITY: &str = "capability_error";
-pub(crate) const KIND_CHILD: &str = "child_failed";
-pub(crate) const KIND_DRIFT: &str = "mcp.drift";
+pub(crate) const KIND_DENIED: &str = lazyhand_format::LUA_ERROR_DENIED;
+pub(crate) const KIND_TIMEOUT: &str = lazyhand_format::LUA_ERROR_TIMEOUT;
+pub(crate) const KIND_LIMIT: &str = lazyhand_format::LUA_ERROR_LIMIT;
+pub(crate) const KIND_CAPABILITY: &str = lazyhand_format::LUA_ERROR_CAPABILITY;
+pub(crate) const KIND_CHILD: &str = lazyhand_format::LUA_ERROR_CHILD;
+pub(crate) const KIND_DRIFT: &str = lazyhand_format::LUA_ERROR_DRIFT;
 
 const FAULT_FIELDS: &[(&str, bool)] = &[
     ("kind", true),

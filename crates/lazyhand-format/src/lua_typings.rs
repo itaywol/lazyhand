@@ -2,7 +2,19 @@ use crate::registry::capability_docs;
 
 /// LuaLS typings generated from the host capability catalog and runtime return shapes.
 pub fn generate_lua_typings() -> String {
-    let mut out = LUA_TYPINGS.to_string();
+    let mut out = LUA_TYPINGS
+        .replace(
+            "{{LUA_ERROR_KINDS}}",
+            &crate::lua_api::lua_literal_union(crate::LUA_ERROR_KINDS),
+        )
+        .replace(
+            "{{AGENT_RESULT_STOP_REASONS}}",
+            &crate::lua_api::lua_literal_union(crate::AGENT_RESULT_STOP_REASONS),
+        )
+        .replace(
+            "{{AGENT_ERROR_STOP_REASONS}}",
+            &crate::lua_api::lua_literal_union(crate::AGENT_ERROR_STOP_REASONS),
+        );
     if !out.ends_with('\n') {
         out.push('\n');
     }
@@ -34,12 +46,12 @@ const LUA_TYPINGS: &str = r#"---@meta
 ---@field timeout_sec? integer
 
 ---@class LazyhandError
----@field kind "denied"|"capability_error"|"child_failed"|"timeout"|"limit"|"mcp.drift"
+---@field kind {{LUA_ERROR_KINDS}}
 ---@field message string
 ---@field target? string
 ---@field span_id? string
 ---@field run_id? string
----@field stop_reason? "finished"|"timeout"|"cancelled"|"invalid_output"|"max_steps"|"max_tokens"
+---@field stop_reason? {{AGENT_ERROR_STOP_REASONS}}
 ---@field steps? AgentStep[]
 ---@field usage? AgentUsage
 ---@field artifact? any
@@ -359,7 +371,7 @@ function step(name, fn) end
 ---@field steps AgentStep[]
 ---@field turns_used integer Model replies, not tool calls.
 ---@field usage AgentUsage
----@field stop_reason "finished"|"timeout"|"cancelled"|"invalid_output"
+---@field stop_reason {{AGENT_RESULT_STOP_REASONS}}
 --- Redacted schema error from the last invalid reply. Present only for `invalid_output`.
 ---@field validation_error? string
 
