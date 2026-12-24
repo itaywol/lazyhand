@@ -69,6 +69,16 @@ jobs:
           echo "rust=${rust}" >> "$GITHUB_OUTPUT"
           echo "installer=${installer}" >> "$GITHUB_OUTPUT"
 
+  docs:
+    name: Docs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check docs.json integrity
+        run: python3 scripts/check-docs-json.py
+
   test:
     name: Test (${{ matrix.lua }})
     needs: changes
