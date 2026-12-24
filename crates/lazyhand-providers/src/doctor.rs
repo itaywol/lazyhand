@@ -372,6 +372,7 @@ fn models_url(base_url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::write_stub;
     use lazyhand_secrets::MapSecretProvider;
     use serde_json::json;
     use wiremock::matchers::{header, method, path};
@@ -417,19 +418,6 @@ mod tests {
             },
         );
         cfg
-    }
-
-    fn write_stub(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
-        let path = dir.join("fake-grok");
-        std::fs::write(&path, body).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = std::fs::metadata(&path).unwrap().permissions();
-            perms.set_mode(0o755);
-            std::fs::set_permissions(&path, perms).unwrap();
-        }
-        path
     }
 
     #[test]
@@ -595,7 +583,7 @@ mod tests {
         let ok_dir = tempfile::tempdir().unwrap();
         let ok = write_stub(
             ok_dir.path(),
-            "#!/bin/sh\nif [ \"$1\" = whoami ]; then echo '{\"isAuthenticated\":true}'; exit 0; fi\nexit 1\n",
+            "#!/bin/sh\nif [ \"$1\" = whoami ]; then echo 'user@example.test'; exit 0; fi\nexit 1\n",
         );
         let report = run_providers_doctor(&grok_config(&ok.to_string_lossy()), &secrets).await;
         assert!(report[0].ok, "{:?}", report[0].detail);
@@ -613,7 +601,7 @@ mod tests {
         let denied_dir = tempfile::tempdir().unwrap();
         let denied = write_stub(
             denied_dir.path(),
-            "#!/bin/sh\nif [ \"$1\" = whoami ]; then echo '{\"isAuthenticated\":false}'; exit 0; fi\nexit 1\n",
+            "#!/bin/sh\nif [ \"$1\" = whoami ]; then echo 'You are not authenticated.'; exit 0; fi\necho 'You are not authenticated.'; exit 0\n",
         );
         let report = run_providers_doctor(&grok_config(&denied.to_string_lossy()), &secrets).await;
         assert!(report[0].reachable);

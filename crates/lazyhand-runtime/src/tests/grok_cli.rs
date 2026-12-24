@@ -90,6 +90,7 @@ log = {
     "cwd": os.getcwd(),
 }
 open("fake-grok-observed.json", "w").write(json.dumps(log))
+open("fake-grok-calls.log", "a").write(json.dumps(sys.argv[1:]) + "\n")
 
 mode = "default"
 if os.path.exists("fake-grok-mode"):
@@ -149,6 +150,8 @@ emit({"type": "assistant", "text": "done", "model": "grok", "usage": {"input_tok
 
 schema = "--json-schema" in sys.argv
 result = {"summary": "from-cli"}
+if mode == "schema-in-output":
+    result = {"summary": "from-cli --json-schema"}
 if mode == "secret":
     text = call.get("result", {}).get("content", [{}])[0].get("text", "")
     result = {"summary": text}
@@ -476,6 +479,28 @@ async fn grok_cli_surfaces_stderr_and_falls_back_without_json_schema() {
         .unwrap();
     assert_eq!(res.status, RunStatus::Ok, "schema fallback run failed");
     assert_eq!(res.outputs["artifact"]["summary"], json!("from-cli"));
+
+    std::fs::write(tmp.path().join("fake-grok-mode"), "schema-in-output").unwrap();
+    let _ = std::fs::remove_file(tmp.path().join("fake-grok-calls.log"));
+    let mentioned = runtime(&command)
+        .run(
+            &pkg,
+            RunOptions {
+                inputs: IndexMap::from([("task".into(), json!("look"))]),
+                approval_channel: Some(Arc::new(AutoChannel::allow())),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(mentioned.status, RunStatus::Ok, "schema mention run failed");
+    assert_eq!(
+        mentioned.outputs["artifact"]["summary"],
+        json!("from-cli --json-schema")
+    );
+    let calls = std::fs::read_to_string(tmp.path().join("fake-grok-calls.log")).unwrap();
+    assert_eq!(calls.lines().count(), 1, "{calls}");
+    assert!(calls.contains("--json-schema"), "{calls}");
 }
 
 #[tokio::test]

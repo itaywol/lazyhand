@@ -302,6 +302,15 @@ async fn run_cli_agent_once(run: &CliRun<'_>, use_json_schema: bool) -> Result<C
 }
 
 fn outcome_schema_rejected(outcome: &CliOutcome) -> bool {
+    if outcome.artifact_raw.is_some() {
+        return false;
+    }
+    let failed = outcome.exit_failed || outcome.stop_reason == "error";
+    let missing_output = extract_json_payload(&outcome.text).is_none()
+        && extract_json_payload(&outcome.raw_stdout).is_none();
+    if !failed && !missing_output {
+        return false;
+    }
     json_schema_rejected(&outcome.stderr)
         || json_schema_rejected(&outcome.raw_stdout)
         || json_schema_rejected(&outcome.text)

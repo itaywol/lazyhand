@@ -36,10 +36,12 @@ pub enum GrokAuth {
 
 pub fn json_schema_rejected(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    lower.contains("--json-schema")
-        || lower.contains("json-schema")
-        || lower.contains("outputschema")
-        || lower.contains("cursor-managed inference")
+    let mentions_flag = lower.contains("--json-schema") || lower.contains("outputschema");
+    let rejected = lower.contains("does not apply")
+        || lower.contains("unsupported")
+        || lower.contains("unknown")
+        || lower.contains("unexpected argument");
+    mentions_flag && rejected
 }
 
 pub fn prompt_with_schema(prompt: &str, schema: &Value) -> String {
@@ -97,25 +99,18 @@ pub async fn run_structured_prompt(
 }
 
 pub async fn probe_auth(command: &Path) -> GrokAuth {
-    match run_cli(command, &["whoami", "--format", "json"], AUTH_TIMEOUT).await {
+    match run_cli(command, &["whoami"], AUTH_TIMEOUT).await {
         Ok(output) if output.timed_out => GrokAuth::Timeout,
-        Ok(output) => {
-            if let Some(auth) = parse_auth_json(&output.stdout) {
-                return auth;
-            }
-            if unknown_command(&output) {
-                return probe_models(command).await;
-            }
-            parse_auth_text(&output)
-        }
+        Ok(output) if unknown_command(&output) => probe_fallback(command).await,
+        Ok(output) => parse_auth(&output),
         Err(err) => GrokAuth::Failed(err),
     }
 }
 
-async fn probe_models(command: &Path) -> GrokAuth {
+async fn probe_fallback(command: &Path) -> GrokAuth {
     match run_cli(command, &["models"], AUTH_TIMEOUT).await {
         Ok(output) if output.timed_out => GrokAuth::Timeout,
-        Ok(output) => parse_auth_text(&output),
+        Ok(output) => parse_auth(&output),
         Err(err) => GrokAuth::Failed(err),
     }
 }
@@ -196,15 +191,14 @@ async fn invoke_headless(
     let stderr = stderr_task.await.unwrap_or_default();
     drop(home);
 
-    if json_schema_rejected(&stderr) || json_schema_rejected(&stdout) {
-        return Err(format_cli_failure(status, &stderr, &stdout));
-    }
     if !status.success() {
         return Err(format_cli_failure(status, &stderr, &stdout));
     }
     parse_headless_stdout(&stdout).map_err(|err| {
         let detail = first_nonempty(&stderr, &stdout).unwrap_or(err.as_str());
-        if detail == err {
+        if json_schema_rejected(&stderr) || json_schema_rejected(&stdout) {
+            format_cli_failure(status, &stderr, &stdout)
+        } else if detail == err {
             err
         } else {
             format!("{err}: {detail}")
@@ -294,49 +288,26 @@ fn usage_from(value: &Value) -> Usage {
     }
 }
 
-fn parse_auth_json(stdout: &str) -> Option<GrokAuth> {
-    let value = extract_json_payload(stdout)?;
-    let flag = value
-        .get("isAuthenticated")
-        .or_else(|| value.get("authenticated"))
-        .or_else(|| value.get("loggedIn"))
-        .and_then(Value::as_bool)?;
-    Some(if flag {
-        GrokAuth::Authenticated
-    } else {
-        GrokAuth::Unauthenticated
-    })
-}
-
-fn parse_auth_text(output: &CliOutput) -> GrokAuth {
+fn parse_auth(output: &CliOutput) -> GrokAuth {
     let combined = format!("{}\n{}", output.stdout, output.stderr);
-    let lower = combined.to_ascii_lowercase();
-    if lower.contains("unauthenticated")
-        || lower.contains("not signed in")
-        || lower.contains("not logged in")
-        || lower.contains("login required")
-        || lower.contains("please log in")
-        || lower.contains("please login")
-    {
+    if unauthenticated_signal(&combined) || !output.status_ok {
         return GrokAuth::Unauthenticated;
     }
-    if output.status_ok
-        && (lower.contains("authenticated")
-            || lower.contains("oauth")
-            || lower.contains("api key")
-            || lower.contains("signed in")
-            || !combined.trim().is_empty())
-    {
-        return GrokAuth::Authenticated;
+    if combined.trim().is_empty() {
+        return GrokAuth::Failed("grok auth status could not be determined".into());
     }
-    if !output.status_ok {
-        let detail = first_nonempty(&output.stderr, &output.stdout).unwrap_or("auth check failed");
-        if detail.to_ascii_lowercase().contains("auth") {
-            return GrokAuth::Unauthenticated;
-        }
-        return GrokAuth::Failed(detail.to_string());
-    }
-    GrokAuth::Failed("grok auth status could not be determined".into())
+    GrokAuth::Authenticated
+}
+
+fn unauthenticated_signal(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("not authenticated")
+        || lower.contains("unauthenticated")
+        || lower.contains("not signed in")
+        || lower.contains("not logged in")
+        || lower.contains("run grok login")
+        || lower.contains("please log in")
+        || lower.contains("please login")
 }
 
 fn unknown_command(output: &CliOutput) -> bool {

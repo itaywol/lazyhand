@@ -85,6 +85,14 @@ impl DecisionProvider for GrokCliProvider {
                         ProviderError::Cancelled {
                             provider: provider.clone(),
                         }
+                    } else if message.starts_with("grok exited")
+                        || message.starts_with("grok CLI")
+                        || message.starts_with("failed to spawn grok")
+                    {
+                        ProviderError::Unsupported {
+                            provider: provider.clone(),
+                            message,
+                        }
                     } else {
                         ProviderError::InvalidOutput {
                             provider: provider.clone(),
@@ -127,6 +135,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::test_support::write_stub;
     use crate::types::Answer;
 
     fn judge_request() -> DecisionRequest {
@@ -147,19 +156,6 @@ mod tests {
         }
     }
 
-    fn write_stub(dir: &Path, body: &str) -> PathBuf {
-        let path = dir.join("fake-grok");
-        std::fs::write(&path, body).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = std::fs::metadata(&path).unwrap().permissions();
-            perms.set_mode(0o755);
-            std::fs::set_permissions(&path, perms).unwrap();
-        }
-        path
-    }
-
     fn write_mode_stub(dir: &Path, mode: &str) -> PathBuf {
         std::fs::write(dir.join("mode"), mode).unwrap();
         write_stub(
@@ -173,7 +169,7 @@ calls = json.loads(open(log_path).read()) if os.path.exists(log_path) else []
 calls.append(argv)
 open(log_path, "w").write(json.dumps(calls))
 if argv[:1] == ["whoami"]:
-    print(json.dumps({"isAuthenticated": mode != "unauth"}))
+    print("You are not authenticated." if mode == "unauth" else "user@example.test")
     sys.exit(0)
 if mode == "stderr":
     sys.stderr.write("auth failed: token expired\n")
@@ -184,9 +180,10 @@ if mode == "invalid":
 if "--json-schema" in argv and mode == "reject-schema":
     sys.stderr.write("outputSchema (--json-schema) does not apply to Cursor-managed inference\n")
     sys.exit(1)
+text = "note: --json-schema mentioned in model prose" if mode == "schema-in-output" else "{\"ok\": true}"
 print(json.dumps({
-    "text": "{\"ok\": true}",
-    "structured_output": {"ok": True} if "--json-schema" in argv else None,
+    "text": text,
+    "structured_output": {"ok": True} if "--json-schema" in argv or mode == "schema-in-output" else None,
     "model": "grok",
     "usage": {"input_tokens": 3, "output_tokens": 2},
 }))
@@ -234,6 +231,7 @@ print(json.dumps({
             .unwrap_err();
         let text = err.to_string();
         assert!(text.contains("auth failed: token expired"), "{text}");
+        assert!(!text.contains("invalid structured output"), "{text}");
         assert!(!text.contains("EOF while parsing"), "{text}");
 
         let fallback_dir = tempfile::tempdir().unwrap();
@@ -268,5 +266,27 @@ print(json.dumps({
                 pair[0] == "-p" && pair[1].contains("JSON Schema") && pair[1].contains("\"ok\"")
             })
         }));
+    }
+
+    #[tokio::test]
+    async fn grok_cli_judge_keeps_valid_output_that_mentions_json_schema() {
+        let tmp = tempfile::tempdir().unwrap();
+        let command = write_mode_stub(tmp.path(), "schema-in-output");
+        let resp = GrokCliProvider::new("grok", command.to_string_lossy(), "grok")
+            .decide(judge_request(), &CallContext::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.answers["ok"],
+            Answer::Noul {
+                value: true,
+                probability: None
+            }
+        );
+        let calls: Vec<Vec<String>> =
+            serde_json::from_str(&std::fs::read_to_string(tmp.path().join("calls.json")).unwrap())
+                .unwrap();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(calls[0].iter().any(|arg| arg == "--json-schema"));
     }
 }

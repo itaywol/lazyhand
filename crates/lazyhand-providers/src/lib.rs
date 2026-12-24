@@ -45,6 +45,24 @@ pub use types::{
 };
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    use std::path::{Path, PathBuf};
+
+    pub fn write_stub(dir: &Path, body: &str) -> PathBuf {
+        let path = dir.join("fake-grok");
+        std::fs::write(&path, body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&path).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&path, perms).unwrap();
+        }
+        path
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
