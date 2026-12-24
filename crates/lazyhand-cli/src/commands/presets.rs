@@ -10,6 +10,8 @@ pub(crate) enum ProviderPreset {
     Ollama,
     #[value(name = "openai-compat", alias = "openai_compat")]
     OpenaiCompat,
+    #[value(skip)]
+    Grok,
 }
 
 pub(crate) struct PresetSpec {
@@ -62,6 +64,15 @@ impl ProviderPreset {
                 max_context_tokens: 128_000,
                 max_output_tokens: 16_384,
             },
+            ProviderPreset::Grok => PresetSpec {
+                alias: "grok",
+                kind: ProviderKind::GrokCli,
+                model: "grok",
+                base_url: None,
+                secret: None,
+                max_context_tokens: 128_000,
+                max_output_tokens: 16_384,
+            },
         }
     }
 }
@@ -72,18 +83,9 @@ pub(crate) fn preset_for_alias(alias: &str) -> Option<ProviderPreset> {
         "openrouter" => Some(ProviderPreset::Openrouter),
         "ollama" => Some(ProviderPreset::Ollama),
         "openai-compat" | "openai_compat" => Some(ProviderPreset::OpenaiCompat),
+        "grok" | "grok-cli" | "grok_cli" => Some(ProviderPreset::Grok),
         _ => None,
     }
-}
-
-/// Built-in aliases `lazyhand new` can scaffold without a user-config entry.
-pub(crate) fn builtin_kind_for_alias(alias: &str) -> Option<ProviderKind> {
-    preset_for_alias(alias)
-        .map(|preset| preset.spec().kind)
-        .or(match alias {
-            "grok" | "grok-cli" | "grok_cli" => Some(ProviderKind::GrokCli),
-            _ => None,
-        })
 }
 
 #[cfg(feature = "setup")]

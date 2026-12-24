@@ -9,7 +9,7 @@ use lazyhand_providers::{ProviderKind, UserConfig};
 
 use crate::commands::check::{self, CheckArgs};
 use crate::commands::init_lsp;
-use crate::commands::presets::{builtin_kind_for_alias, kind_name, preset_for_alias, valid_alias};
+use crate::commands::presets::{kind_name, preset_for_alias, valid_alias};
 use crate::commands::test::{self, TestArgs};
 
 const SELF_EVOLVING_WORKFLOW_FILES: &[(&str, &str)] = &[
@@ -552,10 +552,7 @@ struct Scaffold {
     alias: String,
     kind: ProviderKind,
     include_provider_block: bool,
-    supports_judge: bool,
-    judge_alias: String,
-    warning: Option<String>,
-    base_url: String,
+    base_url: Option<String>,
     model: String,
     secret: Option<String>,
     max_context_tokens: u64,
@@ -598,7 +595,6 @@ pub(crate) struct CreatedProject {
     pub(crate) template: ProjectTemplate,
     pub(crate) provider: String,
     pub(crate) provider_missing: bool,
-    pub(crate) warning: Option<String>,
 }
 
 impl CreatedProject {
@@ -615,12 +611,6 @@ impl CreatedProject {
                 "No [providers.{}] in the user config. Run `lazyhand init` before a live model call.\n",
                 self.provider
             ));
-        }
-        if let Some(warning) = &self.warning {
-            out.push_str(warning);
-            if !warning.ends_with('\n') {
-                out.push('\n');
-            }
         }
         out
     }
@@ -656,8 +646,7 @@ pub(crate) fn create_project(
     no_lsp: bool,
 ) -> Result<CreatedProject> {
     let global = UserConfig::load_global().map_err(anyhow::Error::msg)?;
-    let mut scaffold = scaffold_from(&global, provider)?;
-    resolve_judge_alias(&global, template, &mut scaffold)?;
+    let scaffold = scaffold_from(&global, provider)?;
     let provider_missing =
         !scaffold.include_provider_block && !global.providers.contains_key(&scaffold.alias);
 
@@ -727,7 +716,6 @@ pub(crate) fn create_project(
         template,
         provider: scaffold.alias,
         provider_missing,
-        warning: scaffold.warning,
     })
 }
 
@@ -886,41 +874,32 @@ fn scaffold_from(global: &UserConfig, explicit: Option<&str>) -> Result<Scaffold
 
     let known = preset_for_alias(&alias);
     let defined_globally = global.providers.contains_key(&alias);
-    let builtin_kind = builtin_kind_for_alias(&alias);
+    let spec = known.map(|preset| preset.spec());
     let kind = global
         .providers
         .get(&alias)
         .map(|def| def.kind)
-        .or(builtin_kind)
+        .or_else(|| spec.as_ref().map(|spec| spec.kind))
         .ok_or_else(|| {
             anyhow::anyhow!(
                 "unknown provider `{alias}`; add [providers.{alias}] to the user config or pass a built-in alias (openai, openrouter, ollama, openai-compat, grok)"
             )
         })?;
-    let spec = known.map(|preset| preset.spec());
-    let grok = kind == ProviderKind::GrokCli;
     Ok(Scaffold {
-        alias: alias.clone(),
+        alias,
         kind,
-        include_provider_block: !defined_globally && builtin_kind.is_some(),
-        supports_judge: kind.supports_judge(),
-        judge_alias: alias.clone(),
-        warning: None,
-        base_url: spec
-            .as_ref()
-            .and_then(|spec| spec.base_url)
-            .unwrap_or("https://api.openai.com/v1")
-            .to_string(),
+        include_provider_block: !defined_globally && spec.is_some(),
+        base_url: spec.as_ref().and_then(|spec| {
+            spec.base_url.map(str::to_string).or_else(|| {
+                (spec.kind == ProviderKind::OpenaiCompat)
+                    .then(|| "https://api.openai.com/v1".to_string())
+            })
+        }),
         model: spec
             .as_ref()
-            .map(|spec| spec.model.to_string())
-            .or_else(|| {
-                global
-                    .providers
-                    .get(&alias)
-                    .and_then(|def| def.model.clone())
-            })
-            .unwrap_or_else(|| if grok { "grok" } else { "gpt-4o-mini" }.to_string()),
+            .map(|spec| spec.model)
+            .unwrap_or("gpt-4o-mini")
+            .to_string(),
         secret: spec
             .as_ref()
             .and_then(|spec| spec.secret)
@@ -928,65 +907,12 @@ fn scaffold_from(global: &UserConfig, explicit: Option<&str>) -> Result<Scaffold
         max_context_tokens: spec
             .as_ref()
             .map(|spec| spec.max_context_tokens)
-            .unwrap_or(if grok { 128_000 } else { 32_768 }),
+            .unwrap_or(32_768),
         max_output_tokens: spec
             .as_ref()
             .map(|spec| spec.max_output_tokens)
-            .unwrap_or(if grok { 16_384 } else { 4_096 }),
+            .unwrap_or(4_096),
     })
-}
-
-fn template_uses_judge(template: ProjectTemplate) -> bool {
-    matches!(
-        template,
-        ProjectTemplate::SelfEvolvingWorkflow
-            | ProjectTemplate::Guardrail
-            | ProjectTemplate::Router
-    )
-}
-
-fn kind_for_alias(global: &UserConfig, alias: &str) -> Option<ProviderKind> {
-    global
-        .providers
-        .get(alias)
-        .map(|def| def.kind)
-        .or_else(|| builtin_kind_for_alias(alias))
-}
-
-fn resolve_judge_alias(
-    global: &UserConfig,
-    template: ProjectTemplate,
-    scaffold: &mut Scaffold,
-) -> Result<()> {
-    if !template_uses_judge(template) || scaffold.supports_judge {
-        scaffold.judge_alias = scaffold.alias.clone();
-        return Ok(());
-    }
-
-    let fallback = global
-        .defaults
-        .provider
-        .as_deref()
-        .filter(|alias| *alias != scaffold.alias)
-        .into_iter()
-        .chain(global.providers.keys().map(String::as_str))
-        .find(|alias| kind_for_alias(global, alias).is_some_and(ProviderKind::supports_judge));
-
-    let Some(judge_alias) = fallback else {
-        bail!(
-            "provider `{}` ({}) does not support judge, which the `{}` template requires; pass a judge-capable --provider or add one to the user config",
-            scaffold.alias,
-            kind_name(scaffold.kind),
-            template_name(template)
-        );
-    };
-
-    scaffold.judge_alias = judge_alias.to_string();
-    scaffold.warning = Some(format!(
-        "Provider `{}` does not support judge; judge grants stay on `{judge_alias}`.\n",
-        scaffold.alias
-    ));
-    Ok(())
 }
 
 fn render_file(template: ProjectTemplate, rel: &str, raw: &str, scaffold: &Scaffold) -> String {
@@ -998,7 +924,7 @@ fn render_file(template: ProjectTemplate, rel: &str, raw: &str, scaffold: &Scaff
 
 fn render_simple(rel: &str, raw: &str, scaffold: &Scaffold) -> String {
     match rel {
-        rel if rel.ends_with("manifest.yaml") => apply_simple_manifest(raw, scaffold),
+        rel if rel.ends_with("manifest.yaml") => raw.replace("__PROVIDER__", &scaffold.alias),
         "lazyhand.toml" if scaffold.include_provider_block => {
             format!("{raw}\n{}", provider_block(scaffold))
         }
@@ -1006,20 +932,8 @@ fn render_simple(rel: &str, raw: &str, scaffold: &Scaffold) -> String {
     }
 }
 
-fn apply_simple_manifest(raw: &str, scaffold: &Scaffold) -> String {
-    let rendered = raw.replace("__PROVIDER__", &scaffold.alias);
-    if scaffold.judge_alias == scaffold.alias {
-        rendered
-    } else {
-        rendered.replace(
-            &format!("provider: [\"{}\"]", scaffold.alias),
-            &format!("provider: [\"{}\"]", scaffold.judge_alias),
-        )
-    }
-}
-
 fn render_self_evolving_workflow(rel: &str, raw: &str, scaffold: &Scaffold) -> String {
-    let raised = !scaffold.kind.uses_local_template_budgets();
+    let raised = scaffold.kind != ProviderKind::Ollama;
     match rel {
         "lazyhand.toml" if scaffold.include_provider_block => {
             replace_provider_block(raw, &provider_block(scaffold))
@@ -1041,12 +955,6 @@ fn render_self_evolving_workflow(rel: &str, raw: &str, scaffold: &Scaffold) -> S
 
 fn apply_manifest(raw: &str, scaffold: &Scaffold, raised: bool) -> String {
     let mut rendered = raw.replace("ollama", &scaffold.alias);
-    if scaffold.judge_alias != scaffold.alias {
-        rendered = rendered.replace(
-            &format!("provider: [\"{}\"]", scaffold.alias),
-            &format!("provider: [\"{}\"]", scaffold.judge_alias),
-        );
-    }
     if raised {
         rendered = rendered
             .replace("timeout: 5m", "timeout: 15m")
@@ -1059,22 +967,15 @@ fn apply_manifest(raw: &str, scaffold: &Scaffold, raised: bool) -> String {
 }
 
 fn provider_block(scaffold: &Scaffold) -> String {
-    if scaffold.kind == ProviderKind::GrokCli {
-        return format!(
-            "[providers.{alias}]\nkind = \"grok_cli\"\nmodel = \"{model}\"\nmax_context_tokens = {context}\nmax_output_tokens = {output}\n",
-            alias = scaffold.alias,
-            model = scaffold.model,
-            context = scaffold.max_context_tokens,
-            output = scaffold.max_output_tokens,
-        );
-    }
     let mut block = format!(
-        "[providers.{alias}]\nkind = \"{kind}\"\nbase_url = \"{base}\"\nmodel = \"{model}\"\n",
+        "[providers.{alias}]\nkind = \"{kind}\"\n",
         alias = scaffold.alias,
         kind = kind_name(scaffold.kind),
-        base = scaffold.base_url,
-        model = scaffold.model,
     );
+    if let Some(base) = scaffold.base_url.as_deref().filter(|base| !base.is_empty()) {
+        block.push_str(&format!("base_url = \"{base}\"\n"));
+    }
+    block.push_str(&format!("model = \"{}\"\n", scaffold.model));
     if let Some(secret) = &scaffold.secret {
         block.push_str(&format!("api_key = {{ secret = \"{secret}\" }}\n"));
     }
@@ -1261,18 +1162,14 @@ mod tests {
             alias: alias.to_string(),
             kind,
             include_provider_block: include,
-            supports_judge: kind.supports_judge(),
-            judge_alias: alias.to_string(),
-            warning: None,
             base_url: preset
                 .as_ref()
                 .and_then(|preset| preset.base_url)
-                .unwrap_or("https://example.test/v1")
-                .to_string(),
+                .map(str::to_string),
             model: preset
                 .as_ref()
                 .map(|preset| preset.model.to_string())
-                .unwrap_or_else(|| "grok".to_string()),
+                .unwrap_or_else(|| "gpt-4o-mini".to_string()),
             secret: preset
                 .as_ref()
                 .and_then(|preset| preset.secret)
@@ -1280,11 +1177,11 @@ mod tests {
             max_context_tokens: preset
                 .as_ref()
                 .map(|preset| preset.max_context_tokens)
-                .unwrap_or(128_000),
+                .unwrap_or(32_768),
             max_output_tokens: preset
                 .as_ref()
                 .map(|preset| preset.max_output_tokens)
-                .unwrap_or(16_384),
+                .unwrap_or(4_096),
         }
     }
 
@@ -1348,6 +1245,7 @@ mod tests {
         let grok_toml = render_self_evolving_workflow("lazyhand.toml", toml_raw, &grok);
         assert!(grok_toml.contains("[providers.grok]"), "{grok_toml}");
         assert!(grok_toml.contains("kind = \"grok_cli\""), "{grok_toml}");
+        assert!(!grok_toml.contains("base_url"), "{grok_toml}");
         assert!(!grok_toml.contains("[providers.ollama]"), "{grok_toml}");
         let grok_manifest =
             render_self_evolving_workflow("workflows/root/manifest.yaml", manifest_raw, &grok);
@@ -1410,7 +1308,7 @@ mod tests {
         let grok = scaffold_from(&UserConfig::default(), Some("grok")).unwrap();
         assert_eq!(grok.kind, ProviderKind::GrokCli);
         assert!(grok.include_provider_block);
-        assert!(!grok.kind.uses_local_template_budgets());
+        assert!(grok.base_url.is_none());
 
         let mut configured = UserConfig::default();
         configured.providers.insert(
@@ -1437,67 +1335,6 @@ mod tests {
             unknown.contains("unknown provider `missing-llm`"),
             "{unknown}"
         );
-    }
-
-    #[test]
-    fn judge_grants_follow_capability_and_can_fall_back() {
-        let mut grok = scaffold("grok", ProviderKind::GrokCli, true);
-        resolve_judge_alias(
-            &UserConfig::default(),
-            ProjectTemplate::SelfEvolvingWorkflow,
-            &mut grok,
-        )
-        .unwrap();
-        assert_eq!(grok.judge_alias, "grok");
-        assert!(grok.warning.is_none());
-
-        let mut incapable = scaffold("grok", ProviderKind::GrokCli, false);
-        incapable.alias = "cli-only".into();
-        incapable.supports_judge = false;
-        let mut global = UserConfig::default();
-        global.defaults.provider = Some("ollama".into());
-        global.providers.insert(
-            "ollama".into(),
-            lazyhand_providers::ProviderDef {
-                kind: ProviderKind::Ollama,
-                base_url: None,
-                model: None,
-                api_key: None,
-                reasoning_effort: None,
-                max_context_tokens: None,
-                max_output_tokens: None,
-                command: None,
-            },
-        );
-        resolve_judge_alias(&global, ProjectTemplate::Guardrail, &mut incapable).unwrap();
-        assert_eq!(incapable.judge_alias, "ollama");
-        assert!(
-            incapable
-                .warning
-                .as_deref()
-                .is_some_and(|warning| warning.contains("does not support judge")),
-            "{:?}",
-            incapable.warning
-        );
-
-        let manifest_raw = GUARDRAIL_FILES
-            .iter()
-            .find(|(rel, _)| *rel == "workflows/root/manifest.yaml")
-            .unwrap()
-            .1;
-        let rendered = render_simple("workflows/root/manifest.yaml", manifest_raw, &incapable);
-        assert!(rendered.contains("default: cli-only"), "{rendered}");
-        assert!(rendered.contains("provider: [\"ollama\"]"), "{rendered}");
-
-        incapable.warning = None;
-        let err = resolve_judge_alias(
-            &UserConfig::default(),
-            ProjectTemplate::Router,
-            &mut incapable,
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(err.contains("does not support judge"), "{err}");
     }
 
     #[test]

@@ -26,7 +26,7 @@ cd my-workflows
 
 Other templates include `agent`, `judge`, `router`, `pipeline`, `approval-gate`, `map-reduce`, `diff-watch`, `critic-loop`, `plan-execute-verify`, `best-of-n`, `council`, `guardrail`, `bare`, and `daemon`. `--template daemon` adds a loopback `[daemon]` block.
 
-`--provider` selects the alias written to the workflow. Built-in aliases are `openai`, `openrouter`, `ollama`, `openai-compat`, and `grok`. Any other alias must already exist in the user config. Without `--provider`, `new` reads `[defaults].provider` and falls back to `ollama`. Cloud and CLI providers raise the default template's agent token, step, and timeout ceilings; local `ollama` keeps the smaller template limits. `new` assigns `judge` grants only to a judge-capable provider. `--no-lsp` skips LuaLS typings and schema files, and omits the `#:schema` header from `lazyhand.toml`.
+`--provider` selects the alias written to the workflow. Built-in aliases are `openai`, `openrouter`, `ollama`, `openai-compat`, and `grok`. Any other alias must already exist in the user config. Without `--provider`, `new` reads `[defaults].provider` and falls back to `ollama`. Cloud and CLI providers raise the default template's agent token, step, and timeout ceilings; local `ollama` keeps the smaller template limits. `--no-lsp` skips LuaLS typings and schema files, and omits the `#:schema` header from `lazyhand.toml`.
 
 ## Check, test, and run
 
