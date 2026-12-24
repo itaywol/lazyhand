@@ -45,7 +45,7 @@ Palette commands reuse the same `check`, `test`, `new`, `providers doctor`, and 
 - **↑/↓** selects a workflow while browsing. **Enter** edits inputs or starts a zero-input run.
 - **Tab** and **Shift-Tab** cycle focus. **z** zooms the focused pane. **Esc** restores the split.
 - **[** gives more space to the graph and **]** to activity. **b** overrides sidebar visibility on wide terminals.
-- **v** switches Activity to Run details. **g** switches the graph between steps and detailed nodes. **Space** folds child graphs.
+- **v** switches Activity to Run details. The default Activity view shows messages, results, warnings, failures, passing checks, and approved decisions. Run details adds debug logs, inputs, and lower-level event text. **g** switches the graph between steps and detailed nodes. **Space** folds child graphs.
 - **c** switches between canvas and list when both fit. **+** and **-** change node scale. Pan with **H/J/K/L**.
 - **i** opens the inspector. **h** lists recorded runs. On a daemon catalog, **h** follows an existing run and does not cancel it when you leave.
 - **e** opens source or manifest in `$VISUAL` or `$EDITOR`. **x** selects another workflow to prefill with this workflow's name or path.
@@ -53,6 +53,8 @@ Palette commands reuse the same `check`, `test`, `new`, `providers doctor`, and 
 - **Ctrl-C** cancels a run this session started. On an attached daemon run it stops following and leaves the run running.
 
 When asked for approval, **y** approves once, **a** approves for this run, and **n** denies. Existing grants run silently.
+
+Text answers for `input.ask` and workflow run inputs support multiline editing and bracketed paste. **Enter** inserts a newline, and **Ctrl-S** or **Ctrl-Enter** submits. The prompt shows `Enter newline · Ctrl+S / Ctrl+Enter submit`. Long prompt text and pasted answers wrap and scroll in the dock. Choice, confirm, palette, and setup forms still use **Enter** to submit.
 
 <Tip>
   Open several local and remote workspaces in one session, then use `add workspace` from the palette if you need another catalog without restarting.

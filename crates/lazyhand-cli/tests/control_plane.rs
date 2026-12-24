@@ -110,7 +110,7 @@ def expect(marker, reply):
     os.write(master, reply)
 expect(b'Collect', b'\r')
 if len(sys.argv) > 2:
-    expect(b'Private', b'neverdisplay\r')
+    expect(b'Private', b'neverdisplay\x13')
     expect(b'[o]', b'o')
     expect(b'finished-reading', b'q')
 else:

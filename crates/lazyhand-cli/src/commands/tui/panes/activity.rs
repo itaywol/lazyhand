@@ -15,6 +15,7 @@ pub(in super::super) struct Activity {
 
 enum Entry {
     Message(String),
+    Pass(String),
     Detail(String),
     Result { preview: String, json: String },
     Warn(String),
@@ -78,7 +79,7 @@ impl Activity {
                     _ => format!("Approval · {s}"),
                 };
                 if s == "approved" {
-                    Detail(text)
+                    Pass(text)
                 } else {
                     Message(text)
                 }
@@ -127,6 +128,7 @@ impl Activity {
                     Entry::Detail(_) if !detailed => continue,
                     Entry::Detail(text) => (text, MUTED),
                     Entry::Message(text) => (text, Color::Reset),
+                    Entry::Pass(text) => (text, SUCCESS),
                     Entry::Warn(text) => (text, ATTENTION),
                     Entry::Error(text) => (text, ERROR),
                     Entry::Result { preview, json } => {
@@ -160,7 +162,7 @@ fn check_recorded_line(data: &Value) -> Entry {
     let passed = data["passed"] == true;
     match CheckSeverity::from_event(data["severity"].as_str(), passed) {
         CheckSeverity::Warn => Entry::Warn(format!("!  {name}")),
-        CheckSeverity::Info if passed => Entry::Detail(format!("✓  {name}")),
+        CheckSeverity::Info if passed => Entry::Pass(format!("✓  {name}")),
         CheckSeverity::Info => Entry::Detail(format!("i  {name}")),
         CheckSeverity::Fail => Entry::Error(format!("✗  {name}")),
     }

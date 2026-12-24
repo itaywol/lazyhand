@@ -112,6 +112,7 @@ impl App {
                 Accept if self.inputs.last() => self.start()?,
                 Accept | Next => self.inputs.advance(true),
                 Previous => self.inputs.advance(false),
+                Page(delta) => self.inputs.pages(delta),
                 Edit(edit) => {
                     if let Some(editor) = self.inputs.editor() {
                         editor.edit(edit);

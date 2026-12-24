@@ -110,6 +110,18 @@ modules, and Lua syntax without executing the workflow.
 .TP
 .B tui \fR[[\fIalias\fR=]\fIpath\fR]... [\fB\-\-connect \fR[\fIalias\fR=]\fIurl\fR]...
 Explore workspace workflows, run workflows, and review drafts and traces.
+The default Activity view shows passing checks and approved decisions.
+.B v
+opens run details.
+Text answers for
+.B input.ask
+and workflow run inputs accept multiline paste:
+.B Enter
+inserts a newline, and
+.B Ctrl\-S
+or
+.B Ctrl\-Enter
+submits.
 Ctrl-P or ? opens the command palette, including
 .BR check ,
 .BR test ,

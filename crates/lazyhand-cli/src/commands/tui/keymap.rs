@@ -55,6 +55,7 @@ pub(super) enum Action {
 #[derive(Clone, Copy)]
 pub(super) struct Binding {
     key: KeyCode,
+    modifiers: KeyModifiers,
     pub action: Action,
     pub label: &'static str,
 }
@@ -62,9 +63,12 @@ pub(super) struct Binding {
 impl Binding {
     pub fn shortcut(self) -> String {
         use KeyCode::*;
-        match self.key {
+        let key = match self.key {
             Char('?') if self.action == Action::Commands => "Ctrl+P/?".into(),
             Char(' ') => "Space".into(),
+            Char(c) if self.modifiers.contains(KeyModifiers::CONTROL) => {
+                c.to_ascii_uppercase().to_string()
+            }
             Char(c) => c.to_string(),
             Up => "↑".into(),
             Down => "↓".into(),
@@ -74,12 +78,48 @@ impl Binding {
             PageDown => "PgDn".into(),
             PageUp => "PgUp".into(),
             key => format!("{key:?}"),
+        };
+        if self.modifiers.contains(KeyModifiers::CONTROL) {
+            format!("Ctrl+{key}")
+        } else {
+            key
         }
+    }
+
+    fn matches(self, key: KeyEvent) -> bool {
+        if self.key != key.code {
+            return false;
+        }
+        self.modifiers == key.modifiers
+            || (self.modifiers.is_empty()
+                && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT))
     }
 }
 
 fn bind(key: KeyCode, action: Action, label: &'static str) -> Binding {
-    Binding { key, action, label }
+    Binding {
+        key,
+        modifiers: KeyModifiers::NONE,
+        action,
+        label,
+    }
+}
+
+fn bind_ctrl(key: KeyCode, action: Action, label: &'static str) -> Binding {
+    Binding {
+        key,
+        modifiers: KeyModifiers::CONTROL,
+        action,
+        label,
+    }
+}
+
+fn text_submit(label: &'static str) -> [Binding; 3] {
+    [
+        bind(KeyCode::Enter, Action::Edit(Edit::Type('\n')), "newline"),
+        bind_ctrl(KeyCode::Char('s'), Action::Accept, label),
+        bind_ctrl(KeyCode::Enter, Action::Accept, label),
+    ]
 }
 
 pub(super) fn bindings(app: &App) -> Vec<Binding> {
@@ -136,18 +176,16 @@ pub(super) fn bindings(app: &App) -> Vec<Binding> {
         return keys;
     }
     if app.inputs.editing() {
-        return vec![
-            bind(
-                Enter,
-                Accept,
-                if app.inputs.last() { "run" } else { "next" },
-            ),
+        let mut keys = text_submit(if app.inputs.last() { "run" } else { "next" }).to_vec();
+        keys.extend([
             bind(Tab, Next, "next field"),
             back,
             bind(BackTab, Previous, "previous field"),
             arrows[0],
             arrows[1],
-        ];
+        ]);
+        keys.extend(pages);
+        return keys;
     }
     if let Some(doc) = app.doc() {
         let mut keys = vec![back];
@@ -178,13 +216,17 @@ pub(super) fn bindings(app: &App) -> Vec<Binding> {
 pub(super) fn hints(app: &App) -> Vec<Binding> {
     use Action::*;
     let mut keys = bindings(app);
-    if app.prompt().is_some() || app.picker().is_some() || app.form().is_some() {
+    if app.prompt().is_some()
+        || app.picker().is_some()
+        || app.form().is_some()
+        || app.inputs.editing()
+    {
         return keys;
     }
     if matches!(app.overlay, Some(super::app::Overlay::Node(_))) {
         return keys;
     }
-    if app.doc().is_none() && !app.inputs.editing() {
+    if app.doc().is_none() {
         keys.retain(|key| {
             matches!(
                 key.action,
@@ -223,7 +265,7 @@ fn prompt_bindings(payload: &InteractionPayload) -> Vec<Binding> {
             keys.push(bind(Char('n'), Deny, "deny"));
         }
         InteractionPayload::UserInput { input, .. } => match input.kind {
-            InputKind::Text => keys.push(bind(Enter, Accept, "send")),
+            InputKind::Text => keys.extend(text_submit("submit")),
             InputKind::Choice => {
                 keys.extend([bind(Up, Previous, "previous"), bind(Down, Next, "next")]);
                 keys.push(bind(Enter, Accept, "choose"));
@@ -409,11 +451,11 @@ pub(super) fn resolve(app: &App, key: KeyEvent) -> Option<Action> {
             .any(|b| b.action == Action::Commands)
             .then_some(Action::Commands);
     }
+    if let Some(binding) = keys.iter().copied().find(|b| b.matches(key)) {
+        return Some(binding.action);
+    }
     if !(key.modifiers - KeyModifiers::SHIFT).is_empty() {
         return None;
-    }
-    if let Some(binding) = keys.iter().find(|b| b.key == key.code) {
-        return Some(binding.action);
     }
     let editing = if let Some(prompt) = app.prompt() {
         prompt.accepts_text()
