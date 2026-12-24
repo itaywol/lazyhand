@@ -15,7 +15,7 @@ pub enum ResolverError {
     UnresolvableProgram { program: String, reason: String },
 }
 
-pub const WORKFLOW_URL_PREFIX: &str = "workflow://";
+const WORKFLOW_URL_PREFIX: &str = "workflow://";
 
 #[derive(Debug, Clone)]
 pub struct PathResolver {
@@ -48,10 +48,6 @@ impl PathResolver {
 
     pub fn base_dir(&self) -> &Path {
         &self.base_dir
-    }
-
-    pub fn workflow_dir(&self) -> &Path {
-        &self.workflow_dir
     }
 
     pub fn anchored_path<'a>(&'a self, expanded: &'a str) -> (&'a Path, &'a str) {

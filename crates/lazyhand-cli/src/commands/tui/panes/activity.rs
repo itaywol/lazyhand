@@ -1,3 +1,4 @@
+use lazyhand_runtime::CheckSeverity;
 use lazyhand_telemetry::{EventKind, GraphEvent};
 use ratatui::prelude::*;
 use serde_json::Value;
@@ -156,14 +157,11 @@ impl Activity {
 fn check_recorded_line(data: &Value) -> Entry {
     let name = data["name"].as_str().unwrap_or_default();
     let passed = data["passed"] == true;
-    let severity = data["severity"]
-        .as_str()
-        .unwrap_or(if passed { "info" } else { "fail" });
-    match severity {
-        "warn" => Entry::Warn(format!("!  {name}")),
-        "info" if passed => Entry::Detail(format!("✓  {name}")),
-        "info" => Entry::Detail(format!("i  {name}")),
-        _ => Entry::Error(format!("✗  {name}")),
+    match CheckSeverity::from_event(data["severity"].as_str(), passed) {
+        CheckSeverity::Warn => Entry::Warn(format!("!  {name}")),
+        CheckSeverity::Info if passed => Entry::Detail(format!("✓  {name}")),
+        CheckSeverity::Info => Entry::Detail(format!("i  {name}")),
+        CheckSeverity::Fail => Entry::Error(format!("✗  {name}")),
     }
 }
 

@@ -68,9 +68,14 @@ impl Runtime {
         let events = MemoryEventSink::new();
         trace.add_sink(Arc::new(events.clone()));
         let workspace = Workspace::discover(pkg.root.as_std_path());
-        let resolver =
-            crate::engine::path_resolver_for_run(pkg, workspace.as_ref(), None, HashMap::new())
-                .with_unresolved_programs(true);
+        let resolver = crate::engine::path_resolver_for_run(
+            pkg,
+            workspace.as_ref(),
+            None,
+            None,
+            HashMap::new(),
+        )
+        .with_unresolved_programs(true);
         let mut engine = PolicyEngine::from_effective(
             &effective,
             resolver,

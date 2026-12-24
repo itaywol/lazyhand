@@ -72,6 +72,11 @@ impl CheckSeverity {
         }
     }
 
+    pub fn from_event(raw: Option<&str>, passed: bool) -> Self {
+        raw.and_then(Self::parse)
+            .unwrap_or_else(|| Self::default_for(passed))
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Info => "info",

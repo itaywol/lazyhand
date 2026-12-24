@@ -58,7 +58,8 @@ fn scripted_approval_diagnostics(
 
     let root = pkg.root.as_std_path();
     let workspace = lazyhand_format::Workspace::discover(root);
-    let resolver = engine::path_resolver_for_run(pkg, workspace.as_ref(), None, HashMap::new());
+    let resolver =
+        engine::path_resolver_for_run(pkg, workspace.as_ref(), None, None, HashMap::new());
     let enforcer = Arc::new(HostEnforcer::new(
         &lazyhand_format::LimitsSpec::default(),
         &resolver,

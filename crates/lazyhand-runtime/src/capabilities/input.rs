@@ -126,7 +126,10 @@ async fn ask(lua: &Lua, cx: &CapabilityCx, opts: Options) -> mlua::Result<Table>
         cx.trace.record_event(
             "warn",
             "input.ask requires user input; run interactively on a TTY or in the TUI, set fallback_default = true, or mock the answer in tests. --approve allow answers permission grants only",
-            std::collections::BTreeMap::new(),
+            std::collections::BTreeMap::from([(
+                "input.unavailable".into(),
+                serde_json::json!(true),
+            )]),
         );
     }
     let result = lua.create_table()?;

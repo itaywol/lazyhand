@@ -29,7 +29,7 @@ pub use limits::{
     AccessMode, BoundedEnforcer, EnforcerHandle, FolderRule, HostEnforcer, LimitEnforcer,
     LimitError, narrow_limits,
 };
-pub use resolver::{PathResolver, ResolverError, WORKFLOW_URL_PREFIX, strip_workflow_prefix};
+pub use resolver::{PathResolver, ResolverError, strip_workflow_prefix};
 
 #[cfg(test)]
 mod tests {

@@ -424,6 +424,66 @@ async fn nested_workflow_run_sees_the_workspace() {
 }
 
 #[tokio::test]
+async fn daemon_run_reads_workspace_and_workflow_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let workspace = tmp.path().join("ws");
+    std::fs::create_dir_all(workspace.join("workflows/root")).unwrap();
+    std::fs::write(
+        workspace.join("lazyhand.toml"),
+        "[workspace]\nworkflows = [\"workflows/*\"]\n",
+    )
+    .unwrap();
+    std::fs::write(workspace.join("README.md"), "from-workspace").unwrap();
+    let workflow = workspace.join("workflows/root");
+    std::fs::write(workflow.join("local.txt"), "from-workflow").unwrap();
+    std::fs::write(
+        workflow.join("manifest.yaml"),
+        "schema: lazyhand/1\nname: root\nversion: 0.1.0\nlimits:\n  folders:\n    read: [\"./\", \"workflow://\"]\ngrants:\n  - action: fs.read\n    when: { path_within: [\"./\", \"workflow://\"] }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        workflow.join("workflow.lua"),
+        "function workflow.main()\n  return { workspace = fs.read(\"./README.md\"), local_file = fs.read(\"workflow://local.txt\") }\nend\n",
+    )
+    .unwrap();
+    let server = TestServer::start(bearer_spec(&[("local", workspace.as_path())], "")).await;
+    let started = server
+        .post("/v1/runs", &json!({"workflow": "root", "inputs": {}}))
+        .await;
+    assert_eq!(started.status(), 202);
+    let id = started.json::<Value>().await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        wait_for(|| {
+            let server = &server;
+            let id = id.clone();
+            async move {
+                server
+                    .get(&format!("/v1/runs/{id}"))
+                    .await
+                    .json::<Value>()
+                    .await
+                    .unwrap()["status"]
+                    == "succeeded"
+            }
+        })
+        .await,
+        "daemon workspace path run did not succeed"
+    );
+    let finished: Value = server
+        .get(&format!("/v1/runs/{id}"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(finished["outputs"]["workspace"], "from-workspace");
+    assert_eq!(finished["outputs"]["local_file"], "from-workflow");
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn hot_reload_picks_up_added_and_edited_workflows() {
     let tmp = tempfile::tempdir().unwrap();
     let workspace = tmp.path().join("ws");

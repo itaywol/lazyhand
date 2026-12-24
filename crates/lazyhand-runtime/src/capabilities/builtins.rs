@@ -203,7 +203,7 @@ impl Capability for CheckCapability {
                         None => JsonValue::Null,
                     };
                     let severity = match severity_opt.as_deref() {
-                        None | Some("") => CheckSeverity::default_for(passed),
+                        None => CheckSeverity::default_for(passed),
                         Some(raw) => CheckSeverity::parse(raw).ok_or_else(|| {
                             mlua::Error::runtime(
                                 "check.record severity must be \"info\", \"warn\", or \"fail\"",
