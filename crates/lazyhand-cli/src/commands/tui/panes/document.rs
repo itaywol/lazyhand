@@ -45,6 +45,13 @@ impl Document {
         }
     }
 
+    pub fn output_title(&self) -> Option<&str> {
+        match &self.content {
+            Content::Output { title, .. } => Some(title),
+            Content::Draft(_) | Content::Inspector { .. } => None,
+        }
+    }
+
     pub fn review(&self) -> Option<&Review> {
         match &self.content {
             Content::Draft(review) => Some(review),

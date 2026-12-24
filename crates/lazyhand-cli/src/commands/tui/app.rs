@@ -73,6 +73,9 @@ pub(super) struct App {
     pub key_overrides: std::collections::BTreeMap<String, String>,
     pub pending_text_edit: Option<PendingTextEdit>,
     pub debug_run: bool,
+    pub reopen_review: bool,
+    pub resume_seed: Option<(String, serde_json::Value)>,
+    resume_seed_backup: Option<(String, serde_json::Value)>,
 }
 
 pub(super) enum PendingTextEdit {
@@ -148,11 +151,18 @@ impl App {
             key_overrides: Default::default(),
             pending_text_edit: None,
             debug_run: false,
+            reopen_review: false,
+            resume_seed: None,
+            resume_seed_backup: None,
         };
         app.refresh_hints();
         app.refresh_keys();
         app.debug_run = app.args.debug;
+        let key_notice = app.notice.clone();
         app.select(app.catalog().index);
+        if app.notice.is_empty() && !key_notice.is_empty() {
+            app.notice = key_notice;
+        }
         if focus && app.inputs.has_fields() {
             app.inputs.focus();
         }
@@ -287,12 +297,30 @@ impl App {
         match lazyhand_format::load_effective_config(root) {
             Ok(loaded) => {
                 let mut overrides = std::collections::BTreeMap::new();
+                let mut seen = std::collections::BTreeMap::<String, String>::new();
                 for (action, chord) in loaded.tui_keys {
-                    if super::keymap::valid_override(&action, &chord) {
-                        overrides.insert(action, chord);
-                    } else {
+                    if !super::keymap::valid_override(&action, &chord) {
                         self.notice = format!("Ignoring invalid key override `{action}`");
+                        continue;
                     }
+                    if let Some(other) = seen.get(&chord) {
+                        self.notice = format!(
+                            "Ignoring conflicting key override `{action}` and `{other}` on `{chord}`"
+                        );
+                        overrides.remove(other);
+                        continue;
+                    }
+                    if matches!(
+                        chord.as_str(),
+                        "q" | "r" | "h" | "z" | "Z" | "e" | "d" | "a" | "n"
+                    ) && !matches!(action.as_str(), "quit" | "reload" | "history" | "fold_all")
+                    {
+                        self.notice =
+                            format!("Ignoring conflicting key override `{action}` on `{chord}`");
+                        continue;
+                    }
+                    seen.insert(chord.clone(), action.clone());
+                    overrides.insert(action, chord);
                 }
                 self.key_overrides = overrides;
             }
@@ -333,9 +361,21 @@ impl App {
                     self.notice = "Invalid JSON · press e to edit again".into();
                 }
             },
-            PendingTextEdit::ResumeJson => {
-                self.notice = "Resume payload updated".into();
-            }
+            PendingTextEdit::ResumeJson => match serde_json::from_str(&edited) {
+                Ok(value) => {
+                    if let Some((step, _)) = self.resume_seed.clone() {
+                        self.resume_seed = Some((step, value));
+                        self.resume_seed_backup = self.resume_seed.clone();
+                        self.notice = "Resume payload updated".into();
+                    }
+                }
+                Err(_) => {
+                    if self.resume_seed_backup.is_some() {
+                        self.resume_seed = self.resume_seed_backup.clone();
+                    }
+                    self.notice = "Invalid JSON · previous resume seed kept".into();
+                }
+            },
         }
     }
 
@@ -401,8 +441,13 @@ impl App {
                 .clone();
             catalog.rediscover(&start)?;
         }
+        let key_notice = self.notice.clone();
         self.select_available();
         self.refresh_hints();
+        self.refresh_keys();
+        if self.notice.is_empty() && key_notice.starts_with("Ignoring ") {
+            self.notice = key_notice;
+        }
         Ok(())
     }
 
@@ -694,6 +739,7 @@ impl App {
         self.status = "Running".into();
         let mut args = self.args.clone();
         args.debug = self.debug_run;
+        args.resume_seed = self.resume_seed.clone();
         if let Some(path) = &self.catalog().standalone_trace {
             args.trace = format!("file:{}", path.display());
         }

@@ -677,6 +677,9 @@ pub(crate) fn create_project(
                 crate::setup::schema::ensure_shared_schema_header(&content)
             };
         }
+        if rel.ends_with("manifest.yaml") {
+            content = rewrite_manifest_schema(&content, local_lsp, no_lsp);
+        }
         content = apply_workflow_name(rel, content, &workflow_name);
         planned.push((scaffold_rel(rel, &workflow_name), content));
     }
@@ -1094,6 +1097,32 @@ fn scaffold_rel(rel: &str, name: &str) -> PathBuf {
         PathBuf::from(WORKFLOWS_DIR).join(name).join(rest)
     } else {
         PathBuf::from(rel)
+    }
+}
+
+fn rewrite_manifest_schema(content: &str, local_lsp: bool, no_lsp: bool) -> String {
+    let mut lines = content.lines();
+    let Some(first) = lines.next() else {
+        return content.to_string();
+    };
+    if !first.starts_with("# yaml-language-server:") {
+        return content.to_string();
+    }
+    let rest = lines.collect::<Vec<_>>().join("\n");
+    let body = if content.ends_with('\n') {
+        format!("{rest}\n")
+    } else {
+        rest
+    };
+    if no_lsp && !local_lsp {
+        return body;
+    }
+    if local_lsp {
+        return format!("# yaml-language-server: $schema=../../manifest.schema.json\n{body}");
+    }
+    match lazyhand_format::schema_header_path("manifest.schema.json") {
+        Some(path) => format!("# yaml-language-server: $schema={path}\n{body}"),
+        None => body,
     }
 }
 

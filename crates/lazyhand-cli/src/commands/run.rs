@@ -157,6 +157,9 @@ pub(crate) struct RunArgs {
     /// Map a historic step onto a current step (`historic=current`). Repeatable.
     #[arg(long = "inject", value_name = "FROM=TO")]
     pub(crate) inject: Vec<String>,
+
+    #[arg(skip)]
+    pub(crate) resume_seed: Option<(String, Value)>,
 }
 
 impl RunArgs {
@@ -472,10 +475,12 @@ async fn run_package(
             .iter()
             .map(|raw| lazyhand_runtime::parse_inject(raw).map_err(anyhow::Error::msg))
             .collect::<Result<Vec<_>>>()?;
-        opts.resume = Some(
-            lazyhand_runtime::plan_resume(pkg, &historic, from, &inject)
-                .map_err(anyhow::Error::msg)?,
-        );
+        let mut plan = lazyhand_runtime::plan_resume(pkg, &historic, from, &inject)
+            .map_err(anyhow::Error::msg)?;
+        if let Some((step, value)) = &args.resume_seed {
+            plan.seeds.insert(step.clone(), value.clone());
+        }
+        opts.resume = Some(plan);
     } else if !args.inject.is_empty() || args.from_step.is_some() {
         bail!("--from-step and --inject require --resume");
     }

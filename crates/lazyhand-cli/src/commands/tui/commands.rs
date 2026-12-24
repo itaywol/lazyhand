@@ -230,10 +230,12 @@ impl App {
             .context("not a workspace")?;
         let dir = item.dir.clone();
         self.pending_promote = promote;
-        self.load(move || {
-            Ok(Loaded::Document(Document::draft(drafts::review(
-                &ws, &dir,
-            )?)))
+        self.load(move || match drafts::review(&ws, &dir) {
+            Ok(review) => Ok(Loaded::Document(Document::draft(review))),
+            Err(err) => Ok(Loaded::Document(Document::output(
+                "Draft review",
+                format!("{err:#}\n\nPress e to edit again."),
+            ))),
         });
         Ok(())
     }

@@ -1934,4 +1934,65 @@ fn activity_enter_and_space_toggle_fold() {
         !folded.contains("Original") || folded.contains("▸"),
         "{folded}"
     );
+    send(
+        &mut app,
+        KeyEvent::new(KeyCode::Char('z'), KeyModifiers::SHIFT),
+    );
+    let unfolded = render(&mut app, 120, 24);
+    assert!(unfolded.contains("Original"), "{unfolded}");
+}
+
+#[test]
+fn invalid_key_override_notice_survives_startup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(
+        root.join("lazyhand.toml"),
+        "[workspace]\nworkflows = ['.']\n\n[tui.keys]\nrun = \"not-a-key\"\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("workflows")).unwrap();
+    let app = App::new(Catalog::discover(root).unwrap(), None);
+    assert!(
+        app.notice.contains("Ignoring invalid key override"),
+        "{}",
+        app.notice
+    );
+}
+
+#[test]
+fn conflicting_key_override_notice_survives_startup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(
+        root.join("lazyhand.toml"),
+        "[workspace]\nworkflows = ['.']\n\n[tui.keys]\nrun = \"q\"\n",
+    )
+    .unwrap();
+    let app = App::new(Catalog::discover(root).unwrap(), None);
+    assert!(
+        app.notice.contains("Ignoring conflicting key override"),
+        "{}",
+        app.notice
+    );
+    assert!(!app.key_overrides.contains_key("run"));
+}
+
+#[test]
+fn resume_json_edit_keeps_previous_seed_when_invalid() {
+    let (_tmp, mut app) = fixture();
+    app.resume_seed = Some(("collect".into(), json!({"n": 1})));
+    app.pending_text_edit = Some(app::PendingTextEdit::ResumeJson);
+    app.finish_text_edit(Ok("{\"n\":1}".into()));
+    app.pending_text_edit = Some(app::PendingTextEdit::ResumeJson);
+    app.finish_text_edit(Ok("{bad".into()));
+    assert_eq!(app.resume_seed.as_ref().unwrap().1, json!({"n": 1}));
+    assert!(
+        app.notice.contains("previous resume seed kept"),
+        "{}",
+        app.notice
+    );
+    app.pending_text_edit = Some(app::PendingTextEdit::ResumeJson);
+    app.finish_text_edit(Ok("{\"n\":2}".into()));
+    assert_eq!(app.resume_seed.as_ref().unwrap().1, json!({"n": 2}));
 }

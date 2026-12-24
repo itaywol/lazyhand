@@ -91,12 +91,22 @@ impl Binding {
     }
 
     fn matches(self, key: KeyEvent) -> bool {
-        if self.key != key.code {
+        let code_matches = self.key == key.code
+            || matches!(
+                (self.key, key.code),
+                (KeyCode::Char(bound), KeyCode::Char(got))
+                    if bound.is_ascii_uppercase()
+                        && got == bound.to_ascii_lowercase()
+                        && key.modifiers == KeyModifiers::SHIFT
+            );
+        if !code_matches {
             return false;
         }
         self.modifiers == key.modifiers
             || (self.modifiers.is_empty()
-                && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT))
+                && (key.modifiers.is_empty()
+                    || (key.modifiers == KeyModifiers::SHIFT
+                        && !matches!(self.key, KeyCode::Char(c) if c.is_ascii_lowercase()))))
     }
 }
 
@@ -211,7 +221,7 @@ pub(super) fn bindings(app: &App) -> Vec<Binding> {
     }
     if let Some(doc) = app.doc() {
         let mut keys = vec![back];
-        if doc.review().is_some() {
+        if doc.review().is_some() || doc.output_title() == Some("Draft review") {
             keys.extend([
                 bind(Char('a'), Promote, "approve"),
                 bind(Char('e'), EditFile, "edit draft"),
@@ -495,6 +505,16 @@ fn apply_key_overrides(app: &App, keys: &mut [Binding]) {
         };
         if keys.iter().any(|binding| {
             binding.action != action && binding.key == code && binding.modifiers == modifiers
+        }) {
+            continue;
+        }
+        if keys.iter().any(|binding| {
+            binding.action != action
+                && binding.modifiers == modifiers
+                && matches!(
+                    (binding.key, code),
+                    (KeyCode::Char(left), KeyCode::Char(right)) if left.eq_ignore_ascii_case(&right)
+                )
         }) {
             continue;
         }

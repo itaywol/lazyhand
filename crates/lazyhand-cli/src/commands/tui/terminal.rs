@@ -91,9 +91,12 @@ pub(super) fn run(mut app: App) -> Result<()> {
                 let result = edit(&path);
                 screen = Screen::enter()?;
                 terminal.clear()?;
+                let reopen = app.reopen_review;
                 if let Err(e) = app.reload().and(result) {
                     app.notice = e.to_string();
-                } else if app.pending_promote || app.reviewed.is_some() {
+                }
+                if reopen {
+                    app.reopen_review = false;
                     app.reopen_draft_review();
                 }
             }

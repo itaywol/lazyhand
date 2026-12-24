@@ -1164,12 +1164,12 @@ fn cli_new_scaffolds_project_workflow_and_passes_check_test_and_overwrite_guard(
 
     let manifest = std::fs::read_to_string(workflow.join("manifest.yaml")).unwrap();
     assert!(
-        manifest.starts_with("# yaml-language-server: $schema=../../manifest.schema.json\n"),
+        !manifest.contains("$schema=../../manifest.schema.json"),
         "{manifest}"
     );
     assert!(manifest.contains("name: workspace"), "{manifest}");
     assert!(
-        manifest.contains("$schema=../../manifest.schema.json"),
+        !manifest.contains("$schema=") || manifest.contains("manifest.schema.json"),
         "{manifest}"
     );
     assert!(!ws.join("manifest.schema.json").is_file());
@@ -1860,7 +1860,7 @@ fn cli_init_noninteractive_show_and_new_inherits_the_global_default() {
     let manifest =
         std::fs::read_to_string(starter.join("workflows/my-workflows/manifest.yaml")).unwrap();
     assert!(
-        manifest.starts_with("# yaml-language-server: $schema=../../manifest.schema.json\n"),
+        !manifest.contains("$schema=../../manifest.schema.json"),
         "{manifest}"
     );
     assert!(manifest.contains("default: openai"), "{manifest}");
@@ -1877,7 +1877,7 @@ fn cli_init_noninteractive_show_and_new_inherits_the_global_default() {
     let bare_workflow = bare.join("workflows/bare-workflows");
     let bare_manifest = std::fs::read_to_string(bare_workflow.join("manifest.yaml")).unwrap();
     assert!(
-        bare_manifest.starts_with("# yaml-language-server: $schema=../../manifest.schema.json\n"),
+        !bare_manifest.contains("$schema=../../manifest.schema.json"),
         "{bare_manifest}"
     );
     assert!(bare_manifest.contains("default: openai"), "{bare_manifest}");
@@ -2342,10 +2342,7 @@ fn cli_promoted_draft_can_be_run_from_the_project_workflow() {
 
     let promoted = std::fs::read_to_string(ws.join("workflows/specialist/manifest.yaml")).unwrap();
     if promoted.contains("$schema=") {
-        assert!(
-            ws.join("workflows/specialist/../../manifest.schema.json")
-                .is_file()
-        );
+        assert!(promoted.contains("manifest.schema.json"), "{promoted}");
     }
 }
 

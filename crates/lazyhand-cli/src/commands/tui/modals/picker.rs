@@ -33,6 +33,15 @@ pub(in super::super) enum Menu {
         from_step: String,
         historic: Vec<String>,
         current: Vec<String>,
+        mapped: Vec<(String, String)>,
+    },
+    ResumeTarget {
+        run: Run,
+        from_step: String,
+        historic_step: String,
+        current: Vec<String>,
+        mapped: Vec<(String, String)>,
+        remaining: Vec<String>,
     },
     Drafts {
         promote: bool,
@@ -85,6 +94,7 @@ impl Picker {
             Menu::RunHistory { .. } => 4,
             Menu::ResumeSteps { steps, .. } => steps.len(),
             Menu::ResumeMap { historic, .. } => historic.len(),
+            Menu::ResumeTarget { current, .. } => current.len(),
             Menu::Confirm { .. } => 0,
         };
         match action {
@@ -178,15 +188,24 @@ impl Picker {
             ),
             Menu::ResumeMap {
                 historic,
-                current,
                 from_step,
                 ..
             } => (
-                format!("Map historic steps onto `{from_step}`"),
+                format!("Map historic step for resume at `{from_step}`"),
                 historic
                     .iter()
-                    .zip(current.iter().cycle())
-                    .map(|(from, to)| format!("{from} → {to}"))
+                    .map(|from| format!("Historic · {from}"))
+                    .collect(),
+            ),
+            Menu::ResumeTarget {
+                historic_step,
+                current,
+                ..
+            } => (
+                format!("Map `{historic_step}` onto current step"),
+                current
+                    .iter()
+                    .map(|to| format!("{historic_step} → {to}"))
                     .collect(),
             ),
             Menu::Drafts { promote, drafts } => (

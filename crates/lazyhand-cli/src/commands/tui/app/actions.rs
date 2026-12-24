@@ -121,10 +121,25 @@ impl App {
                 }
                 Accept => return self.choose(picker.menu, picker.choice),
                 EditFile if matches!(picker.menu, Menu::ResumeSteps { .. }) => {
+                    let Menu::ResumeSteps { run, steps, .. } = &picker.menu else {
+                        unreachable!();
+                    };
+                    let step = steps.get(picker.choice).cloned().unwrap_or_default();
+                    let historic = lazyhand_runtime::load_historic_run(&run.path)
+                        .map_err(anyhow::Error::msg)?;
+                    let seed = historic
+                        .outputs
+                        .get(&step)
+                        .cloned()
+                        .unwrap_or(serde_json::Value::Null);
+                    let initial =
+                        serde_json::to_string_pretty(&seed).unwrap_or_else(|_| "null".into());
+                    self.resume_seed = Some((step.clone(), seed));
+                    self.resume_seed_backup = self.resume_seed.clone();
                     self.pending_text_edit = Some(super::PendingTextEdit::ResumeJson);
                     self.overlay = Some(Overlay::Picker(picker));
                     return Ok(Effect::EditText {
-                        initial: "{}".into(),
+                        initial,
                         suffix: ".json",
                     });
                 }
@@ -367,7 +382,10 @@ impl App {
                 } else {
                     item.dir.join("workflow.lua")
                 };
-                self.pending_promote = self.doc().and_then(Document::review).is_some();
+                self.reopen_review = self.doc().and_then(Document::review).is_some()
+                    || self
+                        .doc()
+                        .is_some_and(|doc| doc.output_title() == Some("Draft review"));
                 return Ok(Effect::Edit(path));
             }
             Menu::Actions(items) => {
@@ -431,6 +449,7 @@ impl App {
                         from_step,
                         historic: historic.steps,
                         current,
+                        mapped: Vec::new(),
                     });
                 } else {
                     self.start_resume(run, from_step, Vec::new())?;
@@ -441,14 +460,50 @@ impl App {
                 from_step,
                 historic,
                 current,
+                mapped,
             } => {
-                let inject = historic
-                    .iter()
-                    .zip(current.iter())
-                    .map(|(from, to)| (from.clone(), to.clone()))
-                    .collect();
-                let _ = choice;
-                self.start_resume(run, from_step, inject)?;
+                let historic_step = historic
+                    .get(choice)
+                    .cloned()
+                    .context("historic step selection")?;
+                self.show(Menu::ResumeTarget {
+                    run,
+                    from_step,
+                    historic_step,
+                    current,
+                    mapped,
+                    remaining: historic
+                        .into_iter()
+                        .enumerate()
+                        .filter(|(index, _)| *index != choice)
+                        .map(|(_, step)| step)
+                        .collect(),
+                });
+            }
+            Menu::ResumeTarget {
+                run,
+                from_step,
+                historic_step,
+                current,
+                mut mapped,
+                remaining,
+            } => {
+                let target = current
+                    .get(choice)
+                    .cloned()
+                    .context("current step selection")?;
+                mapped.push((historic_step, target));
+                if remaining.is_empty() {
+                    self.start_resume(run, from_step, mapped)?;
+                } else {
+                    self.show(Menu::ResumeMap {
+                        run,
+                        from_step,
+                        historic: remaining,
+                        current,
+                        mapped,
+                    });
+                }
             }
             Menu::Confirm { promote } => {
                 let ws = self

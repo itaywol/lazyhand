@@ -67,9 +67,7 @@ impl Activity {
     pub fn toggle_all(&mut self) {
         let collapse = self.entries.iter().any(|entry| !entry.collapsed);
         for entry in &mut self.entries {
-            if entry.detail.is_some() {
-                entry.collapsed = collapse;
-            }
+            entry.collapsed = collapse;
         }
     }
 

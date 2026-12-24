@@ -11,6 +11,7 @@ fn isolated(root: &std::path::Path) -> AssertCommand {
     let mut cmd = AssertCommand::new(lazyhand_bin());
     cmd.env("HOME", root.join("home"))
         .env("XDG_CONFIG_HOME", root.join("xdg"))
+        .env("XDG_DATA_HOME", root.join("home/.local/share"))
         .env("LAZYHAND_CONFIG_DIR", root.join("xdg/lazyhand"))
         .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
         .env_remove("PROFILE");
