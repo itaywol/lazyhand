@@ -140,6 +140,12 @@ impl Capability for FsCapability {
                         );
                     }
 
+                    if resolved.is_dir() {
+                        span.set_status(SpanStatus::Error);
+                        return Err(mlua::Error::RuntimeError(format!(
+                            "fs.read(`{path}`) failed: `{path}` is a directory; use fs.list(`{path}`) to list its entries"
+                        )));
+                    }
                     let bytes = tokio::fs::read(&resolved).await.map_err(|e| {
                         span.set_status(SpanStatus::Error);
                         mlua::Error::RuntimeError(format!(

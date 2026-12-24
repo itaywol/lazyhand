@@ -33,6 +33,24 @@ end"#).build();
             json!({"task":"hi","first":"unavailable","second":"answered","value":false})
         );
     }
+    let allowed = AssertCommand::new(BIN)
+        .current_dir(h.root())
+        .args([
+            "run",
+            "--no-tui",
+            "--approve",
+            "allow",
+            "--output",
+            "json",
+            "--input",
+            "task=hi",
+        ])
+        .assert()
+        .success();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&allowed.get_output().stdout).unwrap(),
+        json!({"task":"hi","first":"unavailable","second":"answered","value":false})
+    );
     AssertCommand::new(BIN)
         .current_dir(h.root())
         .args(["run", "--tui"])

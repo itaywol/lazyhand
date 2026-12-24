@@ -447,6 +447,7 @@ fn mock_input(mut answer: JsonValue) -> mlua::Result<(InputStatus, JsonValue)> {
 }
 
 fn resolve_sandbox_path(base: &Path, rel: &str) -> PathBuf {
+    let rel = lazyhand_policy::strip_workflow_prefix(rel).unwrap_or(rel);
     let p = Path::new(rel);
     if p.is_absolute() {
         p.to_path_buf()

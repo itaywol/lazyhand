@@ -63,6 +63,7 @@ pub(crate) struct RunArgs {
     pub(crate) stubs: Option<PathBuf>,
 
     /// Override approvals: `deny`, `allow`, `terminal`, or a script path.
+    /// Applies only to permission grants, not `input.ask`.
     /// When omitted, `[approvals].channel` in `lazyhand.toml` is used (`terminal`, `deny`, or a
     /// script path). With neither, manifest channels apply. `terminal` prompts only when stdin
     /// and stdout are TTYs; otherwise those approvals are denied. A missing or invalid script
@@ -247,7 +248,17 @@ pub(crate) async fn execute(args: RunArgs) -> Result<ExitCode> {
     }
 }
 
-pub(super) struct PlainOutput;
+pub(super) struct PlainOutput {
+    warned_input_unavailable: std::sync::atomic::AtomicBool,
+}
+
+impl Default for PlainOutput {
+    fn default() -> Self {
+        Self {
+            warned_input_unavailable: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
 
 impl EventSink for PlainOutput {
     fn emit(&self, event: &GraphEvent) -> Result<(), TelemetryError> {
@@ -255,6 +266,15 @@ impl EventSink for PlainOutput {
             && let Some(text) = event.data["message"].as_str()
         {
             writeln!(std::io::stdout().lock(), "{text}")?;
+        }
+        if event.event == EventKind::LogEmitted
+            && event.data["fields"]["input.unavailable"] == true
+            && let Some(text) = event.data["message"].as_str()
+            && !self
+                .warned_input_unavailable
+                .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            writeln!(std::io::stderr().lock(), "{text}")?;
         }
         Ok(())
     }
@@ -274,7 +294,7 @@ fn event_run_config(args: &RunArgs, plain: bool) -> Result<EventRunConfig> {
     if plain {
         sinks.push(Arc::new(TtyProgressSink));
         if args.output == RunOutput::Text && target != EventsTarget::Jsonl {
-            sinks.push(Arc::new(PlainOutput));
+            sinks.push(Arc::new(PlainOutput::default()));
         }
     }
     match &target {
@@ -536,7 +556,7 @@ fn write_run_summary(result: &RunResult, to_stderr: bool, output: RunOutput) -> 
         lines.push_str(&format!(
             "  check {}: {}\n",
             c.name,
-            if c.passed { "PASS" } else { "FAIL" }
+            c.severity().summary_label(c.passed)
         ));
     }
     if let Some(error) = &result.error {

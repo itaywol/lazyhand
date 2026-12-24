@@ -262,6 +262,7 @@ impl RunService {
                             run_id: run_id.clone(),
                         })],
                         workspace: Workspace::discover(&entry.dir),
+                        workflow_root_override: Some(snapshot_dir.clone()),
                         ..Default::default()
                     },
                 )

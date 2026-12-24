@@ -102,7 +102,7 @@ Callers can only narrow agent budgets.
 
 Each grant requires `action`. Optional fields: `id`, `when`, `duration` (`once` or `ongoing`, default `ongoing`), `max_uses`.
 
-`when` keys: `program`, `dir`, `path_within`, `host`, `provider`, `secret`, `custom_name`, `target`, `prompt`, `server`, `tool`.
+`when` keys: `program`, `dir`, `path_within`, `host`, `provider`, `secret`, `custom_name`, `target`, `prompt`, `server`, `tool`. Relative `path_within` and `dir` values resolve from the workspace root. Prefix a path with `workflow://` to keep it inside the workflow directory.
 
 ### Approvals
 

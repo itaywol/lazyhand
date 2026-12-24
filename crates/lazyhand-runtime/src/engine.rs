@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -107,6 +107,8 @@ pub struct RunOptions {
     pub companion_channel: Option<Arc<dyn lazyhand_policy::InteractionChannel>>,
     pub test_mocks: Option<Arc<TestMockState>>,
     pub work_base_override: Option<PathBuf>,
+    /// Snapshot or other workflow package root used only for `workflow://` paths.
+    pub workflow_root_override: Option<PathBuf>,
     /// Subscribers for the versioned graph event stream.
     pub event_sinks: Vec<Arc<dyn EventSink>>,
     /// Emit `flow.line`, `flow.call`, and `flow.return` while `main` runs.
@@ -201,10 +203,12 @@ impl Runtime {
             previous: trace.run_id(),
         });
         trace.set_run_id(&run_id);
-        let workspace = opts
-            .workspace
-            .clone()
-            .or_else(|| Workspace::discover(pkg.root.as_std_path()));
+        let workspace = opts.workspace.clone().or_else(|| {
+            opts.workflow_root_override
+                .is_none()
+                .then(|| Workspace::discover(pkg.root.as_std_path()))
+                .flatten()
+        });
         let events = opts.event_memory.clone().unwrap_or_default();
         if opts.event_memory.is_none() {
             trace.add_sink(Arc::new(events.clone()));
@@ -226,11 +230,13 @@ impl Runtime {
         let effective = Arc::new(resolved);
         let trace_id = trace.trace_id().to_string();
 
-        let base_dir = opts
-            .work_base_override
-            .clone()
-            .unwrap_or_else(|| pkg.root.as_std_path().to_path_buf());
-        let mut resolver = PathResolver::new(&base_dir, validated.string_map);
+        let mut resolver = path_resolver_for_run(
+            pkg,
+            workspace.as_ref(),
+            opts.work_base_override.as_deref(),
+            opts.workflow_root_override.as_deref(),
+            validated.string_map,
+        );
         if opts.mode == RunMode::Test || opts.mode == RunMode::DryRun {
             resolver = resolver.with_unresolved_programs(true);
         }
@@ -874,6 +880,27 @@ fn validate_outputs(
         }
     }
     Ok(())
+}
+
+pub(crate) fn path_resolver_for_run(
+    pkg: &WorkflowPackage,
+    workspace: Option<&Workspace>,
+    work_base_override: Option<&Path>,
+    workflow_root_override: Option<&Path>,
+    inputs: HashMap<String, String>,
+) -> PathResolver {
+    let workflow_dir = workflow_root_override
+        .or(work_base_override)
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| pkg.root.as_std_path().to_path_buf());
+    let base_dir = if let Some(base) = work_base_override {
+        base.to_path_buf()
+    } else if let Some(workspace) = workspace {
+        workspace.root.as_std_path().to_path_buf()
+    } else {
+        workflow_dir.clone()
+    };
+    PathResolver::new(base_dir, inputs).with_workflow_dir(workflow_dir)
 }
 
 async fn authorize_disable_strict(

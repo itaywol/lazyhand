@@ -47,11 +47,16 @@ impl FolderRule {
     pub fn compile(raw: &str, resolver: &PathResolver) -> Result<Self, ResolverError> {
         let expanded = resolver.expand_input_ref(raw)?;
         if expanded.contains('*') || expanded.contains('?') || expanded.contains('[') {
-            let abs = if Path::new(&expanded).is_absolute() {
-                expanded
+            let (anchor, path) = resolver.anchored_path(&expanded);
+            let abs = if Path::new(path).is_absolute() {
+                path.to_string()
             } else {
-                let rel = expanded.trim_start_matches("./");
-                resolver.base_dir().join(rel).display().to_string()
+                let rel = path.trim_start_matches("./");
+                if rel.is_empty() {
+                    anchor.display().to_string()
+                } else {
+                    anchor.join(rel).display().to_string()
+                }
             };
             let glob = Glob::new(&abs).map_err(|e| ResolverError::UnresolvablePath {
                 path: raw.to_string(),

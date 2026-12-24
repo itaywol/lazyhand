@@ -1,3 +1,4 @@
+use lazyhand_runtime::CheckSeverity;
 use lazyhand_telemetry::{EventKind, GraphEvent};
 use ratatui::prelude::*;
 use serde_json::Value;
@@ -16,6 +17,7 @@ enum Entry {
     Message(String),
     Detail(String),
     Result { preview: String, json: String },
+    Warn(String),
     Error(String),
 }
 
@@ -66,10 +68,7 @@ impl Activity {
                     json: serde_json::to_string_pretty(&d["outputs"]).unwrap_or_default(),
                 }),
             EventKind::GrantPersisted => Some(Message(format!("Saved grant · {}", d["path"]))),
-            EventKind::CheckRecorded if d["passed"] == true => {
-                Some(Detail(format!("✓  {}", d["name"])))
-            }
-            EventKind::CheckRecorded => Some(Error(format!("✗  {}", d["name"]))),
+            EventKind::CheckRecorded => Some(check_recorded_line(d)),
             EventKind::ApprovalResolved => d["outcome"].as_str().map(|s| {
                 let text = match d["source"].as_str() {
                     Some(source) if !source.is_empty() => {
@@ -127,6 +126,7 @@ impl Activity {
                     Entry::Detail(_) if !detailed => continue,
                     Entry::Detail(text) => (text, MUTED),
                     Entry::Message(text) => (text, Color::Reset),
+                    Entry::Warn(text) => (text, ATTENTION),
                     Entry::Error(text) => (text, ERROR),
                     Entry::Result { preview, json } => {
                         if !lines.is_empty() {
@@ -151,6 +151,17 @@ impl Activity {
             &mut self.summary_scroll
         };
         scroll.draw(frame, area, panel(title, border), lines, anchor);
+    }
+}
+
+fn check_recorded_line(data: &Value) -> Entry {
+    let name = data["name"].as_str().unwrap_or_default();
+    let passed = data["passed"] == true;
+    match CheckSeverity::from_event(data["severity"].as_str(), passed) {
+        CheckSeverity::Warn => Entry::Warn(format!("!  {name}")),
+        CheckSeverity::Info if passed => Entry::Detail(format!("✓  {name}")),
+        CheckSeverity::Info => Entry::Detail(format!("i  {name}")),
+        CheckSeverity::Fail => Entry::Error(format!("✗  {name}")),
     }
 }
 

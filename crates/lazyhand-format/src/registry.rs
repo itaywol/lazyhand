@@ -12,7 +12,7 @@ const DOCS: &[CapabilityDoc] = &[
     doc(
         "fs.read",
         "fs.read(path) -> string",
-        "read a file",
+        "read a file; relative paths use the workspace root, workflow:// is workflow-local; directories must use fs.list",
         Some("fs.read"),
     ),
     doc(
@@ -126,7 +126,7 @@ const DOCS: &[CapabilityDoc] = &[
     doc(
         "input.ask",
         "input.ask({ prompt, type?, options?, default?, fallback_default?, secret?, timeout? }) -> { status, value? }",
-        "ask for text (default), confirm (boolean), or choice (one of options); statuses: answered, cancelled, timeout, unavailable. No grant required. Without a channel only fallback_default=true uses default. Secret answers are masked and redacted. Timeout is seconds or a duration such as '30s'.",
+        "ask for text (default), confirm (boolean), or choice (one of options); statuses: answered, cancelled, timeout, unavailable. No grant required. --approve allow does not answer input.ask. Without an interactive channel, status is unavailable unless fallback_default=true uses default. Secret answers are masked and redacted. Timeout is seconds or a duration such as '30s'.",
         None,
     ),
     doc(
@@ -185,8 +185,8 @@ const DOCS: &[CapabilityDoc] = &[
     ),
     doc(
         "check.record",
-        "check.record(name, passed, details)",
-        "record a check",
+        "check.record(name, passed, details?, severity?)",
+        "record a check; severity is info, warn, or fail (passed defaults to info, failed defaults to fail)",
         None,
     ),
     doc(

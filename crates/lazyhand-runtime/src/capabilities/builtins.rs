@@ -6,7 +6,9 @@ use lazyhand_telemetry::{EventKind, SpanStatus};
 use mlua::{AnyUserData, Lua, LuaSerdeExt, Table, Value as LuaValue};
 use serde_json::{Value as JsonValue, json};
 
-use crate::capabilities::{Capability, CapabilityCx, CheckRecord, SecretHandle, SensitiveValue};
+use crate::capabilities::{
+    Capability, CapabilityCx, CheckRecord, CheckSeverity, SecretHandle, SensitiveValue,
+};
 
 pub(crate) fn register_json(lua: &Lua) -> mlua::Result<()> {
     let null = lua.null();
@@ -189,29 +191,51 @@ impl Capability for CheckCapability {
         tbl.set(
             "record",
             lua.create_function(
-                move |lua, (name, passed, details_opt): (String, bool, Option<LuaValue>)| {
+                move |lua,
+                      (name, passed, details_opt, severity_opt): (
+                    String,
+                    bool,
+                    Option<LuaValue>,
+                    Option<String>,
+                )| {
                     let details = match details_opt {
                         Some(v) => lua.from_value(v)?,
                         None => JsonValue::Null,
+                    };
+                    let severity = match severity_opt.as_deref() {
+                        None => CheckSeverity::default_for(passed),
+                        Some(raw) => CheckSeverity::parse(raw).ok_or_else(|| {
+                            mlua::Error::runtime(
+                                "check.record severity must be \"info\", \"warn\", or \"fail\"",
+                            )
+                        })?,
                     };
                     cx_c.checks.lock().unwrap().push(CheckRecord {
                         name: name.clone(),
                         passed,
                         details: details.clone(),
+                        severity: Some(severity),
                     });
                     cx_c.trace.emit(
                         EventKind::CheckRecorded,
                         json!({
                             "name": name,
                             "passed": passed,
+                            "severity": severity.as_str(),
                         }),
                     );
+                    let level = match severity {
+                        CheckSeverity::Fail => "error",
+                        CheckSeverity::Warn => "warn",
+                        CheckSeverity::Info => "info",
+                    };
                     cx_c.trace.record_event(
-                        if passed { "info" } else { "warn" },
-                        format!("check `{name}`: {}", if passed { "PASS" } else { "FAIL" }),
+                        level,
+                        format!("check `{name}`: {}", severity.summary_label(passed)),
                         BTreeMap::from([
                             ("check.name".into(), json!(name)),
                             ("check.passed".into(), json!(passed)),
+                            ("check.severity".into(), json!(severity.as_str())),
                             ("details".into(), details),
                         ]),
                     );
