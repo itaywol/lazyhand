@@ -29,6 +29,12 @@ impl Editor {
         self.cursor += text.len();
     }
 
+    pub fn replace(&mut self, text: &str) {
+        self.text.clear();
+        self.cursor = 0;
+        self.insert(text);
+    }
+
     pub fn edit(&mut self, edit: Edit) {
         let before = self.text[..self.cursor]
             .char_indices()

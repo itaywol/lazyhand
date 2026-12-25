@@ -8,10 +8,16 @@ use crate::types::{
 };
 
 mod invoke;
+mod launch;
 
 pub use invoke::{
     DEFAULT_GROK_COMMAND, GrokAuth, SCHEMA_FALLBACK_NOTE, extract_json_payload, format_cli_failure,
     json_schema_rejected, probe_auth, prompt_with_schema, resolve_command,
+};
+pub(crate) use launch::{CURSOR_MANAGED_GROK_MODEL, GROK_SYSTEM_PROMPT_MODEL};
+pub use launch::{
+    apply_isolated_env, apply_model_arg, disallowed_tools_for_route, max_turns_reached,
+    prompt_with_system, system_prompt_override_applies, system_prompt_override_rejected,
 };
 
 #[derive(Debug, Clone)]

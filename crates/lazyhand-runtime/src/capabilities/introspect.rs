@@ -151,9 +151,24 @@ fn live_run(cx: &CapabilityCx) -> JsonValue {
         .filter(|event| event.event == EventKind::GrantProposed)
         .map(|event| event.data.clone())
         .collect();
-    let steps: Vec<_> = agent_ends
+    let agent_steps: Vec<_> = agent_ends
         .iter()
         .filter_map(|data| data.get("steps").cloned())
+        .collect();
+    let steps: Vec<_> = spans
+        .iter()
+        .filter(|span| span.name == "lazyhand.step")
+        .map(|span| {
+            json!({
+                "name": span.attributes.get("step.name"),
+                "input": span.attributes.get("step.input"),
+                "output": span.attributes.get("step.output"),
+                "input_overridden": span.attributes.get("step.input_overridden"),
+                "input_original": span.attributes.get("step.input_original"),
+                "input_override": span.attributes.get("step.input_override"),
+                "replayed": span.attributes.get("step.replayed"),
+            })
+        })
         .collect();
     let usage: Vec<_> = agent_ends
         .iter()
@@ -169,6 +184,7 @@ fn live_run(cx: &CapabilityCx) -> JsonValue {
         "events": events,
         "spans": spans,
         "steps": steps,
+        "agent_steps": agent_steps,
         "usage": usage,
         "grants": grants,
         "compacted": compacted,

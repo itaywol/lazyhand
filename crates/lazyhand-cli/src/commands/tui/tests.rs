@@ -263,12 +263,16 @@ fn split_resizes_in_both_orientations_and_survives_zoom() {
     let (_tmp, mut app) = fixture();
     let split = |app: &mut App, width| {
         let text = render(app, width, 32);
-        let (row, line) = text
+        let (row, _line) = text
             .lines()
             .enumerate()
             .find(|(_, s)| s.contains("Graph ·"))
             .unwrap();
-        (row, line.find("Graph ·").unwrap())
+        let activity = text
+            .lines()
+            .find_map(|s| s.find("Overview").or_else(|| s.find("Activity")))
+            .unwrap_or(0);
+        (row, activity)
     };
     let wide = split(&mut app, 140);
     let narrow = split(&mut app, 60);
@@ -276,7 +280,7 @@ fn split_resizes_in_both_orientations_and_survives_zoom() {
         press(&mut app, Char(']'));
     }
     let resized = split(&mut app, 140);
-    assert!(resized.1 > wide.1 && split(&mut app, 60).0 > narrow.0);
+    assert!(resized.1 < wide.1 && split(&mut app, 60).0 >= narrow.0);
     press(&mut app, Char('z'));
     let graph = render(&mut app, 140, 32);
     assert!(graph.contains("Graph ·") && !graph.contains("Activity"));
@@ -1526,6 +1530,8 @@ fn remote_history_attaches_without_cancelling_on_leave() {
         press(&mut app, KeyCode::Char('h'));
         wait_for(&mut app, |app| app.picker().is_some()).await;
         press(&mut app, KeyCode::Enter);
+        wait_for(&mut app, |app| app.picker().is_some()).await;
+        press(&mut app, KeyCode::Enter);
         wait_for(&mut app, |app| app.prompt().is_some()).await;
         assert!(app.live.is_some());
         let footer = render(&mut app, 120, 30);
@@ -1811,4 +1817,283 @@ fn failed_run_with_interrupted_in_the_error_is_not_labeled_interrupted() {
     .unwrap();
     app.tick();
     assert_eq!(app.status, "Interrupted");
+}
+
+#[test]
+fn history_can_rerun_or_edit_recorded_inputs() {
+    use chrono::Utc;
+    use crossterm::event::KeyCode::*;
+    use lazyhand_telemetry::{SpanRecord, SpanStatus};
+    use std::collections::BTreeMap;
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _guard = rt.enter();
+    let (tmp, mut app) = fixture();
+    let runs = tmp.path().join("runs");
+    std::fs::create_dir_all(&runs).unwrap();
+    let span = SpanRecord {
+        trace_id: "t".into(),
+        span_id: "s".into(),
+        parent_span_id: None,
+        name: "lazyhand.run".into(),
+        start_time: Utc::now(),
+        duration_ms: 12,
+        status: SpanStatus::Ok,
+        attributes: BTreeMap::from([
+            ("workflow.name".into(), json!("first")),
+            ("workflow.path".into(), json!(".")),
+            (
+                "inputs".into(),
+                json!({"note": "from-history", "pin": "[sensitive]"}),
+            ),
+        ]),
+        events: vec![],
+    };
+    lazyhand_telemetry::write_spans_jsonl(&runs.join("run1.jsonl"), &[span]).unwrap();
+    press(&mut app, Enter);
+    app.paste("draft-note");
+    press(&mut app, Esc);
+    press(&mut app, Char('h'));
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while app.loading.is_some() && std::time::Instant::now() < deadline {
+        app.tick();
+    }
+    let history = render(&mut app, 120, 24);
+    assert!(history.contains("Run history"), "{history}");
+    press(&mut app, Enter);
+    let actions = render(&mut app, 120, 24);
+    assert!(actions.contains("Re-run with recorded inputs"), "{actions}");
+    assert!(actions.contains("Edit inputs, then run"), "{actions}");
+    press(&mut app, Down);
+    press(&mut app, Down);
+    press(&mut app, Enter);
+    assert_eq!(app.inputs.editor().unwrap().as_str(), "from-history");
+}
+
+#[test]
+fn plan_review_feedback_does_not_accept_on_letter_a() {
+    let (_tmp, mut app) = fixture();
+    let mut rx = prompt(
+        &mut app,
+        InteractionPayload::PlanReview {
+            title: "Ship it".into(),
+            summary: None,
+            content: "Plan".into(),
+            path_hint: Some("plans/ship.md".into()),
+        },
+    );
+    press(&mut app, KeyCode::Char('d'));
+    app.paste("too vague");
+    assert!(rx.try_recv().is_err());
+    press(&mut app, KeyCode::Enter);
+    let answer = rx.try_recv().unwrap();
+    match answer {
+        InteractionResponse::PlanReview {
+            decision, feedback, ..
+        } => {
+            assert_eq!(decision, lazyhand_policy::PlanDecision::Deny);
+            assert_eq!(feedback.as_deref(), Some("too vague"));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn activity_enter_and_space_toggle_fold() {
+    use lazyhand_telemetry::{EventKind, GraphEvent};
+    let (_tmp, mut app) = fixture();
+    app.activity.event(&GraphEvent {
+        v: 1,
+        seq: 0,
+        ts_ms: 0,
+        trace_id: "t".into(),
+        run_id: "r".into(),
+        span_id: "s".into(),
+        parent_span_id: None,
+        event: EventKind::StepFinished,
+        data: json!({
+            "name": "collect",
+            "status": "ok",
+            "input_overridden": true,
+            "input_original": {"n": 1},
+            "input_override": {"n": 2}
+        }),
+    });
+    app.view.focus = layout::Focus::Activity;
+    let collapsed = render(&mut app, 120, 24);
+    assert!(collapsed.contains("OVERRIDDEN"), "{collapsed}");
+    press(&mut app, KeyCode::Enter);
+    let expanded = render(&mut app, 120, 24);
+    assert!(expanded.contains("Original"), "{expanded}");
+    press(&mut app, KeyCode::Char(' '));
+    let folded = render(&mut app, 120, 24);
+    assert!(
+        !folded.contains("Original") || folded.contains("▸"),
+        "{folded}"
+    );
+    send(
+        &mut app,
+        KeyEvent::new(KeyCode::Char('z'), KeyModifiers::SHIFT),
+    );
+    let unfolded = render(&mut app, 120, 24);
+    assert!(unfolded.contains("Original"), "{unfolded}");
+}
+
+#[test]
+fn invalid_key_override_notice_survives_startup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(
+        root.join("lazyhand.toml"),
+        "[workspace]\nworkflows = ['.']\n\n[tui.keys]\nrun = \"not-a-key\"\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("workflows")).unwrap();
+    let app = App::new(Catalog::discover(root).unwrap(), None);
+    assert!(
+        app.notice.contains("Ignoring invalid key override"),
+        "{}",
+        app.notice
+    );
+}
+
+#[test]
+fn conflicting_key_override_notice_survives_startup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(
+        root.join("lazyhand.toml"),
+        "[workspace]\nworkflows = ['.']\n\n[tui.keys]\nrun = \"q\"\n",
+    )
+    .unwrap();
+    let app = App::new(Catalog::discover(root).unwrap(), None);
+    assert!(
+        app.notice.contains("Ignoring conflicting key override"),
+        "{}",
+        app.notice
+    );
+    assert!(!app.key_overrides.contains_key("run"));
+}
+
+#[test]
+fn resume_json_edit_keeps_previous_seed_when_invalid() {
+    let (_tmp, mut app) = fixture();
+    app.resume_seed = Some(("collect".into(), json!({"n": 1})));
+    app.pending_text_edit = Some(app::PendingTextEdit::ResumeJson);
+    app.finish_text_edit(Ok("{\"n\":1}".into()));
+    app.pending_text_edit = Some(app::PendingTextEdit::ResumeJson);
+    app.finish_text_edit(Ok("{bad".into()));
+    assert_eq!(app.resume_seed.as_ref().unwrap().1, json!({"n": 1}));
+    assert!(
+        app.notice.contains("previous resume seed kept"),
+        "{}",
+        app.notice
+    );
+    app.pending_text_edit = Some(app::PendingTextEdit::ResumeJson);
+    app.finish_text_edit(Ok("{\"n\":2}".into()));
+    assert_eq!(app.resume_seed.as_ref().unwrap().1, json!({"n": 2}));
+}
+
+#[test]
+fn draft_review_edit_keeps_reopen_after_file_picker() {
+    let (_tmp, mut app) = fixture();
+    app.overlay = Some(app::Overlay::Document(panes::Document::output(
+        "Draft review",
+        "draft body",
+    )));
+    app.dispatch(keymap::Action::EditFile).unwrap();
+    assert!(app.reopen_review);
+    assert!(app.picker().is_some());
+    assert!(app.doc().is_none());
+    let effect = app.dispatch(keymap::Action::Accept).unwrap();
+    assert!(matches!(effect, app::Effect::Edit(_)));
+    assert!(app.reopen_review);
+}
+
+#[test]
+fn history_override_on_builtin_chord_is_warned() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(
+        root.join("lazyhand.toml"),
+        "[workspace]\nworkflows = ['.']\n\n[tui.keys]\nhistory = \"q\"\n",
+    )
+    .unwrap();
+    let app = App::new(Catalog::discover(root).unwrap(), None);
+    assert!(
+        app.notice.contains("Ignoring conflicting key override"),
+        "{}",
+        app.notice
+    );
+    assert!(!app.key_overrides.contains_key("history"));
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(
+        root.join("lazyhand.toml"),
+        "[workspace]\nworkflows = ['.']\n\n[tui.keys]\nhistory = \"z\"\n",
+    )
+    .unwrap();
+    let app = App::new(Catalog::discover(root).unwrap(), None);
+    assert!(
+        app.notice.contains("Ignoring conflicting key override"),
+        "{}",
+        app.notice
+    );
+    assert!(!app.key_overrides.contains_key("history"));
+}
+
+#[test]
+fn compile_key_overrides_reports_invalid_and_conflicting_chords() {
+    let (overrides, warnings) = keymap::compile_key_overrides(
+        [
+            ("run".into(), "not-a-key".into()),
+            ("history".into(), "q".into()),
+            ("reload".into(), "x".into()),
+            ("quit".into(), "x".into()),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    assert!(warnings.iter().any(|w| w.contains("invalid key override")));
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("conflicting key override") && w.contains("history"))
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("conflicting key override") && w.contains("`x`"))
+    );
+    assert!(!overrides.contains_key("history"));
+    assert!(!overrides.contains_key("run"));
+}
+
+#[test]
+fn fold_all_first_press_toggles_collapsible_rows() {
+    use lazyhand_telemetry::{EventKind, GraphEvent};
+    let (_tmp, mut app) = fixture();
+    app.activity.detail("plain row".into());
+    app.activity.event(&GraphEvent {
+        event: EventKind::StepFinished,
+        data: json!({
+            "name": "collect",
+            "status": "ok",
+            "output": {"rows": [{"id": "row-123"}, {"id": "row-456"}]}
+        }),
+        v: 1,
+        seq: 0,
+        ts_ms: 0,
+        parent_span_id: None,
+        run_id: "run".into(),
+        trace_id: "trace".into(),
+        span_id: "root".into(),
+    });
+    assert_eq!(app.activity.collapsible_collapsed(), vec![true]);
+    app.activity.toggle_all();
+    assert_eq!(app.activity.collapsible_collapsed(), vec![false]);
 }

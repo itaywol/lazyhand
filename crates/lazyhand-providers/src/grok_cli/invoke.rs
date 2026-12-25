@@ -7,6 +7,10 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
+use super::launch::{
+    apply_isolated_env, apply_model_arg, disallowed_tools_for_route, prompt_with_system,
+    system_prompt_override_applies, system_prompt_override_rejected,
+};
 use crate::chat_schema::strip_code_fences;
 use crate::types::Usage;
 
@@ -15,7 +19,6 @@ pub const SCHEMA_FALLBACK_NOTE: &str = "structured output uses --json-schema and
 
 const JUDGE_TIMEOUT: Duration = Duration::from_secs(120);
 const AUTH_TIMEOUT: Duration = Duration::from_secs(5);
-const JUDGE_DISALLOWED_TOOLS: &str = "run_terminal_command,read_file,search_replace,list_dir,grep,kill_command_or_subagent,todo_write,get_command_or_subagent_output,spawn_subagent,scheduler_create,scheduler_delete,scheduler_list,monitor,workflow,enter_plan_mode,exit_plan_mode,ask_user_question,send_feedback,web_fetch,image_gen,image_edit,image_to_video,reference_to_video,write,update_goal";
 
 #[derive(Debug, Clone)]
 pub struct HeadlessReply {
@@ -88,11 +91,15 @@ pub async fn run_structured_prompt(
     cancel: &CancellationToken,
 ) -> Result<HeadlessReply, String> {
     let bin = resolve_command(command)?;
-    match invoke_headless(&bin, model, system, user, Some(schema), cancel).await {
+    let fold = !system_prompt_override_applies(model);
+    match invoke_headless(&bin, model, system, user, Some(schema), cancel, fold).await {
         Ok(reply) => Ok(reply),
+        Err(err) if !fold && system_prompt_override_rejected(&err) => {
+            invoke_headless(&bin, model, system, user, Some(schema), cancel, true).await
+        }
         Err(err) if json_schema_rejected(&err) => {
             let prompted = prompt_with_schema(user, schema);
-            invoke_headless(&bin, model, system, &prompted, None, cancel).await
+            invoke_headless(&bin, model, system, &prompted, None, cancel, fold).await
         }
         Err(err) => Err(err),
     }
@@ -122,19 +129,27 @@ async fn invoke_headless(
     user: &str,
     schema: Option<&Value>,
     cancel: &CancellationToken,
+    fold_system: bool,
 ) -> Result<HeadlessReply, String> {
     let home = IsolatedHome::create()?;
+    let folded;
+    let user_prompt = if fold_system {
+        folded = prompt_with_system(system, user);
+        folded.as_str()
+    } else {
+        user
+    };
     let mut cmd = Command::new(command);
-    cmd.arg("-p")
-        .arg(user)
-        .arg("--system-prompt-override")
-        .arg(system)
-        .arg("--output-format")
+    cmd.arg("-p").arg(user_prompt);
+    if !fold_system {
+        cmd.arg("--system-prompt-override").arg(system);
+    }
+    cmd.arg("--output-format")
         .arg("json")
         .arg("--max-turns")
         .arg("1")
         .arg("--disallowed-tools")
-        .arg(JUDGE_DISALLOWED_TOOLS)
+        .arg(disallowed_tools_for_route(fold_system))
         .arg("--no-subagents")
         .arg("--no-plan")
         .arg("--disable-web-search")
@@ -150,10 +165,8 @@ async fn invoke_headless(
     if let Some(schema) = schema {
         cmd.arg("--json-schema").arg(schema.to_string());
     }
-    if !model.is_empty() && model != "grok" {
-        cmd.arg("-m").arg(model);
-    }
-    apply_headless_env(&mut cmd, home.path());
+    apply_model_arg(&mut cmd, model);
+    apply_isolated_env(&mut cmd, home.path());
 
     let mut child = cmd
         .spawn()
@@ -193,6 +206,9 @@ async fn invoke_headless(
 
     if !status.success() {
         return Err(format_cli_failure(status, &stderr, &stdout));
+    }
+    if !fold_system && system_prompt_override_rejected(&stderr) {
+        return Err(stderr);
     }
     parse_headless_stdout(&stdout).map_err(|err| {
         let detail = first_nonempty(&stderr, &stdout).unwrap_or(err.as_str());
@@ -387,20 +403,6 @@ fn isolate_process_group(cmd: &mut Command) {
     {
         let _ = cmd;
     }
-}
-
-fn apply_headless_env(cmd: &mut Command, grok_home: &Path) {
-    if let Ok(path) = std::env::var("PATH") {
-        cmd.env("PATH", path);
-    }
-    if let Some(home) = std::env::var_os("HOME") {
-        cmd.env("HOME", home);
-    }
-    cmd.env("GROK_HOME", grok_home);
-    cmd.env(
-        "TERM",
-        std::env::var("TERM").unwrap_or_else(|_| "dumb".into()),
-    );
 }
 
 fn first_nonempty<'a>(primary: &'a str, fallback: &'a str) -> Option<&'a str> {

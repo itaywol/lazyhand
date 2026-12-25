@@ -24,6 +24,10 @@ pub(super) enum Effect {
     None,
     Quit,
     Edit(PathBuf),
+    EditText {
+        initial: String,
+        suffix: &'static str,
+    },
 }
 
 pub(super) enum Loaded {
@@ -35,7 +39,7 @@ pub(super) enum Loaded {
 
 pub(super) enum Overlay {
     Prompt(Box<Prompt>),
-    Picker(Picker),
+    Picker(Box<Picker>),
     Form(Form),
     Document(Document),
     Node(super::panes::Viewport),
@@ -63,6 +67,21 @@ pub(super) struct App {
     pub clock: Instant,
     pub reviewed: Option<(PathBuf, Review)>,
     pub pending_promote: bool,
+    pub hints: Vec<lazyhand_providers::ConfigHint>,
+    hint_paths: Vec<PathBuf>,
+    hint_config: Option<lazyhand_providers::UserConfig>,
+    pub key_overrides: std::collections::BTreeMap<String, String>,
+    pub pending_text_edit: Option<PendingTextEdit>,
+    pub debug_run: bool,
+    pub reopen_review: bool,
+    pub resume_seed: Option<(String, serde_json::Value)>,
+    resume_seed_backup: Option<(String, serde_json::Value)>,
+}
+
+pub(super) enum PendingTextEdit {
+    Plan,
+    Debug,
+    ResumeJson,
 }
 
 impl App {
@@ -126,8 +145,24 @@ impl App {
             clock: Instant::now(),
             reviewed: None,
             pending_promote: false,
+            hints: Vec::new(),
+            hint_paths: Vec::new(),
+            hint_config: None,
+            key_overrides: Default::default(),
+            pending_text_edit: None,
+            debug_run: false,
+            reopen_review: false,
+            resume_seed: None,
+            resume_seed_backup: None,
         };
+        app.refresh_hints();
+        app.refresh_keys();
+        app.debug_run = app.args.debug;
+        let key_notice = app.notice.clone();
         app.select(app.catalog().index);
+        if app.notice.is_empty() && !key_notice.is_empty() {
+            app.notice = key_notice;
+        }
         if focus && app.inputs.has_fields() {
             app.inputs.focus();
         }
@@ -249,6 +284,121 @@ impl App {
         }
     }
 
+    pub(super) fn reopen_draft_review(&mut self) {
+        let _ = self.run_command(super::keymap::Action::Review);
+    }
+
+    pub(super) fn refresh_keys(&mut self) {
+        let root = self
+            .catalogs
+            .iter()
+            .find(|catalog| !catalog.is_remote() && !catalog.root.as_os_str().is_empty())
+            .map(|catalog| catalog.root.as_path());
+        match lazyhand_format::load_effective_config(root) {
+            Ok(loaded) => {
+                let (overrides, warnings) = super::keymap::compile_key_overrides(loaded.tui_keys);
+                self.key_overrides = overrides;
+                if let Some(warning) = warnings.last() {
+                    self.notice = warning.clone();
+                }
+            }
+            Err(err) => {
+                self.key_overrides.clear();
+                self.notice = err;
+            }
+        }
+    }
+
+    pub(super) fn finish_text_edit(&mut self, result: anyhow::Result<String>) {
+        let Some(pending) = self.pending_text_edit.take() else {
+            return;
+        };
+        let edited = match result {
+            Ok(text) => text,
+            Err(err) => {
+                self.notice = err.to_string();
+                return;
+            }
+        };
+        match pending {
+            PendingTextEdit::Plan => {
+                if let Some(prompt) = self.prompt_mut() {
+                    prompt.set_plan_content(edited);
+                }
+            }
+            PendingTextEdit::Debug => match serde_json::from_str(&edited) {
+                Ok(value) => {
+                    if let Some(prompt) = self.prompt_mut()
+                        && let Some(answer) = prompt.apply_debug_override(value)
+                        && let Some(Overlay::Prompt(prompt)) = self.overlay.take()
+                    {
+                        let _ = prompt.reply.send(answer);
+                    }
+                }
+                Err(_) => {
+                    self.notice = "Invalid JSON · press e to edit again".into();
+                }
+            },
+            PendingTextEdit::ResumeJson => match serde_json::from_str(&edited) {
+                Ok(value) => {
+                    if let Some((step, _)) = self.resume_seed.clone() {
+                        self.resume_seed = Some((step, value));
+                        self.resume_seed_backup = self.resume_seed.clone();
+                        self.notice = "Resume payload updated".into();
+                    }
+                }
+                Err(_) => {
+                    if self.resume_seed_backup.is_some() {
+                        self.resume_seed = self.resume_seed_backup.clone();
+                    }
+                    self.notice = "Invalid JSON · previous resume seed kept".into();
+                }
+            },
+        }
+    }
+
+    pub(super) fn refresh_hints(&mut self) {
+        let root = self
+            .catalogs
+            .iter()
+            .find(|catalog| !catalog.is_remote() && !catalog.root.as_os_str().is_empty())
+            .map(|catalog| catalog.root.as_path());
+        match lazyhand_providers::UserConfig::load_with_defaults(root) {
+            Ok((cfg, paths)) => {
+                self.hints = lazyhand_providers::collect_config_hints(&cfg);
+                self.hint_paths = paths;
+                self.hint_config = Some(cfg);
+            }
+            Err(_) => {
+                self.hints.clear();
+                self.hint_paths.clear();
+                self.hint_config = None;
+            }
+        }
+    }
+
+    pub(super) fn apply_hint(&mut self) -> Result<()> {
+        let hint = self
+            .hints
+            .iter()
+            .find(|hint| hint.fix.is_some())
+            .cloned()
+            .context("No applicable configuration hint")?;
+        let cfg = self
+            .hint_config
+            .as_ref()
+            .context("Provider config is unavailable")?;
+        let path = lazyhand_providers::apply_hint_fix(cfg, &self.hint_paths, &hint)
+            .map_err(anyhow::Error::msg)?;
+        self.refresh_hints();
+        self.notice = format!(
+            "Applied {} in {}",
+            hint.apply_label().unwrap_or_else(|| hint.id.clone()),
+            path.display()
+        );
+        Ok(())
+    }
+
     pub(super) fn reload(&mut self) -> Result<()> {
         ensure!(
             self.live.is_none(),
@@ -269,7 +419,13 @@ impl App {
                 .clone();
             catalog.rediscover(&start)?;
         }
+        let key_notice = self.notice.clone();
         self.select_available();
+        self.refresh_hints();
+        self.refresh_keys();
+        if self.notice.is_empty() && key_notice.starts_with("Ignoring ") {
+            self.notice = key_notice;
+        }
         Ok(())
     }
 
@@ -357,9 +513,10 @@ impl App {
                             self.overlay = Some(Overlay::Document(doc));
                             if self.pending_promote {
                                 self.pending_promote = false;
-                                self.overlay = Some(Overlay::Picker(Picker::new(Menu::Confirm {
-                                    promote: true,
-                                })));
+                                self.overlay =
+                                    Some(Overlay::Picker(Box::new(Picker::new(Menu::Confirm {
+                                        promote: true,
+                                    }))));
                             }
                         }
                         Ok(Loaded::Runs(runs)) => self.show(Menu::Runs(runs)),
@@ -559,6 +716,8 @@ impl App {
         self.inputs = Inputs::new(&pkg);
         self.status = "Running".into();
         let mut args = self.args.clone();
+        args.debug = self.debug_run;
+        args.resume_seed = self.resume_seed.clone();
         if let Some(path) = &self.catalog().standalone_trace {
             args.trace = format!("file:{}", path.display());
         }
@@ -611,7 +770,7 @@ impl App {
     }
 
     pub(super) fn show(&mut self, menu: Menu) {
-        self.overlay = Some(Overlay::Picker(Picker::new(menu)));
+        self.overlay = Some(Overlay::Picker(Box::new(Picker::new(menu))));
     }
 
     pub(super) fn form(&self) -> Option<&Form> {
@@ -644,7 +803,7 @@ impl App {
 
     pub(super) fn picker(&self) -> Option<&Picker> {
         match &self.overlay {
-            Some(Overlay::Picker(picker)) => Some(picker),
+            Some(Overlay::Picker(picker)) => Some(picker.as_ref()),
             _ => None,
         }
     }

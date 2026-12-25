@@ -363,10 +363,61 @@ function workflow.main(inputs)
   end)
 
   if intent == "build" then
+    --- Brainstorm integrations and the user vision before drafting
+    --- @group Planning
+    local plan = step("brainstorm", function()
+      local spec = introspect.spec()
+      local workspace = introspect.workspace()
+      local policy = introspect.policy()
+      local vision = input.ask {
+        prompt = "What should this workflow do, and which integrations matter?",
+        default = inputs.task,
+        fallback_default = true,
+      }
+      local rounds = 0
+      while rounds < 3 do
+        rounds = rounds + 1
+        local drafted = agent.run("brainstorm", {
+          inputs = {
+            task = tostring(vision.value or inputs.task),
+            spec = json.encode(spec),
+            workspace = json.encode(workspace or {}),
+            providers = json.encode(policy.providers or {}),
+            mcp = json.encode(policy.mcp or {}),
+          },
+          allow = { "introspect.spec", "introspect.workspace" },
+        })
+        if drafted.stop_reason ~= "finished" or type(drafted.artifact) ~= "table" then
+          error("brainstorm stopped without a plan")
+        end
+        local draft = drafted.artifact
+        local review = input.plan {
+          title = draft.title or "Proposed workflow plan",
+          summary = draft.summary,
+          content = draft.content,
+          path_hint = "plans/workflow-plan.md",
+        }
+        if review.decision == "accept" then
+          return review
+        end
+        if not review.feedback or review.feedback == "" then
+          return review
+        end
+        vision = { value = review.feedback, status = "answered" }
+      end
+      return { decision = "deny", content = "", feedback = "plan review rounds exhausted" }
+    end)
+    if plan.decision ~= "accept" then
+      return {
+        result = plan,
+        next_step = "Plan was not accepted. Describe the workflow you want and try again.",
+      }
+    end
+
     --- Draft requested workflow
     --- @group Drafting
     local parent, artifact = step("draft_workflow", function()
-      return evolve_job(inputs.task, nil, nil, nil)
+      return evolve_job(plan.content, nil, nil, nil)
     end)
     return {
       result = artifact,
@@ -437,6 +488,7 @@ function workflow.main(inputs)
     return evolve_job(inputs.task, explored.artifact, drift, {
       run_id = trace.run_id,
       steps = trace.steps,
+      agent_steps = trace.agent_steps,
       usage = trace.usage,
       grants = trace.grants,
     })

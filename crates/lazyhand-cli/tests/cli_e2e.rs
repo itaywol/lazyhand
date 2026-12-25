@@ -298,6 +298,7 @@ fn cli_init_lsp_writes_typings_luarc_and_schema() {
     let tmp = tempfile::tempdir().unwrap();
     AssertCommand::new(lazyhand_bin())
         .arg("init-lsp")
+        .arg("--local")
         .arg(tmp.path())
         .assert()
         .success();
@@ -977,6 +978,11 @@ fn self_evolving_workflow_recovers_only_the_interrupted_pass_writes() {
 local t = require("lazyhand.test")
 local function mock_review()
   t.mock.judge("route", { intent = { value = "build" }, matches = { value = false } })
+  t.mock.agent("brainstorm", { turns = { { content = {
+    title = "Proposed workflow plan",
+    summary = "Draft from the requested task",
+    content = "Plan: build the requested workflow.",
+  } } } })
   t.mock.agent("criteria", { turns = { { content = {
     contract = "Report totals", typical = "Sum two amounts", edge = "No amounts",
   } } } })
@@ -1117,14 +1123,11 @@ fn cli_new_scaffolds_project_workflow_and_passes_check_test_and_overwrite_guard(
     assert!(ws.join("README.md").is_file());
     assert!(ws.join("_drafts").is_dir());
     assert!(ws.join("runs").is_dir());
-    assert!(ws.join("lazyhand.d.lua").is_file());
-    assert!(ws.join(".luarc.json").is_file());
-    assert!(ws.join("manifest.schema.json").is_file());
-    assert!(ws.join("lazyhand.toml.schema.json").is_file());
-    assert!(
-        init_toml.contains("#:schema ./lazyhand.toml.schema.json\n"),
-        "{init_toml}"
-    );
+    assert!(!ws.join("lazyhand.d.lua").is_file());
+    assert!(!ws.join(".luarc.json").is_file());
+    assert!(!ws.join("manifest.schema.json").is_file());
+    assert!(!ws.join("lazyhand.toml.schema.json").is_file());
+    assert!(init_toml.contains("#:schema "), "{init_toml}");
     assert!(!ws.join(".vscode").exists());
 
     AssertCommand::new(lazyhand_bin())
@@ -1161,22 +1164,15 @@ fn cli_new_scaffolds_project_workflow_and_passes_check_test_and_overwrite_guard(
 
     let manifest = std::fs::read_to_string(workflow.join("manifest.yaml")).unwrap();
     assert!(
-        manifest.starts_with("# yaml-language-server: $schema=../../manifest.schema.json\n"),
+        !manifest.contains("$schema=../../manifest.schema.json"),
         "{manifest}"
     );
     assert!(manifest.contains("name: workspace"), "{manifest}");
     assert!(
-        manifest.contains("$schema=../../manifest.schema.json"),
+        !manifest.contains("$schema=") || manifest.contains("manifest.schema.json"),
         "{manifest}"
     );
-    assert!(
-        workflow
-            .join("../../manifest.schema.json")
-            .canonicalize()
-            .unwrap()
-            .ends_with("manifest.schema.json")
-    );
-    assert!(ws.join("manifest.schema.json").is_file());
+    assert!(!ws.join("manifest.schema.json").is_file());
     assert!(manifest.contains("default: ollama"), "{manifest}");
 
     AssertCommand::new(lazyhand_bin())
@@ -1772,8 +1768,11 @@ fn cli_init_noninteractive_show_and_new_inherits_the_global_default() {
     let base = format!("http://127.0.0.1:{port}/v1");
     let secret = "sk-test-secret-value";
 
+    let data = tmp.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
     let output = AssertCommand::new(lazyhand_bin())
         .env("LAZYHAND_CONFIG_DIR", &config)
+        .env("XDG_DATA_HOME", &data)
         .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
         .args([
             "init",
@@ -1815,9 +1814,11 @@ fn cli_init_noninteractive_show_and_new_inherits_the_global_default() {
     assert!(user_toml.contains("provider = \"openai\""), "{user_toml}");
     assert!(user_toml.contains("[providers.openai]"), "{user_toml}");
     assert!(!user_toml.contains(secret), "{user_toml}");
-    assert!(config.join("manifest.schema.json").is_file());
-    assert!(config.join("lazyhand.toml.schema.json").is_file());
-    assert!(config.join("lazyhand.d.lua").is_file());
+    let share = tmp.path().join("data").join("lazyhand");
+    assert!(share.join("schemas/manifest.schema.json").is_file());
+    assert!(share.join("schemas/lazyhand.toml.schema.json").is_file());
+    assert!(share.join("lua/lazyhand.d.lua").is_file());
+    assert!(!config.join("manifest.schema.json").is_file());
     assert!(!config.join("Code").exists());
 
     let shown = AssertCommand::new(lazyhand_bin())
@@ -1859,7 +1860,7 @@ fn cli_init_noninteractive_show_and_new_inherits_the_global_default() {
     let manifest =
         std::fs::read_to_string(starter.join("workflows/my-workflows/manifest.yaml")).unwrap();
     assert!(
-        manifest.starts_with("# yaml-language-server: $schema=../../manifest.schema.json\n"),
+        !manifest.contains("$schema=../../manifest.schema.json"),
         "{manifest}"
     );
     assert!(manifest.contains("default: openai"), "{manifest}");
@@ -1876,7 +1877,7 @@ fn cli_init_noninteractive_show_and_new_inherits_the_global_default() {
     let bare_workflow = bare.join("workflows/bare-workflows");
     let bare_manifest = std::fs::read_to_string(bare_workflow.join("manifest.yaml")).unwrap();
     assert!(
-        bare_manifest.starts_with("# yaml-language-server: $schema=../../manifest.schema.json\n"),
+        !bare_manifest.contains("$schema=../../manifest.schema.json"),
         "{bare_manifest}"
     );
     assert!(bare_manifest.contains("default: openai"), "{bare_manifest}");
@@ -2341,10 +2342,7 @@ fn cli_promoted_draft_can_be_run_from_the_project_workflow() {
 
     let promoted = std::fs::read_to_string(ws.join("workflows/specialist/manifest.yaml")).unwrap();
     if promoted.contains("$schema=") {
-        assert!(
-            ws.join("workflows/specialist/../../manifest.schema.json")
-                .is_file()
-        );
+        assert!(promoted.contains("manifest.schema.json"), "{promoted}");
     }
 }
 

@@ -11,6 +11,7 @@ Default builds print a grouped command tree. `lazyhand <command> --help` lists f
 | --- | --- |
 | `lazyhand init` | Configure the model provider, API key, and editor hints |
 | `lazyhand new [dir]` | Create a project from a built-in template |
+| `lazyhand config [--user \| --workspace]` | Edit user or workspace configuration from the shared form spec |
 | `lazyhand setup` | Install editor support, or report what is already set up |
 | `lazyhand completions [shell]` | Print or install shell completions |
 
@@ -32,7 +33,7 @@ Default builds print a grouped command tree. `lazyhand <command> --help` lists f
 | `lazyhand check [target]` | Validate the package without executing it |
 | `lazyhand repl [dir]` | Interactive Lua REPL in dry-run mode |
 
-`run` flags include `--tui`, `--no-tui`, `--input` / `-i`, `--dry-run`, `--stubs`, `--approve`, `--provider`, `--judge-fixtures`, `--record-judge`, `--trace`, `--output`, `--step`, `--step-lines`, `--no-strict`, `--hot`, `--no-clear`, `--events`, `--events-flow`, `--events-locals`, `--remote`, `--token`, and `--detach`. `--approve allow` answers permission grants only; `input.ask` still needs an interactive channel or `fallback_default = true`. Local and `--remote` runs coerce `--input` with the workflow's declared types, including `KEY=VALUE` and a JSON object.
+`run` flags include `--tui`, `--no-tui`, `--input` / `-i`, `--dry-run`, `--stubs`, `--approve`, `--provider`, `--judge-fixtures`, `--record-judge`, `--trace`, `--output`, `--step`, `--step-lines`, `--debug`, `--resume`, `--from-step`, `--inject`, `--no-strict`, `--hot`, `--no-clear`, `--events`, `--events-flow`, `--events-locals`, `--remote`, `--token`, and `--detach`. `--approve allow` answers permission grants only; `input.ask` still needs an interactive channel or `fallback_default = true`. Local and `--remote` runs coerce `--input` with the workflow's declared types, including `KEY=VALUE` and a JSON object.
 
 `tui` flags: `--connect [ALIAS=]URL` and `--token [ALIAS=]SECRET`. `--token` requires `--connect`.
 
@@ -89,7 +90,7 @@ lazyhand grants apply [dir] --from-events <jsonl> --mode overrides|manifest
 
 | Command | Purpose |
 | --- | --- |
-| `lazyhand providers doctor` | Check configured model providers, including OpenRouter key auth and `grok_cli` install plus login |
+| `lazyhand providers doctor` | Check configured model providers, including OpenRouter key auth, `grok_cli` install plus login, and shared configuration hints |
 | `lazyhand mcp lock [dir]` | Connect to workflow MCP servers and write `mcp.lock.json` |
 
 ## Hidden helper

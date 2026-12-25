@@ -83,8 +83,8 @@ pub(crate) async fn execute(args: InitArgs) -> Result<ExitCode> {
         path = path.display()
     );
 
-    if let Some(dir) = lazyhand_secrets::user_config_dir() {
-        write_editor_files(&dir)?;
+    if let Some(dir) = lazyhand_format::user_share_dir() {
+        init_lsp::write_shared_assets(&dir)?;
         print_editor_hints(&dir);
     }
 
@@ -282,19 +282,11 @@ fn read_key_stdin() -> Result<Secret> {
     Ok(secret)
 }
 
-fn write_editor_files(dir: &std::path::Path) -> Result<()> {
-    std::fs::create_dir_all(dir)?;
-    for (name, content) in init_lsp::user_editor_files()? {
-        std::fs::write(dir.join(name), content)?;
-    }
-    Ok(())
-}
-
 fn print_editor_hints(dir: &std::path::Path) {
     println!("Editor:");
     println!("  Schemas and typings: {}", dir.display());
     println!(
-        "  `lazyhand new` writes manifest.schema.json, lazyhand.toml.schema.json, lazyhand.d.lua, and .luarc.json into the project."
+        "  Shared schemas and typings live in this directory. `lazyhand new` points #:schema here; pass `--local-lsp` for per-repo files."
     );
     println!("  manifest.yaml uses a yaml-language-server modeline. lazyhand.toml uses #:schema.");
     println!("  Shell completions and editor settings are optional and default to no.");

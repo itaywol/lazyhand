@@ -1,6 +1,11 @@
 local t = require("lazyhand.test")
 
 local function mock_evolution(script, verdicts)
+  t.mock.agent("brainstorm", { turns = { { content = {
+    title = "Proposed workflow plan",
+    summary = "Draft from the requested task",
+    content = "# Plan\n\nBuild the requested workflow.",
+  } } } })
   t.mock.agent("criteria", { turns = { { content = {
     contract = "Follow the requested interface",
     typical = "Return a result for a complete input",
@@ -470,10 +475,10 @@ t.test("repairs a semantic failure against the original criteria and reviews new
     local name = span.attributes["prompt.name"]
     local context = span.attributes.context
     order[#order + 1] = name
-    if name ~= "evolve" then
+    if name ~= "evolve" and name ~= "brainstorm" then
       t.expect(#span.attributes.allow):equals(0)
     end
-    if name ~= "criteria" then
+    if name ~= "criteria" and name ~= "brainstorm" then
       t.expect(context.criteria.edge):equals("Do not invent missing facts")
     end
     if name == "acceptance" then
@@ -484,7 +489,7 @@ t.test("repairs a semantic failure against the original criteria and reviews new
       t.expect(context.repair.files["_drafts/report/workflow.lua"]):equals("-- revision 1")
     end
   end
-  t.expect(table.concat(order, ",")):equals("criteria,evolve,acceptance,evolve,acceptance")
+  t.expect(table.concat(order, ",")):equals("brainstorm,criteria,evolve,acceptance,evolve,acceptance")
 end)
 
 t.test("fails visibly when semantic repairs are exhausted", function()

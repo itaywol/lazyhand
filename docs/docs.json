@@ -79,7 +79,7 @@
           },
           {
             "group": "Guides",
-            "pages": ["guides/tui", "guides/nix", "guides/ide-setup"]
+            "pages": ["guides/tui", "guides/plan-review", "guides/resume-and-debug", "guides/nix", "guides/ide-setup"]
           },
           {
             "group": "Reference",

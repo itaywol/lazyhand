@@ -1,5 +1,7 @@
 use super::super::{editor::Editor, next, theme::*};
-use crate::inputs::{parse_cli_inputs, parse_schema_inputs};
+use crate::inputs::parse_cli_inputs;
+#[cfg(feature = "remote")]
+use crate::inputs::parse_schema_inputs;
 use anyhow::{Context, Result, ensure};
 use indexmap::IndexMap;
 use lazyhand_format::{InputSchema, WorkflowPackage};
@@ -158,6 +160,22 @@ impl Inputs {
             .insert(&value);
         self.focus();
         Ok(())
+    }
+
+    pub fn prefill_recorded(&mut self, inputs: &Value) {
+        let Some(fields) = inputs.as_object() else {
+            return;
+        };
+        for (name, value) in fields {
+            if self.meta.get(name).is_some_and(|meta| meta.sensitive) {
+                continue;
+            }
+            if let Some(text) = lazyhand_telemetry::reusable_input_text(value)
+                && let Some(editor) = self.fields.get_mut(name)
+            {
+                editor.replace(&text);
+            }
+        }
     }
 
     pub fn parse(&self, pkg: &WorkflowPackage) -> Result<IndexMap<String, Value>> {

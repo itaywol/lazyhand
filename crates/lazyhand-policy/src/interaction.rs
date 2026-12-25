@@ -70,6 +70,41 @@ pub enum InteractionPayload {
         prompt: String,
         input: InputSpec,
     },
+    PlanReview {
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
+        content: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path_hint: Option<String>,
+    },
+    StepDebug {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input: Option<Value>,
+        prior: Value,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanDecision {
+    Accept,
+    Deny,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum StepDebugAction {
+    Continue,
+    Override {
+        value: Value,
+    },
+    Skip {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<Value>,
+    },
+    Abort,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,7 +153,7 @@ pub enum InputStatus {
     Unavailable,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum InteractionResponse {
     Approval {
@@ -136,6 +171,21 @@ pub enum InteractionResponse {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source: Option<String>,
     },
+    PlanReview {
+        decision: PlanDecision,
+        content: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        feedback: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+    },
+    StepDebug {
+        action: StepDebugAction,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+    },
 }
 
 impl InteractionResponse {
@@ -150,14 +200,20 @@ impl InteractionResponse {
     /// Channel id that answered, if a channel answered.
     pub fn source(&self) -> Option<&str> {
         match self {
-            Self::Approval { source, .. } | Self::UserInput { source, .. } => source.as_deref(),
+            Self::Approval { source, .. }
+            | Self::UserInput { source, .. }
+            | Self::PlanReview { source, .. }
+            | Self::StepDebug { source, .. } => source.as_deref(),
         }
     }
 
     /// Record the answering channel. A source already set by a nested leg wins.
     pub fn set_source(&mut self, id: impl Into<String>) {
         let slot = match self {
-            Self::Approval { source, .. } | Self::UserInput { source, .. } => source,
+            Self::Approval { source, .. }
+            | Self::UserInput { source, .. }
+            | Self::PlanReview { source, .. }
+            | Self::StepDebug { source, .. } => source,
         };
         if slot.is_none() {
             *slot = Some(id.into());
@@ -170,6 +226,7 @@ impl InteractionResponse {
                 matches!(outcome, ApprovalOutcome::Approved | ApprovalOutcome::Denied)
             }
             Self::UserInput { status, .. } => matches!(status, InputStatus::Answered),
+            Self::PlanReview { .. } | Self::StepDebug { .. } => true,
         }
     }
 
@@ -189,6 +246,24 @@ impl InteractionResponse {
             })
         }
     }
+
+    pub fn closed_for(payload: &InteractionPayload, timed_out: bool) -> Self {
+        match payload {
+            InteractionPayload::Approval { .. } => Self::closed(true, timed_out),
+            InteractionPayload::UserInput { .. } => Self::closed(false, timed_out),
+            InteractionPayload::PlanReview { content, .. } => Self::PlanReview {
+                decision: PlanDecision::Deny,
+                content: content.clone(),
+                feedback: None,
+                source: None,
+            },
+            InteractionPayload::StepDebug { .. } => Self::StepDebug {
+                action: StepDebugAction::Abort,
+                note: None,
+                source: None,
+            },
+        }
+    }
 }
 
 pub fn interaction_resolution(response: &InteractionResponse) -> &'static str {
@@ -205,6 +280,16 @@ pub fn interaction_resolution(response: &InteractionResponse) -> &'static str {
             InputStatus::Cancelled => "cancelled",
             InputStatus::Timeout => "expired",
             InputStatus::Unavailable => "unavailable",
+        },
+        InteractionResponse::PlanReview { decision, .. } => match decision {
+            PlanDecision::Accept => "accepted",
+            PlanDecision::Deny => "denied",
+        },
+        InteractionResponse::StepDebug { action, .. } => match action {
+            StepDebugAction::Continue => "continued",
+            StepDebugAction::Override { .. } => "overridden",
+            StepDebugAction::Skip { .. } => "skipped",
+            StepDebugAction::Abort => "aborted",
         },
     }
 }
@@ -300,7 +385,7 @@ pub async fn await_prompt(
     cancel: Option<&CancellationToken>,
 ) -> InteractionResponse {
     let request_id = req.request_id.clone();
-    let approval = matches!(req.payload, InteractionPayload::Approval { .. });
+    let payload = req.payload.clone();
     let stopped = {
         let request = channel.request(req, deadline);
         tokio::pin!(request);
@@ -323,10 +408,12 @@ pub async fn await_prompt(
     };
     let (response, end) = match stopped {
         None => (
-            if approval {
-                InteractionResponse::closed(true, false)
-            } else {
-                InteractionResponse::unanswered(InputStatus::Cancelled)
+            match &payload {
+                InteractionPayload::Approval { .. } => InteractionResponse::closed(true, false),
+                InteractionPayload::UserInput { .. } => {
+                    InteractionResponse::unanswered(InputStatus::Cancelled)
+                }
+                other => InteractionResponse::closed_for(other, false),
             },
             PromptEnd::Cancelled,
         ),
@@ -342,7 +429,7 @@ pub async fn await_prompt(
             (response, end)
         }
         Some(Err(_)) => (
-            InteractionResponse::closed(approval, true),
+            InteractionResponse::closed_for(&payload, true),
             PromptEnd::Expired,
         ),
     };

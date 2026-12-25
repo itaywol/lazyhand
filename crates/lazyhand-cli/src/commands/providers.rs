@@ -3,7 +3,9 @@ use std::process::ExitCode;
 
 use anyhow::Result;
 use clap::{Args, Subcommand};
-use lazyhand_providers::{UserConfig, run_providers_doctor};
+use lazyhand_providers::{
+    UserConfig, collect_config_hints, format_config_hints, run_providers_doctor,
+};
 use lazyhand_secrets::diagnose_onepassword;
 
 use lazyhand_format::onepassword_provider_config;
@@ -77,6 +79,11 @@ pub(crate) async fn doctor_report(cwd: Option<&Path>) -> Result<String> {
         for line in entry.detail.lines() {
             out.push_str(&format!("  detail:   {line}\n"));
         }
+    }
+    let hints = collect_config_hints(&cfg);
+    if !hints.is_empty() {
+        out.push('\n');
+        out.push_str(&format_config_hints(&hints));
     }
     if let Some(extra) = onepassword_doctor_text().await? {
         out.push('\n');

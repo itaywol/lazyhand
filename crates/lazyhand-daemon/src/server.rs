@@ -577,6 +577,16 @@ struct AnswerBody {
     status: Option<InputStatus>,
     #[serde(default)]
     value: Value,
+    #[serde(default)]
+    decision: Option<lazyhand_policy::PlanDecision>,
+    #[serde(default)]
+    content: Option<String>,
+    #[serde(default)]
+    feedback: Option<String>,
+    #[serde(default)]
+    action: Option<lazyhand_policy::StepDebugAction>,
+    #[serde(default)]
+    note: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -591,28 +601,59 @@ fn answer_from_body(
     request: &InteractionRequest,
     body: &AnswerBody,
 ) -> Result<InteractionResponse, ApiError> {
-    let approval = matches!(request.payload, InteractionPayload::Approval { .. });
-    if approval {
-        let outcome = body.outcome.ok_or_else(|| {
-            ApiError::new(
-                StatusCode::BAD_REQUEST,
-                "bad_request",
-                "approval responses require `outcome`",
-            )
-        })?;
-        Ok(InteractionResponse::Approval {
-            outcome,
-            scope: body.scope.unwrap_or_default(),
-            persist: body.persist,
-            source: None,
-        })
-    } else {
-        let status = body.status.unwrap_or(InputStatus::Answered);
-        Ok(InteractionResponse::UserInput {
-            status,
-            value: body.value.clone(),
-            source: None,
-        })
+    match &request.payload {
+        InteractionPayload::Approval { .. } => {
+            let outcome = body.outcome.ok_or_else(|| {
+                ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "bad_request",
+                    "approval responses require `outcome`",
+                )
+            })?;
+            Ok(InteractionResponse::Approval {
+                outcome,
+                scope: body.scope.unwrap_or_default(),
+                persist: body.persist,
+                source: None,
+            })
+        }
+        InteractionPayload::UserInput { .. } => {
+            let status = body.status.unwrap_or(InputStatus::Answered);
+            Ok(InteractionResponse::UserInput {
+                status,
+                value: body.value.clone(),
+                source: None,
+            })
+        }
+        InteractionPayload::PlanReview { content, .. } => {
+            let decision = body.decision.ok_or_else(|| {
+                ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "bad_request",
+                    "plan review responses require `decision`",
+                )
+            })?;
+            Ok(InteractionResponse::PlanReview {
+                decision,
+                content: body.content.clone().unwrap_or_else(|| content.clone()),
+                feedback: body.feedback.clone(),
+                source: None,
+            })
+        }
+        InteractionPayload::StepDebug { .. } => {
+            let action = body.action.clone().ok_or_else(|| {
+                ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "bad_request",
+                    "step debug responses require `action`",
+                )
+            })?;
+            Ok(InteractionResponse::StepDebug {
+                action,
+                note: body.note.clone(),
+                source: None,
+            })
+        }
     }
 }
 

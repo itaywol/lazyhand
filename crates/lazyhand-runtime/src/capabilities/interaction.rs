@@ -98,6 +98,39 @@ impl InteractionChannel for ObservedChannel {
                 data["allow_persist"] = json!(allow_persist);
                 None
             }
+            InteractionPayload::PlanReview {
+                title,
+                summary,
+                content,
+                path_hint,
+            } => {
+                data["kind"] = json!("plan_review");
+                data["title"] = json!(redactor.redact(title));
+                if let Some(summary) = summary {
+                    data["summary"] = json!(redactor.redact(summary));
+                }
+                data["content"] = json!(redactor.redact(content));
+                if let Some(path) = path_hint {
+                    data["path_hint"] = json!(path);
+                }
+                *title = redactor.redact(title);
+                if let Some(summary) = summary {
+                    *summary = redactor.redact(summary);
+                }
+                *content = redactor.redact(content);
+                None
+            }
+            InteractionPayload::StepDebug { name, input, prior } => {
+                data["kind"] = json!("step_debug");
+                data["name"] = json!(name);
+                if let Some(slot) = input {
+                    *slot = redact_json_value(redactor, std::mem::take(slot));
+                    data["input"] = slot.clone();
+                }
+                *prior = redact_json_value(redactor, std::mem::take(prior));
+                data["prior"] = prior.clone();
+                None
+            }
             InteractionPayload::UserInput { prompt, input } => {
                 data["kind"] = json!("user_input");
                 data["prompt"] = json!(prompt);
@@ -160,6 +193,32 @@ impl InteractionChannel for ObservedChannel {
                     source,
                 }
             }
+            (
+                None,
+                InteractionResponse::PlanReview {
+                    decision,
+                    content,
+                    feedback,
+                    source,
+                },
+            ) => InteractionResponse::PlanReview {
+                decision,
+                content,
+                feedback,
+                source,
+            },
+            (
+                None,
+                InteractionResponse::StepDebug {
+                    action,
+                    note,
+                    source,
+                },
+            ) => InteractionResponse::StepDebug {
+                action,
+                note,
+                source,
+            },
             (None, _) => ApprovalDecision::once(ApprovalOutcome::Unavailable).into(),
         };
         let mut response = response;
@@ -266,6 +325,12 @@ impl<'a> Pending<'a> {
                 self.data["status"] = json!(outcome);
             }
             InteractionResponse::UserInput { status, .. } => self.data["status"] = json!(status),
+            InteractionResponse::PlanReview { decision, .. } => {
+                self.data["status"] = json!(decision);
+            }
+            InteractionResponse::StepDebug { action, .. } => {
+                self.data["status"] = json!(action);
+            }
         }
         if response.answered()
             && let Some(source) = response.source()

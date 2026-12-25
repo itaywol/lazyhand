@@ -55,6 +55,43 @@ impl App {
         self.notice.clear();
         match self.overlay.take() {
             Some(Overlay::Prompt(mut prompt)) => {
+                if action == EditFile
+                    && let Some(content) = prompt.plan_content().map(str::to_string)
+                {
+                    self.pending_text_edit = Some(super::PendingTextEdit::Plan);
+                    self.overlay = Some(Overlay::Prompt(prompt));
+                    return Ok(Effect::EditText {
+                        initial: content,
+                        suffix: ".md",
+                    });
+                }
+                if action == EditFile
+                    && let Some(input) = prompt.debug_input_json()
+                {
+                    self.pending_text_edit = Some(super::PendingTextEdit::Debug);
+                    self.overlay = Some(Overlay::Prompt(prompt));
+                    return Ok(Effect::EditText {
+                        initial: input,
+                        suffix: ".json",
+                    });
+                }
+                if action == ApplyHint
+                    && let Some(content) = prompt.plan_content().map(str::to_string)
+                {
+                    let path = prompt
+                        .plan_path_hint()
+                        .map(std::path::PathBuf::from)
+                        .unwrap_or_else(|| std::path::PathBuf::from("plans/plan.md"));
+                    if let Some(parent) = path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    match std::fs::write(&path, content) {
+                        Ok(()) => self.notice = format!("Saved {}", path.display()),
+                        Err(err) => self.notice = err.to_string(),
+                    }
+                    self.overlay = Some(Overlay::Prompt(prompt));
+                    return Ok(Effect::None);
+                }
                 if let Some(answer) = prompt.handle(action) {
                     let _ = prompt.reply.send(answer);
                 } else {
@@ -83,6 +120,29 @@ impl App {
                     return Ok(Effect::None);
                 }
                 Accept => return self.choose(picker.menu, picker.choice),
+                EditFile if matches!(picker.menu, Menu::ResumeSteps { .. }) => {
+                    let Menu::ResumeSteps { run, steps, .. } = &picker.menu else {
+                        unreachable!();
+                    };
+                    let step = steps.get(picker.choice).cloned().unwrap_or_default();
+                    let historic = lazyhand_runtime::load_historic_run(&run.path)
+                        .map_err(anyhow::Error::msg)?;
+                    let seed = historic
+                        .outputs
+                        .get(&step)
+                        .cloned()
+                        .unwrap_or(serde_json::Value::Null);
+                    let initial =
+                        serde_json::to_string_pretty(&seed).unwrap_or_else(|_| "null".into());
+                    self.resume_seed = Some((step.clone(), seed));
+                    self.resume_seed_backup = self.resume_seed.clone();
+                    self.pending_text_edit = Some(super::PendingTextEdit::ResumeJson);
+                    self.overlay = Some(Overlay::Picker(picker));
+                    return Ok(Effect::EditText {
+                        initial,
+                        suffix: ".json",
+                    });
+                }
                 _ => {
                     picker.navigate(action, self.item_count());
                     self.overlay = Some(Overlay::Picker(picker));
@@ -190,7 +250,10 @@ impl App {
             }
             Scale(more) => self.graph.zoom(more),
             Pan(x, y) => self.graph.pan(x, y),
+            Fold if self.view.focus == Focus::Activity => self.activity.toggle_selected(),
             Fold => self.graph.toggle_children(),
+            FoldAll => self.activity.toggle_all(),
+            Line(n) if self.view.focus == Focus::Activity => self.activity.select(n),
             GraphLine(n) if self.graph.canvas() && self.view.focus != Focus::Graph => {
                 self.view.focus = Focus::Graph;
                 self.graph.select(0, n);
@@ -215,7 +278,10 @@ impl App {
             }
             Collapse(collapsed) => self.set_group_collapsed(collapsed),
             Reload => self.reload()?,
-            Check | Test | New | Doctor | AddWorkspace => self.run_command(action)?,
+            Check | Test | New | Doctor | AddWorkspace | Configure | DebugRun => {
+                self.run_command(action)?
+            }
+            ApplyHint => self.apply_hint()?,
             Workspaces | Promote | Discard | EditFile | Target | Review | Inspector | History
             | Run
                 if self.catalog().items.is_empty() =>
@@ -231,7 +297,7 @@ impl App {
             Workspaces => {
                 let mut picker = super::Picker::new(Menu::Workspaces);
                 picker.choice = self.flat_index();
-                self.overlay = Some(Overlay::Picker(picker));
+                self.overlay = Some(Overlay::Picker(Box::new(picker)));
             }
             Promote if self.catalog().selected()?.draft => {
                 if self.reviewed.is_none() && self.doc().and_then(Document::review).is_none() {
@@ -248,7 +314,16 @@ impl App {
             Discard if self.catalog().selected()?.draft => {
                 self.show(Menu::Confirm { promote: false });
             }
-            EditFile => self.show(Menu::Edit),
+            EditFile => {
+                if self.doc().and_then(Document::review).is_some()
+                    || self
+                        .doc()
+                        .is_some_and(|doc| doc.output_title() == Some("Draft review"))
+                {
+                    self.reopen_review = true;
+                }
+                self.show(Menu::Edit);
+            }
             Target => {
                 let other: Vec<_> = (0..self.catalog().items.len())
                     .filter(|i| *i != self.catalog().index)
@@ -356,26 +431,84 @@ impl App {
                 self.inputs.prefill(name, value)?;
             }
             Menu::Runs(runs) => {
-                let run = &runs[choice];
-                #[cfg(feature = "remote")]
-                if let Some(id) = run.remote_id.clone() {
-                    return self.follow_remote(id).map(|()| Effect::None);
+                let run = runs[choice].clone();
+                self.show(Menu::RunHistory { run });
+            }
+            Menu::RunHistory { run } => {
+                self.apply_history_choice(run, choice)?;
+            }
+            Menu::ResumeSteps {
+                run,
+                steps,
+                drifted,
+            } => {
+                let from_step = steps[choice].clone();
+                if drifted {
+                    let pkg = self.catalog().selected()?.load()?;
+                    let historic = lazyhand_runtime::load_historic_run(&run.path)
+                        .map_err(anyhow::Error::msg)?;
+                    let current =
+                        lazyhand_runtime::current_step_names(&pkg).map_err(anyhow::Error::msg)?;
+                    self.show(Menu::ResumeMap {
+                        run,
+                        from_step,
+                        historic: historic.steps,
+                        current,
+                        mapped: Vec::new(),
+                    });
+                } else {
+                    self.start_resume(run, from_step, Vec::new())?;
                 }
-                let events = read_events(&run.path)?;
-                self.graph
-                    .reset(Some(graph::load_graph(&item.load()?, true)?));
-                self.activity = Default::default();
-                self.activity.detail(run.label.clone());
-                self.view.close_details();
-                self.view.replay = true;
-                self.view.focus = Focus::Graph;
-                for event in &events {
-                    self.event(event);
+            }
+            Menu::ResumeMap {
+                run,
+                from_step,
+                historic,
+                current,
+                mapped,
+            } => {
+                let historic_step = historic
+                    .get(choice)
+                    .cloned()
+                    .context("historic step selection")?;
+                self.show(Menu::ResumeTarget {
+                    run,
+                    from_step,
+                    historic_step,
+                    current,
+                    mapped,
+                    remaining: historic
+                        .into_iter()
+                        .enumerate()
+                        .filter(|(index, _)| *index != choice)
+                        .map(|(_, step)| step)
+                        .collect(),
+                });
+            }
+            Menu::ResumeTarget {
+                run,
+                from_step,
+                historic_step,
+                current,
+                mut mapped,
+                remaining,
+            } => {
+                let target = current
+                    .get(choice)
+                    .cloned()
+                    .context("current step selection")?;
+                mapped.push((historic_step, target));
+                if remaining.is_empty() {
+                    self.start_resume(run, from_step, mapped)?;
+                } else {
+                    self.show(Menu::ResumeMap {
+                        run,
+                        from_step,
+                        historic: remaining,
+                        current,
+                        mapped,
+                    });
                 }
-                if let Some(error) = &run.error {
-                    self.activity.error(error.clone());
-                }
-                self.activity.detail(run.summary.clone());
             }
             Menu::Confirm { promote } => {
                 let ws = self
@@ -405,6 +538,77 @@ impl App {
             Menu::Drafts { .. } => unreachable!("drafts are handled first"),
         }
         Ok(Effect::None)
+    }
+
+    fn apply_history_choice(&mut self, run: super::Run, choice: usize) -> Result<()> {
+        if choice == 0 {
+            #[cfg(feature = "remote")]
+            if let Some(id) = run.remote_id.clone() {
+                return self.follow_remote(id);
+            }
+            let item = self.catalog().selected()?;
+            let events = read_events(&run.path)?;
+            self.graph
+                .reset(Some(graph::load_graph(&item.load()?, true)?));
+            self.activity = Default::default();
+            self.activity.detail(run.label.clone());
+            self.view.close_details();
+            self.view.replay = true;
+            self.view.focus = Focus::Graph;
+            for event in &events {
+                self.event(event);
+            }
+            if let Some(error) = &run.error {
+                self.activity.error(error.clone());
+            }
+            self.activity.detail(run.summary.clone());
+            return Ok(());
+        }
+        if let Some(inputs) = &run.inputs {
+            self.inputs.prefill_recorded(inputs);
+        }
+        if choice == 2 {
+            if self.inputs.has_fields() {
+                self.inputs.focus();
+            }
+            self.notice = "Edit inputs, then run".into();
+            return Ok(());
+        }
+        if choice == 3 {
+            let pkg = self.catalog().selected()?.load()?;
+            let historic =
+                lazyhand_runtime::load_historic_run(&run.path).map_err(anyhow::Error::msg)?;
+            let current = lazyhand_runtime::current_step_names(&pkg).map_err(anyhow::Error::msg)?;
+            let drifted = historic.hash.as_deref()
+                != Some(
+                    lazyhand_runtime::current_workflow_hash(&pkg)
+                        .map_err(anyhow::Error::msg)?
+                        .as_str(),
+                )
+                || historic.steps != current;
+            self.show(Menu::ResumeSteps {
+                run,
+                steps: current,
+                drifted,
+            });
+            return Ok(());
+        }
+        self.start()
+    }
+
+    fn start_resume(
+        &mut self,
+        run: super::Run,
+        from_step: String,
+        inject: Vec<(String, String)>,
+    ) -> Result<()> {
+        self.args.resume = Some(run.path.display().to_string());
+        self.args.from_step = Some(from_step);
+        self.args.inject = inject
+            .into_iter()
+            .map(|(from, to)| format!("{from}={to}"))
+            .collect();
+        self.start()
     }
 
     fn choose_draft(&mut self, menu: Menu, choice: usize) -> Result<Effect> {

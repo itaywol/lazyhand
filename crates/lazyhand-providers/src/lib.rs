@@ -3,6 +3,7 @@ mod chat_schema;
 mod config;
 mod doctor;
 mod grok_cli;
+mod hints;
 mod mock;
 mod ollama;
 mod openai_compat;
@@ -25,8 +26,13 @@ pub use config::{
 };
 pub use doctor::{DoctorEntry, run_providers_doctor};
 pub use grok_cli::{
-    DEFAULT_GROK_COMMAND, GrokCliProvider, extract_json_payload, format_cli_failure,
-    json_schema_rejected, prompt_with_schema,
+    DEFAULT_GROK_COMMAND, GrokCliProvider, apply_isolated_env, apply_model_arg,
+    disallowed_tools_for_route, extract_json_payload, format_cli_failure, json_schema_rejected,
+    max_turns_reached, prompt_with_schema, prompt_with_system, system_prompt_override_applies,
+    system_prompt_override_rejected,
+};
+pub use hints::{
+    ConfigHint, HintFix, HintSeverity, apply_hint_fix, collect_config_hints, format_config_hints,
 };
 pub use mock::{
     AgentScriptStep, MockProvider, RecordedFixture, RecordingProvider, fixture_filename,
@@ -382,6 +388,9 @@ reasoning_effort = "none"
             .await;
 
         let tmp = tempfile::tempdir().unwrap();
+        unsafe {
+            std::env::set_var("LAZYHAND_CONFIG_DIR", tmp.path().join("user-config"));
+        }
         std::fs::write(
             tmp.path().join("lazyhand.toml"),
             format!(
@@ -427,6 +436,9 @@ api_key = {{ secret = "OPENAI_KEY" }}
                 .api_key_present,
             Some(true)
         );
+        unsafe {
+            std::env::remove_var("LAZYHAND_CONFIG_DIR");
+        }
     }
 
     #[tokio::test]

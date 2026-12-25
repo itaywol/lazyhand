@@ -140,6 +140,10 @@ pub struct RunOptions {
     pub(crate) timeout_cap: Option<DurationSpec>,
     /// Shared in-memory workflow collector. Nested runs reuse the parent's sink.
     pub(crate) event_memory: Option<MemoryEventSink>,
+    /// Seed completed steps and start live execution at `start_live_at`.
+    pub resume: Option<crate::ResumePlan>,
+    /// Pause before each `step()` for Continue / Override / Skip / Abort.
+    pub debug: bool,
 }
 
 pub type GrantPersistCallback =
@@ -295,6 +299,10 @@ impl Runtime {
                 ("run.id".into(), json!(run_id)),
                 ("run.mode".into(), json!(opts.mode.as_str())),
                 ("config.hash".into(), json!(effective.config_hash)),
+                (
+                    "workflow.hash".into(),
+                    json!(crate::current_workflow_hash(pkg).unwrap_or_default()),
+                ),
                 ("strict_mode".into(), json!(effective.strict)),
                 (
                     "inputs".into(),
@@ -395,6 +403,9 @@ impl Runtime {
             mcp_state: Mutex::new(crate::capabilities::mcp::McpState::default()),
             pending_fault: Mutex::new(None),
             raised_detail: Mutex::new(None),
+            resume: opts.resume.clone(),
+            debug: opts.debug,
+            step_outputs: Mutex::new(BTreeMap::new()),
             protected_roots: {
                 let mut roots = opts.protected_roots.clone();
                 let own = pkg.root.as_std_path().to_path_buf();

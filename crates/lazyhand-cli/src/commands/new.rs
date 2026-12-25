@@ -37,6 +37,10 @@ const SELF_EVOLVING_WORKFLOW_FILES: &[(&str, &str)] = &[
         include_str!("../../templates/self-evolving-workflow/workflows/root/prompts/route.md"),
     ),
     (
+        "workflows/root/prompts/brainstorm.md",
+        include_str!("../../templates/self-evolving-workflow/workflows/root/prompts/brainstorm.md"),
+    ),
+    (
         "workflows/root/prompts/explore.md",
         include_str!("../../templates/self-evolving-workflow/workflows/root/prompts/explore.md"),
     ),
@@ -581,6 +585,14 @@ pub(crate) struct NewArgs {
     #[arg(long)]
     pub(crate) no_lsp: bool,
 
+    /// Write per-repo LuaLS typings and schemas.
+    #[arg(long)]
+    pub(crate) local_lsp: bool,
+
+    /// Prompt for template and provider using the shared form spec.
+    #[arg(long)]
+    pub(crate) interactive: bool,
+
     /// Never prompt.
     #[arg(long)]
     pub(crate) non_interactive: bool,
@@ -615,7 +627,6 @@ impl CreatedProject {
     }
 }
 
-#[cfg(feature = "tui")]
 pub(crate) fn parse_template(name: &str) -> Result<ProjectTemplate> {
     ProjectTemplate::from_str(name, true).map_err(|_| {
         anyhow::anyhow!(
@@ -643,6 +654,7 @@ pub(crate) fn create_project(
     provider: Option<&str>,
     force: bool,
     no_lsp: bool,
+    local_lsp: bool,
 ) -> Result<CreatedProject> {
     let global = UserConfig::load_global().map_err(anyhow::Error::msg)?;
     let scaffold = scaffold_from(&global, provider)?;
@@ -653,20 +665,34 @@ pub(crate) fn create_project(
     let workflow_rel = PathBuf::from(WORKFLOWS_DIR).join(&workflow_name);
 
     let mut planned = Vec::new();
+    if !no_lsp
+        && !local_lsp
+        && let Some(dir) = lazyhand_format::user_share_dir()
+        && !dir.is_dir()
+    {
+        let _ = std::fs::create_dir_all(dir.join("lua"));
+        let _ = std::fs::create_dir_all(dir.join("schemas"));
+        let _ = init_lsp::write_shared_assets(&dir);
+    }
     let sources = template_files(template);
     for &(rel, raw) in sources {
         let mut content = render_file(template, rel, raw, &scaffold);
         if rel == "lazyhand.toml" {
-            content = if no_lsp {
+            content = if no_lsp && !local_lsp {
                 crate::setup::schema::omit_schema_header(&content)
-            } else {
+            } else if local_lsp {
                 crate::setup::schema::ensure_schema_header(&content)
+            } else {
+                crate::setup::schema::ensure_shared_schema_header(&content)
             };
+        }
+        if rel.ends_with("manifest.yaml") {
+            content = rewrite_manifest_schema(&content, local_lsp, no_lsp);
         }
         content = apply_workflow_name(rel, content, &workflow_name);
         planned.push((scaffold_rel(rel, &workflow_name), content));
     }
-    if !no_lsp {
+    if local_lsp {
         for (name, content) in init_lsp::lsp_files()? {
             planned.push((PathBuf::from(name), content));
         }
@@ -719,13 +745,33 @@ pub(crate) fn create_project(
 }
 
 pub(crate) async fn execute(args: NewArgs) -> Result<ExitCode> {
-    let template = choose_template(args.template, prompts_enabled(args.non_interactive))?;
+    let mut template = args.template;
+    if args.interactive && !args.non_interactive {
+        let spec = lazyhand_format::manifest_form_spec();
+        for field in spec.fields {
+            print!("{} [{}]: ", field.label, field.default.unwrap_or(""));
+            std::io::Write::flush(&mut std::io::stdout())?;
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line)?;
+            let value = if line.trim().is_empty() {
+                field.default.unwrap_or("").to_string()
+            } else {
+                line.trim().to_string()
+            };
+            lazyhand_format::validate_form_value(field, &value).map_err(anyhow::Error::msg)?;
+            if field.id == "template" && !value.is_empty() {
+                template = Some(parse_template(&value)?);
+            }
+        }
+    }
+    let template = choose_template(template, prompts_enabled(args.non_interactive))?;
     let created = create_project(
         &args.dir,
         template,
         args.provider.as_deref(),
         args.force,
         args.no_lsp,
+        args.local_lsp,
     )?;
     print!("{}", created.summary());
 
@@ -1051,6 +1097,32 @@ fn scaffold_rel(rel: &str, name: &str) -> PathBuf {
         PathBuf::from(WORKFLOWS_DIR).join(name).join(rest)
     } else {
         PathBuf::from(rel)
+    }
+}
+
+fn rewrite_manifest_schema(content: &str, local_lsp: bool, no_lsp: bool) -> String {
+    let mut lines = content.lines();
+    let Some(first) = lines.next() else {
+        return content.to_string();
+    };
+    if !first.starts_with("# yaml-language-server:") {
+        return content.to_string();
+    }
+    let rest = lines.collect::<Vec<_>>().join("\n");
+    let body = if content.ends_with('\n') {
+        format!("{rest}\n")
+    } else {
+        rest
+    };
+    if no_lsp && !local_lsp {
+        return body;
+    }
+    if local_lsp {
+        return format!("# yaml-language-server: $schema=../../manifest.schema.json\n{body}");
+    }
+    match lazyhand_format::schema_header_path("manifest.schema.json") {
+        Some(path) => format!("# yaml-language-server: $schema={path}\n{body}"),
+        None => body,
     }
 }
 
@@ -1404,5 +1476,38 @@ mod tests {
         let err = sanitize_workflow_name("!!!").unwrap_err().to_string();
         assert!(err.contains("cannot derive a valid workflow name"), "{err}");
         assert!(err.contains("!!!"), "{err}");
+    }
+
+    #[test]
+    fn first_new_points_manifest_at_shared_schema() {
+        let data = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("demo-app");
+        let old_data = std::env::var_os("XDG_DATA_HOME");
+        let old_share = std::env::var_os("LAZYHAND_SHARE_DIR");
+        unsafe {
+            std::env::set_var("XDG_DATA_HOME", data.path());
+            std::env::remove_var("LAZYHAND_SHARE_DIR");
+        }
+        let result = create_project(&project, ProjectTemplate::Agent, None, false, false, false);
+        unsafe {
+            match old_data {
+                Some(value) => std::env::set_var("XDG_DATA_HOME", value),
+                None => std::env::remove_var("XDG_DATA_HOME"),
+            }
+            match old_share {
+                Some(value) => std::env::set_var("LAZYHAND_SHARE_DIR", value),
+                None => std::env::remove_var("LAZYHAND_SHARE_DIR"),
+            }
+        }
+        result.unwrap();
+        let manifest =
+            std::fs::read_to_string(project.join("workflows/demo-app/manifest.yaml")).unwrap();
+        let schema = data.path().join("lazyhand/schemas/manifest.schema.json");
+        assert!(
+            manifest.contains(&format!("$schema={}", schema.display())),
+            "{manifest}"
+        );
+        assert!(schema.is_file());
     }
 }

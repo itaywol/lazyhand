@@ -54,7 +54,9 @@ impl ApprovalHub {
             };
             match (&existing.request.payload, &response) {
                 (InteractionPayload::Approval { .. }, InteractionResponse::Approval { .. })
-                | (InteractionPayload::UserInput { .. }, InteractionResponse::UserInput { .. }) => {
+                | (InteractionPayload::UserInput { .. }, InteractionResponse::UserInput { .. })
+                | (InteractionPayload::PlanReview { .. }, InteractionResponse::PlanReview { .. })
+                | (InteractionPayload::StepDebug { .. }, InteractionResponse::StepDebug { .. }) => {
                 }
                 _ => {
                     return Err(
@@ -89,10 +91,10 @@ impl ApprovalHub {
             std::mem::take(&mut *pending)
         };
         for (_, pending) in pending {
-            let approval = matches!(pending.request.payload, InteractionPayload::Approval { .. });
-            let _ = pending
-                .tx
-                .send(InteractionResponse::closed(approval, false));
+            let _ = pending.tx.send(InteractionResponse::closed_for(
+                &pending.request.payload,
+                false,
+            ));
         }
     }
 }
@@ -112,7 +114,7 @@ impl InteractionChannel for ApprovalHub {
     }
 
     async fn request(&self, req: InteractionRequest, _deadline: Duration) -> InteractionResponse {
-        let approval = matches!(req.payload, InteractionPayload::Approval { .. });
+        let payload = req.payload.clone();
         self.in_flight.fetch_add(1, Ordering::SeqCst);
         let _leave = InFlight(self);
         let (tx, rx) = oneshot::channel();
@@ -120,7 +122,7 @@ impl InteractionChannel for ApprovalHub {
         {
             let mut pending = self.pending.lock().unwrap_or_else(|err| err.into_inner());
             if self.closed.load(Ordering::SeqCst) {
-                return InteractionResponse::closed(approval, false);
+                return InteractionResponse::closed_for(&payload, false);
             }
             pending.insert(id.clone(), Pending { request: req, tx });
         }
@@ -130,7 +132,7 @@ impl InteractionChannel for ApprovalHub {
         };
         match rx.await {
             Ok(response) => response,
-            Err(_) => InteractionResponse::closed(approval, false),
+            Err(_) => InteractionResponse::closed_for(&payload, false),
         }
     }
 

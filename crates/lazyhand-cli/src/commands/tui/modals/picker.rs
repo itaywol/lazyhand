@@ -15,10 +15,41 @@ pub(in super::super) enum Menu {
     Workspaces,
     Edit,
     Actions(Vec<usize>),
-    Inputs { runner: usize, names: Vec<String> },
+    Inputs {
+        runner: usize,
+        names: Vec<String>,
+    },
     Runs(Vec<Run>),
-    Drafts { promote: bool, drafts: Vec<usize> },
-    Confirm { promote: bool },
+    RunHistory {
+        run: Run,
+    },
+    ResumeSteps {
+        run: Run,
+        steps: Vec<String>,
+        drifted: bool,
+    },
+    ResumeMap {
+        run: Run,
+        from_step: String,
+        historic: Vec<String>,
+        current: Vec<String>,
+        mapped: Vec<(String, String)>,
+    },
+    ResumeTarget {
+        run: Run,
+        from_step: String,
+        historic_step: String,
+        current: Vec<String>,
+        mapped: Vec<(String, String)>,
+        remaining: Vec<String>,
+    },
+    Drafts {
+        promote: bool,
+        drafts: Vec<usize>,
+    },
+    Confirm {
+        promote: bool,
+    },
 }
 
 pub(in super::super) struct Picker {
@@ -60,6 +91,10 @@ impl Picker {
             Menu::Actions(items) | Menu::Drafts { drafts: items, .. } => items.len(),
             Menu::Inputs { names, .. } => names.len(),
             Menu::Runs(runs) => runs.len(),
+            Menu::RunHistory { .. } => 4,
+            Menu::ResumeSteps { steps, .. } => steps.len(),
+            Menu::ResumeMap { historic, .. } => historic.len(),
+            Menu::ResumeTarget { current, .. } => current.len(),
             Menu::Confirm { .. } => 0,
         };
         match action {
@@ -131,8 +166,47 @@ impl Picker {
                 names.iter().map(|s| format!("Target input: {s}")).collect(),
             ),
             Menu::Runs(runs) => (
-                "Replay a run".into(),
+                "Run history".into(),
                 runs.iter().map(|r| r.label.clone()).collect(),
+            ),
+            Menu::RunHistory { run } => (
+                run.label.clone(),
+                vec![
+                    "Replay this run".into(),
+                    "Re-run with recorded inputs".into(),
+                    "Edit inputs, then run".into(),
+                    "Resume from step...".into(),
+                ],
+            ),
+            Menu::ResumeSteps { steps, drifted, .. } => (
+                if *drifted {
+                    "Resume from step · workflow drifted".into()
+                } else {
+                    "Resume from step".into()
+                },
+                steps.clone(),
+            ),
+            Menu::ResumeMap {
+                historic,
+                from_step,
+                ..
+            } => (
+                format!("Map historic step for resume at `{from_step}`"),
+                historic
+                    .iter()
+                    .map(|from| format!("Historic · {from}"))
+                    .collect(),
+            ),
+            Menu::ResumeTarget {
+                historic_step,
+                current,
+                ..
+            } => (
+                format!("Map `{historic_step}` onto current step"),
+                current
+                    .iter()
+                    .map(|to| format!("{historic_step} → {to}"))
+                    .collect(),
             ),
             Menu::Drafts { promote, drafts } => (
                 if *promote {

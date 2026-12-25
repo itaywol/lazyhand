@@ -49,7 +49,11 @@ pub(super) enum Action {
     New,
     Doctor,
     AddWorkspace,
+    ApplyHint,
     Cycle(bool),
+    FoldAll,
+    DebugRun,
+    Configure,
 }
 
 #[derive(Clone, Copy)]
@@ -87,12 +91,22 @@ impl Binding {
     }
 
     fn matches(self, key: KeyEvent) -> bool {
-        if self.key != key.code {
+        let code_matches = self.key == key.code
+            || matches!(
+                (self.key, key.code),
+                (KeyCode::Char(bound), KeyCode::Char(got))
+                    if bound.is_ascii_uppercase()
+                        && got == bound.to_ascii_lowercase()
+                        && key.modifiers == KeyModifiers::SHIFT
+            );
+        if !code_matches {
             return false;
         }
         self.modifiers == key.modifiers
             || (self.modifiers.is_empty()
-                && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT))
+                && (key.modifiers.is_empty()
+                    || (key.modifiers == KeyModifiers::SHIFT
+                        && !matches!(self.key, KeyCode::Char(c) if c.is_ascii_lowercase()))))
     }
 }
 
@@ -114,11 +128,17 @@ fn bind_ctrl(key: KeyCode, action: Action, label: &'static str) -> Binding {
     }
 }
 
-fn text_submit(label: &'static str) -> [Binding; 3] {
+fn text_submit(label: &'static str) -> [Binding; 4] {
     [
         bind(KeyCode::Enter, Action::Edit(Edit::Type('\n')), "newline"),
         bind_ctrl(KeyCode::Char('s'), Action::Accept, label),
         bind_ctrl(KeyCode::Enter, Action::Accept, label),
+        Binding {
+            key: KeyCode::Enter,
+            modifiers: KeyModifiers::ALT,
+            action: Action::Accept,
+            label,
+        },
     ]
 }
 
@@ -135,8 +155,17 @@ pub(super) fn bindings(app: &App) -> Vec<Binding> {
         return vec![];
     }
     if let Some(prompt) = app.prompt() {
-        let mut keys = prompt_bindings(prompt.payload());
-        keys.push(bind(Esc, Back, "cancel"));
+        let mut keys = if prompt.collecting_feedback() {
+            vec![
+                bind(KeyCode::Enter, Accept, "deny"),
+                bind(Esc, Back, "cancel feedback"),
+            ]
+        } else {
+            prompt_bindings(prompt.payload())
+        };
+        if !prompt.collecting_feedback() {
+            keys.push(bind(Esc, Back, "cancel"));
+        }
         keys.extend(pages);
         return keys;
     }
@@ -173,6 +202,9 @@ pub(super) fn bindings(app: &App) -> Vec<Binding> {
         }
         let mut keys = arrows.to_vec();
         keys.extend([bind(Enter, Accept, "choose"), back]);
+        if matches!(picker.menu, Menu::ResumeSteps { .. }) {
+            keys.push(bind(Char('e'), EditFile, "edit resume JSON"));
+        }
         return keys;
     }
     if app.inputs.editing() {
@@ -189,9 +221,10 @@ pub(super) fn bindings(app: &App) -> Vec<Binding> {
     }
     if let Some(doc) = app.doc() {
         let mut keys = vec![back];
-        if doc.review().is_some() {
+        if doc.review().is_some() || doc.output_title() == Some("Draft review") {
             keys.extend([
                 bind(Char('a'), Promote, "approve"),
+                bind(Char('e'), EditFile, "edit draft"),
                 bind(Char('n'), Discard, "discard"),
             ]);
         } else {
@@ -264,6 +297,22 @@ fn prompt_bindings(payload: &InteractionPayload) -> Vec<Binding> {
             }
             keys.push(bind(Char('n'), Deny, "deny"));
         }
+        InteractionPayload::PlanReview { .. } => {
+            keys.push(bind(
+                Char('a'),
+                Approve(ApprovalScope::Once, None),
+                "accept",
+            ));
+            keys.push(bind(Char('e'), EditFile, "edit"));
+            keys.push(bind(Char('s'), ApplyHint, "save"));
+            keys.push(bind(Char('d'), Deny, "deny"));
+        }
+        InteractionPayload::StepDebug { .. } => {
+            keys.push(bind(Char('c'), Accept, "continue"));
+            keys.push(bind(Char('e'), EditFile, "edit input"));
+            keys.push(bind(Char('s'), Deny, "skip"));
+            keys.push(bind(Char('a'), Back, "abort"));
+        }
         InteractionPayload::UserInput { input, .. } => match input.kind {
             InputKind::Text => keys.extend(text_submit("submit")),
             InputKind::Choice => {
@@ -302,8 +351,11 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
     }
     if canvas {
         keys.push(bind(Enter, InspectNode, "inspect node"));
+    } else if app.view.focus == Focus::Activity && app.activity.has_run() {
+        keys.push(bind(Enter, Fold, "fold / expand"));
     } else if browse
         && app.view.focus != Focus::Graph
+        && app.view.focus != Focus::Activity
         && (app.runnable() || catalog.items.is_empty())
     {
         keys.push(bind(
@@ -358,10 +410,14 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
     if !live && app.runnable() {
         keys.push(bind(Char('h'), History, "run history"));
     }
+    if !live && app.hints.iter().any(|hint| hint.fix.is_some()) {
+        keys.push(bind(Char('f'), ApplyHint, "apply hint"));
+    }
     keys.extend(pages);
     keys.extend([
         bind(End, Follow, "follow activity"),
-        bind(Char(' '), Fold, "fold / expand children"),
+        bind(Char(' '), Fold, "fold / expand"),
+        bind(Char('Z'), FoldAll, "fold all activity"),
         bind(BackTab, FocusPrevious, "previous pane"),
     ]);
     if canvas {
@@ -439,12 +495,142 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
     keys
 }
 
+fn apply_key_overrides(app: &App, keys: &mut [Binding]) {
+    for (action_name, chord) in &app.key_overrides {
+        let Some(action) = action_from_name(action_name) else {
+            continue;
+        };
+        let Some((code, modifiers)) = parse_chord(chord) else {
+            continue;
+        };
+        if keys.iter().any(|binding| {
+            binding.action != action && binding.key == code && binding.modifiers == modifiers
+        }) {
+            continue;
+        }
+        if keys.iter().any(|binding| {
+            binding.action != action
+                && binding.modifiers == modifiers
+                && matches!(
+                    (binding.key, code),
+                    (KeyCode::Char(left), KeyCode::Char(right)) if left.eq_ignore_ascii_case(&right)
+                )
+        }) {
+            continue;
+        }
+        if let Some(binding) = keys.iter_mut().find(|binding| binding.action == action) {
+            binding.key = code;
+            binding.modifiers = modifiers;
+        }
+    }
+}
+
+pub(super) fn valid_override(action: &str, chord: &str) -> bool {
+    action_from_name(action).is_some() && parse_chord(chord).is_some()
+}
+
+const BUILTIN_CHORDS: &[(&str, &str)] = &[
+    ("quit", "q"),
+    ("reload", "r"),
+    ("history", "h"),
+    ("zoom", "z"),
+    ("fold_all", "Z"),
+    ("edit", "e"),
+    ("review", "d"),
+    ("promote", "a"),
+    ("discard", "n"),
+    ("inspector", "i"),
+    ("details", "v"),
+];
+
+pub(super) fn compile_key_overrides(
+    raw: std::collections::BTreeMap<String, String>,
+) -> (std::collections::BTreeMap<String, String>, Vec<String>) {
+    let mut overrides = std::collections::BTreeMap::new();
+    let mut warnings = Vec::new();
+    let mut claimed = std::collections::BTreeMap::<String, String>::new();
+    for (action, chord) in raw {
+        if !valid_override(&action, &chord) {
+            warnings.push(format!("Ignoring invalid key override `{action}`"));
+            continue;
+        }
+        if let Some((builtin, _)) = BUILTIN_CHORDS
+            .iter()
+            .find(|(name, key)| *key == chord && *name != action)
+        {
+            warnings.push(format!(
+                "Ignoring conflicting key override `{action}` on `{chord}` used by `{builtin}`"
+            ));
+            continue;
+        }
+        if let Some(other) = claimed.get(&chord) {
+            warnings.push(format!(
+                "Ignoring conflicting key override `{action}` and `{other}` on `{chord}`"
+            ));
+            overrides.remove(other);
+            claimed.remove(&chord);
+            continue;
+        }
+        claimed.insert(chord.clone(), action.clone());
+        overrides.insert(action, chord);
+    }
+    (overrides, warnings)
+}
+
+fn action_from_name(name: &str) -> Option<Action> {
+    Some(match name {
+        "run" => Action::Run,
+        "quit" => Action::Quit,
+        "reload" => Action::Reload,
+        "history" => Action::History,
+        "review" => Action::Review,
+        "promote" => Action::Promote,
+        "discard" => Action::Discard,
+        "commands" => Action::Commands,
+        "fold" => Action::Fold,
+        "fold_all" => Action::FoldAll,
+        "debug" => Action::DebugRun,
+        "configure" => Action::Configure,
+        _ => return None,
+    })
+}
+
+fn parse_chord(raw: &str) -> Option<(KeyCode, KeyModifiers)> {
+    let mut modifiers = KeyModifiers::NONE;
+    let mut key = raw.trim();
+    loop {
+        let lower = key.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("ctrl+") {
+            modifiers |= KeyModifiers::CONTROL;
+            key = &key[key.len() - rest.len()..];
+        } else if let Some(rest) = lower.strip_prefix("alt+") {
+            modifiers |= KeyModifiers::ALT;
+            key = &key[key.len() - rest.len()..];
+        } else if let Some(rest) = lower.strip_prefix("shift+") {
+            modifiers |= KeyModifiers::SHIFT;
+            key = &key[key.len() - rest.len()..];
+        } else {
+            break;
+        }
+    }
+    let code = match key {
+        "enter" => KeyCode::Enter,
+        "esc" | "escape" => KeyCode::Esc,
+        "space" => KeyCode::Char(' '),
+        "tab" => KeyCode::Tab,
+        value if value.chars().count() == 1 => KeyCode::Char(value.chars().next()?),
+        _ => return None,
+    };
+    Some((code, modifiers))
+}
+
 pub(super) fn resolve(app: &App, key: KeyEvent) -> Option<Action> {
     use KeyCode::{Backspace, Char, Delete, End, Home, Left, Right};
     if key.modifiers == KeyModifiers::CONTROL && key.code == Char('c') {
         return Some(Action::Interrupt);
     }
-    let keys = bindings(app);
+    let mut keys = bindings(app);
+    apply_key_overrides(app, &mut keys);
     if key.modifiers == KeyModifiers::CONTROL && key.code == Char('p') {
         return keys
             .iter()

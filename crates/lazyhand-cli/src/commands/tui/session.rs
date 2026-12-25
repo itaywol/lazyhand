@@ -5,9 +5,9 @@ use anyhow::Result;
 use async_trait::async_trait;
 use indexmap::IndexMap;
 use lazyhand_format::WorkflowPackage;
-use lazyhand_policy::{
-    InteractionChannel, InteractionPayload, InteractionRequest, InteractionResponse,
-};
+#[cfg(feature = "remote")]
+use lazyhand_policy::InteractionPayload;
+use lazyhand_policy::{InteractionChannel, InteractionRequest, InteractionResponse};
 use lazyhand_runtime::RunStatus;
 #[cfg(feature = "remote")]
 use lazyhand_telemetry::EventKind;
@@ -106,12 +106,12 @@ impl InteractionChannel for Channel {
 
     async fn request(&self, req: InteractionRequest, deadline: Duration) -> InteractionResponse {
         let (reply, response) = oneshot::channel();
-        let approval = matches!(req.payload, InteractionPayload::Approval { .. });
+        let payload = req.payload.clone();
         let _ = self.0.send(Update::Prompt(Box::new(req), reply));
         match tokio::time::timeout(deadline, response).await {
             Ok(Ok(answer)) => answer,
-            Ok(Err(_)) => InteractionResponse::closed(approval, false),
-            Err(_) => InteractionResponse::closed(approval, true),
+            Ok(Err(_)) => InteractionResponse::closed_for(&payload, false),
+            Err(_) => InteractionResponse::closed_for(&payload, true),
         }
     }
 }

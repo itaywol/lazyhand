@@ -4,10 +4,11 @@ use ratatui::prelude::*;
 
 use super::super::{editor::Editor, keymap::Action, next, theme::*};
 use super::Sheet;
-use crate::commands::new;
+use lazyhand_format::{FormField, FormFieldKind};
 
 pub(in super::super) enum FormKind {
     New,
+    Configure,
     AddWorkspace,
     TestFiles { dir: PathBuf },
 }
@@ -33,26 +34,62 @@ pub(in super::super) struct Form {
     pub scroll: super::super::panes::Viewport,
 }
 
+fn fields_from_spec(spec: &[FormField]) -> Vec<Field> {
+    spec.iter()
+        .map(|field| match field.kind {
+            FormFieldKind::Choice => Field::Choice {
+                label: field.label,
+                options: field
+                    .choices
+                    .iter()
+                    .map(|value| (*value).to_string())
+                    .collect(),
+                index: field
+                    .default
+                    .and_then(|default| field.choices.iter().position(|choice| *choice == default))
+                    .unwrap_or(0),
+            },
+            FormFieldKind::Text | FormFieldKind::Bool => Field::Text {
+                label: field.label,
+                editor: Editor::default(),
+                placeholder: field.default.unwrap_or(""),
+            },
+        })
+        .collect()
+}
+
 impl Form {
     pub fn new_project() -> Self {
+        let spec = lazyhand_format::manifest_form_spec();
+        let mut fields = vec![Field::Text {
+            label: "Directory",
+            editor: Editor::default(),
+            placeholder: "my-workflows",
+        }];
+        fields.extend(fields_from_spec(spec.fields));
+        if let Some(Field::Choice { options, .. }) = fields
+            .iter_mut()
+            .find(|field| matches!(field, Field::Choice { label, .. } if *label == "Template"))
+        {
+            *options = crate::commands::new::template_names()
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+        }
         Self {
             kind: FormKind::New,
             title: "New workflow",
-            fields: vec![
-                Field::Text {
-                    label: "Directory",
-                    editor: Editor::default(),
-                    placeholder: "my-workflows",
-                },
-                Field::Choice {
-                    label: "Template",
-                    options: new::template_names()
-                        .into_iter()
-                        .map(str::to_owned)
-                        .collect(),
-                    index: 0,
-                },
-            ],
+            fields,
+            focus: 0,
+            scroll: Default::default(),
+        }
+    }
+
+    pub fn configure() -> Self {
+        Self {
+            kind: FormKind::Configure,
+            title: "Configure",
+            fields: fields_from_spec(lazyhand_format::config_form_spec().fields),
             focus: 0,
             scroll: Default::default(),
         }

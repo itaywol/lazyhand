@@ -2,17 +2,20 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use lazyhand_format::WorkflowPackage;
-use lazyhand_telemetry::{TraceRecorder, format_trace_summary_line};
+use lazyhand_telemetry::{TraceRecorder, format_trace_summary_line, recorded_run_inputs};
+use serde_json::Value;
 
 use crate::trace_io::default_last_trace_path;
 
 use super::Catalog;
 
+#[derive(Clone)]
 pub struct Run {
     pub path: PathBuf,
     pub label: String,
     pub summary: String,
     pub error: Option<String>,
+    pub inputs: Option<Value>,
     #[cfg_attr(not(feature = "remote"), allow(dead_code))]
     pub remote_id: Option<String>,
 }
@@ -29,6 +32,7 @@ pub async fn remote(client: &crate::remote::RemoteClient, workflow: &str) -> Res
             label: format!("{}  {}", record.status, record.id),
             summary: record.id.clone(),
             error: record.error,
+            inputs: Some(record.inputs),
             remote_id: Some(record.id),
         })
         .collect();
@@ -100,6 +104,7 @@ impl Catalog {
                     .get("error")
                     .and_then(|v| v.as_str())
                     .map(str::to_string),
+                inputs: recorded_run_inputs(&spans),
                 remote_id: None,
             });
             if runs.len() >= limit {

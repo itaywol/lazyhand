@@ -59,6 +59,16 @@ pub(super) const COMMANDS: &[Command] = &[
         label: "open a local directory or remote daemon",
         action: Action::AddWorkspace,
     },
+    Command {
+        name: "configure",
+        label: "edit workspace or user configuration",
+        action: Action::Configure,
+    },
+    Command {
+        name: "debug run",
+        label: "toggle step-by-step debug for the next run",
+        action: Action::DebugRun,
+    },
 ];
 
 impl App {
@@ -84,6 +94,19 @@ impl App {
                 self.overlay = Some(super::app::Overlay::Form(Form::new_project()));
                 Ok(())
             }
+            Action::Configure => {
+                self.overlay = Some(super::app::Overlay::Form(Form::configure()));
+                Ok(())
+            }
+            Action::DebugRun => {
+                self.debug_run = !self.debug_run;
+                self.notice = if self.debug_run {
+                    "Debug run on".into()
+                } else {
+                    "Debug run off".into()
+                };
+                Ok(())
+            }
             Action::Doctor => self.start_doctor(),
             Action::AddWorkspace => {
                 self.overlay = Some(super::app::Overlay::Form(Form::add_workspace()));
@@ -102,6 +125,7 @@ impl App {
     pub(in super::super) fn submit_form(&mut self, form: Form) -> Result<()> {
         match &form.kind {
             FormKind::New => self.finish_new(&form),
+            FormKind::Configure => self.finish_configure(&form),
             FormKind::AddWorkspace => self.finish_add_workspace(&form),
             FormKind::TestFiles { dir } => {
                 let choice = form.choice(0);
@@ -206,10 +230,12 @@ impl App {
             .context("not a workspace")?;
         let dir = item.dir.clone();
         self.pending_promote = promote;
-        self.load(move || {
-            Ok(Loaded::Document(Document::draft(drafts::review(
-                &ws, &dir,
-            )?)))
+        self.load(move || match drafts::review(&ws, &dir) {
+            Ok(review) => Ok(Loaded::Document(Document::draft(review))),
+            Err(err) => Ok(Loaded::Document(Document::output(
+                "Draft review",
+                format!("{err:#}\n\nPress e to edit again."),
+            ))),
         });
         Ok(())
     }
@@ -217,9 +243,33 @@ impl App {
     fn finish_new(&mut self, form: &Form) -> Result<()> {
         let dir = form.text(0);
         ensure!(!dir.is_empty(), "directory name is required");
-        let template = new::parse_template(form.choice(1))?;
+        let template = new::parse_template(form.choice(3))?;
         let path = PathBuf::from(dir);
         self.load_async(async move { create_and_verify(path, template).await });
+        Ok(())
+    }
+
+    fn finish_configure(&mut self, form: &Form) -> Result<()> {
+        let spec = lazyhand_format::config_form_spec();
+        let mut values = Vec::new();
+        for (index, field) in spec.fields.iter().enumerate() {
+            let value = match field.kind {
+                lazyhand_format::FormFieldKind::Choice => form.choice(index).to_string(),
+                _ => form.text(index).to_string(),
+            };
+            lazyhand_format::validate_form_value(field, &value).map_err(anyhow::Error::msg)?;
+            values.push((field.id, value));
+        }
+        let cwd = std::env::current_dir()?;
+        let loaded =
+            lazyhand_format::load_effective_config(Some(&cwd)).map_err(anyhow::Error::msg)?;
+        let path = loaded
+            .workspace_path
+            .unwrap_or_else(|| cwd.join("lazyhand.toml"));
+        crate::commands::config::write_fields(&path, &values)?;
+        self.refresh_hints();
+        self.refresh_keys();
+        self.notice = format!("Wrote {}", path.display());
         Ok(())
     }
 
@@ -323,7 +373,7 @@ impl App {
 }
 
 async fn create_and_verify(path: PathBuf, template: ProjectTemplate) -> Result<Loaded> {
-    let created = new::create_project(&path, template, None, false, false)?;
+    let created = new::create_project(&path, template, None, false, true, false)?;
     let mut text = created.summary();
     let check = check::run_check_once(&created.workflow_dir);
     text.push_str(&check::format_check_summary(

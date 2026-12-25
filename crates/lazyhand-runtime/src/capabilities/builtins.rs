@@ -257,28 +257,170 @@ tokio::task_local! {
 impl Capability for StepCapability {
     fn register(&self, lua: &Lua, cx: Arc<CapabilityCx>) -> mlua::Result<()> {
         let cx_st = Arc::clone(&cx);
-        let step_fn =
-            lua.create_async_function(move |_, (name, func): (String, mlua::Function)| {
-                let cx = Arc::clone(&cx_st);
-                async move {
-                    let mut span = cx.trace.start_span(
-                        "lazyhand.step",
-                        BTreeMap::from([("step.name".into(), json!(name))]),
-                    );
-                    span.set_status(SpanStatus::Cancelled);
-                    let res = STEP_ID
-                        .scope(name, func.call_async::<mlua::MultiValue>(()))
-                        .await;
-                    span.set_status(if res.is_err() {
-                        SpanStatus::Error
-                    } else {
-                        SpanStatus::Ok
-                    });
-                    span.finish();
-                    res
-                }
-            })?;
+        let step_fn = lua.create_async_function(move |lua, args: mlua::MultiValue| {
+            let cx = Arc::clone(&cx_st);
+            async move { run_step(&lua, cx, args).await }
+        })?;
         lua.globals().set("step", step_fn)?;
         Ok(())
+    }
+}
+
+async fn run_step(
+    lua: &Lua,
+    cx: Arc<CapabilityCx>,
+    args: mlua::MultiValue,
+) -> mlua::Result<mlua::MultiValue> {
+    let mut args = args.into_iter();
+    let name = match args.next() {
+        Some(LuaValue::String(name)) => name.to_str()?.to_string(),
+        _ => {
+            return Err(mlua::Error::runtime("step requires a name and a function"));
+        }
+    };
+    let (input, func) = match (args.next(), args.next(), args.next()) {
+        (Some(LuaValue::Function(func)), None, None) => (None, func),
+        (Some(input), Some(LuaValue::Function(func)), None) => (Some(input), func),
+        _ => {
+            return Err(mlua::Error::runtime(
+                "step expects step(name, fn) or step(name, input, fn)",
+            ));
+        }
+    };
+    let mut span = cx.trace.start_span(
+        "lazyhand.step",
+        BTreeMap::from([("step.name".into(), json!(name))]),
+    );
+    span.set_status(SpanStatus::Cancelled);
+    if let Some(plan) = &cx.resume
+        && name != plan.start_live_at
+        && let Some(seed) = plan.seeds.get(&name)
+    {
+        span.set_attr("step.replayed", json!(true));
+        span.set_attr("step.output", seed.clone());
+        span.set_attr("step.replayable", json!(true));
+        span.set_status(SpanStatus::Ok);
+        span.finish();
+        cx.step_outputs.lock().unwrap().insert(name, seed.clone());
+        return Ok(mlua::MultiValue::from_vec(vec![lua.to_value(seed)?]));
+    }
+    let original_input = input
+        .as_ref()
+        .and_then(|value| lua.from_value::<JsonValue>(value.clone()).ok());
+    if let Some(input) = &original_input {
+        span.set_attr("step.input", input.clone());
+    }
+    let mut call_input = input.clone();
+    if cx.debug && cx.mode != crate::engine::RunMode::Test {
+        match debug_pause(&cx, &name, original_input.clone()).await? {
+            DebugDecision::Continue => {}
+            DebugDecision::Override(value) => {
+                span.set_attr("step.input_overridden", json!(true));
+                if let Some(original) = &original_input {
+                    span.set_attr("step.input_original", original.clone());
+                }
+                span.set_attr("step.input_override", value.clone());
+                call_input = Some(lua.to_value(&value)?);
+            }
+            DebugDecision::Skip(value) => {
+                let output = value.unwrap_or(JsonValue::Null);
+                record_step_output(&cx, &mut span, &name, Some(output.clone()), true);
+                span.set_status(SpanStatus::Ok);
+                span.finish();
+                return Ok(mlua::MultiValue::from_vec(vec![lua.to_value(&output)?]));
+            }
+            DebugDecision::Abort => {
+                span.set_status(SpanStatus::Cancelled);
+                span.finish();
+                cx.cancel.cancel();
+                return Err(mlua::Error::runtime("aborted by user in --debug mode"));
+            }
+        }
+    }
+    let res = if let Some(input) = call_input {
+        STEP_ID
+            .scope(name.clone(), func.call_async::<mlua::MultiValue>(input))
+            .await
+    } else {
+        STEP_ID
+            .scope(name.clone(), func.call_async::<mlua::MultiValue>(()))
+            .await
+    };
+    match &res {
+        Ok(values) => {
+            let json = values
+                .front()
+                .and_then(|value| lua.from_value::<JsonValue>(value.clone()).ok());
+            let replayable = json.is_some();
+            record_step_output(&cx, &mut span, &name, json, replayable);
+            span.set_status(SpanStatus::Ok);
+        }
+        Err(_) => span.set_status(SpanStatus::Error),
+    }
+    span.finish();
+    res
+}
+
+enum DebugDecision {
+    Continue,
+    Override(JsonValue),
+    Skip(Option<JsonValue>),
+    Abort,
+}
+
+async fn debug_pause(
+    cx: &CapabilityCx,
+    name: &str,
+    input: Option<JsonValue>,
+) -> mlua::Result<DebugDecision> {
+    let prior = serde_json::to_value(&*cx.step_outputs.lock().unwrap()).unwrap_or(JsonValue::Null);
+    let channel = cx.policy.input_channel(cx.terminal_channel.clone());
+    let timeout = cx.effective.limits.timeout.as_duration();
+    let payload = lazyhand_policy::InteractionPayload::StepDebug {
+        name: name.to_string(),
+        input,
+        prior,
+    };
+    let req = lazyhand_policy::InteractionRequest::new(&cx.run_id, payload, timeout);
+    match lazyhand_policy::await_prompt(channel.as_ref(), req, timeout, Some(&cx.cancel)).await {
+        lazyhand_policy::InteractionResponse::StepDebug { action, note, .. } => {
+            if let Some(note) = note {
+                cx.trace.record_event(
+                    "info",
+                    note,
+                    BTreeMap::from([("step.override_note".into(), json!(true))]),
+                );
+            }
+            Ok(match action {
+                lazyhand_policy::StepDebugAction::Continue => DebugDecision::Continue,
+                lazyhand_policy::StepDebugAction::Override { value } => {
+                    DebugDecision::Override(value)
+                }
+                lazyhand_policy::StepDebugAction::Skip { value } => DebugDecision::Skip(value),
+                lazyhand_policy::StepDebugAction::Abort => DebugDecision::Abort,
+            })
+        }
+        _ => Ok(DebugDecision::Abort),
+    }
+}
+
+fn record_step_output(
+    cx: &CapabilityCx,
+    span: &mut lazyhand_telemetry::ActiveSpan,
+    name: &str,
+    output: Option<JsonValue>,
+    replayable: bool,
+) {
+    if let Some(output) = output {
+        let redacted = lazyhand_telemetry::redact_json_value(cx.trace.redactor(), output.clone());
+        let replayable = replayable && redacted == output;
+        span.set_attr("step.output", redacted.clone());
+        span.set_attr("step.replayable", json!(replayable));
+        cx.step_outputs
+            .lock()
+            .unwrap()
+            .insert(name.to_string(), redacted);
+    } else {
+        span.set_attr("step.replayable", json!(false));
     }
 }

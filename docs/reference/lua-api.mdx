@@ -29,6 +29,8 @@ end
 | `introspect.run`, `introspect.spec`, `introspect.workspace`, `introspect.policy` | `introspect` or the specific method | No secret values |
 | `drafts.write`, `drafts.check`, `drafts.test` | matching `drafts.*` grant | Drafts live under `_drafts/` |
 
+`input.plan({ title, summary?, content, path_hint? })` returns `{ decision, content, feedback? }`. Local edit and save stay in the UI. `step(name, fn)` still works; `step(name, input, fn)` passes `input` into `fn`.
+
 `input.ask` does not require a grant. It accepts `text` (default), `confirm`, or `choice`. Status is `answered`, `cancelled`, `timeout`, or `unavailable`. `secret = true` hides text and registers it for redaction. A default is used without an interactive channel only with `fallback_default = true`. `--approve allow` does not answer `input.ask`. Non-interactive runs (`--no-tui`, no TTY) return `unavailable` unless a default fallback is set.
 
 `permissions.request` asks for a grant. `permissions.propose` nominates a grant for end-of-run review.
@@ -56,7 +58,7 @@ Place contiguous `---` lines immediately above the statement calling `step(id, f
 
 ## Errors
 
-`pcall` around `fs`, `shell`, `http`, `judge`, `agent.run`, `workflow.run`, and `mcp.call` receives a table with `kind`, `message`, and optional `target`, `span_id`, `run_id`, and `detail`. `kind` is `denied`, `capability_error`, `child_failed`, `timeout`, `limit`, or `mcp.drift`. `tostring` on that table is `message`.
+`pcall` around `fs`, `shell`, `http`, `judge`, `agent.run`, `workflow.run`, and `mcp.call` receives a table with `kind`, `message`, and optional `target`, `span_id`, `run_id`, `stop_reason`, and `detail`. `kind` is `denied`, `capability_error`, `child_failed`, `timeout`, `limit`, or `mcp.drift`. A successful `agent.run` returns `artifact`, `steps`, `turns_used`, `usage`, and `stop_reason` (`finished`, `timeout`, `cancelled`, or `invalid_output`). Limit faults raise `kind = "limit"` with `stop_reason` `max_steps` or `max_tokens`. `tostring` on that table is `message`. Typings in `assets/lua/lazyhand.d.lua` are generated from the same Rust source of truth and checked in CI.
 
 ## Tests
 

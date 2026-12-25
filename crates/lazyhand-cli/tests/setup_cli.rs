@@ -11,6 +11,7 @@ fn isolated(root: &std::path::Path) -> AssertCommand {
     let mut cmd = AssertCommand::new(lazyhand_bin());
     cmd.env("HOME", root.join("home"))
         .env("XDG_CONFIG_HOME", root.join("xdg"))
+        .env("XDG_DATA_HOME", root.join("home/.local/share"))
         .env("LAZYHAND_CONFIG_DIR", root.join("xdg/lazyhand"))
         .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
         .env_remove("PROFILE");
@@ -303,7 +304,16 @@ fn setup_print_lsp_workspace_and_noninteractive_init_new() {
     )
     .unwrap();
     isolated(root)
-        .args(["setup", "lsp", project.to_str().unwrap()])
+        .args(["setup", "lsp"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("shared editor assets"));
+    let share = root.join("home/.local/share/lazyhand");
+    assert!(share.join("schemas/lazyhand.toml.schema.json").is_file());
+    assert!(share.join("schemas/manifest.schema.json").is_file());
+    assert!(share.join("lua/lazyhand.d.lua").is_file());
+    isolated(root)
+        .args(["setup", "lsp", "--local", project.to_str().unwrap()])
         .assert()
         .success()
         .stdout(predicate::str::contains("lazyhand.toml.schema.json"));
@@ -370,7 +380,7 @@ fn setup_print_lsp_workspace_and_noninteractive_init_new() {
     assert!(!fresh.join(".vscode").exists());
     let toml = std::fs::read_to_string(fresh.join("lazyhand.toml")).unwrap();
     assert!(
-        toml.contains("#:schema ./lazyhand.toml.schema.json"),
+        toml.contains("#:schema ") && toml.contains("lazyhand.toml.schema.json"),
         "{toml}"
     );
 

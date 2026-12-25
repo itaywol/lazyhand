@@ -1,7 +1,7 @@
-use lazyhand_runtime::CheckSeverity;
-use lazyhand_telemetry::{EventKind, GraphEvent};
+use lazyhand_telemetry::{
+    ActivityEntry, ActivityLevel, GraphEvent, activity_entry, coalesce_activity,
+};
 use ratatui::prelude::*;
-use serde_json::Value;
 
 use super::super::theme::*;
 use super::Viewport;
@@ -10,16 +10,8 @@ use super::Viewport;
 pub(in super::super) struct Activity {
     summary_scroll: Viewport,
     detail_scroll: Viewport,
-    entries: Vec<Entry>,
-}
-
-enum Entry {
-    Message(String),
-    Pass(String),
-    Detail(String),
-    Result { preview: String, json: String },
-    Warn(String),
-    Error(String),
+    entries: Vec<ActivityEntry>,
+    selected: usize,
 }
 
 impl Activity {
@@ -36,59 +28,69 @@ impl Activity {
     }
 
     pub fn error(&mut self, line: String) {
-        self.entries.push(Entry::Error(line));
+        self.push(ActivityEntry {
+            kind: ActivityLevel::Error,
+            summary: line,
+            detail: None,
+            collapsed: false,
+            repeat_count: 1,
+        });
     }
 
     pub fn detail(&mut self, line: String) {
-        self.entries.push(Entry::Detail(line));
+        self.push(ActivityEntry {
+            kind: ActivityLevel::Detail,
+            summary: line,
+            detail: None,
+            collapsed: false,
+            repeat_count: 1,
+        });
     }
 
     pub fn event(&mut self, event: &GraphEvent) {
-        use Entry::*;
-        let d = &event.data;
-        let line = match event.event {
-            EventKind::OutputMessage => d["message"].as_str().map(|s| Message(s.to_owned())),
-            EventKind::LogEmitted => d["message"].as_str().map(|s| {
-                match d["level"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_ascii_lowercase()
-                    .as_str()
-                {
-                    "debug" | "info" | "trace" => Detail(s.to_owned()),
-                    "error" => Error(s.to_owned()),
-                    _ => Message(s.to_owned()),
-                }
-            }),
-            EventKind::RunStarted if event.is_root_run() => {
-                Some(Detail(format!("Inputs  {}", d["inputs"])))
-            }
-            EventKind::RunFinished if event.is_root_finished() => {
-                (!d["outputs"].is_null()).then(|| Result {
-                    preview: preview(&d["outputs"]),
-                    json: serde_json::to_string_pretty(&d["outputs"]).unwrap_or_default(),
-                })
-            }
-            EventKind::GrantPersisted => Some(Message(format!("Saved grant · {}", d["path"]))),
-            EventKind::CheckRecorded => Some(check_recorded_line(d)),
-            EventKind::ApprovalResolved => d["outcome"].as_str().map(|s| {
-                let text = match d["source"].as_str() {
-                    Some(source) if !source.is_empty() => {
-                        format!("Approval · {s} via {source}")
-                    }
-                    _ => format!("Approval · {s}"),
-                };
-                if s == "approved" {
-                    Pass(text)
-                } else {
-                    Message(text)
-                }
-            }),
-            _ => None,
-        };
-        if let Some(line) = line {
-            self.entries.push(line);
+        if let Some(entry) = activity_entry(event) {
+            self.push(entry);
         }
+    }
+
+    fn push(&mut self, entry: ActivityEntry) {
+        coalesce_activity(&mut self.entries, entry);
+        self.selected = self.entries.len().saturating_sub(1);
+    }
+
+    pub fn toggle_selected(&mut self) {
+        if let Some(entry) = self.entries.get_mut(self.selected) {
+            entry.collapsed = !entry.collapsed;
+        }
+    }
+
+    pub fn toggle_all(&mut self) {
+        let collapse = self
+            .entries
+            .iter()
+            .any(|entry| entry.detail.is_some() && !entry.collapsed);
+        for entry in &mut self.entries {
+            if entry.detail.is_some() {
+                entry.collapsed = collapse;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn collapsible_collapsed(&self) -> Vec<bool> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.detail.is_some())
+            .map(|entry| entry.collapsed)
+            .collect()
+    }
+
+    pub fn select(&mut self, delta: i16) {
+        if self.entries.is_empty() {
+            return;
+        }
+        let next = self.selected as i16 + delta;
+        self.selected = next.clamp(0, self.entries.len() as i16 - 1) as usize;
     }
 
     pub fn draw(
@@ -123,23 +125,42 @@ impl Activity {
             }
             "Overview"
         } else {
-            for entry in &self.entries {
-                let (text, color) = match entry {
-                    Entry::Detail(_) if !detailed => continue,
-                    Entry::Detail(text) => (text, MUTED),
-                    Entry::Message(text) => (text, Color::Reset),
-                    Entry::Pass(text) => (text, SUCCESS),
-                    Entry::Warn(text) => (text, ATTENTION),
-                    Entry::Error(text) => (text, ERROR),
-                    Entry::Result { preview, json } => {
-                        if !lines.is_empty() {
-                            lines.push(Line::default());
-                        }
-                        lines.push(Line::from("Result").fg(ACCENT).bold());
-                        (if detailed { json } else { preview }, Color::Reset)
-                    }
+            for (index, entry) in self.entries.iter().enumerate() {
+                if entry.kind == ActivityLevel::Detail && !detailed && entry.detail.is_none() {
+                    continue;
+                }
+                let color = match entry.kind {
+                    ActivityLevel::Detail => MUTED,
+                    ActivityLevel::Message => Color::Reset,
+                    ActivityLevel::Pass => SUCCESS,
+                    ActivityLevel::Warn => ATTENTION,
+                    ActivityLevel::Error => ERROR,
+                    ActivityLevel::Result => Color::Reset,
                 };
-                lines.extend(text.lines().map(|s| Line::from(s).fg(color)));
+                let marker = if entry.detail.is_some() {
+                    if entry.collapsed { "▸ " } else { "▾ " }
+                } else {
+                    ""
+                };
+                let repeat = if entry.repeat_count > 1 {
+                    format!(" (×{})", entry.repeat_count)
+                } else {
+                    String::new()
+                };
+                let mut line = Line::from(format!("{marker}{}{repeat}", entry.summary)).fg(color);
+                if index == self.selected && focused {
+                    line = line.bold();
+                }
+                lines.push(line);
+                if (!entry.collapsed || detailed)
+                    && let Some(detail) = &entry.detail
+                {
+                    lines.extend(
+                        detail
+                            .lines()
+                            .map(|text| Line::from(format!("  {text}")).fg(MUTED)),
+                    );
+                }
             }
             if lines.is_empty() {
                 lines.push(Line::from("No output yet").fg(MUTED));
@@ -155,65 +176,4 @@ impl Activity {
         };
         scroll.draw(frame, area, panel(title, border), lines, anchor);
     }
-}
-
-fn check_recorded_line(data: &Value) -> Entry {
-    let name = data["name"].as_str().unwrap_or_default();
-    let passed = data["passed"] == true;
-    match CheckSeverity::from_event(data["severity"].as_str(), passed) {
-        CheckSeverity::Warn => Entry::Warn(format!("!  {name}")),
-        CheckSeverity::Info if passed => Entry::Pass(format!("✓  {name}")),
-        CheckSeverity::Info => Entry::Detail(format!("i  {name}")),
-        CheckSeverity::Fail => Entry::Error(format!("✗  {name}")),
-    }
-}
-
-fn preview(value: &Value) -> String {
-    fn compact(value: &Value) -> String {
-        match value {
-            Value::Array(items)
-                if !items.is_empty() && items.iter().take(3).all(Value::is_string) =>
-            {
-                let mut rows = items
-                    .iter()
-                    .take(3)
-                    .map(|v| format!("  • {}", v.as_str().unwrap_or_default()))
-                    .collect::<Vec<_>>();
-                if items.len() > rows.len() {
-                    rows.push(format!("  … {} more", items.len() - rows.len()));
-                }
-                format!("\n{}", rows.join("\n"))
-            }
-            Value::Array(items) => format!("{} items", items.len()),
-            Value::Object(fields) => format!("{} fields", fields.len()),
-            Value::String(text) => text.to_owned(),
-            _ => value.to_string(),
-        }
-    }
-    let text = if let Value::Object(fields) = value {
-        let mut keys: Vec<_> = fields.keys().collect();
-        keys.sort_unstable();
-        let mut rows: Vec<_> = keys
-            .iter()
-            .take(5)
-            .map(|key| format!("{key}  {}", compact(&fields[*key])))
-            .collect();
-        if fields.len() > rows.len() {
-            rows.push(format!("… {} more fields", fields.len() - rows.len()));
-        }
-        if rows.is_empty() {
-            return "{}".into();
-        }
-        rows.join("\n")
-    } else {
-        compact(value)
-    };
-    let mut short = text.lines().take(6).collect::<Vec<_>>().join("\n");
-    if let Some((end, _)) = short.char_indices().nth(320) {
-        short.truncate(end);
-    }
-    if short.len() < text.trim_end_matches('\n').len() {
-        short.push('…');
-    }
-    short
 }
