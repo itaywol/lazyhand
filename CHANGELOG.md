@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0](https://github.com/itaywol/lazyhand/compare/v0.5.0...v0.6.0) (2026-12-25)
+
+
+### Features
+
+* grok cli hints, live step activity, history rerun, generated lua typings ([#114](https://github.com/itaywol/lazyhand/issues/114)) ([3fb9939](https://github.com/itaywol/lazyhand/commit/3fb99396dce81590bce6f8d66b37884504cfe10c14776dbf2a1287922f0857f7))
+
 ## [0.5.0](https://github.com/itaywol/lazyhand/compare/v0.4.0...v0.5.0) (2026-12-24)
 
 
