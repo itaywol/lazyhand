@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use ratatui::prelude::*;
 
 use super::super::{App, catalog::Run, editor::Editor, keymap::Action, next, theme::*};
@@ -13,7 +15,7 @@ pub(in super::super) struct PaletteEntry {
 pub(in super::super) enum Menu {
     Commands(Vec<PaletteEntry>),
     Workspaces,
-    Edit,
+    Edit(Vec<(String, PathBuf)>),
     Actions(Vec<usize>),
     Inputs {
         runner: usize,
@@ -88,7 +90,7 @@ impl Picker {
         let len = match &self.menu {
             Menu::Commands(_) => self.matches().count(),
             Menu::Workspaces => item_count,
-            Menu::Edit => 2,
+            Menu::Edit(files) => files.len(),
             Menu::Actions(items) | Menu::Drafts { drafts: items, .. } => items.len(),
             Menu::Inputs { names, .. } => names.len(),
             Menu::Runs(runs) => runs.len(),
@@ -149,9 +151,9 @@ impl Picker {
                     })
                     .collect(),
             ),
-            Menu::Edit => (
+            Menu::Edit(files) => (
                 "Edit".into(),
-                vec!["workflow.lua".into(), "manifest.yaml".into()],
+                files.iter().map(|(label, _)| label.clone()).collect(),
             ),
             Menu::Actions(indices) => (
                 "Run another workflow on this target".into(),

@@ -351,3 +351,212 @@ fn adopt_draft_and_promote_updates_saved_catalog_and_offers_separate_run() {
         project.path().canonicalize().unwrap()
     );
 }
+
+#[test]
+fn edit_picker_lists_package_files_in_order_and_excludes_hidden_or_unloaded() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let pkg_dir = root.join("workflows/evolve");
+    for sub in [
+        "prompts",
+        "lib",
+        "nested/util",
+        "tests",
+        "overrides",
+        ".lazyhand",
+    ] {
+        std::fs::create_dir_all(pkg_dir.join(sub)).unwrap();
+    }
+    std::fs::write(
+        root.join("lazyhand.toml"),
+        "[workspace]\nworkflows = ['workflows/*']\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg_dir.join("manifest.yaml"),
+        "schema: lazyhand/1\nname: evolve\nversion: 1.0.0\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg_dir.join("workflow.lua"),
+        "local _ = require('string')\nlocal h = require('helper')\nfunction workflow.main() return h end\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg_dir.join("lib/helper.lua"),
+        "return require('nested.util')\n",
+    )
+    .unwrap();
+    std::fs::write(pkg_dir.join("nested/util/init.lua"), "return {}\n").unwrap();
+    std::fs::write(pkg_dir.join("unused.lua"), "return {}\n").unwrap();
+    std::fs::write(
+        pkg_dir.join("prompts/evolve.md"),
+        "---\nname: evolve\noutput: { type: object }\n---\nEvolve.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg_dir.join("prompts/review.md"),
+        "---\nname: review\noutput: { type: object }\n---\nReview.\n",
+    )
+    .unwrap();
+    std::fs::write(pkg_dir.join("prompts/.secret.md"), "hidden\n").unwrap();
+    std::fs::write(
+        pkg_dir.join("tests/evolve.test.lua"),
+        "require('lazyhand.test').test('ok', function() end)\n",
+    )
+    .unwrap();
+    std::fs::write(pkg_dir.join("tests/.hidden.test.lua"), "-- hidden\n").unwrap();
+    std::fs::write(
+        pkg_dir.join("overrides/001-read.yaml"),
+        "v: 1\ncreated_at: \"2026-12-28T00:00:00Z\"\ngrants: []\n",
+    )
+    .unwrap();
+    std::fs::write(pkg_dir.join("overrides/.local.yaml"), "v: 1\n").unwrap();
+    std::fs::write(pkg_dir.join(".lazyhand/state.json"), "{}\n").unwrap();
+
+    let mut app = App::new(Catalog::discover(&pkg_dir).unwrap(), None);
+    app.dispatch(keymap::Action::EditFile).unwrap();
+    let Some(modals::Menu::Edit(files)) = app.picker().map(|picker| &picker.menu) else {
+        panic!("expected edit picker");
+    };
+    let labels: Vec<&str> = files.iter().map(|(label, _)| label.as_str()).collect();
+    assert_eq!(
+        labels,
+        vec![
+            "workflow.lua",
+            "manifest.yaml",
+            "prompts/evolve.md",
+            "prompts/review.md",
+            "lib/helper.lua",
+            "nested/util/init.lua",
+            "tests/evolve.test.lua",
+            "overrides/001-read.yaml",
+        ]
+    );
+    let screen = render(&mut app, 90, 24);
+    assert!(screen.contains("prompts/evolve.md"), "{screen}");
+    assert!(screen.contains("lib/helper.lua"), "{screen}");
+    assert!(!screen.contains(".secret.md"), "{screen}");
+    assert!(!screen.contains("unused.lua"), "{screen}");
+
+    for _ in 0..2 {
+        press(&mut app, Down);
+    }
+    let effect = app.dispatch(keymap::Action::Accept).unwrap();
+    let app::Effect::Edit(path) = effect else {
+        panic!("expected edit effect");
+    };
+    assert_eq!(
+        path.canonicalize().unwrap(),
+        pkg_dir.join("prompts/evolve.md").canonicalize().unwrap()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn edit_picker_rejects_symlinks_and_outside_root_paths() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let outside_file = outside.path().join("outside.txt");
+    std::fs::write(&outside_file, "secret\n").unwrap();
+    let outside_tests = outside.path().join("tests");
+    std::fs::create_dir_all(&outside_tests).unwrap();
+    std::fs::write(outside_tests.join("escape.test.lua"), "-- escape\n").unwrap();
+
+    let pkg_dir = tmp.path();
+    std::fs::create_dir_all(pkg_dir.join("prompts")).unwrap();
+    std::fs::create_dir_all(pkg_dir.join("lib")).unwrap();
+    std::fs::write(
+        pkg_dir.join("manifest.yaml"),
+        "schema: lazyhand/1\nname: safe\nversion: 1.0.0\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg_dir.join("workflow.lua"),
+        "local _ = require('evil')\nfunction workflow.main() return {} end\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg_dir.join("prompts/safe.md"),
+        "---\nname: safe\noutput: { type: object }\n---\nSafe.\n",
+    )
+    .unwrap();
+    symlink(&outside_file, pkg_dir.join("prompts/link.md")).unwrap();
+    symlink(
+        pkg_dir.join("workflow.lua"),
+        pkg_dir.join("prompts/alias.md"),
+    )
+    .unwrap();
+    symlink(&outside_file, pkg_dir.join("lib/evil.lua")).unwrap();
+    symlink(&outside_tests, pkg_dir.join("tests")).unwrap();
+
+    let mut app = App::new(Catalog::discover(pkg_dir).unwrap(), None);
+    app.dispatch(keymap::Action::EditFile).unwrap();
+    let Some(modals::Menu::Edit(files)) = app.picker().map(|picker| &picker.menu) else {
+        panic!("expected edit picker");
+    };
+    let labels: Vec<&str> = files.iter().map(|(label, _)| label.as_str()).collect();
+    assert_eq!(
+        labels,
+        vec!["workflow.lua", "manifest.yaml", "prompts/safe.md"]
+    );
+
+    press(&mut app, Down);
+    press(&mut app, Down);
+    std::fs::remove_file(pkg_dir.join("prompts/safe.md")).unwrap();
+    symlink(&outside_file, pkg_dir.join("prompts/safe.md")).unwrap();
+    let err = app
+        .dispatch(keymap::Action::Accept)
+        .err()
+        .expect("the symlink must not open");
+    assert!(err.to_string().contains("cannot edit"), "{err}");
+}
+
+#[test]
+fn draft_edit_invalidates_review_preserves_reopen_and_cancels_cleanly() {
+    let (tmp, mut app) = fixture();
+    let draft_dir = tmp.path().join("_drafts/demo");
+    std::fs::create_dir_all(draft_dir.join("prompts")).unwrap();
+    std::fs::write(
+        draft_dir.join("prompts/draft.md"),
+        "---\nname: draft\noutput: { type: object }\n---\nDraft.\n",
+    )
+    .unwrap();
+
+    press(&mut app, Down);
+    press(&mut app, Down);
+    assert!(app.catalog().selected().unwrap().draft);
+    let ws = app.catalog().workspace.clone().unwrap();
+    let review = drafts::review(&ws, &draft_dir).unwrap();
+    app.reviewed = Some((draft_dir.clone(), review));
+    app.overlay = Some(app::Overlay::Document(panes::Document::output(
+        "Draft review",
+        "draft body",
+    )));
+
+    app.dispatch(keymap::Action::EditFile).unwrap();
+    assert!(app.reopen_review);
+    press(&mut app, Esc);
+    assert!(!app.reopen_review);
+    assert!(app.reviewed.is_some());
+
+    app.overlay = Some(app::Overlay::Document(panes::Document::output(
+        "Draft review",
+        "draft body",
+    )));
+    app.dispatch(keymap::Action::EditFile).unwrap();
+    press(&mut app, Down);
+    press(&mut app, Down);
+    let effect = app.dispatch(keymap::Action::Accept).unwrap();
+    let app::Effect::Edit(path) = effect else {
+        panic!("expected edit effect");
+    };
+    assert_eq!(
+        path.canonicalize().unwrap(),
+        draft_dir.join("prompts/draft.md").canonicalize().unwrap()
+    );
+    assert!(app.reopen_review);
+    assert!(app.reviewed.is_none());
+}

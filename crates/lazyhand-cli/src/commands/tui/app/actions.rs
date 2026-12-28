@@ -1,3 +1,5 @@
+mod edit_files;
+
 use anyhow::{Context, Result, bail, ensure};
 use lazyhand_format::ParamType;
 use lazyhand_telemetry::read_events;
@@ -111,7 +113,12 @@ impl App {
                 return Ok(Effect::None);
             }
             Some(Overlay::Picker(mut picker)) => match action {
-                Back => return Ok(Effect::None),
+                Back => {
+                    if matches!(picker.menu, Menu::Edit(_)) {
+                        self.reopen_review = false;
+                    }
+                    return Ok(Effect::None);
+                }
                 Accept if matches!(picker.menu, Menu::Commands(_)) => {
                     if let Some(command) = picker.command() {
                         return self.dispatch(command);
@@ -314,6 +321,8 @@ impl App {
                 self.show(Menu::Confirm { promote: false });
             }
             EditFile => {
+                let dir = self.catalog().selected()?.dir.clone();
+                let files = edit_files::collect(&dir)?;
                 if self.doc().and_then(Document::review).is_some()
                     || self
                         .doc()
@@ -321,7 +330,7 @@ impl App {
                 {
                     self.reopen_review = true;
                 }
-                self.show(Menu::Edit);
+                self.show(Menu::Edit(files));
             }
             Target => {
                 let other: Vec<_> = (0..self.catalog().items.len())
@@ -408,12 +417,11 @@ impl App {
         let item = self.catalog().selected()?;
         match menu {
             Menu::Workspaces => self.select_flat(choice),
-            Menu::Edit => {
-                let path = if choice == 1 {
-                    item.dir.join("manifest.yaml")
-                } else {
-                    item.dir.join("workflow.lua")
-                };
+            Menu::Edit(files) => {
+                let (label, path) = files.get(choice).context("edit file selection")?;
+                let path = edit_files::validate(&item.dir, path)
+                    .with_context(|| format!("cannot edit `{label}`"))?;
+                self.reviewed = None;
                 return Ok(Effect::Edit(path));
             }
             Menu::Actions(items) => {

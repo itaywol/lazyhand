@@ -476,7 +476,7 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
     }
     if browse {
         if !app.remote_selected() && !catalog.items.is_empty() {
-            keys.push(bind(Char('e'), EditFile, "edit source or manifest"));
+            keys.push(bind(Char('e'), EditFile, "edit workflow files"));
             if catalog.items.len() > 1 {
                 keys.push(bind(Char('x'), Target, "run another workflow"));
             }
