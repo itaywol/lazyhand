@@ -268,6 +268,7 @@ end
     let trace_file = tmp.path().join("run.trace.jsonl");
 
     AssertCommand::new(lazyhand_bin())
+        .current_dir(h.root())
         .arg("run")
         .arg(h.root())
         .arg("--dry-run")
@@ -386,6 +387,7 @@ end
         .build();
 
     let output = AssertCommand::new(lazyhand_bin())
+        .current_dir(h.root())
         .arg("run")
         .arg(h.root())
         .arg("--approve")
@@ -446,6 +448,7 @@ end
     assert!(saw_run && saw_flow && saw_check, "{stdout}");
 
     AssertCommand::new(lazyhand_bin())
+        .current_dir(h.root())
         .arg("run")
         .arg(h.root())
         .arg("--approve")
@@ -475,6 +478,7 @@ end
         .build();
 
     let mut child = Command::new(lazyhand_bin())
+        .current_dir(h.root())
         .arg("run")
         .arg(h.root())
         .arg("--approve")
@@ -1094,7 +1098,7 @@ fn cli_new_scaffolds_project_workflow_and_passes_check_test_and_overwrite_guard(
         .assert()
         .success()
         .stdout(predicate::str::contains("OK (0 errors, 0 warnings)"))
-        .stdout(predicate::str::contains("13 passed, 0 failed"))
+        .stdout(predicate::str::contains("19 passed, 0 failed"))
         .stdout(predicate::str::contains(
             "lazyhand run \"check git status\"",
         ))
@@ -1160,7 +1164,7 @@ fn cli_new_scaffolds_project_workflow_and_passes_check_test_and_overwrite_guard(
         .args(["test"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("13 passed, 0 failed"));
+        .stdout(predicate::str::contains("19 passed, 0 failed"));
 
     let manifest = std::fs::read_to_string(workflow.join("manifest.yaml")).unwrap();
     assert!(
@@ -1219,7 +1223,7 @@ fn cli_new_scaffolds_project_workflow_and_passes_check_test_and_overwrite_guard(
         .args(["test"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("13 passed, 0 failed"));
+        .stdout(predicate::str::contains("19 passed, 0 failed"));
 
     let no_lsp = tmp.path().join("no-lsp");
     std::fs::create_dir_all(&no_lsp).unwrap();
@@ -1847,7 +1851,7 @@ fn cli_init_noninteractive_show_and_new_inherits_the_global_default() {
         ])
         .assert()
         .success()
-        .stdout(predicate::str::contains("13 passed, 0 failed"))
+        .stdout(predicate::str::contains("19 passed, 0 failed"))
         .stdout(predicate::str::contains(
             "lazyhand run \"check git status\"",
         ));

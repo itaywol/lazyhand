@@ -2,7 +2,7 @@
 schema: lazyhand/1
 name: root
 version: 0.1.0
-description: Route to promoted workflows, explore tasks, and draft reusable workflows under _drafts/.
+description: Route to promoted workflows, explore tasks, and draft reusable workflows under _drafts/. Explicit authoring plans, stages, and reviews drafts without promoting them.
 
 inputs:
   task: { type: string, required: true, description: Task to run or workflow to draft. }

@@ -1,11 +1,16 @@
 local MAX_REPAIR_ROUNDS = 2
 local MAX_TOTAL_REPAIRS = 3
+local MAX_PLAN_ROUNDS = 3
 local EVOLVE_MAX_STEPS = 10
 local EVOLVE_MAX_TOKENS = 20480
 local REPAIR_MAX_STEPS = 8
 local REPAIR_MAX_TOKENS = 16384
 local REPAIR_FILE_BYTES = 12288
 local REVIEW_FILE_BYTES = 32768
+local PROMPT_BATCH = 4
+local MAX_PROMPT_BATCHES = 8
+local MAX_REVIEW_BATCHES = 12
+local AUTHORING_STAGES = { "core", "prompts", "tests" }
 
 local function non_empty(value)
   return type(value) == "string" and value ~= ""
@@ -28,13 +33,23 @@ local function add_slug(state, slug)
   end
 end
 
+local function budget(policy, steps, tokens)
+  local limits = (policy and policy.limits) or {}
+  local max_steps = limits.max_agent_steps
+  local max_tokens = limits.max_agent_tokens
+  if type(max_steps) == "number" and steps > max_steps then steps = max_steps end
+  if type(max_tokens) == "number" and tokens > max_tokens then tokens = max_tokens end
+  return steps, tokens
+end
+
 local function assess(prompt, task, context)
+  local steps, tokens = budget(context and context.policy, 2, 16384)
   local result = agent.run(prompt, {
     inputs = { task = task },
     context = context,
     allow = {},
-    max_steps = 2,
-    max_tokens = 16384,
+    max_steps = steps,
+    max_tokens = tokens,
   })
   if result.stop_reason ~= "finished" or type(result.artifact) ~= "table" then
     error(prompt .. " stopped without a result: " .. tostring(result.stop_reason))
@@ -42,21 +57,42 @@ local function assess(prompt, task, context)
   return result.artifact
 end
 
+local function seed_state(state, existing)
+  if type(existing) ~= "table" or not non_empty(existing.name) then return end
+  add_slug(state, existing.name)
+  state.parent = existing.name
+  if type(existing.files) == "table" then
+    for path, content in pairs(existing.files) do
+      if type(path) == "string" and type(content) == "string" then
+        state.files[existing.name][path] = content
+      end
+    end
+  end
+end
+
+local function has_files(state)
+  for _, slug in ipairs(state.slugs) do
+    if next(state.files[slug]) then return true end
+  end
+  return false
+end
+
 local function draft_pass(state, task, context)
   context.criteria = state.criteria
+  local repair = context.repair ~= nil
+  local steps, tokens = budget(context.policy, repair and REPAIR_MAX_STEPS or EVOLVE_MAX_STEPS, repair and REPAIR_MAX_TOKENS or EVOLVE_MAX_TOKENS)
   local ok, result = pcall(agent.run, "evolve", {
     inputs = { task = task },
     context = context,
     allow = { "drafts.write", "fs.read", "introspect.spec" },
-    max_steps = context.repair and REPAIR_MAX_STEPS or EVOLVE_MAX_STEPS,
-    max_tokens = context.repair and REPAIR_MAX_TOKENS or EVOLVE_MAX_TOKENS,
+    max_steps = steps,
+    max_tokens = tokens,
   })
   if not ok and (type(result) ~= "table" or result.kind ~= "limit") then
     error(result)
   end
-  local steps = result.steps
   local wrote = false
-  for _, call in ipairs(steps or {}) do
+  for _, call in ipairs(result.steps or {}) do
     if call.tool == "drafts.write" and call.ok then
       local args = call.arguments
       add_slug(state, args.name)
@@ -83,14 +119,59 @@ local function draft_pass(state, task, context)
   end
   local artifact = result.artifact
   if artifact.created then
-    if not wrote then error("evolve reported a draft without writing files") end
+    if not wrote and (repair or not context.stage or not has_files(state)) then
+      error("evolve reported a draft without writing files")
+    end
     for _, slug in ipairs(artifact.slugs) do add_slug(state, slug) end
     add_slug(state, artifact.parent)
     if non_empty(artifact.parent) then state.parent = artifact.parent end
-  elseif wrote or context.repair then
+  elseif wrote or repair then
     error("evolve reported no draft after writing or repairing files")
   end
   state.artifact = artifact
+end
+
+local function prompt_paths(state)
+  local paths = {}
+  for _, slug in ipairs(state.slugs) do
+    for path, _ in pairs(state.files[slug]) do
+      if path:sub(1, 8) == "prompts/" then
+        paths[#paths + 1] = slug .. "/" .. path
+      end
+    end
+  end
+  table.sort(paths)
+  return paths
+end
+
+local function review_parts(state, task)
+  local parts, batch, used = {}, {}, 0
+  local function flush()
+    if used == 0 then return end
+    if #parts >= MAX_REVIEW_BATCHES then error("draft exceeds the review budget") end
+    local verdict = assess("acceptance", task, {
+      criteria = state.criteria, plan = state.plan, roles = state.roles,
+      component = true, files = batch,
+    })
+    parts[#parts + 1] = verdict
+    batch, used = {}, 0
+  end
+  for _, slug in ipairs(state.slugs) do
+    local paths = {}
+    for path in pairs(state.files[slug]) do paths[#paths + 1] = path end
+    table.sort(paths)
+    for _, path in ipairs(paths) do
+      local content = state.files[slug][path]
+      local size = #json.encode(content) + #slug + #path + 16
+      if size > REVIEW_FILE_BYTES then error("split oversized file: " .. slug .. "/" .. path) end
+      if used + size > REVIEW_FILE_BYTES then flush() end
+      batch[slug] = batch[slug] or {}
+      batch[slug][path] = content
+      used = used + size
+    end
+  end
+  flush()
+  return parts
 end
 
 local function review_drafts(state, task, parent)
@@ -99,13 +180,27 @@ local function review_drafts(state, task, parent)
       error("no writes to review for draft " .. slug)
     end
   end
-  if #json.encode(state.files) > REVIEW_FILE_BYTES then
-    error("draft files exceed the 32 KiB semantic review limit; split the workflow")
+  local files, parts = state.files, nil
+  if #json.encode(files) > REVIEW_FILE_BYTES then
+    parts = review_parts(state, task)
+    for _, part in ipairs(parts) do
+      if not (part.contract and part.typical and part.edge) then
+        check.record("draft.acceptance", false, part, "warn")
+        return { slug = parent, acceptance = part }
+      end
+    end
+    local entry = files[parent]
+    files = { [parent] = { ["manifest.yaml"] = entry["manifest.yaml"], ["workflow.lua"] = entry["workflow.lua"] } }
   end
   local review = assess("acceptance", task, {
     criteria = state.criteria,
     parent = parent,
-    files = state.files,
+    files = files,
+    components = parts,
+    prompts = prompt_paths(state),
+    seed = type(state.seed) == "table" and { name = state.seed.name } or nil,
+    plan = state.plan,
+    roles = state.roles,
   })
   local passed = review.contract and review.typical and review.edge
   check.record("draft.acceptance", passed, review, passed and "info" or "warn")
@@ -209,23 +304,139 @@ local function format_validation_error(failures, repair_rounds)
     .. table.concat(parts, " | ")
 end
 
-local function evolve_job(task, outcome, drift, run)
+local function authoring_context(policy, extra)
+  local context = extra or {}
+  context.policy = { limits = policy.limits, providers = policy.providers, mcp = policy.mcp }
+  context.roles = (policy and policy.roles) or {}
+  context.provider_inventory = (policy and policy.provider_inventory) or {}
+  context.existing_workflow = policy and policy.existing_workflow or nil
+  return context
+end
+
+local function require_plan(draft)
+  if type(draft) ~= "table" or not non_empty(draft.title) or not non_empty(draft.summary) or not non_empty(draft.content) then
+    error("brainstorm returned an incomplete plan")
+  end
+end
+
+local function collaborate(original, policy)
+  local spec = introspect.spec()
+  local workspace = introspect.workspace()
+  local vision = input.ask {
+    prompt = "What should this workflow do, and which integrations, roles, and checkpoints matter?",
+    default = original,
+    fallback_default = true,
+  }
+  local feedback = {}
+  local previous
+  local asked = tostring(vision.value or original)
+  local rounds = 0
+  while rounds < MAX_PLAN_ROUNDS do
+    rounds = rounds + 1
+    local drafted = agent.run("brainstorm", {
+      inputs = {
+        task = original,
+        spec = json.encode(spec),
+        workspace = json.encode(workspace or {}),
+        providers = json.encode((policy and policy.providers) or {}),
+        mcp = json.encode((policy and policy.mcp) or {}),
+      },
+      context = authoring_context(policy, {
+        original = original,
+        vision = asked,
+        feedback = feedback,
+        previous_plan = previous,
+      }),
+      allow = { "introspect.spec", "introspect.workspace" },
+    })
+    if drafted.stop_reason ~= "finished" or type(drafted.artifact) ~= "table" then
+      error("brainstorm stopped without a plan")
+    end
+    require_plan(drafted.artifact)
+    local draft = drafted.artifact
+    local review = input.plan {
+      title = draft.title,
+      summary = draft.summary,
+      content = draft.content,
+      path_hint = "plans/workflow-plan.md",
+    }
+    if review.decision == "accept" then
+      if not non_empty(review.content) then error("accepted plan is empty") end
+      review.feedback_log = feedback
+      review.original = original
+      return review
+    end
+    if not non_empty(review.feedback) then
+      review.feedback_log = feedback
+      review.original = original
+      return review
+    end
+    previous = review.content
+    feedback[#feedback + 1] = review.feedback
+  end
+  return { decision = "deny", content = "", feedback = "plan review rounds exhausted", original = original, feedback_log = feedback }
+end
+
+local function generate(state, task, context, staged)
+  if not staged then
+    draft_pass(state, task, context)
+    return
+  end
+  for _, stage in ipairs(AUTHORING_STAGES) do
+    context.stage = stage
+    if stage ~= "core" and state.parent then
+      local core = state.files[state.parent]
+      context.core = { manifest = core["manifest.yaml"], lua = core["workflow.lua"] }
+      context.prompts_written = prompt_paths(state)
+    end
+    if stage == "prompts" then
+      context.prompt_batch = PROMPT_BATCH
+    end
+    draft_pass(state, task, context)
+    if stage == "prompts" then
+      local offset = PROMPT_BATCH
+      while state.artifact and state.artifact.more_prompts do
+        if offset >= MAX_PROMPT_BATCHES * PROMPT_BATCH then
+          error("prompt generation exceeded the batch budget")
+        end
+        context.prompts_written = prompt_paths(state)
+        context.prompt_offset = offset
+        draft_pass(state, task, context)
+        offset = offset + PROMPT_BATCH
+      end
+      context.prompt_offset = nil
+      context.prompt_batch = nil
+    end
+  end
+  context.stage = nil
+end
+
+local function evolve_job(task, outcome, drift, run, plan, staged)
+  local policy = introspect.policy()
   local reference = introspect.spec()
   reference.prompt = introspect.spec("prompt").prompt
-  local policy = introspect.policy()
   reference.provider = (policy.providers and policy.providers.default) or ""
-  local state = { slugs = {}, files = {}, criteria = assess("criteria", task) }
-  local context = {
+  local state = {
+    slugs = {},
+    files = {},
+    criteria = assess("criteria", task, authoring_context(policy, { plan = plan })),
+    plan = plan,
+    roles = policy.roles,
+    seed = policy.existing_workflow,
+  }
+  seed_state(state, policy.existing_workflow)
+  local context = authoring_context(policy, {
     drafted = state.slugs,
     reference = reference,
-  }
+    plan = plan,
+  })
   if outcome ~= nil then context.outcome = outcome end
   if drift ~= nil then context.drift = drift end
   if run ~= nil then context.run = run end
-  draft_pass(state, task, context)
+  generate(state, task, context, staged)
   local slugs = state.slugs
   if #slugs == 0 then
-    if state.artifact.created then error("evolve did not identify its draft") end
+    if state.artifact and state.artifact.created then error("evolve did not identify its draft") end
     log.info("evolve.complete", {
       drafted = 0,
       repair_rounds = 0,
@@ -264,7 +475,7 @@ local function evolve_job(task, outcome, drift, run)
         })
         return parent, state.artifact or {
           created = true, slugs = slugs, parent = parent,
-          summary = "Validated files recovered after: " .. state.interruption,
+          summary = "Validated files recovered after: " .. tostring(state.interruption),
         }
       end
       failures = { failure }
@@ -298,20 +509,53 @@ local function evolve_job(task, outcome, drift, run)
       acceptance_repair_rounds = acceptance_repair_rounds,
       failures = failures,
     })
-    draft_pass(state, task, {
+    draft_pass(state, task, authoring_context(policy, {
       drafted = slugs,
       reference = reference,
+      plan = plan,
       repair = {
         round = repair_rounds,
         max_rounds = effective_max,
         failures = failures,
         files = repair_files(state, failures),
       },
-    })
+    }))
   end
 end
 
+local function draft_after_plan(task, outcome, drift, run, staged)
+  local policy = introspect.policy()
+  --- Collaborate on the workflow plan
+  --- @group Planning
+  local plan = step("plan_workflow", function()
+    return collaborate(task, policy)
+  end)
+  if plan.decision ~= "accept" then
+    return {
+      result = plan,
+      next_step = "Plan was not accepted. Describe the workflow you want and try again.",
+    }
+  end
+  --- Draft requested workflow
+  --- @group Drafting
+  local parent, artifact = step("draft_workflow", function()
+    return evolve_job(task, outcome, drift, run, plan.content, staged)
+  end)
+  return {
+    result = artifact,
+    draft_created = parent,
+    next_step = parent
+      and ("Review _drafts/" .. parent .. " and run `lazyhand workflow promote " .. parent .. "`.")
+      or "No draft was written. Describe the workflow you want to automate and try again.",
+  }
+end
+
 function workflow.main(inputs)
+  local policy = introspect.policy()
+  if policy.authoring then
+    return draft_after_plan(inputs.task, nil, nil, nil, true)
+  end
+
   local drift = nil
   --- Route task
   --- Decide whether to build a workflow or run an existing one.
@@ -363,69 +607,7 @@ function workflow.main(inputs)
   end)
 
   if intent == "build" then
-    --- Brainstorm integrations and the user vision before drafting
-    --- @group Planning
-    local plan = step("brainstorm", function()
-      local spec = introspect.spec()
-      local workspace = introspect.workspace()
-      local policy = introspect.policy()
-      local vision = input.ask {
-        prompt = "What should this workflow do, and which integrations matter?",
-        default = inputs.task,
-        fallback_default = true,
-      }
-      local rounds = 0
-      while rounds < 3 do
-        rounds = rounds + 1
-        local drafted = agent.run("brainstorm", {
-          inputs = {
-            task = tostring(vision.value or inputs.task),
-            spec = json.encode(spec),
-            workspace = json.encode(workspace or {}),
-            providers = json.encode(policy.providers or {}),
-            mcp = json.encode(policy.mcp or {}),
-          },
-          allow = { "introspect.spec", "introspect.workspace" },
-        })
-        if drafted.stop_reason ~= "finished" or type(drafted.artifact) ~= "table" then
-          error("brainstorm stopped without a plan")
-        end
-        local draft = drafted.artifact
-        local review = input.plan {
-          title = draft.title or "Proposed workflow plan",
-          summary = draft.summary,
-          content = draft.content,
-          path_hint = "plans/workflow-plan.md",
-        }
-        if review.decision == "accept" then
-          return review
-        end
-        if not review.feedback or review.feedback == "" then
-          return review
-        end
-        vision = { value = review.feedback, status = "answered" }
-      end
-      return { decision = "deny", content = "", feedback = "plan review rounds exhausted" }
-    end)
-    if plan.decision ~= "accept" then
-      return {
-        result = plan,
-        next_step = "Plan was not accepted. Describe the workflow you want and try again.",
-      }
-    end
-
-    --- Draft requested workflow
-    --- @group Drafting
-    local parent, artifact = step("draft_workflow", function()
-      return evolve_job(plan.content, nil, nil, nil)
-    end)
-    return {
-      result = artifact,
-      draft_created = parent,
-      next_step = parent
-        and ("Review _drafts/" .. parent .. " and run `lazyhand workflow promote " .. parent .. "`.")
-        or "No draft was written. Describe the workflow you want to automate and try again.",
-    }
+    return draft_after_plan(inputs.task, nil, nil, nil, false)
   end
 
   if target then
@@ -481,23 +663,15 @@ function workflow.main(inputs)
   end
 
   local trace = introspect.run()
-  --- Draft reusable workflow
-  --- Turn the exploration results into a tested workflow.
-  --- @group Drafting
-  local parent, _artifact = step("draft_from_run", function()
-    return evolve_job(inputs.task, explored.artifact, drift, {
-      run_id = trace.run_id,
-      steps = trace.steps,
-      agent_steps = trace.agent_steps,
-      usage = trace.usage,
-      grants = trace.grants,
-    })
-  end)
-  return {
-    result = explored.artifact,
-    draft_created = parent,
-    next_step = parent
-      and ("Review _drafts/" .. parent .. " and run `lazyhand workflow promote " .. parent .. "`.")
-      or "Done. Ask to draft a workflow to scaffold a reusable workflow.",
-  }
+  local drafted = draft_after_plan(inputs.task, explored.artifact, drift, {
+    run_id = trace.run_id,
+    steps = trace.steps,
+    agent_steps = trace.agent_steps,
+    usage = trace.usage,
+    grants = trace.grants,
+  }, false)
+  if drafted.draft_created then
+    drafted.result = explored.artifact
+  end
+  return drafted
 end
