@@ -10,7 +10,7 @@ description: Local and remote daemons, bearer auth, workflow roots, and TUI work
 `WorkspaceSet` combines four local sources in order (deduplicated by canonical path):
 
 1. `project` — the nearest `lazyhand.toml` discovered by walking up from the launch directory
-2. `personal` — your personal workspace in the user data directory (override with `LAZYHAND_DATA_DIR`), created only when you first save a draft there
+2. `personal` — your personal workspace in the user data directory (override with `LAZYHAND_DATA_DIR`), initialized when `lazyhand init` installs `workflows/evolve`, when you confirm first-use install in `lazyhand evolve` / TUI, or when you first save a draft there
 3. `[workspaces.<alias>]` entries in user `lazyhand.toml`
 4. State-registered aliases managed with `lazyhand workspace add <alias> <path>`, `lazyhand workspace list`, and `lazyhand workspace remove <alias>` (or TUI `add workspace` / `remove workspace`)
 

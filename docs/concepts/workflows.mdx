@@ -61,7 +61,9 @@ A target can be a path, a workspace member name, a draft name, or omitted when t
 
 Drafts live under `_drafts/<name>/`. They are not workspace members until promotion.
 
-Use `lazyhand evolve "<task>"` (or TUI **Ctrl-P** -> `create or evolve workflow`) to collaboratively design a new workflow or revise an existing one (`--from <path|name>`) from any repository. Evolve reviews a plan via `input.plan`, generates files in an isolated staging directory, validates them with `check` and sandboxed Lua tests (requiring at least one registered test case and no host secrets), and prompts for a save destination (`personal`, `project`, a registered workspace alias, or `cancel`). Saving or promoting a workflow never executes it automatically.
+Use `lazyhand evolve "<task>"` (or TUI **Ctrl-P** -> `create or evolve workflow`) to collaboratively design a new workflow or revise an existing workflow or draft (`--from <path|alias/name|alias/_drafts/name>`) from any repository. Both surfaces run the same installed disk-based author: `personal/workflows/evolve` (`personal/evolve`), installed from the built-in template by `lazyhand init` or on first use after confirmation. Lazyhand never overwrites your edits to `personal/evolve` and does not fall back to an ephemeral copy. To use a custom author, set `[defaults].evolve = "<workspace>/<name>"` in user config pointing to a promoted workflow in `personal` or a user-registered workspace alias (`project` cannot override it). Malformed author packages or invalid `[defaults].evolve` values fail immediately.
+
+Authoring runs `input.plan` first. Once you accept the plan, the host asks where to save (`personal`, `project`, a registered workspace alias, or `cancel`) and confirms before any generation writes. `drafts.write`, `drafts.check`, and `drafts.test` then operate directly on `<destination>/_drafts/<name>/` (requiring at least one registered test case and no host secrets). Unfinished drafts persist on disk so you can edit them and resume with `--from <alias>/_drafts/<name>` or the TUI **Existing workflow** dropdown without implicit overwrites. Custom authors accept a `task` input, return `draft_created`, and must call `input.plan`; during authoring the host denies direct `fs.write`, `shell.run`, and `workflow.run`. Saving or promoting a workflow never executes it automatically.
 
 Lua helpers:
 
@@ -80,7 +82,7 @@ lazyhand workflow promote <name> --no-diff
 
 `lazyhand workflow diff <name>` (or `<alias>/<name>` / `<alias>/_drafts/<name>`) prints the same draft review as the TUI: draft dependencies, the permissions and effective-config diff, and a unified file diff against the promote destination.
 
-`lazyhand workflow promote <name>` snapshots the draft set, checks and tests every draft (requiring passing tests), shows the review before confirmation, and replaces live workflows transactionally so a failed replacement restores the previous version. `--no-diff` skips the review for scripts. `--yes` skips the confirmation prompt.
+`lazyhand workflow promote <name>` checks and tests the saved drafts, verifies their contents have not changed since review, shows the review before confirmation, and replaces live workflows transactionally so a failed replacement restores the previous version. `--no-diff` skips the review for scripts. `--yes` skips the confirmation prompt.
 
 Promote also promotes `_drafts/` callees named by literal `workflow.run` calls in that draft. It checks and tests every draft in the set, asks once, then moves them. A callee that is already a workspace member is left in place. Promoting a draft outside the configured globs appends its path to `[workspace].workflows`.
 

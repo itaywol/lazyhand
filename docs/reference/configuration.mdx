@@ -39,6 +39,7 @@ path = "~/src/team-workflows"
 | Key | Meaning |
 | --- | --- |
 | `provider` | Default provider alias for `lazyhand new`. Built-in aliases are `openai`, `openrouter`, `ollama`, `openai-compat`, and `grok`; any other alias must be defined under `[providers.<alias>]` |
+| `evolve` | User-config-only qualified workflow reference (`<workspace>/<name>`, e.g. `team/author`) selecting the authoring workflow for `lazyhand evolve` and TUI `create or evolve workflow`. Must name a promoted workflow in `personal` or a user-registered workspace alias (`project` is rejected; invalid values or malformed packages fail). Defaults to installed `personal/evolve` |
 
 ### `[providers.<alias>]`
 

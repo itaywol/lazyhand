@@ -17,12 +17,16 @@ lazyhand evolve "review staged changes and run unit tests" \
   --role reviewer=openrouter
 ```
 
-Pass `--from <path|name>` to seed staging from an existing workflow without changing the live version.
+Pass `--from <path|alias/name|alias/_drafts/name>` to revise an existing workflow without changing the live version, or to resume an unfinished draft (for example `--from personal/_drafts/my-workflow`).
 
+- Authoring runs the installed disk-based workflow `personal/evolve` (`personal/workflows/evolve`), installed by `lazyhand init` or on first use after confirmation. User edits are preserved, and there is no ephemeral fallback.
+- To point authoring at a custom promoted workflow, set `[defaults].evolve = "team/author"` in user `lazyhand.toml` using `personal` or a user-registered workspace alias (`project` cannot override it). Malformed author packages or invalid `[defaults].evolve` entries fail.
 - `--provider` selects the authoring model alias.
 - `--role <prompt>=<alias>` (repeatable) binds individual prompts to configured provider aliases.
-- Evolve reviews a plan through `input.plan`, generates files in an isolated staging directory, and validates the draft with `check` and sandboxed Lua tests (at least one registered test case, no host secrets).
-- After validation, Lazyhand asks where to save the draft (`personal`, `project`, any available registered workspace alias, or `cancel`), revalidates provider bindings against that destination, and shows a file preview before writing.
+- After you accept the plan in `input.plan`, Lazyhand asks where to save (`personal`, `project`, an available registered workspace alias, or `cancel`) and confirms before any generation writes.
+- `drafts.write`, `drafts.check`, and `drafts.test` then write and validate directly in `<destination>/_drafts/<name>/` (requiring at least one registered test case and no host secrets), and Lazyhand validates manifest and `--role` provider bindings against that destination.
+- Unfinished drafts stay in `_drafts/<name>/` so you can edit them directly and resume with `--from <alias>/_drafts/<name>` or the TUI **Existing workflow** dropdown. Lazyhand refuses to implicitly overwrite an existing draft.
+- Custom authors take a `task` input, return `draft_created`, and must call `input.plan`. During authoring, the host denies direct `fs.write`, `shell.run`, and `workflow.run`.
 - Saving a draft does not promote it and does not run it.
 
 ## Review and promote
@@ -34,7 +38,7 @@ lazyhand workflow diff personal/my-workflow
 lazyhand workflow promote personal/my-workflow
 ```
 
-In the TUI, press **d** to review a draft and **a** to promote after confirmation. Promotion checks and tests a snapshot of the draft set and replaces the live workflow transactionally. Promotion does not execute the workflow.
+In the TUI, press **d** to review a draft and **a** to promote after confirmation. Promotion checks and tests the files in `_drafts/`, verifies they still match the reviewed content, and replaces the live workflow transactionally. Promotion does not execute the workflow.
 
 ## Run against a repository
 

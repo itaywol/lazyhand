@@ -18,4 +18,4 @@ The Lua result is `{ decision = "accept"|"deny", content, feedback? }`. Local **
 
 In the TUI, **a** accepts, **e** opens `$EDITOR`, **s** saves a local copy using `path_hint`, and **d** opens a feedback field so letter shortcuts stay disabled until **Enter** or **Esc**. The CLI plan prompt offers the same **a** / **e** / **s** / **d** choices. A deny with feedback can send the evolver back to brainstorming.
 
-The default `self-evolving-workflow` template now brainstorms with `introspect.spec`, the workspace inventory, and `input.ask`, then submits `input.plan` before writing Lua, manifests, or tests.
+The default `self-evolving-workflow` template (and installed `personal/evolve` author) brainstorms with `introspect.spec`, the workspace inventory, and `input.ask`, then submits `input.plan` before writing Lua, manifests, or tests. During `lazyhand evolve`, accepting `input.plan` prompts for the destination workspace and confirms before any generation writes into `_drafts/<name>/`.

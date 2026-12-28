@@ -281,10 +281,18 @@ Write one file under
 Allowed paths:
 .IR manifest.yaml ,
 .IR workflow.lua ,
-.IR workflow.lua ,
 .IR prompts/*.md ,
 and
 .IR tests/*.lua .
+During authoring
+.RB ( "lazyhand evolve" ),
+drafts write directly to the destination workspace confirmed after
+.B input.plan
+acceptance without implicit overwrites, and the host denies
+.BR fs.write ,
+.BR shell.run ,
+and
+.BR workflow.run .
 Grant:
 .BR drafts.write .
 .TP
@@ -517,6 +525,7 @@ Returns
 and optional
 .IR feedback .
 Local edit and save stay in the UI.
+During authoring, accepting a plan prompts for the destination workspace and confirms before any draft writes.
 .TP
 .BI input.ask( opts )
 Ask for input.

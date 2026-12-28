@@ -24,7 +24,7 @@ This workflow sets acceptance criteria before writing files. After static checks
 
 Explicit authoring (`lazyhand evolve`) skips routing, keeps the original task, and revises an editable plan until it is accepted. Drafting then writes the manifest and Lua, prompt batches, and tests, and reviews the complete file set, including any seed from an existing workflow. Role bindings apply to the generated workflow, not to these authoring calls.
 
-Planning and review use the configured model without tools. They do not run the generated workflow live or promote it. The host asks where to save a validated draft. Check actual responses on representative inputs before relying on a draft.
+Planning and review use the configured model without tools. They do not run the generated workflow live or promote it. During `lazyhand evolve`, accepting `input.plan` prompts for the destination workspace and confirms before any generation writes, then writes directly into `_drafts/<name>/`. Unfinished drafts stay on disk so you can edit or resume them (`--from <alias>/_drafts/<name>`). Promotion is separate. Check actual responses on representative inputs before relying on a draft.
 
 ## Workspace layout
 
