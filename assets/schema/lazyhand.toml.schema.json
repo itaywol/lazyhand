@@ -30,6 +30,13 @@
         }
       }
     },
+    "workspaces": {
+      "type": "object",
+      "description": "Named local workflow workspaces keyed by alias.",
+      "additionalProperties": {
+        "$ref": "#/$defs/workspaceRef"
+      }
+    },
     "approvals": {
       "type": "object",
       "additionalProperties": false,
@@ -370,6 +377,18 @@
           }
         }
       ]
+    },
+    "workspaceRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path"],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Workspace root directory, absolute or relative to this config file."
+        }
+      }
     }
   }
 }
