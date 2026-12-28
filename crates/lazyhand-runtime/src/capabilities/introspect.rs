@@ -198,6 +198,15 @@ fn live_policy(cx: &CapabilityCx) -> JsonValue {
         .default_channel
         .clone()
         .unwrap_or_else(|| "terminal".into());
+    let run_dir = cx.policy.resolver().base_dir().display().to_string();
+    let (authoring, provider_inventory, roles) = match cx.execution.as_ref() {
+        Some(execution) => (
+            execution.authoring,
+            execution.provider_inventory.clone(),
+            execution.roles.clone(),
+        ),
+        None => (false, json!({}), std::collections::BTreeMap::new()),
+    };
     json!({
         "grants": effective.grants,
         "approvals": {
@@ -210,6 +219,11 @@ fn live_policy(cx: &CapabilityCx) -> JsonValue {
             "allow": effective.providers.allow,
         },
         "mcp": effective.mcp,
+        "run_dir": run_dir,
+        "authoring": authoring,
+        "existing_workflow": cx.execution.as_ref().and_then(|execution| execution.existing_workflow.as_ref()),
+        "provider_inventory": provider_inventory,
+        "roles": roles,
     })
 }
 

@@ -281,6 +281,9 @@ end"#,
                 .unwrap()
                 .unwrap()
                 .path(),
+            PersistTarget::Personal => {
+                panic!("personal persist is covered by host consent tests")
+            }
         };
         let saved = std::fs::read_to_string(saved).unwrap();
         assert!(saved.contains("grants:") && !saved.contains("hidden answer"));
@@ -652,4 +655,345 @@ end"#,
         .find(|e| e.event == EventKind::ApprovalResolved)
         .unwrap();
     assert!(timeout.data.get("source").is_none());
+}
+
+struct ConsentChannel {
+    answer: &'static str,
+    asks: Mutex<u32>,
+    trusted: bool,
+}
+
+#[async_trait::async_trait]
+impl InteractionChannel for ConsentChannel {
+    fn id(&self) -> &str {
+        "tui"
+    }
+
+    fn is_terminal(&self) -> bool {
+        self.trusted
+    }
+
+    fn records_answer(&self) -> bool {
+        self.trusted
+    }
+
+    async fn finish(&self, _: &str, _: lazyhand_policy::PromptEnd) {}
+
+    async fn request(&self, req: InteractionRequest, _: Duration) -> InteractionResponse {
+        *self.asks.lock().unwrap() += 1;
+        match req.payload {
+            InteractionPayload::UserInput { input, .. } => {
+                assert_eq!(input.kind, lazyhand_policy::InputKind::Choice);
+                assert_eq!(input.default, Some(json!("cancel")));
+                InteractionResponse::UserInput {
+                    status: InputStatus::Answered,
+                    value: json!(self.answer),
+                    source: None,
+                }
+            }
+            InteractionPayload::Approval { .. } => InteractionResponse::Approval {
+                outcome: ApprovalOutcome::Approved,
+                scope: ApprovalScope::Run,
+                persist: Some(PersistTarget::Personal),
+                source: None,
+            },
+            other => InteractionResponse::closed_for(&other, false),
+        }
+    }
+}
+
+struct StateDirGuard {
+    prev: Option<std::ffi::OsString>,
+    _tmp: tempfile::TempDir,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+impl StateDirGuard {
+    fn new() -> Self {
+        static LOCK: Mutex<()> = Mutex::new(());
+        let lock = LOCK.lock().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let prev = std::env::var_os(lazyhand_secrets::STATE_DIR_ENV);
+        unsafe {
+            std::env::set_var(lazyhand_secrets::STATE_DIR_ENV, tmp.path());
+        }
+        Self {
+            prev,
+            _tmp: tmp,
+            _lock: lock,
+        }
+    }
+}
+
+impl Drop for StateDirGuard {
+    fn drop(&mut self) {
+        unsafe {
+            match &self.prev {
+                Some(val) => std::env::set_var(lazyhand_secrets::STATE_DIR_ENV, val),
+                None => std::env::remove_var(lazyhand_secrets::STATE_DIR_ENV),
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn host_consent_headless_untrusted_cancel_and_remember() {
+    let _state = StateDirGuard::new();
+    let root = tempfile::tempdir().unwrap();
+    let target = tempfile::tempdir().unwrap();
+    let pkg = write_workflow(
+        root.path(),
+        BASE,
+        "function workflow.main() return {} end\n",
+        &[],
+        &[],
+    );
+    let mut ctx =
+        crate::ExecutionContext::resolve(root.path(), root.path(), Some(target.path()), true)
+            .unwrap();
+    let effective = runtime().resolve_config(&pkg, false).unwrap();
+    let cancel = CancellationToken::new();
+
+    let headless = ProjectConsent::authorize(&pkg, &ctx, &effective, None, None, &cancel)
+        .await
+        .unwrap();
+    assert!(headless.is_none());
+
+    ctx.restricted = false;
+    ctx.authoring = false;
+    let local = ProjectConsent::authorize(
+        &pkg,
+        &ctx,
+        &effective,
+        None,
+        Some(Arc::new(ConsentChannel {
+            answer: "once",
+            asks: Mutex::new(0),
+            trusted: true,
+        })),
+        &cancel,
+    )
+    .await
+    .unwrap();
+    assert!(local.is_none());
+
+    ctx.restricted = true;
+    let untrusted = ProjectConsent::authorize(
+        &pkg,
+        &ctx,
+        &effective,
+        None,
+        Some(Arc::new(ConsentChannel {
+            answer: "once",
+            asks: Mutex::new(0),
+            trusted: false,
+        })),
+        &cancel,
+    )
+    .await
+    .unwrap_err();
+    assert!(untrusted.contains("trusted"), "{untrusted}");
+
+    let cancelled = ProjectConsent::authorize(
+        &pkg,
+        &ctx,
+        &effective,
+        None,
+        Some(Arc::new(ConsentChannel {
+            answer: "cancel",
+            asks: Mutex::new(0),
+            trusted: true,
+        })),
+        &cancel,
+    )
+    .await
+    .unwrap_err();
+    assert!(cancelled.contains("cancelled"), "{cancelled}");
+
+    let once = Arc::new(ConsentChannel {
+        answer: "once",
+        asks: Mutex::new(0),
+        trusted: true,
+    });
+    assert!(
+        ProjectConsent::authorize(&pkg, &ctx, &effective, None, Some(once.clone()), &cancel)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(*once.asks.lock().unwrap(), 1);
+
+    let remember = Arc::new(ConsentChannel {
+        answer: "remember",
+        asks: Mutex::new(0),
+        trusted: true,
+    });
+    assert!(
+        ProjectConsent::authorize(
+            &pkg,
+            &ctx,
+            &effective,
+            None,
+            Some(remember.clone()),
+            &cancel
+        )
+        .await
+        .unwrap()
+        .is_some()
+    );
+    let skipped = Arc::new(ConsentChannel {
+        answer: "cancel",
+        asks: Mutex::new(0),
+        trusted: true,
+    });
+    assert!(
+        ProjectConsent::authorize(&pkg, &ctx, &effective, None, Some(skipped.clone()), &cancel)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(*skipped.asks.lock().unwrap(), 0);
+
+    std::fs::write(
+        root.path().join("workflow.lua"),
+        "function workflow.main() return { changed = true } end\n",
+    )
+    .unwrap();
+    let drifted = WorkflowPackage::load(camino::Utf8Path::from_path(root.path()).unwrap()).unwrap();
+    let drifted_effective = runtime().resolve_config(&drifted, false).unwrap();
+    let again = Arc::new(ConsentChannel {
+        answer: "once",
+        asks: Mutex::new(0),
+        trusted: true,
+    });
+    assert!(
+        ProjectConsent::authorize(
+            &drifted,
+            &ctx,
+            &drifted_effective,
+            None,
+            Some(again.clone()),
+            &cancel
+        )
+        .await
+        .unwrap()
+        .is_some()
+    );
+    assert_eq!(*again.asks.lock().unwrap(), 1);
+}
+
+#[tokio::test]
+async fn remembered_consent_personal_grants_and_revocation() {
+    let _state = StateDirGuard::new();
+
+    let root = tempfile::tempdir().unwrap();
+    let target = tempfile::tempdir().unwrap();
+    std::fs::write(target.path().join("note.txt"), "ok").unwrap();
+    let pkg = write_workflow(
+        root.path(),
+        &format!(
+            "{BASE}limits:\n  folders:\n    read: ['./']\napprovals:\n  rules:\n    - action: fs.read\n      effect: ask\n"
+        ),
+        r#"
+function workflow.main()
+  return { body = fs.read("./note.txt") }
+end"#,
+        &[],
+        &[],
+    );
+    let ctx = Arc::new(
+        crate::ExecutionContext::resolve(root.path(), root.path(), Some(target.path()), false)
+            .unwrap(),
+    );
+    let effective = runtime().resolve_config(&pkg, false).unwrap();
+    let cancel = CancellationToken::new();
+    let ui = Arc::new(ConsentChannel {
+        answer: "remember",
+        asks: Mutex::new(0),
+        trusted: true,
+    });
+    let consent =
+        ProjectConsent::authorize(&pkg, &ctx, &effective, None, Some(ui.clone()), &cancel)
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(*ui.asks.lock().unwrap(), 1);
+    let skipped = Arc::new(ConsentChannel {
+        answer: "cancel",
+        asks: Mutex::new(0),
+        trusted: true,
+    });
+    assert!(
+        ProjectConsent::authorize(&pkg, &ctx, &effective, None, Some(skipped.clone()), &cancel)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(*skipped.asks.lock().unwrap(), 0);
+
+    let summary = project_access_summary(&pkg, &ctx);
+    assert!(summary.contains("restricted: true"), "{summary}");
+
+    let first = runtime()
+        .run(
+            &pkg,
+            RunOptions {
+                execution: Some(Arc::clone(&ctx)),
+                consent: Some(Arc::clone(&consent)),
+                terminal_channel: Some(ui.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.outputs["body"], json!("ok"), "{:?}", first.error);
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("manifest.yaml")).unwrap(),
+        format!(
+            "{BASE}limits:\n  folders:\n    read: ['./']\napprovals:\n  rules:\n    - action: fs.read\n      effect: ask\n"
+        )
+    );
+    assert!(!root.path().join("overrides").exists());
+
+    let listed = list_personal_approvals().unwrap();
+    assert!(listed.iter().any(|item| item.kind == "host"));
+    let grant_id = listed
+        .iter()
+        .find(|item| item.kind == "grant")
+        .map(|item| item.id.clone())
+        .expect("personal grant");
+
+    let deny_pkg = write_workflow(
+        root.path(),
+        &format!(
+            "{BASE}limits:\n  folders:\n    read: ['./']\napprovals:\n  rules:\n    - action: fs.read\n      effect: deny\n      reason: blocked\n"
+        ),
+        r#"
+function workflow.main()
+  return { body = fs.read("./note.txt") }
+end"#,
+        &[],
+        &[],
+    );
+    let denied = runtime()
+        .run(
+            &deny_pkg,
+            RunOptions {
+                execution: Some(Arc::clone(&ctx)),
+                consent: Some(Arc::clone(&consent)),
+                terminal_channel: Some(ui.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(denied.to_string().contains("changed after consent"));
+
+    assert!(revoke_personal_approval(&grant_id).unwrap());
+    assert!(
+        list_personal_approvals()
+            .unwrap()
+            .iter()
+            .all(|item| item.id != grant_id)
+    );
 }

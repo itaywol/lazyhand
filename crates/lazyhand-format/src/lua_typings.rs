@@ -423,7 +423,8 @@ function introspect.spec(section, name) end
 ---@return table
 function introspect.workspace() end
 
---- Effective grants, approval rules and channel, limits, providers, and mcp allowlist.
+--- Effective grants, approval rules and channel, limits, providers, mcp allowlist,
+--- and execution context (`run_dir`, `authoring`, `existing_workflow`, `provider_inventory`, `roles`).
 --- Grant `introspect` or `introspect.policy`. No secret values.
 ---@return table
 function introspect.policy() end

@@ -122,6 +122,13 @@ impl McpHub {
         self.load_error.as_deref()
     }
 
+    pub fn is_http_server(&self, name: &str) -> bool {
+        self.config
+            .servers
+            .get(name)
+            .is_some_and(|server| server.is_http())
+    }
+
     pub fn from_config(
         config: McpConfig,
         secrets: Arc<dyn SecretProvider>,

@@ -1,3 +1,5 @@
+pub(crate) mod isolation;
+
 use tokio::process::{Child, Command};
 
 /// Put `cmd` in its own process group on Unix so cancellation can reach grandchildren.

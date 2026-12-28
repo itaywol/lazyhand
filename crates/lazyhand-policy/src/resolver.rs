@@ -85,48 +85,17 @@ impl PathResolver {
         } else {
             anchor.join(candidate)
         };
+        canonicalize_joined(&joined, raw)
+    }
 
-        if let Ok(canon) = dunce::canonicalize(&joined) {
-            return Ok(canon);
-        }
-
-        let lex = lexical_normalize(&joined);
-        if let Ok(canon) = dunce::canonicalize(&lex) {
-            return Ok(canon);
-        }
-
-        let mut cur = lex.as_path();
-        let mut tail: Vec<std::ffi::OsString> = Vec::new();
-        while !cur.exists() {
-            let Some(name) = cur.file_name() else {
-                return Err(ResolverError::UnresolvablePath {
-                    path: raw.to_string(),
-                    reason: "no existing ancestor directory".into(),
-                });
-            };
-            tail.push(name.to_os_string());
-            let Some(parent) = cur.parent() else {
-                return Err(ResolverError::UnresolvablePath {
-                    path: raw.to_string(),
-                    reason: "no existing parent directory".into(),
-                });
-            };
-            cur = parent;
-            if cur.as_os_str().is_empty() {
-                cur = Path::new(".");
-                break;
-            }
-        }
-
-        let mut resolved =
-            dunce::canonicalize(cur).map_err(|e| ResolverError::UnresolvablePath {
-                path: raw.to_string(),
-                reason: e.to_string(),
-            })?;
-        for seg in tail.into_iter().rev() {
-            resolved.push(seg);
-        }
-        Ok(resolved)
+    /// Canonicalize `path`, following symlinks. Missing tails reattach to the nearest existing ancestor.
+    pub fn canonicalize_path(&self, path: &Path) -> Result<PathBuf, ResolverError> {
+        let joined = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            self.base_dir.join(path)
+        };
+        canonicalize_joined(&joined, &path.to_string_lossy())
     }
 
     pub fn resolve_program(&self, raw: &str) -> Result<PathBuf, ResolverError> {
@@ -163,6 +132,81 @@ impl PathResolver {
     }
 }
 
+const MAX_SYMLINK_HOPS: usize = 32;
+
+fn canonicalize_joined(joined: &Path, raw: &str) -> Result<PathBuf, ResolverError> {
+    canonicalize_joined_depth(joined, raw, 0)
+}
+
+fn canonicalize_joined_depth(
+    joined: &Path,
+    raw: &str,
+    hops: usize,
+) -> Result<PathBuf, ResolverError> {
+    if hops > MAX_SYMLINK_HOPS {
+        return Err(ResolverError::UnresolvablePath {
+            path: raw.to_string(),
+            reason: "too many symlink levels".into(),
+        });
+    }
+    if let Ok(canon) = dunce::canonicalize(joined) {
+        return Ok(canon);
+    }
+
+    let lex = lexical_normalize(joined);
+    if let Ok(canon) = dunce::canonicalize(&lex) {
+        return Ok(canon);
+    }
+
+    let mut cur = lex.as_path();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    while !cur.exists() {
+        if std::fs::symlink_metadata(cur).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            let link_target =
+                std::fs::read_link(cur).map_err(|e| ResolverError::UnresolvablePath {
+                    path: raw.to_string(),
+                    reason: e.to_string(),
+                })?;
+            let mut next = if link_target.is_absolute() {
+                link_target
+            } else {
+                cur.parent().unwrap_or(Path::new(".")).join(link_target)
+            };
+            for seg in tail.into_iter().rev() {
+                next.push(seg);
+            }
+            return canonicalize_joined_depth(&next, raw, hops + 1);
+        }
+        let Some(name) = cur.file_name() else {
+            return Err(ResolverError::UnresolvablePath {
+                path: raw.to_string(),
+                reason: "no existing ancestor directory".into(),
+            });
+        };
+        tail.push(name.to_os_string());
+        let Some(parent) = cur.parent() else {
+            return Err(ResolverError::UnresolvablePath {
+                path: raw.to_string(),
+                reason: "no existing parent directory".into(),
+            });
+        };
+        cur = parent;
+        if cur.as_os_str().is_empty() {
+            cur = Path::new(".");
+            break;
+        }
+    }
+
+    let mut resolved = dunce::canonicalize(cur).map_err(|e| ResolverError::UnresolvablePath {
+        path: raw.to_string(),
+        reason: e.to_string(),
+    })?;
+    for seg in tail.into_iter().rev() {
+        resolved.push(seg);
+    }
+    Ok(resolved)
+}
+
 fn canonicalize_dir(path: &Path) -> PathBuf {
     dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
@@ -184,4 +228,55 @@ fn lexical_normalize(path: &Path) -> PathBuf {
         }
     }
     out
+}
+
+pub(crate) fn canonical_root(path: &Path) -> PathBuf {
+    canonicalize_dir(path)
+}
+
+#[cfg(test)]
+mod resolver_tests {
+    use super::*;
+
+    #[test]
+    fn canonicalize_path_follows_symlinks_and_dotdot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("project");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "nope").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.join("secret.txt"), project.join("link.txt")).unwrap();
+
+        let resolver = PathResolver::new(&project, HashMap::new());
+        let dotted = resolver
+            .canonicalize_path(&project.join("nested").join("..").join("file.txt"))
+            .unwrap();
+        assert_eq!(
+            dotted,
+            dunce::canonicalize(&project).unwrap().join("file.txt")
+        );
+
+        #[cfg(unix)]
+        {
+            let linked = resolver
+                .canonicalize_path(&project.join("link.txt"))
+                .unwrap();
+            assert_eq!(
+                linked,
+                dunce::canonicalize(outside.join("secret.txt")).unwrap()
+            );
+            assert!(!linked.starts_with(dunce::canonicalize(&project).unwrap()));
+
+            std::os::unix::fs::symlink(outside.join("new.txt"), project.join("broken.txt"))
+                .unwrap();
+            let broken = resolver.resolve_path("./broken.txt").unwrap();
+            assert_eq!(
+                broken,
+                dunce::canonicalize(&outside).unwrap().join("new.txt")
+            );
+            assert!(!broken.starts_with(dunce::canonicalize(&project).unwrap()));
+        }
+    }
 }

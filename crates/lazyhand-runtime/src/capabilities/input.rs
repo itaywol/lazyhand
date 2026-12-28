@@ -199,11 +199,22 @@ async fn plan(lua: &Lua, cx: &CapabilityCx, spec: Table) -> mlua::Result<Table> 
     }
     let channel = cx.policy.input_channel(cx.terminal_channel.clone());
     let timeout = cx.effective.limits.timeout.as_duration();
+    let path_hint = if cx.execution.as_ref().is_some_and(|ctx| ctx.restricted) {
+        let state = lazyhand_secrets::state_dir()
+            .filter(|path| path.is_absolute())
+            .ok_or_else(|| {
+                mlua::Error::runtime("a private state directory is required for plan review")
+            })?;
+        let file = format!("{}.md", uuid::Uuid::new_v4());
+        Some(state.join("plans").join(file).display().to_string())
+    } else {
+        spec.path_hint
+    };
     let payload = InteractionPayload::PlanReview {
         title: spec.title,
         summary: spec.summary,
         content: spec.content.clone(),
-        path_hint: spec.path_hint,
+        path_hint,
     };
     let req = InteractionRequest::new(&cx.run_id, payload, timeout);
     match lazyhand_policy::await_prompt(channel.as_ref(), req, timeout, Some(&cx.cancel)).await {

@@ -35,6 +35,13 @@ pub(crate) struct AgentBrief<'a> {
     pub fuller: bool,
 }
 
+pub(crate) struct ProjectSemantics<'a> {
+    pub run_dir: &'a str,
+    pub source: &'a str,
+    pub restricted: bool,
+    pub authoring: bool,
+}
+
 pub(crate) fn render_agent_brief(brief: &AgentBrief<'_>) -> String {
     let mut lines = Vec::new();
     lines.push(format!(
@@ -101,6 +108,32 @@ pub(crate) fn render_agent_brief(brief: &AgentBrief<'_>) -> String {
     }
 
     lines.join("\n")
+}
+
+pub(crate) fn render_agent_brief_with_project(
+    brief: &AgentBrief<'_>,
+    project: Option<&ProjectSemantics<'_>>,
+) -> String {
+    let mut text = render_agent_brief(brief);
+    if let Some(project) = project {
+        text.push('\n');
+        text.push_str(&project_semantics_line(project));
+    }
+    text
+}
+
+pub(crate) fn project_semantics_line(project: &ProjectSemantics<'_>) -> String {
+    let mut line = format!(
+        "Project: run in `{}`; workflow source `{}`.",
+        project.run_dir, project.source
+    );
+    if project.restricted {
+        line.push_str(" Restricted project run.");
+    }
+    if project.authoring {
+        line.push_str(" Authoring drafts under the source workspace.");
+    }
+    line
 }
 
 pub(crate) fn use_fuller_block(window: u64, used: u64, reserve: u64, fuller: &str) -> bool {
@@ -469,6 +502,28 @@ mod tests {
             &Fixture::new(allow, vec![grant(ActionKind::ShellRun, None)], rules).brief(false),
         );
         assert!(!granted.contains("Approvals:"));
+    }
+
+    #[test]
+    fn project_semantics_describe_target_and_source() {
+        let fixture = Fixture::new(vec![], vec![], vec![]);
+        let brief = fixture.brief(false);
+        let plain = render_agent_brief(&brief);
+        let with_project = render_agent_brief_with_project(
+            &brief,
+            Some(&ProjectSemantics {
+                run_dir: "/tmp/project",
+                source: "/tmp/ws/workflows/demo",
+                restricted: true,
+                authoring: true,
+            }),
+        );
+        assert!(!plain.contains("Project:"));
+        assert!(with_project.starts_with(&plain));
+        assert!(with_project.contains("run in `/tmp/project`"));
+        assert!(with_project.contains("workflow source `/tmp/ws/workflows/demo`"));
+        assert!(with_project.contains("Restricted project run."));
+        assert!(with_project.contains("Authoring drafts under the source workspace."));
     }
 
     #[test]

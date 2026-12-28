@@ -1,16 +1,16 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use indexmap::IndexMap;
 use lazyhand_format::{
-    ConfigOverride, DurationSpec, EffectiveConfig, GrantPersistMode, GrantPersistRequest,
-    GrantSpec, LimitsSpec, ParamType, WorkflowPackage, Workspace, merge_strict, persist_grants,
+    ConfigOverride, DurationSpec, EffectiveConfig, GrantPersistRequest, GrantSpec, LimitsSpec,
+    ParamType, WorkflowPackage, Workspace, merge_strict,
 };
 use lazyhand_policy::{
-    Action, ApprovalChannel, BoundedEnforcer, HostEnforcer, LimitEnforcer, PathResolver,
-    PersistTarget, PolicyEngine, RecordedGrant, constrain_grants, narrow_limits,
+    Action, ApprovalChannel, BoundedEnforcer, HostEnforcer, LimitEnforcer, PolicyEngine,
+    RecordedGrant, constrain_grants, narrow_limits,
 };
 use lazyhand_providers::ProviderRegistry;
 use lazyhand_secrets::{Redactor, SecretProvider};
@@ -25,14 +25,21 @@ use uuid::Uuid;
 use crate::capabilities::agent::install_agent;
 use crate::capabilities::subworkflow::install_workflow_run;
 use crate::capabilities::{
-    CapabilityCx, CheckRecord, TestMockState, authorize_with_events, emit_grant_persisted,
-    install_fault_guards, register_all_capabilities,
+    CapabilityCx, CheckRecord, TestMockState, authorize_with_events, install_fault_guards,
+    register_all_capabilities,
 };
 use crate::error::RuntimeError;
 use crate::observe::{FlowTracing, SourceCache, install_debug_locals, install_runtime_hook};
 use crate::step::StepController;
 use crate::strict::{apply_strict_mode, setup_non_strict_package_path};
 use crate::stubs::DryRunStubs;
+
+pub(crate) mod execution;
+mod persistence;
+pub use execution::ExecutionContext;
+use execution::canonical_path_string;
+pub(crate) use execution::path_resolver_for_run;
+use persistence::promote_grants;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -109,6 +116,10 @@ pub struct RunOptions {
     pub work_base_override: Option<PathBuf>,
     /// Snapshot or other workflow package root used only for `workflow://` paths.
     pub workflow_root_override: Option<PathBuf>,
+    /// Shared execution target. Children inherit this unchanged.
+    pub execution: Option<Arc<ExecutionContext>>,
+    /// Host consent for a restricted or authoring run. Absent means no personal grants.
+    pub consent: Option<Arc<crate::consent::ProjectConsent>>,
     /// Subscribers for the versioned graph event stream.
     pub event_sinks: Vec<Arc<dyn EventSink>>,
     /// Emit `flow.line`, `flow.call`, and `flow.return` while `main` runs.
@@ -133,6 +144,7 @@ pub struct RunOptions {
     pub(crate) depth: u32,
     pub(crate) parent_limits: Option<LimitsSpec>,
     pub(crate) parent_enforcer: Option<Arc<dyn LimitEnforcer>>,
+    pub(crate) parent_policy: Option<Arc<PolicyEngine>>,
     pub(crate) approval_tag: Option<String>,
     /// Workflow directory relative to the top-level run. Empty means `.`.
     pub(crate) workflow_dir: String,
@@ -222,6 +234,14 @@ impl Runtime {
         }
         let validated = validate_inputs(pkg, &opts.inputs, trace.redactor())?;
         let mut resolved = self.resolve_config(pkg, opts.no_strict)?;
+        if opts
+            .execution
+            .as_ref()
+            .is_some_and(|execution| execution.restricted)
+            && !resolved.strict
+        {
+            return Err(restricted_strict_error());
+        }
         if let Some(parent) = &opts.parent_limits {
             resolved.limits = narrow_limits(parent, &resolved.limits);
         }
@@ -233,6 +253,25 @@ impl Runtime {
         {
             resolved.limits.timeout = cap;
         }
+        if let Some(consent) = &opts.consent {
+            let execution = opts.execution.as_ref().ok_or_else(|| {
+                RuntimeError::InputValidation("project consent requires an execution target".into())
+            })?;
+            if opts.depth == 0
+                && !consent
+                    .matches_run(pkg, execution, &resolved, opts.provider_override.as_deref())
+                    .map_err(RuntimeError::InputValidation)?
+            {
+                return Err(RuntimeError::InputValidation(
+                    "workflow or project settings changed after consent; review again".into(),
+                ));
+            }
+            let mut extra = consent.personal_grants(pkg, &resolved);
+            if let Some(allow) = &opts.allow_grants {
+                extra = constrain_grants(&extra, allow);
+            }
+            resolved.grants.extend(extra);
+        }
         resolved.recompute_hash();
         let effective = Arc::new(resolved);
         let trace_id = trace.trace_id().to_string();
@@ -243,10 +282,13 @@ impl Runtime {
             opts.work_base_override.as_deref(),
             opts.workflow_root_override.as_deref(),
             validated.string_map,
+            opts.execution.as_deref(),
         );
         if opts.mode == RunMode::Test || opts.mode == RunMode::DryRun {
             resolver = resolver.with_unresolved_programs(true);
         }
+        let run_dir = canonical_path_string(resolver.base_dir());
+        let workflow_source = canonical_path_string(pkg.root.as_std_path());
 
         let host = HostEnforcer::new(&effective.limits, &resolver);
         let enforcer: Arc<dyn LimitEnforcer> = if let Some(parent) = opts.parent_enforcer.clone() {
@@ -283,6 +325,27 @@ impl Runtime {
         if let Some(sandbox) = opts.parent_enforcer.clone() {
             engine.set_sandbox(sandbox);
         }
+        if let Some(execution) = opts.execution.as_ref()
+            && execution.restricted
+        {
+            let drafts = execution.drafts_dir(workspace.as_ref());
+            let ceiling_root = opts
+                .work_base_override
+                .as_deref()
+                .unwrap_or(&execution.run_dir);
+            let package_root = opts
+                .workflow_root_override
+                .as_deref()
+                .or(opts.work_base_override.as_deref())
+                .unwrap_or(pkg.root.as_std_path());
+            engine.restrict_project(
+                ceiling_root,
+                package_root,
+                drafts.as_deref(),
+                opts.parent_policy.clone(),
+                opts.allow_grants.as_deref(),
+            );
+        }
         let policy = Arc::new(engine);
 
         let workflow_path = if opts.workflow_dir.is_empty() {
@@ -296,7 +359,9 @@ impl Runtime {
                 ("workflow.name".into(), json!(pkg.manifest.name)),
                 ("workflow.path".into(), json!(workflow_path)),
                 ("workflow.version".into(), json!(pkg.manifest.version)),
+                ("workflow.source".into(), json!(workflow_source)),
                 ("run.id".into(), json!(run_id)),
+                ("run.dir".into(), json!(run_dir)),
                 ("run.mode".into(), json!(opts.mode.as_str())),
                 ("config.hash".into(), json!(effective.config_hash)),
                 (
@@ -391,6 +456,8 @@ impl Runtime {
             companion_channel: opts.companion_channel.clone(),
             nested_grants: Mutex::new(Vec::new()),
             work_base: opts.work_base_override.clone(),
+            execution: opts.execution.clone(),
+            consent: opts.consent.clone(),
             workspace,
             events,
             events_flow,
@@ -573,90 +640,6 @@ impl Drop for RunIdGuard {
     fn drop(&mut self) {
         self.trace.set_run_id(&self.previous);
     }
-}
-
-fn promote_grants(
-    trace: &TraceRecorder,
-    policy: &PolicyEngine,
-    nested: &[RecordedGrant],
-    opts: &RunOptions,
-    cancelled: bool,
-) -> Vec<RecordedGrant> {
-    let mut recorded = policy.recorded_grants();
-    recorded.extend(nested.iter().cloned());
-    if recorded.is_empty() || opts.depth > 0 || cancelled {
-        return recorded;
-    }
-    let mut pending = Vec::new();
-    let mut batches: Vec<GrantPersistRequest> = Vec::new();
-    for grant in &mut recorded {
-        grant.reason = trace.redactor().redact(&grant.reason);
-        let spec = json!(grant.grant);
-        if lazyhand_telemetry::redact_json_value(trace.redactor(), spec.clone()) != spec {
-            trace.record_event(
-                "warn",
-                "cannot persist a grant containing sensitive values",
-                BTreeMap::new(),
-            );
-            continue;
-        }
-        let mode = match grant.persist {
-            Some(PersistTarget::Overrides) => GrantPersistMode::Overrides,
-            Some(PersistTarget::Manifest) => GrantPersistMode::Manifest,
-            None => {
-                pending.push(grant.clone());
-                continue;
-            }
-        };
-        if let Some(batch) = batches
-            .iter_mut()
-            .find(|batch| batch.root == grant.workflow_root && batch.mode == mode)
-        {
-            if !batch.grants.contains(&grant.grant) {
-                batch.grants.push(grant.grant.clone());
-            }
-        } else {
-            batches.push(GrantPersistRequest {
-                root: grant.workflow_root.clone(),
-                mode,
-                grants: vec![grant.grant.clone()],
-                source_run_id: Some(grant.run_id.clone()),
-                reason: Some(grant.reason.clone()),
-            });
-        }
-    }
-    if !pending.is_empty()
-        && let Some(callback) = &opts.on_pending_grants
-    {
-        batches.extend(callback(&pending));
-    }
-    for batch in batches {
-        if batch.grants.is_empty() {
-            continue;
-        }
-        match persist_grants(&batch) {
-            Ok(path) => emit_grant_persisted(
-                trace,
-                json!({
-                    "mode": match batch.mode {
-                        GrantPersistMode::Overrides => "overrides",
-                        GrantPersistMode::Manifest => "manifest",
-                    },
-                    "path": path.as_str(),
-                    "count": batch.grants.len(),
-                    "reason": batch.reason,
-                }),
-            ),
-            Err(err) => {
-                trace.record_event(
-                    "error",
-                    format!("failed to persist grants: {err}"),
-                    BTreeMap::new(),
-                );
-            }
-        }
-    }
-    recorded
 }
 
 pub(crate) fn load_config_phase_vm(
@@ -896,25 +879,11 @@ fn validate_outputs(
     Ok(())
 }
 
-pub(crate) fn path_resolver_for_run(
-    pkg: &WorkflowPackage,
-    workspace: Option<&Workspace>,
-    work_base_override: Option<&Path>,
-    workflow_root_override: Option<&Path>,
-    inputs: HashMap<String, String>,
-) -> PathResolver {
-    let workflow_dir = workflow_root_override
-        .or(work_base_override)
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| pkg.root.as_std_path().to_path_buf());
-    let base_dir = if let Some(base) = work_base_override {
-        base.to_path_buf()
-    } else if let Some(workspace) = workspace {
-        workspace.root.as_std_path().to_path_buf()
-    } else {
-        workflow_dir.clone()
-    };
-    PathResolver::new(base_dir, inputs).with_workflow_dir(workflow_dir)
+pub(crate) fn restricted_strict_error() -> RuntimeError {
+    RuntimeError::Policy(lazyhand_policy::PermissionError::Denied {
+        action: "disable_strict_mode".into(),
+        reason: "restricted project runs require strict mode".into(),
+    })
 }
 
 async fn authorize_disable_strict(
@@ -935,3 +904,6 @@ async fn authorize_disable_strict(
     .await?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

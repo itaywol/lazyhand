@@ -1,3 +1,4 @@
+mod ceiling;
 mod matcher;
 
 use std::collections::HashMap;
@@ -122,6 +123,9 @@ pub struct PolicyEngine {
     enforcer: Arc<dyn LimitEnforcer>,
     /// Parent sandbox checked even when an approval would bypass the child enforcer.
     sandbox: Option<Arc<dyn LimitEnforcer>>,
+    ceiling: Option<ceiling::ProjectCeiling>,
+    parent_policy: Option<Arc<PolicyEngine>>,
+    delegation: Option<Vec<CompiledGrant>>,
     approval_tag: Mutex<Option<String>>,
     workflow_name: String,
     workflow_dir: String,
@@ -207,6 +211,9 @@ impl PolicyEngine {
             allow_persist: false,
             enforcer,
             sandbox: None,
+            ceiling: None,
+            parent_policy: None,
+            delegation: None,
             approval_tag: Mutex::new(None),
             workflow_name: String::new(),
             workflow_dir: ".".into(),
@@ -366,6 +373,9 @@ impl PolicyEngine {
     /// Whether the parent policy can ever authorize `kind` (a grant or ask rule).
     /// A blanket deny rule for that kind rejects it.
     pub fn permits_action_kind(&self, kind: ActionKind) -> bool {
+        if self.restricted_kind_blocked(kind) {
+            return false;
+        }
         if self.blanket_denies(kind) {
             return false;
         }
@@ -393,8 +403,11 @@ impl PolicyEngine {
 
     /// Explicit deny rule matching `action`, when one exists.
     pub fn explicit_denial(&self, action: &Action) -> Option<String> {
+        if let Some(reason) = self.restricted_denial(action) {
+            return Some(reason);
+        }
         for rule in &self.deny_rules {
-            if kind_covers(rule.action, action) && rule.when.matches(action) {
+            if kind_covers(rule.action, action) && rule.when.matches(action, &self.resolver) {
                 return Some(
                     rule.reason
                         .clone()
@@ -411,7 +424,8 @@ impl PolicyEngine {
 
     pub fn matches_grant(&self, grant: &GrantSpec, action: &Action) -> bool {
         kind_covers(grant.action, action)
-            && matcher::CompiledWhen::compile(&grant.when, &self.resolver).matches(action)
+            && matcher::CompiledWhen::compile(&grant.when, &self.resolver)
+                .matches(action, &self.resolver)
     }
 
     /// Ask the approval channel for a call the standing grants do not cover.
@@ -426,6 +440,16 @@ impl PolicyEngine {
             return Err(PermissionError::Denied {
                 action: format!("{} ({})", action.kind(), action.target_summary()),
                 reason,
+            });
+        }
+        if self.restricted() && matches!(self.evaluate(&action), Verdict::Deny { .. }) {
+            return Err(PermissionError::Denied {
+                action: format!("{} ({})", action.kind(), action.target_summary()),
+                reason: format!(
+                    "restricted runs cannot widen beyond declared grants or asks for {} ({})",
+                    action.kind(),
+                    action.target_summary()
+                ),
             });
         }
         let channel = self.default_channel.clone();
@@ -461,10 +485,24 @@ impl PolicyEngine {
     /// Evaluate policy in precedence order: explicit deny -> run-scoped approval ->
     /// one-time approval -> active grants -> ask rules -> strict-mode loosening -> default deny.
     pub fn evaluate(&self, action: &Action) -> Verdict {
+        let verdict = self.evaluate_local(action);
+        if matches!(verdict, Verdict::Allow { .. })
+            && let Some(ask) = self.parent_ask_verdict(action)
+        {
+            return ask;
+        }
+        verdict
+    }
+
+    fn evaluate_local(&self, action: &Action) -> Verdict {
         let kind = action.kind();
 
+        if let Some(reason) = self.restricted_denial(action) {
+            return Verdict::Deny { reason };
+        }
+
         for rule in &self.deny_rules {
-            if kind_covers(rule.action, action) && rule.when.matches(action) {
+            if kind_covers(rule.action, action) && rule.when.matches(action, &self.resolver) {
                 return Verdict::Deny {
                     reason: rule
                         .reason
@@ -501,7 +539,7 @@ impl PolicyEngine {
         {
             let uses = self.grant_uses.lock().unwrap();
             for g in &self.grants {
-                if kind_covers(g.action, action) && g.when.matches(action) {
+                if kind_covers(g.action, action) && g.when.matches(action, &self.resolver) {
                     let count = uses.get(&g.id).copied().unwrap_or(0);
                     let exhausted = match g.duration {
                         GrantDuration::Once => count >= 1,
@@ -517,7 +555,7 @@ impl PolicyEngine {
         }
 
         for rule in &self.ask_rules {
-            if kind_covers(rule.action, action) && rule.when.matches(action) {
+            if kind_covers(rule.action, action) && rule.when.matches(action, &self.resolver) {
                 return Verdict::Ask {
                     rule: rule.id.clone(),
                     channel: rule.channel.clone(),
@@ -526,6 +564,11 @@ impl PolicyEngine {
         }
 
         if matches!(action, Action::DisableStrictMode) {
+            if self.restricted() {
+                return Verdict::Deny {
+                    reason: "restricted runs cannot disable strict mode".into(),
+                };
+            }
             return Verdict::Ask {
                 rule: "strict-mode-loosening".into(),
                 channel: self.default_channel.clone(),
@@ -689,7 +732,12 @@ impl PolicyEngine {
         run_id: &str,
         reason: &str,
     ) -> Result<AuthRecord, PermissionError> {
-        let verdict = self.evaluate(&action);
+        let verdict = self.evaluate_local(&action);
+        if !matches!(verdict, Verdict::Deny { .. })
+            && let Some(parent) = &self.parent_policy
+        {
+            Box::pin(parent.authorize(action.clone(), run_id, reason)).await?;
+        }
         match &verdict {
             Verdict::Allow { grant } => {
                 let approved_by_channel = self.consume_grant_if_applicable(grant, &action);
@@ -780,12 +828,13 @@ impl PolicyEngine {
                 let (_ch_id, decision, wait_ms) = self
                     .ask_channel(channel, &req.action, reason.clone(), run_id, req.details)
                     .await;
-                let scope =
-                    if req.scope == ApprovalScope::Run || decision.scope == ApprovalScope::Run {
-                        ApprovalScope::Run
-                    } else {
-                        ApprovalScope::Once
-                    };
+                let scope = if (!self.restricted() && req.scope == ApprovalScope::Run)
+                    || decision.scope == ApprovalScope::Run
+                {
+                    ApprovalScope::Run
+                } else {
+                    ApprovalScope::Once
+                };
                 let source = decision.source.clone();
                 let recorded = (decision.outcome == ApprovalOutcome::Approved).then(|| {
                     self.remember_approval(req.action.clone(), scope);
@@ -812,21 +861,34 @@ impl PolicyEngine {
         }
     }
 
-    /// Enforce folder limits. A channel approval bypasses this engine's own enforcer,
-    /// but a parent sandbox set with [`Self::set_sandbox`] still applies.
+    /// Enforce folder limits. A channel approval bypasses this engine's own enforcer
+    /// unless the run is restricted. A parent sandbox set with [`Self::set_sandbox`]
+    /// still applies, as does the project ceiling.
     pub fn check_path_limit(
         &self,
         resolved: &Path,
         mode: AccessMode,
         approved_by_channel: bool,
     ) -> Result<(), LimitError> {
+        self.enforce_restricted_path(resolved, mode)?;
+        let checked = if self.restricted() {
+            self.resolver.canonicalize_path(resolved)?
+        } else {
+            resolved.to_path_buf()
+        };
         if let Some(sandbox) = &self.sandbox {
-            sandbox.check_path(resolved, mode)?;
+            sandbox.check_path(&checked, mode)?;
+        }
+        if self.restricted() {
+            if mode == AccessMode::Read && self.package_read_exception(&checked) {
+                return Ok(());
+            }
+            return self.enforcer.check_path(&checked, mode);
         }
         if approved_by_channel {
             return Ok(());
         }
-        self.enforcer.check_path(resolved, mode)
+        self.enforcer.check_path(&checked, mode)
     }
 }
 

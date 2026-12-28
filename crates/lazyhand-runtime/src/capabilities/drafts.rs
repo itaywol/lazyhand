@@ -67,6 +67,9 @@ fn resolve_draft_dir(cx: &CapabilityCx, method: &str, name: &str) -> mlua::Resul
         ))
     })?;
     validate_workflow_name(name).map_err(mlua::Error::RuntimeError)?;
+    workspace
+        .inspect_draft(name)
+        .map_err(|err| mlua::Error::RuntimeError(format!("drafts.{method}: {err}")))?;
     let dir = workspace.draft_dir(name);
     if !dir.starts_with(workspace.drafts_dir()) {
         return Err(mlua::Error::RuntimeError(format!(
@@ -120,12 +123,20 @@ async fn write_draft(
         return Ok(true);
     }
 
+    let resolved = resolve_draft_file(workspace, name, rel).map_err(|err| {
+        span.set_status(SpanStatus::Error);
+        mlua::Error::RuntimeError(err)
+    })?;
     if let Some(parent) = resolved.parent() {
         tokio::fs::create_dir_all(parent).await.map_err(|err| {
             span.set_status(SpanStatus::Error);
             mlua::Error::RuntimeError(format!("drafts.write failed creating parent dir: {err}"))
         })?;
     }
+    let resolved = resolve_draft_file(workspace, name, rel).map_err(|err| {
+        span.set_status(SpanStatus::Error);
+        mlua::Error::RuntimeError(err)
+    })?;
     tokio::fs::write(&resolved, content.as_bytes())
         .await
         .map_err(|err| {
@@ -184,6 +195,14 @@ async fn check_draft(cx: &CapabilityCx, name: &str) -> mlua::Result<JsonValue> {
         span.set_attr("dry_run", json!(true));
         span.finish();
         return Ok(json!({ "ok": true, "loadable": true, "errors": [], "warnings": [] }));
+    }
+
+    if let Some(workspace) = cx.workspace.as_ref()
+        && let Err(err) = workspace.inspect_draft(name)
+    {
+        span.set_status(SpanStatus::Error);
+        span.finish();
+        return Err(mlua::Error::RuntimeError(format!("drafts.check: {err}")));
     }
 
     let value = run_draft_check(name, &draft_dir);
@@ -293,6 +312,14 @@ async fn test_draft(cx: &CapabilityCx, name: &str) -> mlua::Result<JsonValue> {
         return Ok(json!({ "ok": true, "passed": 0, "failed": 0, "cases": [], "error": null }));
     }
 
+    if let Some(workspace) = cx.workspace.as_ref()
+        && let Err(err) = workspace.inspect_draft(name)
+    {
+        span.set_status(SpanStatus::Error);
+        span.finish();
+        return Err(mlua::Error::RuntimeError(format!("drafts.test: {err}")));
+    }
+
     let Some(utf8) = Utf8Path::from_path(&draft_dir) else {
         span.set_status(SpanStatus::Error);
         span.finish();
@@ -320,37 +347,14 @@ async fn test_draft(cx: &CapabilityCx, name: &str) -> mlua::Result<JsonValue> {
         }
     };
 
-    if pkg.test_files.is_empty() {
-        span.set_status(SpanStatus::Error);
-        span.finish();
-        return Ok(json!({
-            "ok": false,
-            "passed": 0,
-            "failed": 0,
-            "cases": [],
-            "error": format!(
-                "draft `_drafts/{name}` has no `tests/*.test.lua` files; add `tests/{name}.test.lua` using `local t = require(\"lazyhand.test\")` and `t.test(name, fn)`"
-            ),
-        }));
-    }
-
     let value = match Box::pin(crate::run_lua_tests(
         &pkg,
         Arc::new(MapSecretProvider::new()),
     ))
     .await
     {
-        Ok(suite) if suite.cases.is_empty() => json!({
-            "ok": false,
-            "passed": 0,
-            "failed": 0,
-            "cases": [],
-            "error": format!(
-                "test files in `_drafts/{name}` registered 0 tests; use `local t = require(\"lazyhand.test\")` and `t.test(name, fn)`"
-            ),
-        }),
         Ok(suite) => json!({
-            "ok": suite.all_passed(),
+            "ok": suite.all_passed() && !suite.cases.is_empty(),
             "passed": suite.passed_count(),
             "failed": suite.failed_count(),
             "cases": suite.cases,

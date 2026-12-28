@@ -3,20 +3,20 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use indexmap::IndexMap;
-use lazyhand_format::{Question, WorkflowPackage, Workspace};
+use lazyhand_format::{ActionKind, Question, WorkflowPackage, Workspace, path_is_drafts};
 use lazyhand_policy::{ApprovalOutcome, ApprovalScript, InputStatus, ScriptRule, ScriptedChannel};
 use lazyhand_providers::{
     AgentMessage, AgentRole, AgentScriptStep, AgentToolCall, AgentTurn, Answer, MockProvider,
     ProviderRegistry, TurnFinish, Usage,
 };
-use lazyhand_secrets::SecretProvider;
+use lazyhand_secrets::{MapSecretProvider, SecretProvider};
 use mlua::chunk::ChunkMode;
 use mlua::{Function, Lua, LuaSerdeExt, Table, Value as LuaValue};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
 use crate::capabilities::{TestMockState, WorkflowStub};
-use crate::engine::{RunMode, RunOptions, RunStatus, Runtime};
+use crate::engine::{ExecutionContext, RunMode, RunOptions, RunStatus, Runtime};
 use crate::error::RuntimeError;
 use crate::strict::apply_strict_mode;
 use crate::stubs::{HttpStub, ShellStub};
@@ -90,14 +90,79 @@ pub async fn run_lua_tests(
     pkg: &WorkflowPackage,
     secrets: Arc<dyn SecretProvider>,
 ) -> Result<LuaTestSuiteResult, RuntimeError> {
+    let restricted = path_is_drafts(pkg.root.as_std_path());
+    if restricted {
+        reject_unrestricted_draft(pkg)?;
+    }
+    let secrets = if restricted {
+        Arc::new(MapSecretProvider::new()) as Arc<dyn SecretProvider>
+    } else {
+        secrets
+    };
     let mut suite = LuaTestSuiteResult::default();
     for test_file in &pkg.test_files {
+        reject_symlink_file(test_file.as_std_path(), restricted)?;
         let test_src = std::fs::read_to_string(test_file)?;
-        let file_results =
-            run_single_test_file(pkg, test_file.as_str(), &test_src, Arc::clone(&secrets)).await?;
+        let file_results = run_single_test_file(
+            pkg,
+            test_file.as_str(),
+            &test_src,
+            Arc::clone(&secrets),
+            restricted,
+        )
+        .await?;
         suite.cases.extend(file_results);
     }
+    if restricted && suite.cases.is_empty() {
+        return Err(RuntimeError::Lua(format!(
+            "draft `{}` registered 0 tests; add `tests/*.test.lua` with `t.test(name, fn)`",
+            pkg.root
+        )));
+    }
     Ok(suite)
+}
+
+fn reject_unrestricted_draft(pkg: &WorkflowPackage) -> Result<(), RuntimeError> {
+    if pkg.test_files.is_empty() {
+        return Err(RuntimeError::Lua(format!(
+            "draft `{}` has no `tests/*.test.lua` files",
+            pkg.root
+        )));
+    }
+    if !pkg.manifest.strict {
+        return Err(RuntimeError::Lua("draft tests require strict mode".into()));
+    }
+    if pkg
+        .manifest
+        .grants
+        .iter()
+        .any(|grant| grant.action == ActionKind::DisableStrictMode)
+        || pkg
+            .manifest
+            .approvals
+            .rules
+            .iter()
+            .any(|rule| rule.action == ActionKind::DisableStrictMode)
+    {
+        return Err(RuntimeError::Lua(
+            "draft tests cannot disable strict mode".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn reject_symlink_file(path: &Path, restricted: bool) -> Result<(), RuntimeError> {
+    if !restricted {
+        return Ok(());
+    }
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(RuntimeError::Lua(format!(
+            "draft test file `{}` must be a regular file",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 async fn run_single_test_file(
@@ -105,6 +170,7 @@ async fn run_single_test_file(
     test_file: &str,
     test_src: &str,
     secrets: Arc<dyn SecretProvider>,
+    restricted: bool,
 ) -> Result<Vec<LuaTestCaseResult>, RuntimeError> {
     let lua = Lua::new();
     apply_strict_mode(&lua, pkg.root.as_std_path(), None)?;
@@ -112,9 +178,9 @@ async fn run_single_test_file(
     preload_test_module(&lua)?;
 
     let state = TestWorkflowState::new();
-    register_mock_bridges(&lua, pkg, &state)?;
-    register_fs_bridges(&lua, pkg, &state)?;
-    register_run_bridge(&lua, pkg, &state, secrets)?;
+    register_mock_bridges(&lua, pkg, &state, restricted)?;
+    register_fs_bridges(&lua, pkg, &state, restricted)?;
+    register_run_bridge(&lua, pkg, &state, secrets, restricted)?;
 
     lua.load(test_src)
         .set_name(test_file)
@@ -179,6 +245,7 @@ fn register_mock_bridges(
     lua: &Lua,
     pkg: &WorkflowPackage,
     state: &TestWorkflowState,
+    restricted: bool,
 ) -> mlua::Result<()> {
     let m = Arc::clone(&state.mocks);
     lua.globals().set(
@@ -296,6 +363,11 @@ fn register_mock_bridges(
     lua.globals().set(
         "__lh_test_mock_allow_real",
         lua.create_function(move |_, (cap, enabled): (String, Option<bool>)| {
+            if restricted {
+                return Err(mlua::Error::RuntimeError(
+                    "draft tests cannot enable real shell or http".into(),
+                ));
+            }
             if cap != "shell" && cap != "http" {
                 return Err(mlua::Error::RuntimeError(format!(
                     "t.mock.allow_real cap must be \"shell\" or \"http\", got `{cap}`"
@@ -469,16 +541,72 @@ fn resolve_sandbox_path(base: &Path, rel: &str) -> PathBuf {
     }
 }
 
+fn contain_path(base: &Path, rel: &str, restricted: bool) -> mlua::Result<PathBuf> {
+    if !restricted {
+        return Ok(resolve_sandbox_path(base, rel));
+    }
+    let rel = lazyhand_policy::strip_workflow_prefix(rel).unwrap_or(rel);
+    let requested = Path::new(rel);
+    if requested.is_absolute() {
+        return Err(mlua::Error::RuntimeError(
+            "draft tests cannot access paths outside the sandbox".into(),
+        ));
+    }
+    let mut clean = PathBuf::new();
+    for component in requested.components() {
+        match component {
+            std::path::Component::Normal(name) => clean.push(name),
+            std::path::Component::CurDir => {}
+            _ => {
+                return Err(mlua::Error::RuntimeError(
+                    "draft tests cannot access paths outside the sandbox".into(),
+                ));
+            }
+        }
+    }
+    let target = base.join(clean);
+    if let Ok(canon) = target.canonicalize() {
+        let base_canon = base.canonicalize().unwrap_or_else(|_| base.to_path_buf());
+        if !canon.starts_with(&base_canon) {
+            return Err(mlua::Error::RuntimeError(
+                "draft tests cannot access paths outside the sandbox".into(),
+            ));
+        }
+        return Ok(canon);
+    }
+    if !target.starts_with(base) {
+        return Err(mlua::Error::RuntimeError(
+            "draft tests cannot access paths outside the sandbox".into(),
+        ));
+    }
+    Ok(target)
+}
+
 fn register_fs_bridges(
     lua: &Lua,
     pkg: &WorkflowPackage,
     state: &TestWorkflowState,
+    restricted: bool,
 ) -> mlua::Result<()> {
     let fixtures_root = pkg.root.as_std_path().join("tests").join("fixtures");
     lua.globals().set(
         "__lh_test_fixture",
         lua.create_function(move |_, rel: String| {
-            let p = fixtures_root.join(&rel);
+            let p = contain_path(&fixtures_root, &rel, restricted)?;
+            if restricted {
+                let meta = std::fs::symlink_metadata(&p).map_err(|e| {
+                    mlua::Error::RuntimeError(format!(
+                        "failed to read test fixture `{}`: {e}",
+                        p.display()
+                    ))
+                })?;
+                if meta.file_type().is_symlink() || !meta.is_file() {
+                    return Err(mlua::Error::RuntimeError(format!(
+                        "draft fixture `{}` must be a regular file",
+                        p.display()
+                    )));
+                }
+            }
             std::fs::read_to_string(&p).map_err(|e| {
                 mlua::Error::RuntimeError(format!(
                     "failed to read test fixture `{}`: {e}",
@@ -497,7 +625,7 @@ fn register_fs_bridges(
                 .as_ref()
                 .map(|d| d.path())
                 .ok_or_else(|| mlua::Error::RuntimeError("t.fs.read called before t.run".into()))?;
-            let target = resolve_sandbox_path(base, &rel);
+            let target = contain_path(base, &rel, restricted)?;
             std::fs::read_to_string(&target).map_err(|e| {
                 mlua::Error::RuntimeError(format!("t.fs.read(`{}`) failed: {e}", target.display()))
             })
@@ -509,9 +637,14 @@ fn register_fs_bridges(
         "__lh_test_fs_exists",
         lua.create_function(move |_, rel: String| {
             let guard = sb.lock().unwrap();
-            Ok(guard
-                .as_ref()
-                .is_some_and(|dir| resolve_sandbox_path(dir.path(), &rel).exists()))
+            let Some(dir) = guard.as_ref() else {
+                return Ok(false);
+            };
+            match contain_path(dir.path(), &rel, restricted) {
+                Ok(target) => Ok(target.exists()),
+                Err(_) if restricted => Ok(false),
+                Err(err) => Err(err),
+            }
         })?,
     )?;
 
@@ -523,6 +656,7 @@ fn register_run_bridge(
     pkg: &WorkflowPackage,
     state: &TestWorkflowState,
     secrets: Arc<dyn SecretProvider>,
+    restricted: bool,
 ) -> mlua::Result<()> {
     let pkg_clone = pkg.clone();
     let m_clone = Arc::clone(&state.mocks);
@@ -541,6 +675,9 @@ fn register_run_bridge(
             let sb_clone = Arc::clone(&sb_clone);
             async move {
                 m_clone.reset_calls();
+                if restricted {
+                    m_clone.reset_allow_real();
+                }
                 let inputs_json: JsonValue = lua.from_value(LuaValue::Table(inputs_tbl))?;
                 let mut inputs = IndexMap::new();
                 if let Some(obj) = inputs_json.as_object() {
@@ -549,9 +686,21 @@ fn register_run_bridge(
                     }
                 }
 
-                let sandbox = prepare_test_sandbox(pkg_clone.root.as_std_path())
+                let sandbox = prepare_test_sandbox(pkg_clone.root.as_std_path(), restricted)
                     .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
                 let sandbox_path = sandbox.path().to_path_buf();
+                let sandbox_canon =
+                    dunce::canonicalize(&sandbox_path).unwrap_or_else(|_| sandbox_path.clone());
+                let execution = restricted.then(|| {
+                    Arc::new(ExecutionContext {
+                        run_dir: sandbox_canon,
+                        restricted: true,
+                        authoring: false,
+                        existing_workflow: None,
+                        provider_inventory: serde_json::json!({}),
+                        roles: std::collections::BTreeMap::new(),
+                    })
+                });
 
                 let mut reg = ProviderRegistry::new();
                 for alias in &pkg_clone.manifest.providers.allow {
@@ -581,6 +730,8 @@ fn register_run_bridge(
                             test_mocks: Some(Arc::clone(&m_clone)),
                             workspace: Workspace::discover(&sandbox_path),
                             work_base_override: Some(sandbox_path),
+                            execution,
+                            no_strict: false,
                             ..Default::default()
                         },
                     )
@@ -808,10 +959,20 @@ fn parse_outcome(s: &str) -> mlua::Result<ApprovalOutcome> {
 
 /// Isolate `./work` in a temp directory with a clean copy of workflow entries so
 /// relative `./` paths resolve inside the sandbox and never mutate source files.
-fn prepare_test_sandbox(workflow_root: &Path) -> std::io::Result<tempfile::TempDir> {
+fn prepare_test_sandbox(
+    workflow_root: &Path,
+    restricted: bool,
+) -> std::io::Result<tempfile::TempDir> {
     let tmp = tempfile::tempdir()?;
     std::fs::create_dir_all(tmp.path().join("work"))?;
-    copy_sandbox_dir(workflow_root, tmp.path(), true)?;
+    copy_sandbox_dir(workflow_root, tmp.path(), true, restricted)?;
+    if restricted {
+        std::fs::write(
+            tmp.path().join("lazyhand.toml"),
+            "[workspace]\nworkflows = []\n",
+        )?;
+        return Ok(tmp);
+    }
     if let Some(workspace) = lazyhand_format::Workspace::discover(workflow_root) {
         let workspace_root = workspace.root.as_std_path();
         if workspace_root != workflow_root {
@@ -824,7 +985,12 @@ fn prepare_test_sandbox(workflow_root: &Path) -> std::io::Result<tempfile::TempD
     Ok(tmp)
 }
 
-fn copy_sandbox_dir(src_dir: &Path, dst_dir: &Path, is_root: bool) -> std::io::Result<()> {
+fn copy_sandbox_dir(
+    src_dir: &Path,
+    dst_dir: &Path,
+    is_root: bool,
+    restricted: bool,
+) -> std::io::Result<()> {
     for entry in std::fs::read_dir(src_dir)? {
         let entry = entry?;
         let fname = entry.file_name();
@@ -838,13 +1004,26 @@ fn copy_sandbox_dir(src_dir: &Path, dst_dir: &Path, is_root: bool) -> std::io::R
         }
         let src = entry.path();
         let dst = dst_dir.join(&fname);
-        let meta = std::fs::metadata(&src)?;
+        let meta = if restricted {
+            std::fs::symlink_metadata(&src)?
+        } else {
+            std::fs::metadata(&src)?
+        };
+        if restricted && meta.file_type().is_symlink() {
+            return Err(std::io::Error::other(format!(
+                "draft tests cannot copy symlink `{}`",
+                src.display()
+            )));
+        }
         if meta.is_dir() {
             std::fs::create_dir_all(&dst)?;
-            copy_sandbox_dir(&src, &dst, false)?;
+            copy_sandbox_dir(&src, &dst, false, restricted)?;
         } else if meta.is_file() {
             std::fs::copy(&src, &dst)?;
         }
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

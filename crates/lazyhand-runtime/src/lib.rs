@@ -1,4 +1,5 @@
 mod capabilities;
+mod consent;
 mod engine;
 mod prepare;
 mod resume;
@@ -18,7 +19,13 @@ mod watcher;
 pub use capabilities::{
     CallCounts, CheckRecord, CheckSeverity, SecretHandle, SensitiveValue, TestMockState,
 };
-pub use engine::{GrantPersistCallback, RunMode, RunOptions, RunResult, RunStatus, Runtime};
+pub use consent::{
+    PersonalApproval, ProjectConsent, list_personal_approvals, project_access_summary,
+    revoke_personal_approval,
+};
+pub use engine::{
+    ExecutionContext, GrantPersistCallback, RunMode, RunOptions, RunResult, RunStatus, Runtime,
+};
 pub use error::RuntimeError;
 pub use prepare::{PreparedRun, prepare_run};
 pub use repl::ReplSession;
@@ -66,7 +73,7 @@ fn scripted_approval_diagnostics(
     let root = pkg.root.as_std_path();
     let workspace = lazyhand_format::Workspace::discover(root);
     let resolver =
-        engine::path_resolver_for_run(pkg, workspace.as_ref(), None, None, HashMap::new());
+        engine::path_resolver_for_run(pkg, workspace.as_ref(), None, None, HashMap::new(), None);
     let enforcer = Arc::new(HostEnforcer::new(
         &lazyhand_format::LimitsSpec::default(),
         &resolver,

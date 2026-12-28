@@ -112,6 +112,7 @@ pub enum StepDebugAction {
 pub enum PersistTarget {
     Overrides,
     Manifest,
+    Personal,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -12,7 +12,9 @@ use mlua::{Lua, LuaSerdeExt, Table, Value as LuaValue};
 use serde_json::{Value as JsonValue, json};
 
 use crate::capabilities::{CapSpec, Capability, CapabilityCx, SensitiveValue};
+#[cfg(test)]
 use crate::engine::RunMode;
+use crate::engine::execution::resolve_provider_alias;
 
 pub(super) struct JudgeCapability;
 
@@ -23,26 +25,17 @@ impl Capability for JudgeCapability {
             let cx = Arc::clone(&cx_j);
             async move {
                 let prompt_name: String = opts.get("prompt")?;
-                let provider_alias: String = opts
-                    .get::<Option<String>>("provider")?
-                    .or_else(|| cx.provider_override.clone())
-                    .or_else(|| cx.effective.providers.default.clone())
-                    .ok_or_else(|| {
-                        mlua::Error::RuntimeError(
-                            lazyhand_providers::missing_provider_message().into(),
-                        )
-                    })?;
-
-                if !cx.effective.providers.allow.is_empty()
-                    && !cx.effective.providers.allow.contains(&provider_alias)
-                    && provider_alias != "fixtures"
-                    && cx.mode != RunMode::Test
-                {
-                    return Err(mlua::Error::RuntimeError(format!(
-                        "provider `{provider_alias}` is not in allowed providers {:?}",
-                        cx.effective.providers.allow
-                    )));
-                }
+                let from_opts = opts.get::<Option<String>>("provider")?;
+                let provider_alias = resolve_provider_alias(
+                    cx.execution.as_deref(),
+                    &prompt_name,
+                    from_opts,
+                    cx.provider_override.as_deref(),
+                    cx.effective.providers.default.as_deref(),
+                    &cx.effective.providers.allow,
+                    cx.mode,
+                )
+                .map_err(mlua::Error::RuntimeError)?;
 
                 cx.policy
                     .enforcer()
@@ -52,6 +45,17 @@ impl Capability for JudgeCapability {
                 let tpl = cx.pkg.prompts.get(&prompt_name).ok_or_else(|| {
                     mlua::Error::RuntimeError(format!("unknown prompt `{prompt_name}`"))
                 })?;
+
+                if crate::process::isolation::is_restricted(cx.as_ref())
+                    && let Ok(provider) = cx.providers.get(&provider_alias)
+                {
+                    crate::process::isolation::ensure_cli_provider_allowed(
+                        &provider_alias,
+                        provider.as_ref(),
+                        "judge",
+                    )
+                    .map_err(mlua::Error::RuntimeError)?;
+                }
 
                 let action = Action::JudgeCall {
                     provider: provider_alias.clone(),
@@ -80,6 +84,18 @@ impl Capability for JudgeCapability {
                     span.set_status(SpanStatus::Error);
                     mlua::Error::RuntimeError(e.to_string())
                 })?;
+
+                if crate::process::isolation::is_restricted(cx.as_ref()) {
+                    crate::process::isolation::ensure_cli_provider_allowed(
+                        &provider_alias,
+                        provider.as_ref(),
+                        "judge",
+                    )
+                    .map_err(|msg| {
+                        span.set_status(SpanStatus::Error);
+                        mlua::Error::RuntimeError(msg)
+                    })?;
+                }
 
                 if cx.policy.enforcer().limit_runtime_hosts() && provider.capabilities().uses_network
                     && let Some(base_url) = provider.base_url() {
@@ -272,4 +288,103 @@ fn answers_to_lua_table(
         out_tbl.set(qname, a_tbl)?;
     }
     Ok(out_tbl)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::engine::ExecutionContext;
+
+    fn exec_with_roles(authoring: bool, roles: BTreeMap<String, String>) -> ExecutionContext {
+        ExecutionContext {
+            run_dir: PathBuf::from("/tmp/project"),
+            restricted: false,
+            authoring,
+            existing_workflow: None,
+            provider_inventory: json!({}),
+            roles,
+        }
+    }
+
+    #[test]
+    fn judge_role_locks_provider_unless_authoring_and_enforces_allow() {
+        let allow = vec!["openai".into(), "ollama".into()];
+        let roles = BTreeMap::from([("review".into(), "openai".into())]);
+        let run_exec = exec_with_roles(false, roles.clone());
+        let auth_exec = exec_with_roles(true, roles);
+
+        assert_eq!(
+            resolve_provider_alias(
+                Some(&run_exec),
+                "review",
+                Some("ollama".into()),
+                Some("ollama"),
+                Some("ollama"),
+                &allow,
+                RunMode::Normal,
+            )
+            .unwrap(),
+            "openai"
+        );
+        assert_eq!(
+            resolve_provider_alias(
+                Some(&run_exec),
+                "other",
+                None,
+                Some("ollama"),
+                Some("openai"),
+                &allow,
+                RunMode::Normal,
+            )
+            .unwrap(),
+            "ollama"
+        );
+        assert_eq!(
+            resolve_provider_alias(
+                Some(&auth_exec),
+                "review",
+                None,
+                Some("ollama"),
+                Some("openai"),
+                &allow,
+                RunMode::Normal,
+            )
+            .unwrap(),
+            "ollama"
+        );
+
+        let err = resolve_provider_alias(
+            Some(&exec_with_roles(
+                false,
+                BTreeMap::from([("review".into(), "disallowed".into())]),
+            )),
+            "review",
+            None,
+            None,
+            Some("openai"),
+            &allow,
+            RunMode::Normal,
+        )
+        .unwrap_err();
+        assert!(err.contains("not in allowed providers"), "{err}");
+
+        assert_eq!(
+            resolve_provider_alias(
+                Some(&exec_with_roles(
+                    false,
+                    BTreeMap::from([("review".into(), "disallowed".into())]),
+                )),
+                "review",
+                None,
+                None,
+                Some("openai"),
+                &allow,
+                RunMode::Test,
+            )
+            .unwrap(),
+            "disallowed"
+        );
+    }
 }

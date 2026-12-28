@@ -366,6 +366,8 @@ pub(crate) struct CapabilityCx {
     pub(crate) companion_channel: Option<Arc<dyn lazyhand_policy::InteractionChannel>>,
     pub(crate) nested_grants: Mutex<Vec<RecordedGrant>>,
     pub(crate) work_base: Option<std::path::PathBuf>,
+    pub(crate) execution: Option<std::sync::Arc<crate::engine::ExecutionContext>>,
+    pub(crate) consent: Option<std::sync::Arc<crate::consent::ProjectConsent>>,
     pub(crate) protected_roots: Vec<std::path::PathBuf>,
     pub(crate) workspace: Option<lazyhand_format::Workspace>,
     pub(crate) events: lazyhand_telemetry::MemoryEventSink,
@@ -382,6 +384,16 @@ pub(crate) struct CapabilityCx {
 }
 
 impl CapabilityCx {
+    pub(crate) fn project_dir(&self) -> &std::path::Path {
+        if let Some(base) = &self.work_base {
+            base
+        } else if let Some(execution) = &self.execution {
+            &execution.run_dir
+        } else {
+            self.policy.resolver().base_dir()
+        }
+    }
+
     pub(crate) fn check_step(&self, label: &str, detail: &str) -> mlua::Result<()> {
         if self.cancel.is_cancelled() {
             return Err(mlua::Error::RuntimeError("run cancelled".into()));
