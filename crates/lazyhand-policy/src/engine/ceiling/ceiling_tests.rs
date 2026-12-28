@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use lazyhand_format::{
     ActionKind, ApprovalConfigSpec, ApprovalRuleSpec, GrantDuration, GrantSpec, LimitsSpec,
@@ -728,4 +728,220 @@ async fn restricted_child_cannot_broaden_beyond_parent_grants_or_asks() {
         }),
         crate::Verdict::Deny { .. }
     ));
+}
+
+#[tokio::test]
+async fn restricted_authoring_forbids_fs_write_shell_and_workflow_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("note.txt"), "ok").unwrap();
+
+    let approvals = ApprovalConfigSpec {
+        default_channel: Some("terminal".into()),
+        channels: Default::default(),
+        rules: [
+            ActionKind::FsWrite,
+            ActionKind::ShellRun,
+            ActionKind::WorkflowRun,
+        ]
+        .into_iter()
+        .map(|action| ApprovalRuleSpec {
+            id: Some(format!("ask-{action}")),
+            action,
+            when: WhenSpec::default(),
+            channel: Some("terminal".into()),
+            effect: RuleEffect::Ask,
+            reason: None,
+        })
+        .collect(),
+    };
+    let mut engine = engine_with_channel(
+        &project,
+        &[
+            grant(ActionKind::FsRead, Some("./")),
+            grant(ActionKind::FsWrite, Some("./")),
+            grant(ActionKind::ShellRun, None),
+            grant(ActionKind::WorkflowRun, None),
+        ],
+        approvals,
+        Some(Arc::new(AutoChannel::allow())),
+    );
+    engine.restrict_project(&project, &project, None, None, None);
+    engine.restrict_authoring(Arc::new(OnceLock::new()));
+
+    let file = engine.resolver().resolve_path("./note.txt").unwrap();
+    assert!(matches!(
+        engine.evaluate(&Action::FsRead { path: file.clone() }),
+        crate::Verdict::Allow { .. }
+    ));
+
+    let forbidden = [
+        (ActionKind::FsWrite, Action::FsWrite { path: file.clone() }),
+        (
+            ActionKind::ShellRun,
+            Action::ShellRun {
+                program: PathBuf::from("/bin/echo"),
+                program_name: "echo".into(),
+                args: vec![],
+                cwd: engine.resolver().resolve_path("./").unwrap(),
+            },
+        ),
+        (
+            ActionKind::WorkflowRun,
+            Action::WorkflowRun {
+                target: "child".into(),
+            },
+        ),
+    ];
+    for (kind, action) in forbidden {
+        assert!(!engine.permits_action_kind(kind), "{kind}");
+        assert!(
+            matches!(engine.evaluate(&action), crate::Verdict::Deny { .. }),
+            "{kind}"
+        );
+        assert!(
+            engine
+                .authorize(action.clone(), "run", "test")
+                .await
+                .is_err(),
+            "{kind}"
+        );
+        assert!(
+            engine.elevate(action.clone(), "test", "run").await.is_err(),
+            "{kind}"
+        );
+        let (outcome, _) = engine
+            .request(
+                PermissionRequest {
+                    action,
+                    reason: "test".into(),
+                    details: serde_json::Value::Null,
+                    scope: ApprovalScope::Once,
+                },
+                "run",
+            )
+            .await;
+        assert_eq!(outcome, ApprovalOutcome::Denied, "{kind}");
+    }
+    assert!(
+        engine
+            .check_path_limit(&file, AccessMode::Write, true)
+            .is_err()
+    );
+}
+
+#[test]
+fn restricted_authoring_binds_drafts_once_and_denies_before_binding() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("source");
+    let dest = tmp.path().join("dest");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::create_dir_all(&dest).unwrap();
+    std::fs::write(source.join("lazyhand.toml"), "[workspace]\n").unwrap();
+    std::fs::write(dest.join("lazyhand.toml"), "[workspace]\n").unwrap();
+
+    let dest_ws = Workspace::discover(&dest).unwrap();
+    let binding = Arc::new(OnceLock::new());
+    let mut engine = engine_at(
+        &source,
+        &[
+            grant(ActionKind::DraftsWrite, None),
+            grant(ActionKind::DraftsCheck, None),
+            grant(ActionKind::DraftsTest, None),
+            grant(ActionKind::FsWrite, Some("./")),
+        ],
+        empty_approvals(),
+    );
+    engine.restrict_project(&source, &source, None, None, None);
+    engine.restrict_authoring(Arc::clone(&binding));
+
+    let dest_file = dest.join("_drafts/demo/workflow.lua");
+    let dest_dir = dest.join("_drafts/demo");
+    let source_file = source.join("_drafts/demo/workflow.lua");
+
+    for action in [
+        Action::DraftsWrite {
+            name: "demo".into(),
+            rel: "workflow.lua".into(),
+            path: dest_file.clone(),
+        },
+        Action::DraftsCheck {
+            name: "demo".into(),
+            path: dest_dir.clone(),
+        },
+        Action::DraftsTest {
+            name: "demo".into(),
+            path: dest_dir.clone(),
+        },
+        Action::DraftsWrite {
+            name: "demo".into(),
+            rel: "workflow.lua".into(),
+            path: source_file.clone(),
+        },
+    ] {
+        assert!(matches!(
+            engine.evaluate(&action),
+            crate::Verdict::Deny { .. }
+        ));
+    }
+
+    assert!(binding.set(dest_ws).is_ok());
+
+    for action in [
+        Action::DraftsWrite {
+            name: "demo".into(),
+            rel: "workflow.lua".into(),
+            path: dest_file.clone(),
+        },
+        Action::DraftsCheck {
+            name: "demo".into(),
+            path: dest_dir.clone(),
+        },
+        Action::DraftsTest {
+            name: "demo".into(),
+            path: dest_dir,
+        },
+    ] {
+        assert!(matches!(
+            engine.evaluate(&action),
+            crate::Verdict::Allow { .. }
+        ));
+    }
+    assert!(matches!(
+        engine.evaluate(&Action::DraftsWrite {
+            name: "demo".into(),
+            rel: "workflow.lua".into(),
+            path: source_file,
+        }),
+        crate::Verdict::Deny { .. }
+    ));
+    assert!(matches!(
+        engine.evaluate(&Action::DraftsWrite {
+            name: "demo".into(),
+            rel: ".git/config".into(),
+            path: dest.join("_drafts/demo/.git/config"),
+        }),
+        crate::Verdict::Deny { .. }
+    ));
+    assert!(matches!(
+        engine.evaluate(&Action::FsWrite { path: dest_file }),
+        crate::Verdict::Deny { .. }
+    ));
+
+    #[cfg(unix)]
+    {
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(dest.join("_drafts")).unwrap();
+        std::os::unix::fs::symlink(&outside, dest.join("_drafts/escape")).unwrap();
+        assert!(matches!(
+            engine.evaluate(&Action::DraftsWrite {
+                name: "escape".into(),
+                rel: "workflow.lua".into(),
+                path: dest.join("_drafts/escape/workflow.lua"),
+            }),
+            crate::Verdict::Deny { .. }
+        ));
+    }
 }

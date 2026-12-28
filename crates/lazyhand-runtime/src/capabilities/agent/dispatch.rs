@@ -168,10 +168,7 @@ fn action_for(
         "drafts.write" => {
             let name = required_string(args, "name")?;
             let rel = required_string(args, "path")?;
-            let workspace = cx
-                .workspace
-                .as_ref()
-                .ok_or_else(|| "drafts.write requires a workspace (lazyhand.toml)".to_string())?;
+            let workspace = cx.require_draft_workspace("drafts.write")?;
             let path = resolve_draft_file(workspace, &name, &rel)?;
             Ok(Action::DraftsWrite { name, rel, path })
         }

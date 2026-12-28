@@ -131,7 +131,9 @@ pub(crate) fn project_semantics_line(project: &ProjectSemantics<'_>) -> String {
         line.push_str(" Restricted project run.");
     }
     if project.authoring {
-        line.push_str(" Authoring drafts under the source workspace.");
+        line.push_str(
+            " Authoring drafts into the confirmed destination workspace after plan approval.",
+        );
     }
     line
 }
@@ -523,7 +525,9 @@ mod tests {
         assert!(with_project.contains("run in `/tmp/project`"));
         assert!(with_project.contains("workflow source `/tmp/ws/workflows/demo`"));
         assert!(with_project.contains("Restricted project run."));
-        assert!(with_project.contains("Authoring drafts under the source workspace."));
+        assert!(with_project.contains(
+            "Authoring drafts into the confirmed destination workspace after plan approval."
+        ));
     }
 
     #[test]

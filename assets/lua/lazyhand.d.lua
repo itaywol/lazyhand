@@ -424,6 +424,7 @@ function mcp.list(server) end
 function mcp.search(query) end
 
 ---@class DraftCheckResult
+---@field files? table<string, string> Current on-disk source files, only for a draft owned by this authoring run.
 ---@field ok boolean
 ---@field loadable? boolean
 ---@field errors string[]

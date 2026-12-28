@@ -1,5 +1,4 @@
-mod save;
-mod staging;
+pub(crate) mod install;
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -10,14 +9,19 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use camino::Utf8Path;
 use clap::Args;
-use lazyhand_format::{Workspace, WorkspaceSet, is_workflow_dir};
-use lazyhand_policy::{InteractionChannel, TerminalChannel};
-use lazyhand_runtime::RunStatus;
+use lazyhand_format::{
+    WorkflowPackage, Workspace, WorkspaceSet, is_workflow_dir, path_is_drafts,
+    validate_workflow_name,
+};
+use lazyhand_policy::{
+    InputKind, InputSpec, InputStatus, InteractionChannel, InteractionPayload, InteractionRequest,
+    InteractionResponse, TerminalChannel, await_prompt,
+};
+use lazyhand_runtime::{AuthoringSession, RunResult, RunStatus};
 use lazyhand_telemetry::EventSink;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use crate::commands::new::{self, ProjectTemplate};
 use crate::commands::run::{self, RunArgs};
 use crate::commands::workflow;
 use crate::runtime_setup::spawn_ctrl_c_token;
@@ -29,7 +33,7 @@ pub(crate) struct EvolveArgs {
     /// Task to design or evolve a workflow for.
     pub(crate) task: String,
 
-    /// Existing workflow path or catalog name to seed staging from.
+    /// Existing workflow or draft to revise (path, alias/name, or alias/_drafts/name).
     #[arg(long)]
     pub(crate) from: Option<String>,
 
@@ -92,68 +96,119 @@ pub(crate) async fn author(
     }
     let project = resolve_project(args.dir.as_deref())?;
     args.dir = Some(project.clone());
-    args.authoring = true;
     args.no_tui = true;
-
-    let staging = tempfile::Builder::new()
-        .prefix("lazyhand-evolve-")
-        .tempdir()
-        .context("failed to create authoring staging directory")?;
-    let created = new::create_project(
-        staging.path(),
-        ProjectTemplate::SelfEvolvingWorkflow,
-        args.provider.as_deref(),
-        false,
-        true,
-        false,
-    )?;
-
-    if let Some(existing) = existing.as_deref() {
-        if lazyhand_format::path_is_drafts(existing) {
-            bail!("choose a promoted workflow to evolve, not an unreviewed draft");
+    let author = match install::configured_author()? {
+        Some(dir) => dir,
+        None => {
+            let root = lazyhand_format::personal_workspace_dir()
+                .context("personal workspace directory unavailable")?;
+            let request = InteractionRequest::new(
+                "evolve-install",
+                InteractionPayload::UserInput {
+                    prompt: format!(
+                        "Install personal/evolve in {}? Your changes will be kept on subsequent runs.",
+                        root.join("workflows/evolve").display()
+                    ),
+                    input: InputSpec {
+                        kind: InputKind::Confirm,
+                        options: Vec::new(),
+                        default: None,
+                        fallback_default: false,
+                        secret: false,
+                    },
+                },
+                PROMPT_TIMEOUT,
+            );
+            if !matches!(
+                await_prompt(channel.as_ref(), request, PROMPT_TIMEOUT, Some(&cancel)).await,
+                InteractionResponse::UserInput {
+                    status: InputStatus::Answered,
+                    value: Value::Bool(true),
+                    ..
+                }
+            ) || cancel.is_cancelled()
+            {
+                return Ok(None);
+            }
+            install::install_default(args.provider.as_deref())?
         }
-        args.seed = Some(staging::seed_existing(staging.path(), existing)?);
-    }
-
-    let utf8 = Utf8Path::from_path(&created.workflow_dir).context("staging path is not UTF-8")?;
-    let mut pkg = lazyhand_format::WorkflowPackage::load(utf8)?;
-    pkg.manifest
-        .grants
-        .retain(|grant| grant.action != lazyhand_format::ActionKind::WorkflowRun);
-    pkg.manifest.limits.folders.write.clear();
-    pkg.manifest.approvals.rules.clear();
-    let result = run::run_authoring(
-        &args,
-        &pkg,
-        task,
+    };
+    let pkg = WorkflowPackage::load(
+        Utf8Path::from_path(&author).context("authoring workflow path is not UTF-8")?,
+    )?;
+    let revision = existing.map(|dir| revision_source(&dir)).transpose()?;
+    let session = Arc::new(AuthoringSession::new(
+        project,
         Arc::clone(&channel),
-        sink,
-        cancel.clone(),
-    )
-    .await?;
-    if cancel.is_cancelled() || result.status == RunStatus::Cancelled {
-        return Ok(None);
-    }
-    if result.status != RunStatus::Ok {
-        bail!(
-            "{}",
-            result
-                .error
-                .unwrap_or_else(|| "authoring run failed".to_string())
-        );
-    }
+        revision,
+    ));
+    run::run_authoring(&args, &pkg, task, channel, sink, cancel, session).await
+}
+
+fn revision_source(path: &Path) -> Result<(String, PathBuf)> {
+    require_real_dir(path, "workflow")?;
+    let path = path.canonicalize()?;
+    let name = if path_is_drafts(&path) {
+        let workspace = Workspace::discover(&path).context("draft has no workspace")?;
+        workflow::draft_name(&workspace, &path)?.to_owned()
+    } else {
+        let utf8 = Utf8Path::from_path(&path).context("workflow path is not UTF-8")?;
+        WorkflowPackage::load(utf8)?.manifest.name
+    };
+    validate_workflow_name(&name).map_err(anyhow::Error::msg)?;
+    Ok((name, path))
+}
+
+pub(super) async fn finish(
+    session: &AuthoringSession,
+    result: &RunResult,
+    args: &RunArgs,
+) -> Result<Option<PathBuf>> {
     let Some(name) = draft_created_name(&result.outputs) else {
+        if result.status != RunStatus::Ok || !session.written_drafts().is_empty() {
+            bail!(
+                "{}",
+                result
+                    .error
+                    .as_deref()
+                    .unwrap_or("authoring stopped without reporting a completed draft")
+            );
+        }
         return Ok(None);
     };
-    if let Some(seed) = &args.seed
-        && seed["name"].as_str() != Some(name.as_str())
+    if result.status != RunStatus::Ok {
+        bail!("{}", result.error.as_deref().unwrap_or("authoring stopped"));
+    }
+    if session
+        .revision_name()
+        .is_some_and(|previous| previous != name)
     {
         bail!("the generated draft changed the selected workflow identity");
     }
-
-    let workspace = staging_workspace(staging.path())?;
-    let drafts = workflow::validate_set(&workspace, &name).await?;
-    save::persist_validated(&project, &args, &drafts, channel, cancel).await
+    anyhow::ensure!(
+        session.owns(&name),
+        "the author did not write the reported draft"
+    );
+    let workspace = session.workspace().context("missing draft destination")?;
+    let drafts = workflow::validate_set(workspace, &name, Some(session)).await?;
+    let mut roles = lazyhand_providers::role_bindings(&args.role).map_err(anyhow::Error::msg)?;
+    for draft in drafts {
+        let pkg = WorkflowPackage::load(
+            Utf8Path::from_path(&draft.draft).context("draft path is not UTF-8")?,
+        )?;
+        let local = roles
+            .iter()
+            .filter(|(prompt, _)| pkg.prompts.contains_key(*prompt))
+            .map(|(prompt, alias)| (prompt.clone(), alias.clone()))
+            .collect();
+        lazyhand_providers::validate_draft_bindings(&pkg, workspace.root.as_std_path(), &local)
+            .map_err(anyhow::Error::msg)?;
+        roles.retain(|prompt, _| !local.contains_key(prompt));
+    }
+    if let Some(prompt) = roles.keys().next() {
+        bail!("selected role {prompt} is missing from the generated workflow");
+    }
+    Ok(Some(workspace.draft_dir(&name)))
 }
 
 fn draft_created_name(outputs: &Value) -> Option<String> {
@@ -163,11 +218,6 @@ fn draft_created_name(outputs: &Value) -> Option<String> {
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .map(ToOwned::to_owned)
-}
-
-fn staging_workspace(root: &Path) -> Result<Workspace> {
-    let utf8 = Utf8Path::from_path(root).context("staging path is not UTF-8")?;
-    Ok(Workspace::at(utf8))
 }
 
 pub(super) fn resolve_project(dir: Option<&Path>) -> Result<PathBuf> {
@@ -198,7 +248,7 @@ fn resolve_existing(project: &Path, from: &str) -> Result<PathBuf> {
     };
     if candidate.exists() {
         require_real_dir(&candidate, "workflow")?;
-        if !is_workflow_dir(&candidate) {
+        if !is_workflow_dir(&candidate) && !path_is_drafts(&candidate) {
             bail!(
                 "`{}` is not a workflow directory (expected manifest.yaml and workflow.lua)",
                 candidate.display()
@@ -209,7 +259,9 @@ fn resolve_existing(project: &Path, from: &str) -> Result<PathBuf> {
             .with_context(|| format!("failed to resolve workflow `{}`", candidate.display()));
     }
     let set = WorkspaceSet::load(project).map_err(anyhow::Error::msg)?;
-    let resolved = set.resolve_workflow(trimmed).map_err(anyhow::Error::msg)?;
+    let resolved = set
+        .resolve_check_target(trimmed)
+        .map_err(anyhow::Error::msg)?;
     require_real_dir(&resolved.dir, "workflow")?;
     Ok(resolved.dir)
 }
@@ -221,14 +273,6 @@ pub(super) fn require_real_dir(path: &Path, label: &str) -> Result<()> {
         bail!("{label} `{}` must be a real directory", path.display());
     }
     Ok(())
-}
-
-pub(super) fn require_real_parent(path: &Path) -> Result<()> {
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    require_real_dir(parent, "destination parent")
 }
 
 #[cfg(test)]

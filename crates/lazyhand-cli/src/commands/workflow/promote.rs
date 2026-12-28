@@ -76,7 +76,7 @@ fn is_real_workflow_dir(dir: &Path) -> Result<bool> {
     Ok(true)
 }
 
-pub(super) fn copy_draft_snapshot(draft_root: &Path, snapshot_root: &Path) -> Result<()> {
+fn copy_draft_snapshot(draft_root: &Path, snapshot_root: &Path) -> Result<()> {
     let meta = std::fs::symlink_metadata(draft_root)
         .with_context(|| format!("failed to inspect `{}`", draft_root.display()))?;
     if meta.file_type().is_symlink() || !meta.is_dir() {
@@ -136,10 +136,9 @@ fn copy_draft_tree(src_root: &Path, dst_root: &Path, rel: &Path) -> Result<()> {
 pub(super) fn stage_replacement(
     workspace: &Workspace,
     item: &Draft,
-    checked_dir: &Path,
     staged_dir: &Path,
 ) -> Result<()> {
-    copy_draft_snapshot(checked_dir, staged_dir)?;
+    copy_draft_snapshot(&item.draft, staged_dir)?;
     match item.dest.symlink_metadata() {
         Ok(_) => {
             validate_dest_path(workspace, &item.dest)?;

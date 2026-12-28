@@ -54,14 +54,6 @@ impl ExecutionContext {
             roles: BTreeMap::new(),
         })
     }
-
-    pub fn drafts_dir(&self, workspace: Option<&Workspace>) -> Option<PathBuf> {
-        if self.authoring {
-            workspace.map(Workspace::drafts_dir)
-        } else {
-            None
-        }
-    }
 }
 
 pub(crate) fn path_resolver_for_run(
@@ -243,21 +235,5 @@ mod tests {
         let outside = ExecutionContext::resolve(&package, &root, Some(&other), true).unwrap();
         assert_eq!(outside.run_dir, dunce::canonicalize(&other).unwrap());
         assert!(outside.restricted);
-    }
-
-    #[test]
-    fn drafts_bind_only_when_authoring() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("ws");
-        let package = root.join("workflows").join("demo");
-        write_workspace(&root, &package);
-        let workspace = Workspace::discover(&package).unwrap();
-        let mut ctx = ExecutionContext::resolve(&package, &root, None, false).unwrap();
-        assert!(ctx.drafts_dir(Some(&workspace)).is_none());
-        ctx.authoring = true;
-        assert_eq!(
-            ctx.drafts_dir(Some(&workspace)).as_deref(),
-            Some(workspace.drafts_dir().as_path())
-        );
     }
 }

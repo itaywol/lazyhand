@@ -1,5 +1,5 @@
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use lazyhand_format::{
     ActionKind, GrantSpec, RUNS_DIR, WORKFLOWS_DIR, Workspace, blocks_promoted_source,
@@ -16,6 +16,8 @@ pub(super) struct ProjectCeiling {
     project: PathBuf,
     package: PathBuf,
     drafts: Option<PathBuf>,
+    authoring: bool,
+    authoring_workspace: Option<Arc<OnceLock<Workspace>>>,
     workspace: Option<Workspace>,
     host_roots: Vec<PathBuf>,
 }
@@ -28,12 +30,36 @@ impl ProjectCeiling {
             project,
             package: canonical_root(package),
             drafts: drafts.map(canonical_root),
+            authoring: false,
+            authoring_workspace: None,
             workspace,
             host_roots: host_store_roots(),
         }
     }
 
+    fn drafts_root(&self) -> Option<PathBuf> {
+        if let Some(binding) = &self.authoring_workspace {
+            binding.get().map(Workspace::drafts_dir)
+        } else {
+            self.drafts.clone()
+        }
+    }
+
     fn deny_action(&self, action: &Action, resolver: &PathResolver) -> Option<String> {
+        if self.authoring {
+            match action {
+                Action::FsWrite { .. } => {
+                    return Some("restricted authoring runs forbid fs.write".into());
+                }
+                Action::ShellRun { .. } => {
+                    return Some("restricted authoring runs forbid shell.run".into());
+                }
+                Action::WorkflowRun { .. } => {
+                    return Some("restricted authoring runs forbid workflow.run".into());
+                }
+                _ => {}
+            }
+        }
         match action {
             Action::DisableStrictMode => Some("restricted runs cannot disable strict mode".into()),
             Action::FsRead { path } => self
@@ -79,7 +105,7 @@ impl ProjectCeiling {
             return Ok(());
         }
         if self
-            .drafts
+            .drafts_root()
             .as_ref()
             .is_some_and(|drafts| resolved.starts_with(drafts))
         {
@@ -89,6 +115,9 @@ impl ProjectCeiling {
     }
 
     fn check_write(&self, path: &Path, resolver: &PathResolver) -> Result<(), LimitError> {
+        if self.authoring {
+            return Err(path_denied(path, AccessMode::Write));
+        }
         let resolved = secure_path(path, resolver)?;
         if !resolved.starts_with(&self.project) {
             return Err(path_denied(&resolved, AccessMode::Write));
@@ -109,14 +138,14 @@ impl ProjectCeiling {
     }
 
     fn check_drafts(&self, path: &Path, resolver: &PathResolver) -> Result<(), LimitError> {
-        let Some(drafts) = &self.drafts else {
+        let Some(drafts) = self.drafts_root() else {
             return Err(LimitError::PathNotAllowed {
                 path: path.display().to_string(),
                 mode: AccessMode::Write,
             });
         };
         let resolved = secure_path(path, resolver)?;
-        if resolved.starts_with(drafts) && !has_git_component(&resolved) {
+        if resolved.starts_with(&drafts) && !has_git_component(&resolved) {
             Ok(())
         } else {
             Err(path_denied(&resolved, AccessMode::Write))
@@ -129,7 +158,7 @@ impl ProjectCeiling {
             || resolved == self.project.join("lazyhand.toml")
             || self.package_source(resolved)
             || self
-                .drafts
+                .drafts_root()
                 .as_ref()
                 .is_some_and(|drafts| resolved.starts_with(drafts))
         {
@@ -177,7 +206,7 @@ impl ProjectCeiling {
         if resolved.starts_with(&self.package) {
             return false;
         }
-        self.drafts
+        self.drafts_root()
             .as_ref()
             .is_none_or(|drafts| !resolved.starts_with(drafts))
     }
@@ -196,6 +225,22 @@ impl PolicyEngine {
         self.ceiling = Some(ProjectCeiling::new(project, package, drafts));
         self.parent_policy = parent;
         self.delegation = delegation.map(|grants| compile_delegation(grants, &self.resolver));
+    }
+
+    /// Bind this engine to restricted authoring with a one-time destination workspace.
+    /// Forbids `fs.write`, `shell.run`, and `workflow.run` independent of manifest grants.
+    pub fn restrict_authoring(&mut self, workspace: Arc<OnceLock<Workspace>>) {
+        let ceiling = self.ceiling.get_or_insert_with(|| {
+            let package = if self.workflow_root.as_os_str().is_empty() {
+                self.resolver.base_dir()
+            } else {
+                self.workflow_root.as_path()
+            };
+            ProjectCeiling::new(self.resolver.base_dir(), package, None)
+        });
+        ceiling.authoring = true;
+        ceiling.drafts = None;
+        ceiling.authoring_workspace = Some(workspace);
     }
 
     pub(super) fn restricted(&self) -> bool {
@@ -264,6 +309,14 @@ impl PolicyEngine {
             return false;
         }
         if kind == ActionKind::DisableStrictMode {
+            return true;
+        }
+        if self.ceiling.as_ref().is_some_and(|c| c.authoring)
+            && matches!(
+                kind,
+                ActionKind::FsWrite | ActionKind::ShellRun | ActionKind::WorkflowRun
+            )
+        {
             return true;
         }
         if let Some(delegation) = &self.delegation

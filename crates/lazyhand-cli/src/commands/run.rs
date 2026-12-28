@@ -84,13 +84,7 @@ pub(crate) struct RunArgs {
     pub(crate) role: Vec<String>,
 
     #[arg(skip)]
-    pub(crate) authoring: bool,
-
-    #[arg(skip)]
     pub(crate) launch_dir: Option<PathBuf>,
-
-    #[arg(skip)]
-    pub(crate) seed: Option<Value>,
 
     /// Replay judge() answers from recorded fixtures in this directory (no network).
     #[arg(long)]
@@ -202,6 +196,7 @@ struct EventRunConfig {
     locals: bool,
     jsonl_stdout: bool,
     tui: Option<Arc<dyn lazyhand_policy::InteractionChannel>>,
+    authoring: Option<Arc<lazyhand_runtime::AuthoringSession>>,
 }
 
 pub(crate) async fn execute(mut args: RunArgs) -> Result<ExitCode> {
@@ -363,6 +358,7 @@ fn event_run_config(args: &RunArgs, plain: bool) -> Result<EventRunConfig> {
         locals: args.events_locals,
         jsonl_stdout: matches!(target, EventsTarget::Jsonl),
         tui: None,
+        authoring: None,
     })
 }
 
@@ -375,7 +371,10 @@ async fn execute_single_run(
     events: &EventRunConfig,
 ) -> Result<RunResult> {
     let inputs = assemble_inputs(&args.inputs, positional_value, &pkg)?;
-    let (result, prompt_grants) = run_package(args, &pkg, inputs, cancel, events).await?;
+    let (result, prompt_grants, draft) = run_package(args, &pkg, inputs, cancel, events).await?;
+    if let Some(path) = draft {
+        eprintln!("saved draft {}", path.display());
+    }
     let jsonl_stdout = events.jsonl_stdout;
     match trace_target {
         TraceTarget::Console if jsonl_stdout => {
@@ -414,12 +413,14 @@ pub(super) async fn run_authoring(
     channel: Arc<dyn lazyhand_policy::InteractionChannel>,
     sink: Option<Arc<dyn EventSink>>,
     cancel: CancellationToken,
-) -> Result<RunResult> {
+    session: Arc<lazyhand_runtime::AuthoringSession>,
+) -> Result<Option<PathBuf>> {
     let mut events = event_run_config(args, sink.is_none())?;
+    events.authoring = Some(session);
     events.sinks.extend(sink);
     events.tui = Some(channel);
     let inputs = IndexMap::from([("task".into(), Value::String(task))]);
-    Ok(run_package(args, pkg, inputs, cancel, &events).await?.0)
+    Ok(run_package(args, pkg, inputs, cancel, &events).await?.2)
 }
 
 #[cfg(feature = "tui")]
@@ -430,15 +431,15 @@ pub(super) async fn interactive_run(
     cancel: CancellationToken,
     sink: Arc<dyn EventSink>,
     channel: Arc<dyn lazyhand_policy::InteractionChannel>,
-) -> Result<RunResult> {
+) -> Result<(RunResult, Option<PathBuf>)> {
     let mut events = event_run_config(args, false)?;
     events.sinks.push(sink);
     events.tui = Some(channel);
-    let (result, _) = run_package(args, pkg, inputs, cancel, &events).await?;
+    let (result, _, draft) = run_package(args, pkg, inputs, cancel, &events).await?;
     if let TraceTarget::File(path) = TraceTarget::parse(&args.trace)? {
         write_spans_jsonl(&path, &result.spans)?;
     }
-    Ok(result)
+    Ok((result, draft))
 }
 
 async fn run_package(
@@ -447,7 +448,7 @@ async fn run_package(
     inputs: IndexMap<String, Value>,
     cancel: CancellationToken,
     events: &EventRunConfig,
-) -> Result<(RunResult, bool)> {
+) -> Result<(RunResult, bool, Option<PathBuf>)> {
     let dir = pkg.root.as_std_path();
     let terminal = events.tui.clone().or_else(local_channel);
     let resume_path = args
@@ -475,15 +476,35 @@ async fn run_package(
     let mut execution =
         ExecutionContext::resolve(dir, &launch, target.as_deref(), terminal.is_none())
             .map_err(anyhow::Error::msg)?;
-    execution.authoring = args.authoring;
-    execution.existing_workflow = args.seed.clone();
+    let session = if let Some(author) = &events.authoring {
+        Some(Arc::clone(author))
+    } else if !args.dry_run && super::evolve::install::is_author(dir) {
+        let channel = terminal
+            .clone()
+            .context("the installed authoring workflow requires a local terminal or TUI")?;
+        Some(Arc::new(lazyhand_runtime::AuthoringSession::new(
+            execution.run_dir.clone(),
+            channel,
+            None,
+        )))
+    } else {
+        None
+    };
     execution.roles = lazyhand_providers::role_bindings(&args.role).map_err(anyhow::Error::msg)?;
-    lazyhand_providers::validate_run_bindings(pkg, dir, &execution.roles, args.authoring)
-        .map_err(anyhow::Error::msg)?;
-    if args.authoring {
+    if let Some(author) = &session {
+        if args.resume.is_some() || args.hot {
+            bail!(
+                "use evolve --from to continue an editable draft; authoring cannot replay approvals"
+            );
+        }
+        execution.authoring = true;
+        execution.restricted = true;
+        execution.existing_workflow = author.revision_context().map_err(anyhow::Error::msg)?;
         execution.provider_inventory =
             lazyhand_providers::provider_inventory(dir).map_err(anyhow::Error::msg)?;
     }
+    lazyhand_providers::validate_run_bindings(pkg, dir, &execution.roles, execution.authoring)
+        .map_err(anyhow::Error::msg)?;
     let execution = Arc::new(execution);
     let secrets = workflow_secrets(dir)?;
     let providers = build_provider_registry(
@@ -564,6 +585,7 @@ async fn run_package(
     opts.inputs = inputs;
     opts.execution = Some(Arc::clone(&execution));
     opts.consent = consent;
+    opts.authoring_session = session.clone();
     opts.mode = mode;
     opts.provider_override = args.provider.clone();
     opts.no_strict = args.no_strict;
@@ -608,15 +630,40 @@ async fn run_package(
     opts.events_locals = events.locals;
     opts.on_pending_grants = on_pending_grants;
     opts.redactor = Some(redactor);
-    let result = rt.run(pkg, opts).await?;
-
-    if !args.authoring
-        && let Err(err) = record_run(pkg, &execution, &result)
-    {
-        eprintln!("could not record run history: {err:#}");
-    }
-
-    Ok((result, prompt_grants))
+    let result = rt.run(pkg, opts).await;
+    let retained = || {
+        let paths: Vec<_> = session
+            .as_ref()
+            .map(|a| a.written_drafts())
+            .unwrap_or_default();
+        paths
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let result = match result {
+        Ok(result) => result,
+        Err(err) if !retained().is_empty() => {
+            bail!("{err}; editable drafts kept at {}", retained())
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let draft = if let Some(author) = session.as_ref() {
+        match super::evolve::finish(author, &result, args).await {
+            Ok(path) => path,
+            Err(err) if !retained().is_empty() => {
+                bail!("{err:#}; editable drafts kept at {}", retained())
+            }
+            Err(err) => return Err(err),
+        }
+    } else {
+        if let Err(err) = record_run(pkg, &execution, &result) {
+            eprintln!("could not record run history: {err:#}");
+        }
+        None
+    };
+    Ok((result, prompt_grants, draft))
 }
 
 fn interactive_grant_prompt(

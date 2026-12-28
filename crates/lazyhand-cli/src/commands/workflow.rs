@@ -224,10 +224,22 @@ pub(super) enum Promotion {
     Confirmed,
 }
 
-pub(super) async fn validate_set(workspace: &Workspace, name: &str) -> Result<Vec<Draft>> {
+pub(super) async fn validate_set(
+    workspace: &Workspace,
+    name: &str,
+    session: Option<&lazyhand_runtime::AuthoringSession>,
+) -> Result<Vec<Draft>> {
     let ready = promotion_set(workspace, name)?;
+    if let Some(session) = session
+        && let Some(other) = ready.iter().find(|draft| !session.owns(&draft.name))
+    {
+        bail!(
+            "draft `{}` already exists and was not selected for this revision",
+            other.name
+        );
+    }
     for item in &ready {
-        check_draft(item, &item.draft, false).await?;
+        check_draft(item, false).await?;
     }
     Ok(ready)
 }
@@ -235,29 +247,12 @@ pub(super) async fn validate_set(workspace: &Workspace, name: &str) -> Result<Ve
 pub(super) async fn promote(workspace: &Workspace, name: &str, mode: Promotion) -> Result<PathBuf> {
     let report = matches!(mode, Promotion::Cli { .. });
     let ready = promotion_set(workspace, name)?;
-    let txn_dir = tempfile::Builder::new()
-        .prefix(".lazyhand-promote-")
-        .tempdir_in(workspace.root.as_std_path())
-        .context("failed to create promotion transaction directory")?;
-    let checked_root = txn_dir
-        .path()
-        .join("checked")
-        .join(lazyhand_format::DRAFTS_DIR);
-    let mut checked_dirs = Vec::with_capacity(ready.len());
+    let reviewed = drafts::review_named(workspace, name)?;
     for item in &ready {
-        let snap = checked_root.join(&item.name);
-        promote::copy_draft_snapshot(&item.draft, &snap)?;
-        checked_dirs.push(snap);
+        check_draft(item, report).await?;
     }
-    let reviewed = drafts::review_snapshot(&ready, &checked_dirs)?;
     if drafts::review_named(workspace, name)? != reviewed {
-        bail!("draft changed during staging; review again before promoting");
-    }
-    for (item, checked_dir) in ready.iter().zip(&checked_dirs) {
-        check_draft(item, checked_dir, report).await?;
-    }
-    if drafts::review_snapshot(&ready, &checked_dirs)? != reviewed {
-        bail!("draft snapshot changed during validation; review again before promoting");
+        bail!("draft changed during validation; review again before promoting");
     }
     if let Promotion::Cli { yes, no_diff } = mode {
         if !no_diff {
@@ -268,12 +263,21 @@ pub(super) async fn promote(workspace: &Workspace, name: &str, mode: Promotion) 
     if drafts::review_named(workspace, name)? != reviewed {
         bail!("draft changed after review; review again before promoting");
     }
+    let txn_dir = tempfile::Builder::new()
+        .prefix(".lazyhand-promote-")
+        .tempdir_in(workspace.root.as_std_path())
+        .context("failed to create promotion transaction directory")?;
     let staged_root = txn_dir.path().join("staged");
     let mut staged_dirs = Vec::with_capacity(ready.len());
-    for (idx, (item, checked_dir)) in ready.iter().zip(&checked_dirs).enumerate() {
+    for (idx, item) in ready.iter().enumerate() {
         let staged = staged_root.join(idx.to_string());
-        promote::stage_replacement(workspace, item, checked_dir, &staged)?;
+        promote::stage_replacement(workspace, item, &staged)?;
         staged_dirs.push(staged);
+    }
+    if drafts::review_snapshot(&ready, &staged_dirs)? != reviewed
+        || drafts::review_named(workspace, name)? != reviewed
+    {
+        bail!("draft changed before replacement; review again before promoting");
     }
     let rels: Vec<&str> = ready.iter().map(|item| item.dest_rel.as_str()).collect();
     let toml_plan = workspace
@@ -358,9 +362,9 @@ fn walk_drafts(
     Ok(())
 }
 
-async fn check_draft(item: &Draft, checked_dir: &Path, report: bool) -> Result<()> {
+async fn check_draft(item: &Draft, report: bool) -> Result<()> {
     let name = &item.name;
-    let summary = run_check_once(checked_dir);
+    let summary = run_check_once(&item.draft);
     if report {
         print_check_summary(&item.draft, &summary, false);
     }
@@ -377,7 +381,7 @@ async fn check_draft(item: &Draft, checked_dir: &Path, report: bool) -> Result<(
             detail.as_deref().unwrap_or("invalid workflow")
         );
     }
-    let utf8 = Utf8Path::from_path(checked_dir).context("draft path is not UTF-8")?;
+    let utf8 = Utf8Path::from_path(&item.draft).context("draft path is not UTF-8")?;
     let pkg = WorkflowPackage::load(utf8)?;
     let suite = run_lua_tests(&pkg, Arc::new(MapSecretProvider::new())).await?;
     if suite.cases.is_empty() {
@@ -717,7 +721,7 @@ mod tests {
             "function workflow.main() return {} end\n",
         );
         let workspace = Workspace::at(Utf8Path::from_path(root).unwrap());
-        let err = validate_set(&workspace, "demo").await.unwrap_err();
+        let err = validate_set(&workspace, "demo", None).await.unwrap_err();
         assert!(
             err.to_string().contains("0 tests") || err.to_string().contains("no `tests"),
             "{err}"
@@ -815,7 +819,7 @@ mod tests {
             .tempdir_in(root)
             .unwrap();
         let staged_child = txn_dir.path().join("staged/0");
-        promote::stage_replacement(&workspace, &ready[0], &ready[0].draft, &staged_child).unwrap();
+        promote::stage_replacement(&workspace, &ready[0], &staged_child).unwrap();
         let missing_parent = txn_dir.path().join("staged/missing");
         let rels: Vec<&str> = ready.iter().map(|item| item.dest_rel.as_str()).collect();
         let toml_plan = workspace.plan_append_members_to_toml(&rels).unwrap();

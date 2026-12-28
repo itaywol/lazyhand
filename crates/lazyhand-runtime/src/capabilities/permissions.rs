@@ -211,24 +211,25 @@ fn parse_requested_action(
         "drafts.write" => {
             let name: String = opts.get("name")?;
             let rel: String = opts.get("path")?;
-            let workspace = cx.workspace.as_ref().ok_or_else(|| {
-                mlua::Error::RuntimeError(
-                    "drafts.write requires a workspace (lazyhand.toml)".into(),
-                )
-            })?;
+            let workspace = cx
+                .require_draft_workspace("drafts.write")
+                .map_err(mlua::Error::RuntimeError)?;
             let path = lazyhand_format::resolve_draft_file(workspace, &name, &rel)
                 .map_err(mlua::Error::RuntimeError)?;
             Action::DraftsWrite { name, rel, path }
         }
         "drafts.check" | "drafts.test" => {
             let name: String = opts.get("name")?;
-            let workspace = cx.workspace.as_ref().ok_or_else(|| {
-                mlua::Error::RuntimeError(format!(
-                    "{action_str} requires a workspace (lazyhand.toml)"
-                ))
-            })?;
+            let workspace = cx
+                .require_draft_workspace(action_str)
+                .map_err(mlua::Error::RuntimeError)?;
             lazyhand_format::validate_workflow_name(&name).map_err(mlua::Error::RuntimeError)?;
             let path = workspace.draft_dir(&name);
+            if !path.starts_with(workspace.drafts_dir()) {
+                return Err(mlua::Error::RuntimeError(format!(
+                    "{action_str} path escapes `_drafts/`"
+                )));
+            }
             if action_str == "drafts.check" {
                 Action::DraftsCheck { name, path }
             } else {

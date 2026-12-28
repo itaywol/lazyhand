@@ -120,6 +120,8 @@ pub struct RunOptions {
     pub execution: Option<Arc<ExecutionContext>>,
     /// Host consent for a restricted or authoring run. Absent means no personal grants.
     pub consent: Option<Arc<crate::consent::ProjectConsent>>,
+    /// Authoring destination session. When set, binds drafts after plan approval.
+    pub authoring_session: Option<Arc<crate::AuthoringSession>>,
     /// Subscribers for the versioned graph event stream.
     pub event_sinks: Vec<Arc<dyn EventSink>>,
     /// Emit `flow.line`, `flow.call`, and `flow.return` while `main` runs.
@@ -202,6 +204,18 @@ impl Runtime {
         pkg: &WorkflowPackage,
         opts: RunOptions,
     ) -> Result<RunResult, RuntimeError> {
+        if opts.authoring_session.is_some()
+            && (!opts
+                .execution
+                .as_ref()
+                .is_some_and(|ctx| ctx.authoring && ctx.restricted)
+                || opts.mode != RunMode::Normal
+                || opts.depth != 0)
+        {
+            return Err(RuntimeError::InputValidation(
+                "authoring requires a restricted top-level run".into(),
+            ));
+        }
         let run_id = opts.run_id.clone().unwrap_or_else(|| {
             let generated = Uuid::new_v4().simple().to_string();
             generated[..12.min(generated.len())].to_string()
@@ -234,10 +248,11 @@ impl Runtime {
         }
         let validated = validate_inputs(pkg, &opts.inputs, trace.redactor())?;
         let mut resolved = self.resolve_config(pkg, opts.no_strict)?;
-        if opts
+        if (opts
             .execution
             .as_ref()
             .is_some_and(|execution| execution.restricted)
+            || opts.authoring_session.is_some())
             && !resolved.strict
         {
             return Err(restricted_strict_error());
@@ -328,7 +343,6 @@ impl Runtime {
         if let Some(execution) = opts.execution.as_ref()
             && execution.restricted
         {
-            let drafts = execution.drafts_dir(workspace.as_ref());
             let ceiling_root = opts
                 .work_base_override
                 .as_deref()
@@ -338,13 +352,29 @@ impl Runtime {
                 .as_deref()
                 .or(opts.work_base_override.as_deref())
                 .unwrap_or(pkg.root.as_std_path());
+            let test_drafts = if opts.mode == RunMode::Test {
+                opts.work_base_override
+                    .as_ref()
+                    .map(|base| base.join(lazyhand_format::DRAFTS_DIR))
+            } else {
+                None
+            };
             engine.restrict_project(
                 ceiling_root,
                 package_root,
-                drafts.as_deref(),
+                test_drafts.as_deref(),
                 opts.parent_policy.clone(),
                 opts.allow_grants.as_deref(),
             );
+        }
+        if let Some(session) = opts.authoring_session.as_ref() {
+            engine.restrict_authoring(session.binding());
+        } else if opts
+            .execution
+            .as_ref()
+            .is_some_and(|execution| execution.restricted && execution.authoring)
+        {
+            engine.restrict_authoring(Arc::new(std::sync::OnceLock::new()));
         }
         let policy = Arc::new(engine);
 
@@ -458,6 +488,7 @@ impl Runtime {
             work_base: opts.work_base_override.clone(),
             execution: opts.execution.clone(),
             consent: opts.consent.clone(),
+            authoring_session: opts.authoring_session.clone(),
             workspace,
             events,
             events_flow,

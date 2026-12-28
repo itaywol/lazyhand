@@ -368,6 +368,7 @@ pub(crate) struct CapabilityCx {
     pub(crate) work_base: Option<std::path::PathBuf>,
     pub(crate) execution: Option<std::sync::Arc<crate::engine::ExecutionContext>>,
     pub(crate) consent: Option<std::sync::Arc<crate::consent::ProjectConsent>>,
+    pub(crate) authoring_session: Option<Arc<crate::AuthoringSession>>,
     pub(crate) protected_roots: Vec<std::path::PathBuf>,
     pub(crate) workspace: Option<lazyhand_format::Workspace>,
     pub(crate) events: lazyhand_telemetry::MemoryEventSink,
@@ -391,6 +392,41 @@ impl CapabilityCx {
             &execution.run_dir
         } else {
             self.policy.resolver().base_dir()
+        }
+    }
+
+    pub(crate) fn draft_workspace(&self) -> Option<&lazyhand_format::Workspace> {
+        if let Some(session) = &self.authoring_session {
+            session.workspace()
+        } else if self
+            .execution
+            .as_ref()
+            .is_some_and(|execution| execution.authoring)
+        {
+            None
+        } else {
+            self.workspace.as_ref()
+        }
+    }
+
+    pub(crate) fn require_draft_workspace(
+        &self,
+        method: &str,
+    ) -> Result<&lazyhand_format::Workspace, String> {
+        if let Some(workspace) = self.draft_workspace() {
+            return Ok(workspace);
+        }
+        if self.authoring_session.is_some()
+            || self
+                .execution
+                .as_ref()
+                .is_some_and(|execution| execution.authoring)
+        {
+            Err(format!(
+                "{method} is unavailable until a plan is accepted and an authoring destination is confirmed"
+            ))
+        } else {
+            Err(format!("{method} requires a workspace (lazyhand.toml)"))
         }
     }
 

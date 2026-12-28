@@ -253,11 +253,14 @@ local function compact_failure(slug, chk, tst)
   return item
 end
 
-local function validate_drafts(slugs)
+local function validate_drafts(state)
   local failures = {}
   local any_tests_ran = false
-  for _, slug in ipairs(slugs) do
+  for _, slug in ipairs(state.slugs) do
     local chk = drafts.check(slug)
+    if type(chk.files) == "table" then
+      state.files[slug] = chk.files
+    end
     local tst = nil
     local ok = false
     if chk.loadable ~= false then
@@ -453,7 +456,7 @@ local function evolve_job(task, outcome, drift, run, plan, staged)
     --- Check each draft and run its mocked tests.
     --- @group Drafting
     local ok, failures, any_tests_ran = step("validate_drafts", function()
-      return validate_drafts(slugs)
+      return validate_drafts(state)
     end)
     if ok then
       local parent = state.parent or (#slugs == 1 and slugs[1])

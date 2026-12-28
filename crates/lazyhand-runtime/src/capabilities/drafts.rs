@@ -61,12 +61,17 @@ impl Capability for DraftsCapability {
 }
 
 fn resolve_draft_dir(cx: &CapabilityCx, method: &str, name: &str) -> mlua::Result<PathBuf> {
-    let workspace = cx.workspace.as_ref().ok_or_else(|| {
-        mlua::Error::RuntimeError(format!(
-            "drafts.{method} requires a workspace (lazyhand.toml)"
-        ))
-    })?;
+    let workspace = cx
+        .require_draft_workspace(&format!("drafts.{method}"))
+        .map_err(mlua::Error::RuntimeError)?;
     validate_workflow_name(name).map_err(mlua::Error::RuntimeError)?;
+    if let Some(session) = &cx.authoring_session
+        && !session.owns(name)
+    {
+        return Err(mlua::Error::RuntimeError(format!(
+            "drafts.{method}: draft `{name}` is not owned by this authoring session"
+        )));
+    }
     workspace
         .inspect_draft(name)
         .map_err(|err| mlua::Error::RuntimeError(format!("drafts.{method}: {err}")))?;
@@ -85,9 +90,9 @@ async fn write_draft(
     rel: &str,
     content: &str,
 ) -> mlua::Result<bool> {
-    let workspace = cx.workspace.as_ref().ok_or_else(|| {
-        mlua::Error::RuntimeError("drafts.write requires a workspace (lazyhand.toml)".into())
-    })?;
+    let workspace = cx
+        .require_draft_workspace("drafts.write")
+        .map_err(mlua::Error::RuntimeError)?;
     let resolved = resolve_draft_file(workspace, name, rel).map_err(mlua::Error::RuntimeError)?;
     let mut span = cx
         .open_capability(
@@ -121,6 +126,13 @@ async fn write_draft(
         );
         span.finish();
         return Ok(true);
+    }
+
+    if let Some(session) = &cx.authoring_session {
+        session.prepare_write(name).map_err(|err| {
+            span.set_status(SpanStatus::Error);
+            mlua::Error::RuntimeError(format!("drafts.write: {err}"))
+        })?;
     }
 
     let resolved = resolve_draft_file(workspace, name, rel).map_err(|err| {
@@ -197,7 +209,16 @@ async fn check_draft(cx: &CapabilityCx, name: &str) -> mlua::Result<JsonValue> {
         return Ok(json!({ "ok": true, "loadable": true, "errors": [], "warnings": [] }));
     }
 
-    if let Some(workspace) = cx.workspace.as_ref()
+    if let Some(session) = &cx.authoring_session
+        && !session.owns(name)
+    {
+        span.set_status(SpanStatus::Error);
+        span.finish();
+        return Err(mlua::Error::RuntimeError(format!(
+            "drafts.check: draft `{name}` is not owned by this authoring session"
+        )));
+    }
+    if let Some(workspace) = cx.draft_workspace()
         && let Err(err) = workspace.inspect_draft(name)
     {
         span.set_status(SpanStatus::Error);
@@ -205,7 +226,11 @@ async fn check_draft(cx: &CapabilityCx, name: &str) -> mlua::Result<JsonValue> {
         return Err(mlua::Error::RuntimeError(format!("drafts.check: {err}")));
     }
 
-    let value = run_draft_check(name, &draft_dir);
+    let mut value = run_draft_check(name, &draft_dir);
+    if cx.authoring_session.is_some() {
+        value["files"] =
+            json!(crate::authoring::source_files(&draft_dir).map_err(mlua::Error::RuntimeError)?);
+    }
     let ok = value["ok"].as_bool().unwrap_or(false);
     span.set_attr("ok", json!(ok));
     if !ok {
@@ -312,7 +337,16 @@ async fn test_draft(cx: &CapabilityCx, name: &str) -> mlua::Result<JsonValue> {
         return Ok(json!({ "ok": true, "passed": 0, "failed": 0, "cases": [], "error": null }));
     }
 
-    if let Some(workspace) = cx.workspace.as_ref()
+    if let Some(session) = &cx.authoring_session
+        && !session.owns(name)
+    {
+        span.set_status(SpanStatus::Error);
+        span.finish();
+        return Err(mlua::Error::RuntimeError(format!(
+            "drafts.test: draft `{name}` is not owned by this authoring session"
+        )));
+    }
+    if let Some(workspace) = cx.draft_workspace()
         && let Err(err) = workspace.inspect_draft(name)
     {
         span.set_status(SpanStatus::Error);

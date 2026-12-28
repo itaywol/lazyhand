@@ -95,6 +95,11 @@
           "type": "string",
           "minLength": 1,
           "description": "Default provider alias."
+        },
+        "evolve": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Qualified user workflow reference (<workspace>/<name>) used as the Evolve authoring workflow."
         }
       }
     },

@@ -73,29 +73,6 @@ fn review_items(root_name: &str, drafts: &[Draft], draft_roots: &[&Path]) -> Res
     })
 }
 
-fn collect_files(root: &Path) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
-    let mut files = BTreeMap::new();
-    let mut stack = vec![PathBuf::new()];
-    while let Some(rel) = stack.pop() {
-        for entry in fs::read_dir(root.join(&rel))? {
-            let entry = entry?;
-            let path = rel.join(entry.file_name());
-            let meta = fs::symlink_metadata(entry.path())?;
-            if meta.file_type().is_symlink() {
-                bail!("cannot review symlink or special file `{}`", path.display());
-            }
-            if meta.is_dir() {
-                stack.push(path);
-            } else if meta.is_file() {
-                files.insert(path, fs::read(entry.path())?);
-            } else {
-                bail!("cannot review symlink or special file `{}`", path.display());
-            }
-        }
-    }
-    Ok(files)
-}
-
 fn collect_managed_files(root: &Path) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
     let mut files = BTreeMap::new();
     for top in ["manifest.yaml", "workflow.lua"] {
@@ -155,7 +132,7 @@ fn file_diff(
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
         Err(err) => return Err(err.into()),
     };
-    let new = collect_files(draft_root)?;
+    let new = collect_managed_files(draft_root)?;
     let start = out.len();
     for rel in old
         .keys()

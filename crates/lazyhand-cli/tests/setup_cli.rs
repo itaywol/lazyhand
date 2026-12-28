@@ -387,6 +387,7 @@ fn setup_print_lsp_workspace_and_noninteractive_init_new() {
     let port = spawn_ok();
     let base = format!("http://127.0.0.1:{port}/v1");
     isolated(root)
+        .env_remove("LAZYHAND_DATA_DIR")
         .args([
             "init",
             "--non-interactive",
@@ -402,6 +403,8 @@ fn setup_print_lsp_workspace_and_noninteractive_init_new() {
         .stdout(predicate::str::contains("verify: PASS"))
         .stdout(predicate::str::contains("Next: lazyhand new my-workflows"));
     assert!(!vscode_settings(root).exists());
+    assert!(share.join("workflows/evolve/manifest.yaml").is_file());
+    assert!(share.join("workflows/evolve/workflow.lua").is_file());
 }
 
 #[cfg(feature = "setup")]

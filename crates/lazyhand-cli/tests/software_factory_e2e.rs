@@ -651,8 +651,8 @@ max_output_tokens = 4096
     let base = fixture_git(&project_a, &["rev-parse", "main"]);
     fixture_git(&project_a, &["switch", "-qc", "factory-feature"]);
     assert!(!project_a.join("lazyhand.toml").exists());
+    assert!(!env.data.join("workflows/evolve").exists());
 
-    // 1. Author via `lazyhand evolve` on PTY from a fresh project with no lazyhand.toml.
     let evolve_args: Vec<String> = [
         "evolve",
         "Build a portable multi-role software factory workflow",
@@ -671,6 +671,7 @@ max_output_tokens = 4096
             &project_a,
             &evolve_args,
             &[
+                ("Install personal/evolve", "y"),
                 ("[cancel] / [once] / [remember]", "once"),
                 (
                     "What should this workflow do",
@@ -684,7 +685,7 @@ max_output_tokens = 4096
                     "[lazyhand plan] [a]ccept / [e]dit / [s]ave / [d]eny [reason]:",
                     "a",
                 ),
-                ("Save the validated draft to a destination?", "personal"),
+                ("Where should this workflow be saved?", "personal"),
                 ("Write these files?", "y"),
             ],
         )
@@ -700,6 +701,8 @@ max_output_tokens = 4096
         "{}",
         evolve_res.transcript
     );
+    assert!(env.data.join("workflows/evolve/manifest.yaml").is_file());
+    assert!(env.data.join("workflows/evolve/workflow.lua").is_file());
 
     let draft_dir = env.data.join("_drafts/software-factory");
     for rel in [
@@ -709,7 +712,7 @@ max_output_tokens = 4096
         "prompts/reviewer.md",
         "tests/software-factory.test.lua",
     ] {
-        assert!(draft_dir.join(rel).is_file(), "missing staged file {rel}");
+        assert!(draft_dir.join(rel).is_file(), "missing saved file {rel}");
     }
     assert!(!project_a.join("lazyhand.toml").exists());
     assert!(!project_a.join("_drafts").exists());
@@ -780,6 +783,14 @@ max_output_tokens = 4096
         .expect("workflow list --all");
     assert!(listed.status.success());
     let listed_json: Value = serde_json::from_slice(&listed.stdout).expect("parse workflow list");
+    assert!(
+        listed_json
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["alias"] == "personal" && row["name"] == "evolve"),
+        "expected personal/evolve in {listed_json}"
+    );
     assert!(
         listed_json
             .as_array()
@@ -1015,6 +1026,12 @@ max_output_tokens = 4096
         )
         .await;
     assert_eq!(decline.steps_matched, 3, "{}", decline.transcript);
+    assert!(!decline.transcript.contains("Install personal/evolve"));
+    assert!(
+        !decline
+            .transcript
+            .contains("Where should this workflow be saved?")
+    );
     assert!(!draft_dir.exists());
     assert_eq!(std::fs::read_to_string(&live).unwrap(), FACTORY_LUA);
 
@@ -1042,13 +1059,19 @@ max_output_tokens = 4096
                         "Keep the contract and clarify the error",
                     ),
                     ("[d]eny [reason]:", "a"),
-                    ("Save the validated draft to a destination?", destination),
+                    ("Where should this workflow be saved?", destination),
                     ("Write these files?", "y"),
                 ],
             )
             .await;
         assert_eq!(result.exit_code, 0, "{}", result.transcript);
         assert_eq!(result.steps_matched, 5, "{}", result.transcript);
+        assert!(!result.transcript.contains("Install personal/evolve"));
+        assert!(
+            result.transcript.contains("saved draft"),
+            "{}",
+            result.transcript
+        );
         let edited =
             std::fs::read_to_string(root.join("_drafts/software-factory/workflow.lua")).unwrap();
         assert!(edited.contains("Review budget exhausted:"));

@@ -103,14 +103,10 @@ impl Runtime {
         if let Some(ctx) = execution.as_ref()
             && ctx.restricted
         {
-            let drafts = ctx.drafts_dir(workspace.as_ref());
-            engine.restrict_project(
-                &ctx.run_dir,
-                pkg.root.as_std_path(),
-                drafts.as_deref(),
-                None,
-                None,
-            );
+            engine.restrict_project(&ctx.run_dir, pkg.root.as_std_path(), None, None, None);
+            if ctx.authoring {
+                engine.restrict_authoring(Arc::new(std::sync::OnceLock::new()));
+            }
         }
         let policy = Arc::new(engine);
 
@@ -148,6 +144,7 @@ impl Runtime {
             work_base: None,
             execution,
             consent: None,
+            authoring_session: None,
             protected_roots: vec![pkg.root.as_std_path().to_path_buf()],
             workspace,
             events,

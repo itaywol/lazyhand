@@ -977,13 +977,56 @@ fn render_simple(rel: &str, raw: &str, scaffold: &Scaffold) -> String {
     }
 }
 
+pub(crate) fn render_evolve_workflow_files(
+    provider: Option<&str>,
+) -> Result<Vec<(PathBuf, String)>> {
+    let global = UserConfig::load_global().map_err(anyhow::Error::msg)?;
+    render_evolve_workflow_files_with(&global, provider)
+}
+
+fn render_evolve_workflow_files_with(
+    global: &UserConfig,
+    provider: Option<&str>,
+) -> Result<Vec<(PathBuf, String)>> {
+    let scaffold = scaffold_from(global, provider)?;
+    let allowed = allowed_provider_aliases(global, &scaffold.alias);
+    let raised = scaffold.kind.raised_limits();
+    let mut files = Vec::new();
+    for &(rel, raw) in SELF_EVOLVING_WORKFLOW_FILES {
+        let Some(rest) = rel.strip_prefix("workflows/root/") else {
+            continue;
+        };
+        let mut content = if rel.ends_with("manifest.yaml") {
+            let rendered = apply_manifest(raw, &scaffold, &allowed, raised);
+            rewrite_manifest_schema(&rendered, false, false)
+        } else {
+            render_self_evolving_workflow(rel, raw, &scaffold)
+        };
+        content = apply_workflow_name(rel, content, "evolve");
+        files.push((PathBuf::from(rest), content));
+    }
+    Ok(files)
+}
+
+fn allowed_provider_aliases(global: &UserConfig, primary: &str) -> Vec<String> {
+    let mut allowed = vec![primary.to_string()];
+    for alias in global.providers.keys() {
+        if alias != primary && valid_alias(alias) {
+            allowed.push(alias.clone());
+        }
+    }
+    allowed
+}
+
 fn render_self_evolving_workflow(rel: &str, raw: &str, scaffold: &Scaffold) -> String {
     let raised = scaffold.kind.raised_limits();
     match rel {
         "lazyhand.toml" if scaffold.include_provider_block => {
             format!("{raw}\n{}", provider_block(scaffold))
         }
-        rel if rel.ends_with("manifest.yaml") => apply_manifest(raw, scaffold, raised),
+        rel if rel.ends_with("manifest.yaml") => {
+            apply_manifest(raw, scaffold, std::slice::from_ref(&scaffold.alias), raised)
+        }
         rel if rel.ends_with("workflow.lua") && raised => raw
             .replace(
                 "local EVOLVE_MAX_TOKENS = 20480",
@@ -997,13 +1040,19 @@ fn render_self_evolving_workflow(rel: &str, raw: &str, scaffold: &Scaffold) -> S
     }
 }
 
-fn apply_manifest(raw: &str, scaffold: &Scaffold, raised: bool) -> String {
+fn apply_manifest(raw: &str, scaffold: &Scaffold, allowed: &[String], raised: bool) -> String {
+    let allow_yaml = allowed.join(", ");
+    let provider_yaml = allowed
+        .iter()
+        .map(|alias| format!("\"{alias}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
     let mut rendered = raw
         .replace("default: ollama", &format!("default: {}", scaffold.alias))
-        .replace("allow: [ollama]", &format!("allow: [{}]", scaffold.alias))
+        .replace("allow: [ollama]", &format!("allow: [{allow_yaml}]"))
         .replace(
             "provider: [\"ollama\"]",
-            &format!("provider: [\"{}\"]", scaffold.alias),
+            &format!("provider: [{provider_yaml}]"),
         );
     if raised {
         rendered = rendered
@@ -1509,5 +1558,60 @@ mod tests {
             "{manifest}"
         );
         assert!(schema.is_file());
+    }
+
+    #[test]
+    fn evolve_workflow_render_sets_exact_name_and_allows_configured_aliases() {
+        let mut global = UserConfig::default();
+        global.defaults.provider = Some("openai".into());
+        global.providers.insert(
+            "openai".into(),
+            lazyhand_providers::ProviderDef {
+                kind: ProviderKind::OpenaiCompat,
+                base_url: Some("https://api.openai.com/v1".into()),
+                model: Some("gpt-4o-mini".into()),
+                api_key: None,
+                reasoning_effort: None,
+                max_context_tokens: None,
+                max_output_tokens: None,
+                command: None,
+            },
+        );
+        global.providers.insert(
+            "grok".into(),
+            lazyhand_providers::ProviderDef {
+                kind: ProviderKind::GrokCli,
+                base_url: None,
+                model: Some("grok".into()),
+                api_key: None,
+                reasoning_effort: None,
+                max_context_tokens: None,
+                max_output_tokens: None,
+                command: None,
+            },
+        );
+        let files = render_evolve_workflow_files_with(&global, None).unwrap();
+        assert!(
+            files
+                .iter()
+                .all(|(rel, _)| rel != Path::new("lazyhand.toml"))
+        );
+        let manifest = &files
+            .iter()
+            .find(|(rel, _)| rel == Path::new("manifest.yaml"))
+            .unwrap()
+            .1;
+        assert!(manifest.contains("name: evolve"), "{manifest}");
+        assert!(manifest.contains("default: openai"), "{manifest}");
+        assert!(manifest.contains("allow: [openai, grok]"), "{manifest}");
+        assert!(
+            manifest.contains("provider: [\"openai\", \"grok\"]"),
+            "{manifest}"
+        );
+        let parsed: lazyhand_format::Manifest =
+            lazyhand_format::yaml::parse_yaml(camino::Utf8Path::new("manifest.yaml"), manifest, 0)
+                .unwrap();
+        assert_eq!(parsed.name, "evolve");
+        assert_eq!(parsed.providers.allow, vec!["openai", "grok"]);
     }
 }

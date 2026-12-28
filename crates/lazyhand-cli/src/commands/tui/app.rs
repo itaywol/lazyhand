@@ -632,6 +632,8 @@ impl App {
                     if matches!(self.overlay, Some(Overlay::Prompt(_))) {
                         self.overlay = None;
                     }
+                    self.refresh_authoring_catalogs();
+                    self.status = "Ready".into();
                     match result {
                         Ok(Some(dir)) => match self.adopt_draft(&dir) {
                             Ok(()) => {
@@ -718,6 +720,37 @@ impl App {
         }
     }
 
+    fn refresh_authoring_catalogs(&mut self) {
+        let Ok(catalogs) = super::workspaces::load_available(&self.launch_dir) else {
+            return;
+        };
+        for mut refreshed in catalogs
+            .into_iter()
+            .filter(|catalog| catalog.workspace.is_some())
+        {
+            if let Some(current) = self
+                .catalogs
+                .iter_mut()
+                .find(|catalog| !catalog.is_remote() && catalog.root == refreshed.root)
+            {
+                if let Ok(item) = current.selected()
+                    && let Some(index) =
+                        refreshed.items.iter().position(|next| next.dir == item.dir)
+                {
+                    refreshed.index = index;
+                }
+                refreshed.alias = current.alias.clone();
+                *current = refreshed;
+            } else {
+                self.catalogs.push(refreshed);
+                self.collapsed.push(false);
+            }
+        }
+        if self.pkg.is_none() && self.catalog().items.is_empty() {
+            self.select_available();
+        }
+    }
+
     fn event(&mut self, event: &GraphEvent) {
         self.graph.apply(event);
         if event.is_root_finished() {
@@ -784,7 +817,6 @@ impl App {
         args.resume_seed = self.resume_seed.clone();
         args.launch_dir = Some(self.launch_dir.clone());
         args.dir = self.explicit_target();
-        args.authoring = false;
         self.run_restricted = super::project::context(
             pkg.root.as_std_path(),
             &self.launch_dir,

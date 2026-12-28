@@ -134,7 +134,8 @@ impl App {
                     "authoring is local-only; select a local workspace"
                 );
                 let workflows = self.local_workflow_choices();
-                let providers = super::project::provider_aliases(None);
+                let author = crate::commands::evolve::install::configured_author()?;
+                let providers = super::project::provider_aliases(author.as_deref());
                 self.overlay = Some(super::app::Overlay::Form(Form::evolve(
                     workflows, providers,
                 )));
@@ -382,9 +383,10 @@ impl App {
         ensure!(!task.is_empty(), "task is required");
         let existing = match form.choice(1) {
             "" | "none" => None,
-            value => self
-                .local_workflow_path(value)
-                .or_else(|| Some(PathBuf::from(value))),
+            value => Some(
+                self.local_workflow_path(value)
+                    .context("the selected workflow is no longer available")?,
+            ),
         };
         let provider = form.choice(2);
         let roles = super::project::parse_roles(form.text(3));
@@ -394,7 +396,6 @@ impl App {
                 .or_else(|| self.args.provider.clone()),
             dir: Some(self.launch_dir.clone()),
             role: roles,
-            authoring: true,
             no_tui: true,
             trace: "none".into(),
             events: "none".into(),
@@ -409,46 +410,30 @@ impl App {
         Ok(())
     }
 
+    fn authoring_choices(&self) -> impl Iterator<Item = (String, PathBuf)> + '_ {
+        self.catalogs
+            .iter()
+            .filter(|catalog| !catalog.is_remote())
+            .flat_map(|catalog| {
+                catalog.items.iter().map(move |item| {
+                    let group = if item.draft { "_drafts/" } else { "" };
+                    (
+                        format!("{}/{}{}", catalog.alias, group, item.name),
+                        item.dir.clone(),
+                    )
+                })
+            })
+    }
+
     fn local_workflow_choices(&self) -> Vec<String> {
-        let mut names = vec!["none".into()];
-        for catalog in &self.catalogs {
-            if catalog.is_remote() {
-                continue;
-            }
-            for item in &catalog.items {
-                if item.draft {
-                    continue;
-                }
-                names.push(if self.catalogs.len() > 1 {
-                    format!("{} / {}", catalog.alias, item.name)
-                } else {
-                    item.name.clone()
-                });
-            }
-        }
-        names
+        std::iter::once("none".into())
+            .chain(self.authoring_choices().map(|(name, _)| name))
+            .collect()
     }
 
     fn local_workflow_path(&self, label: &str) -> Option<PathBuf> {
-        for catalog in &self.catalogs {
-            if catalog.is_remote() {
-                continue;
-            }
-            for item in &catalog.items {
-                if item.draft {
-                    continue;
-                }
-                let name = if self.catalogs.len() > 1 {
-                    format!("{} / {}", catalog.alias, item.name)
-                } else {
-                    item.name.clone()
-                };
-                if name == label {
-                    return Some(item.dir.clone());
-                }
-            }
-        }
-        None
+        self.authoring_choices()
+            .find_map(|(name, path)| (name == label).then_some(path))
     }
 
     fn local_check_dirs(&self) -> Result<Vec<PathBuf>> {

@@ -131,10 +131,15 @@ impl Live {
         let token = cancel.clone();
         let channel = Arc::new(Channel(tx.clone()));
         tokio::spawn(async move {
-            let result = run::interactive_run(&args, &pkg, inputs, token, channel.clone(), channel)
-                .await
-                .map(|r| RunDone::local(r.status, r.error));
-            let _ = tx.send(Update::Done(result));
+            let update =
+                match run::interactive_run(&args, &pkg, inputs, token, channel.clone(), channel)
+                    .await
+                {
+                    Ok((_, Some(path))) => Update::Authored(Ok(Some(path))),
+                    Ok((run, None)) => Update::Done(Ok(RunDone::local(run.status, run.error))),
+                    Err(err) => Update::Done(Err(err)),
+                };
+            let _ = tx.send(update);
         });
         Self {
             cancel,

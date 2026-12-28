@@ -37,6 +37,10 @@ pub(super) fn context(
             provider_inventory: serde_json::json!({}),
             roles: BTreeMap::new(),
         });
+    if crate::commands::evolve::install::is_author(source) {
+        ctx.authoring = true;
+        ctx.restricted = true;
+    }
     ctx.roles.extend(roles.clone());
     if let Some(provider) = provider.filter(|value| !value.is_empty()) {
         ctx.roles

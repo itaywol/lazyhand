@@ -197,9 +197,25 @@ async fn plan(lua: &Lua, cx: &CapabilityCx, spec: Table) -> mlua::Result<Table> 
             }),
         );
     }
-    let channel = cx.policy.input_channel(cx.terminal_channel.clone());
+    let channel = if cx.authoring_session.is_some() {
+        let Some(terminal) = cx
+            .terminal_channel
+            .as_ref()
+            .filter(|channel| !channel.fans_out())
+        else {
+            let result = lua.create_table()?;
+            result.set("decision", "deny")?;
+            result.set("content", spec.content)?;
+            return Ok(result);
+        };
+        Arc::clone(terminal)
+    } else {
+        cx.policy.input_channel(cx.terminal_channel.clone())
+    };
     let timeout = cx.effective.limits.timeout.as_duration();
-    let path_hint = if cx.execution.as_ref().is_some_and(|ctx| ctx.restricted) {
+    let path_hint = if cx.execution.as_ref().is_some_and(|ctx| ctx.restricted)
+        || cx.authoring_session.is_some()
+    {
         let state = lazyhand_secrets::state_dir()
             .filter(|path| path.is_absolute())
             .ok_or_else(|| {
@@ -219,11 +235,30 @@ async fn plan(lua: &Lua, cx: &CapabilityCx, spec: Table) -> mlua::Result<Table> 
     let req = InteractionRequest::new(&cx.run_id, payload, timeout);
     match lazyhand_policy::await_prompt(channel.as_ref(), req, timeout, Some(&cx.cancel)).await {
         InteractionResponse::PlanReview {
-            decision,
+            mut decision,
             content,
-            feedback,
+            mut feedback,
             ..
         } => {
+            if cx.cancel.is_cancelled() {
+                return Err(mlua::Error::runtime("run cancelled"));
+            }
+            if decision == PlanDecision::Accept
+                && let Some(session) = &cx.authoring_session
+                && session.workspace().is_none()
+            {
+                let selected = session
+                    .select(&cx.cancel)
+                    .await
+                    .map_err(mlua::Error::runtime)?;
+                if cx.cancel.is_cancelled() {
+                    return Err(mlua::Error::runtime("run cancelled"));
+                }
+                if !selected {
+                    decision = PlanDecision::Deny;
+                    feedback = None;
+                }
+            }
             let result = lua.create_table()?;
             result.set(
                 "decision",

@@ -88,6 +88,9 @@ pub(crate) async fn execute(args: InitArgs) -> Result<ExitCode> {
         print_editor_hints(&dir);
     }
 
+    let evolve_dir = crate::commands::evolve::install::install_default(Some(spec.alias))?;
+    println!("Evolve workflow: {}", evolve_dir.display());
+
     let code = verify_provider(spec.alias).await?;
     if interactive {
         crate::setup::offer_machine_setup();

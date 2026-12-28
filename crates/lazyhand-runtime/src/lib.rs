@@ -1,3 +1,4 @@
+mod authoring;
 mod capabilities;
 mod consent;
 mod engine;
@@ -16,6 +17,7 @@ mod stubs;
 mod test_runner;
 mod watcher;
 
+pub use authoring::AuthoringSession;
 pub use capabilities::{
     CallCounts, CheckRecord, CheckSeverity, SecretHandle, SensitiveValue, TestMockState,
 };

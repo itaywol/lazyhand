@@ -119,6 +119,15 @@ fn is_reserved_alias(alias: &str) -> bool {
 
 impl WorkspaceSet {
     pub fn load(cwd: &Path) -> Result<Self, String> {
+        Self::load_sources(cwd, true)
+    }
+
+    pub fn user_sources() -> Result<Self, String> {
+        let cwd = std::env::current_dir().map_err(|err| err.to_string())?;
+        Self::load_sources(&cwd, false)
+    }
+
+    fn load_sources(cwd: &Path, include_project: bool) -> Result<Self, String> {
         let mut entries = Vec::new();
         let mut sources = Vec::new();
         let mut seen_keys: HashMap<PathBuf, usize> = HashMap::new();
@@ -143,7 +152,7 @@ impl WorkspaceSet {
             alias_to_entry.insert(alias, idx);
         };
 
-        if let Some(ws) = Workspace::discover(cwd) {
+        if include_project && let Some(ws) = Workspace::discover(cwd) {
             push_entry(
                 PROJECT_ALIAS.to_string(),
                 ws.root.into_std_path_buf(),

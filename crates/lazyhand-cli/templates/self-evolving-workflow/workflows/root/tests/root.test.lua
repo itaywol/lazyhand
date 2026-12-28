@@ -735,7 +735,13 @@ t.test("editing reviews the complete seed and pins generated roles", function()
     contract = true, typical = true, edge = true, evidence = "Seed files retained",
   } } } })
   t.mock.drafts({
-    check = { ok = true, errors = {}, warnings = {} },
+    check = { ok = true, errors = {}, warnings = {}, files = {
+      ["manifest.yaml"] = "name: issue-triage\n",
+      ["workflow.lua"] = "-- revised lua\n",
+      ["prompts/triage.md"] = "seed prompt\n",
+      ["prompts/review.md"] = "user edited this prompt on disk\n",
+      ["tests/issue-triage.test.lua"] = "-- revised tests\n",
+    } },
     test = { ok = true, passed = 1, failed = 0, cases = {} },
   })
 
@@ -747,7 +753,7 @@ t.test("editing reviews the complete seed and pins generated roles", function()
       t.expect(files["manifest.yaml"]):equals("name: issue-triage\n")
       t.expect(files["prompts/triage.md"]):equals("seed prompt\n")
       t.expect(files["workflow.lua"]):equals("-- revised lua\n")
-      t.expect(files["prompts/review.md"]):equals("review prompt\n")
+      t.expect(files["prompts/review.md"]):equals("user edited this prompt on disk\n")
       t.expect(span.attributes.context.seed.name):equals("issue-triage")
       t.expect(span.attributes.context.roles.triage):equals("openai")
     end

@@ -285,6 +285,9 @@ pub fn project_access_summary(pkg: &WorkflowPackage, ctx: &ExecutionContext) -> 
         format!("restricted: {}", ctx.restricted),
         format!("authoring: {}", ctx.authoring),
     ];
+    if ctx.authoring {
+        lines.push("Authoring: direct fs.write, shell.run and workflow.run are blocked. Only approved drafts can be written.".into());
+    }
     if !pkg.manifest.grants.is_empty() {
         lines.push("grants:".into());
         for grant in &pkg.manifest.grants {
@@ -465,6 +468,9 @@ fn fingerprint(
     blob.push_str(if ctx.restricted { "restricted" } else { "open" });
     blob.push('\n');
     blob.push_str(if ctx.authoring { "authoring" } else { "run" });
+    if let Some(existing) = &ctx.existing_workflow {
+        blob.push_str(&workflow_hash(&existing.to_string(), "revision"));
+    }
     Ok(workflow_hash(&blob, ""))
 }
 
