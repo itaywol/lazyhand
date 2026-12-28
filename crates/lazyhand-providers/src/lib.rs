@@ -1,4 +1,5 @@
 mod agent;
+mod bindings;
 mod chat_schema;
 mod config;
 mod doctor;
@@ -16,6 +17,9 @@ mod types;
 pub use agent::{
     AgentBackend, AgentCompletion, AgentMessage, AgentRole, AgentToolCall, AgentTurn,
     ToolDefinition, TurnFinish, ensure_json_schema, parse_validated_json, schema_validation_errors,
+};
+pub use bindings::{
+    provider_inventory, role_bindings, validate_draft_bindings, validate_run_bindings,
 };
 pub use chat_schema::{
     build_chat_system_prompt, build_questions_json_schema, parse_chat_structured_answers,
