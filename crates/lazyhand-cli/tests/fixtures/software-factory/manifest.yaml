@@ -1,0 +1,38 @@
+schema: lazyhand/1
+name: software-factory
+version: 0.1.0
+description: Portable multi-role software factory with bounded QA retries and opt-in publish.
+
+inputs:
+  task: { type: string, required: true, description: Change request for the target project. }
+  publish: { type: boolean, default: false, description: Request explicit publish confirmation after QA passes. }
+  verify_file: { type: boolean, default: false, description: Run the project file check before publication. }
+  max_retries: { type: integer, default: 2, description: Maximum developer/reviewer QA cycles. }
+
+outputs:
+  status: { type: string }
+  attempts: { type: integer }
+  published: { type: boolean }
+  summary: { type: string }
+
+limits:
+  timeout: 2m
+  memory: 256MiB
+  folders:
+    read: ["./"]
+    write: ["./src"]
+  hosts: []
+  max_agent_steps: 6
+  max_agent_tokens: 16384
+
+grants:
+  - action: fs.read
+    when: { path_within: ["./"] }
+  - action: fs.write
+    when: { path_within: ["./src"] }
+  - action: shell.run
+    when: { program: ["test"], dir: ["./"] }
+
+providers:
+  default: dev_model
+  allow: [dev_model, rev_model]
