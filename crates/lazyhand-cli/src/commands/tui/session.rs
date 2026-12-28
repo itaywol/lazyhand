@@ -58,6 +58,7 @@ pub(super) enum Update {
         still_running: bool,
     },
     Done(Result<RunDone>),
+    Authored(Result<Option<std::path::PathBuf>>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,6 +135,27 @@ impl Live {
                 .await
                 .map(|r| RunDone::local(r.status, r.error));
             let _ = tx.send(Update::Done(result));
+        });
+        Self {
+            cancel,
+            started: Instant::now(),
+            updates,
+            owned: true,
+        }
+    }
+
+    pub fn author(args: RunArgs, task: String, existing: Option<std::path::PathBuf>) -> Self {
+        let (tx, updates) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let token = cancel.clone();
+        let channel = Arc::new(Channel(tx.clone()));
+        tokio::spawn(async move {
+            let sink: Arc<dyn EventSink> = channel.clone();
+            let channel: Arc<dyn InteractionChannel> = channel;
+            let result =
+                crate::commands::evolve::author(args, task, existing, channel, Some(sink), token)
+                    .await;
+            let _ = tx.send(Update::Authored(result));
         });
         Self {
             cancel,

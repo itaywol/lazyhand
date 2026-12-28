@@ -112,7 +112,7 @@ impl Activity {
             } else {
                 lines.push(Line::from("No workflow loaded").fg(ATTENTION));
                 lines.push(Line::from(
-                    "Create one with lazyhand new <name>, or open a workspace.",
+                    "Create or evolve a workflow with Ctrl+P, or open a workspace.",
                 ));
             }
             let inner = panel("Overview", BORDER).inner(area);

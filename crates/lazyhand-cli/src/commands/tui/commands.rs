@@ -56,8 +56,18 @@ pub(super) const COMMANDS: &[Command] = &[
     },
     Command {
         name: "add workspace",
-        label: "open a local directory or remote daemon",
+        label: "register a local directory or open a remote daemon",
         action: Action::AddWorkspace,
+    },
+    Command {
+        name: "remove workspace",
+        label: "unregister a persisted workspace alias",
+        action: Action::RemoveWorkspace,
+    },
+    Command {
+        name: "create or evolve workflow",
+        label: "author a new workflow or revise an existing one",
+        action: Action::Evolve,
     },
     Command {
         name: "configure",
@@ -80,6 +90,8 @@ impl App {
                     | Action::Test
                     | Action::New
                     | Action::AddWorkspace
+                    | Action::RemoveWorkspace
+                    | Action::Evolve
                     | Action::Review
                     | Action::Promote
             )
@@ -112,6 +124,22 @@ impl App {
                 self.overlay = Some(super::app::Overlay::Form(Form::add_workspace()));
                 Ok(())
             }
+            Action::RemoveWorkspace => {
+                self.overlay = Some(super::app::Overlay::Form(Form::remove_workspace()));
+                Ok(())
+            }
+            Action::Evolve => {
+                ensure!(
+                    !self.catalog().is_remote(),
+                    "authoring is local-only; select a local workspace"
+                );
+                let workflows = self.local_workflow_choices();
+                let providers = super::project::provider_aliases(None);
+                self.overlay = Some(super::app::Overlay::Form(Form::evolve(
+                    workflows, providers,
+                )));
+                Ok(())
+            }
             Action::Review => self.start_review(false),
             Action::Promote => self.start_review(true),
             _ => Ok(()),
@@ -127,6 +155,8 @@ impl App {
             FormKind::New => self.finish_new(&form),
             FormKind::Configure => self.finish_configure(&form),
             FormKind::AddWorkspace => self.finish_add_workspace(&form),
+            FormKind::RemoveWorkspace => self.finish_remove_workspace(&form),
+            FormKind::Evolve => self.finish_evolve(&form),
             FormKind::TestFiles { dir } => {
                 let choice = form.choice(0);
                 let file = (choice != "all tests").then(|| choice.to_string());
@@ -260,12 +290,13 @@ impl App {
             lazyhand_format::validate_form_value(field, &value).map_err(anyhow::Error::msg)?;
             values.push((field.id, value));
         }
-        let cwd = std::env::current_dir()?;
-        let loaded =
-            lazyhand_format::load_effective_config(Some(&cwd)).map_err(anyhow::Error::msg)?;
-        let path = loaded
-            .workspace_path
-            .unwrap_or_else(|| cwd.join("lazyhand.toml"));
+        let path = self
+            .catalog()
+            .workspace
+            .as_ref()
+            .map(lazyhand_format::Workspace::toml_path)
+            .or_else(lazyhand_secrets::user_config_path)
+            .context("No user configuration directory is available")?;
         crate::commands::config::write_fields(&path, &values)?;
         self.refresh_hints();
         self.refresh_keys();
@@ -278,14 +309,146 @@ impl App {
         let source = form.text(1);
         let token = form.text(2);
         ensure!(!source.is_empty(), "path or URL is required");
-        let entry = workspaces::entry(
-            (!alias.is_empty()).then(|| alias.to_string()),
-            source,
-            (!token.is_empty()).then(|| token.to_string()),
-        )?;
-        self.add_catalog(entry)?;
-        self.notice = format!("Opened workspace {}", self.catalog().alias);
+        if source.starts_with("http://") || source.starts_with("https://") {
+            let entry = workspaces::entry(
+                (!alias.is_empty()).then(|| alias.to_string()),
+                source,
+                (!token.is_empty()).then(|| token.to_string()),
+            )?;
+            self.add_catalog(entry)?;
+            self.notice = format!("Opened workspace {}", self.catalog().alias);
+            return Ok(());
+        }
+        ensure!(
+            token.is_empty(),
+            "token secret applies only to a remote daemon URL"
+        );
+        let alias = if alias.is_empty() {
+            Path::new(source)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "workspace".into())
+        } else {
+            alias.to_string()
+        };
+        let mut set =
+            lazyhand_format::WorkspaceSet::load(&self.launch_dir).map_err(anyhow::Error::msg)?;
+        set.add(&alias, Path::new(source))
+            .map_err(anyhow::Error::msg)?;
+        let root = set
+            .entry(&alias)
+            .map(|entry| entry.root.clone())
+            .unwrap_or_else(|| PathBuf::from(source));
+        self.add_catalog(workspaces::entry(
+            Some(alias.clone()),
+            &root.display().to_string(),
+            None,
+        )?)?;
+        self.notice = format!("Registered workspace {alias}");
         Ok(())
+    }
+
+    fn finish_remove_workspace(&mut self, form: &Form) -> Result<()> {
+        let alias = form.text(0);
+        ensure!(!alias.is_empty(), "alias is required");
+        let mut set =
+            lazyhand_format::WorkspaceSet::load(&self.launch_dir).map_err(anyhow::Error::msg)?;
+        set.remove(alias).map_err(anyhow::Error::msg)?;
+        if let Some(index) = self
+            .catalogs
+            .iter()
+            .position(|catalog| catalog.alias == alias)
+        {
+            if self.catalogs.len() == 1 {
+                self.catalogs[0] = Catalog::default();
+                self.current = 0;
+            } else {
+                self.catalogs.remove(index);
+                self.collapsed = vec![false; self.catalogs.len()];
+                if self.current >= self.catalogs.len() {
+                    self.current = self.catalogs.len() - 1;
+                } else if self.current > index {
+                    self.current -= 1;
+                }
+            }
+            self.select(self.catalog().index);
+        }
+        self.notice = format!("Removed workspace {alias}");
+        Ok(())
+    }
+
+    fn finish_evolve(&mut self, form: &Form) -> Result<()> {
+        let task = form.text(0);
+        ensure!(!task.is_empty(), "task is required");
+        let existing = match form.choice(1) {
+            "" | "none" => None,
+            value => self
+                .local_workflow_path(value)
+                .or_else(|| Some(PathBuf::from(value))),
+        };
+        let provider = form.choice(2);
+        let roles = super::project::parse_roles(form.text(3));
+        let args = crate::commands::run::RunArgs {
+            provider: (provider != "default" && !provider.is_empty())
+                .then(|| provider.to_string())
+                .or_else(|| self.args.provider.clone()),
+            dir: Some(self.launch_dir.clone()),
+            role: roles,
+            authoring: true,
+            no_tui: true,
+            trace: "none".into(),
+            events: "none".into(),
+            ..Default::default()
+        };
+        self.status = "Authoring".into();
+        self.live = Some(super::session::Live::author(
+            args,
+            task.to_string(),
+            existing,
+        ));
+        Ok(())
+    }
+
+    fn local_workflow_choices(&self) -> Vec<String> {
+        let mut names = vec!["none".into()];
+        for catalog in &self.catalogs {
+            if catalog.is_remote() {
+                continue;
+            }
+            for item in &catalog.items {
+                if item.draft {
+                    continue;
+                }
+                names.push(if self.catalogs.len() > 1 {
+                    format!("{} / {}", catalog.alias, item.name)
+                } else {
+                    item.name.clone()
+                });
+            }
+        }
+        names
+    }
+
+    fn local_workflow_path(&self, label: &str) -> Option<PathBuf> {
+        for catalog in &self.catalogs {
+            if catalog.is_remote() {
+                continue;
+            }
+            for item in &catalog.items {
+                if item.draft {
+                    continue;
+                }
+                let name = if self.catalogs.len() > 1 {
+                    format!("{} / {}", catalog.alias, item.name)
+                } else {
+                    item.name.clone()
+                };
+                if name == label {
+                    return Some(item.dir.clone());
+                }
+            }
+        }
+        None
     }
 
     fn local_check_dirs(&self) -> Result<Vec<PathBuf>> {

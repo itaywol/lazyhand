@@ -278,9 +278,8 @@ impl App {
             }
             Collapse(collapsed) => self.set_group_collapsed(collapsed),
             Reload => self.reload()?,
-            Check | Test | New | Doctor | AddWorkspace | Configure | DebugRun => {
-                self.run_command(action)?
-            }
+            Check | Test | New | Doctor | AddWorkspace | RemoveWorkspace | Configure | DebugRun
+            | Evolve => self.run_command(action)?,
             ApplyHint => self.apply_hint()?,
             Workspaces | Promote | Discard | EditFile | Target | Review | Inspector | History
             | Run
@@ -290,7 +289,7 @@ impl App {
                     self.run_command(action)?;
                 } else {
                     self.notice =
-                        "No workflow loaded · create one with new / Ctrl+P, or open a workspace"
+                        "No workflow loaded · create or evolve a workflow with Ctrl+P, or open a workspace"
                             .into();
                 }
             }
@@ -326,7 +325,7 @@ impl App {
             }
             Target => {
                 let other: Vec<_> = (0..self.catalog().items.len())
-                    .filter(|i| *i != self.catalog().index)
+                    .filter(|i| *i != self.catalog().index && !self.catalog().items[*i].draft)
                     .collect();
                 ensure!(!other.is_empty(), "No other workspace workflows");
                 self.show(Menu::Actions(other));
@@ -366,8 +365,17 @@ impl App {
                     }
                 });
             }
-            Run if self.inputs.has_fields() => self.inputs.focus(),
-            Run => self.start()?,
+            Run if self.selected_is_draft() => {
+                self.notice = "Drafts must be reviewed and promoted before execution".into();
+            }
+            Run if self.inputs.has_fields() => {
+                self.clear_resume();
+                self.inputs.focus();
+            }
+            Run => {
+                self.clear_resume();
+                self.start()?;
+            }
             _ => {}
         }
         Ok(Effect::None)
@@ -377,9 +385,24 @@ impl App {
         if matches!(menu, Menu::Drafts { .. }) {
             return self.choose_draft(menu, choice);
         }
+        if matches!(menu, Menu::RunPromoted) {
+            if choice == 0 {
+                self.clear_resume();
+                self.run_dir = self.launch_dir.clone();
+                self.run_dir_explicit = true;
+                self.sync_run_target();
+                if self.inputs.has_fields() {
+                    self.inputs.focus();
+                } else {
+                    self.start()?;
+                }
+            }
+            return Ok(Effect::None);
+        }
         if self.catalog().items.is_empty() {
             self.notice =
-                "No workflow loaded · create one with new / Ctrl+P, or open a workspace".into();
+                "No workflow loaded · create or evolve a workflow with Ctrl+P, or open a workspace"
+                    .into();
             return Ok(Effect::None);
         }
         let item = self.catalog().selected()?;
@@ -536,11 +559,16 @@ impl App {
             }
             Menu::Commands(_) => unreachable!("commands are dispatched directly"),
             Menu::Drafts { .. } => unreachable!("drafts are handled first"),
+            Menu::RunPromoted => unreachable!("promoted run is handled first"),
         }
         Ok(Effect::None)
     }
 
-    fn apply_history_choice(&mut self, run: super::Run, choice: usize) -> Result<()> {
+    pub(in super::super) fn apply_history_choice(
+        &mut self,
+        run: super::Run,
+        choice: usize,
+    ) -> Result<()> {
         if choice == 0 {
             #[cfg(feature = "remote")]
             if let Some(id) = run.remote_id.clone() {
@@ -564,10 +592,12 @@ impl App {
             self.activity.detail(run.summary.clone());
             return Ok(());
         }
+        self.restore_run_dir(run.run_dir.as_ref())?;
         if let Some(inputs) = &run.inputs {
             self.inputs.prefill_recorded(inputs);
         }
         if choice == 2 {
+            self.clear_resume();
             if self.inputs.has_fields() {
                 self.inputs.focus();
             }
@@ -593,6 +623,7 @@ impl App {
             });
             return Ok(());
         }
+        self.clear_resume();
         self.start()
     }
 
@@ -602,6 +633,7 @@ impl App {
         from_step: String,
         inject: Vec<(String, String)>,
     ) -> Result<()> {
+        self.restore_run_dir(run.run_dir.as_ref())?;
         self.args.resume = Some(run.path.display().to_string());
         self.args.from_step = Some(from_step);
         self.args.inject = inject

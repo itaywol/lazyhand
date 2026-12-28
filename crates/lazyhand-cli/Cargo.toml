@@ -83,6 +83,7 @@ rustyline = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+tempfile.workspace = true
 shlex = { version = "2.0.1", optional = true }
 similar = "3.3.0"
 tokio.workspace = true
@@ -96,6 +97,5 @@ assert_cmd.workspace = true
 jsonschema.workspace = true
 lazyhand-testkit = { workspace = true, default-features = false }
 predicates.workspace = true
-tempfile.workspace = true
 toml.workspace = true
 wiremock.workspace = true

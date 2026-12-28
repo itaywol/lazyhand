@@ -49,6 +49,8 @@ pub(super) enum Action {
     New,
     Doctor,
     AddWorkspace,
+    RemoveWorkspace,
+    Evolve,
     ApplyHint,
     Cycle(bool),
     FoldAll,
@@ -161,7 +163,7 @@ pub(super) fn bindings(app: &App) -> Vec<Binding> {
                 bind(Esc, Back, "cancel feedback"),
             ]
         } else {
-            prompt_bindings(prompt.payload())
+            prompt_bindings(prompt.payload(), app.personal_persist_offered())
         };
         if !prompt.collecting_feedback() {
             keys.push(bind(Esc, Back, "cancel"));
@@ -271,7 +273,7 @@ pub(super) fn hints(app: &App) -> Vec<Binding> {
     keys
 }
 
-fn prompt_bindings(payload: &InteractionPayload) -> Vec<Binding> {
+fn prompt_bindings(payload: &InteractionPayload, personal: bool) -> Vec<Binding> {
     use Action::*;
     use KeyCode::{Char, Down, Enter, Up};
     let mut keys = Vec::new();
@@ -294,6 +296,13 @@ fn prompt_bindings(payload: &InteractionPayload) -> Vec<Binding> {
                     Approve(ApprovalScope::Run, Some(PersistTarget::Manifest)),
                     "manifest",
                 ));
+                if personal {
+                    keys.push(bind(
+                        Char('p'),
+                        Approve(ApprovalScope::Run, Some(PersistTarget::Personal)),
+                        "remember personally",
+                    ));
+                }
             }
             keys.push(bind(Char('n'), Deny, "deny"));
         }

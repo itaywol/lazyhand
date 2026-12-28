@@ -1,9 +1,11 @@
+pub(crate) mod approvals;
 pub(crate) mod check;
 pub(crate) mod completions;
 pub(crate) mod config;
 #[cfg(feature = "daemon")]
 pub(crate) mod daemon;
 pub(crate) mod drafts;
+pub(crate) mod evolve;
 pub(crate) mod grants;
 pub(crate) mod graph;
 #[cfg(feature = "setup")]
@@ -29,12 +31,15 @@ pub(crate) mod trace;
 #[cfg(feature = "tui")]
 pub(crate) mod tui;
 pub(crate) mod workflow;
+pub(crate) mod workspace;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Result, bail};
-use lazyhand_format::{WorkflowPackage, Workspace, generate_manifest_schema, is_workflow_dir};
+use lazyhand_format::{
+    WorkflowPackage, Workspace, WorkspaceSet, generate_manifest_schema, is_workflow_dir,
+};
 
 use crate::cli::Commands;
 
@@ -139,6 +144,21 @@ pub(crate) fn resolve_run_invocation(
         }),
         (Some(first), None) => {
             if let Some(found) = try_resolve_workflow_target(cwd, first)? {
+                if !first.contains(['/', '\\'])
+                    && !cwd.join(first).exists()
+                    && (is_workflow_dir(cwd) || is_workspace_root(cwd))
+                    && !found.starts_with(cwd)
+                    && Workspace::discover(cwd)
+                        .is_none_or(|ws| !found.starts_with(ws.root.as_std_path()))
+                    && let Ok(local) = resolve_workflow_dir_from(cwd, None)
+                    && let Some(path) = camino::Utf8Path::from_path(&local)
+                    && let Ok(pkg) = WorkflowPackage::load(path)
+                    && let Ok(input) = require_sole_input(&pkg)
+                {
+                    bail!(
+                        "`{first}` also names a saved workflow. Use its qualified alias/name, or --input {input}={first} for the current workflow."
+                    );
+                }
                 return Ok(RunInvocation {
                     dir: resolve_existing_target(found)?,
                     positional_value: None,
@@ -185,12 +205,9 @@ fn try_resolve_workflow_target(cwd: &Path, raw: &str) -> Result<Option<PathBuf>>
     if candidate.exists() {
         return Ok(Some(candidate));
     }
-    let trimmed = raw.trim();
-    if let Some(workspace) = Workspace::discover(cwd) {
-        let members = workspace.members().map_err(anyhow::Error::msg)?;
-        if let Some(member) = members.iter().find(|m| m.name == trimmed) {
-            return Ok(Some(member.dir.clone()));
-        }
+    let set = WorkspaceSet::load(cwd).map_err(anyhow::Error::msg)?;
+    if let Some(resolved) = set.try_resolve(raw, false).map_err(anyhow::Error::msg)? {
+        return Ok(Some(resolved.dir));
     }
     Ok(None)
 }
@@ -206,15 +223,18 @@ fn resolve_existing_target(found: PathBuf) -> Result<PathBuf> {
 }
 
 pub(crate) fn resolve_check_target(target: Option<PathBuf>) -> Result<PathBuf> {
+    resolve_check_target_from(&std::env::current_dir()?, target)
+}
+
+pub(crate) fn resolve_check_target_from(cwd: &Path, target: Option<PathBuf>) -> Result<PathBuf> {
     let Some(raw) = target else {
-        return resolve_workflow_dir(None);
+        return resolve_workflow_dir_from(cwd, None);
     };
-    let start = std::env::current_dir()?;
-    let candidate = candidate_path(&start, &raw);
+    let candidate = candidate_path(cwd, &raw);
     if candidate.exists() {
         return resolve_existing_target(candidate);
     }
-    if let Some(workspace) = Workspace::discover(&start) {
+    if let Some(workspace) = Workspace::discover(cwd) {
         workspace.members().map_err(anyhow::Error::msg)?;
         if let Some(utf8) = camino::Utf8Path::from_path(&raw) {
             let joined = workspace.root.join(utf8);
@@ -222,7 +242,16 @@ pub(crate) fn resolve_check_target(target: Option<PathBuf>) -> Result<PathBuf> {
                 return resolve_existing_target(joined.into_std_path_buf());
             }
         }
-        let raw_str = raw.to_string_lossy();
+    }
+    let raw_str = raw.to_string_lossy();
+    let set = WorkspaceSet::load(cwd).map_err(anyhow::Error::msg)?;
+    if let Some(resolved) = set
+        .try_resolve(&raw_str, true)
+        .map_err(anyhow::Error::msg)?
+    {
+        return Ok(resolved.dir);
+    }
+    if let Some(workspace) = Workspace::discover(cwd) {
         let draft_name = raw_str
             .trim()
             .trim_start_matches("./")
@@ -232,15 +261,24 @@ pub(crate) fn resolve_check_target(target: Option<PathBuf>) -> Result<PathBuf> {
             return Ok(draft);
         }
     }
-    resolve_workflow_dir(Some(raw))
+    if raw_str.trim().contains('/') {
+        let resolved = set.resolve(&raw_str, true).map_err(anyhow::Error::msg)?;
+        return Ok(resolved.dir);
+    }
+    resolve_workflow_dir_from(cwd, Some(raw))
 }
 
 fn resolve_named_workflow(cwd: &Path, raw: &Path) -> Result<PathBuf> {
-    if let Some(found) = try_resolve_workflow_target(cwd, &raw.to_string_lossy())? {
+    let name = raw.to_string_lossy();
+    if let Some(found) = try_resolve_workflow_target(cwd, &name)? {
         return resolve_existing_target(found);
     }
-    let name = raw.to_string_lossy();
     let trimmed = name.trim();
+    if trimmed.contains('/') {
+        let set = WorkspaceSet::load(cwd).map_err(anyhow::Error::msg)?;
+        let resolved = set.resolve(trimmed, false).map_err(anyhow::Error::msg)?;
+        return resolve_existing_target(resolved.dir);
+    }
     if let Some(workspace) = Workspace::discover(cwd) {
         let members = workspace.members().map_err(anyhow::Error::msg)?;
         if members.is_empty() {
@@ -303,6 +341,7 @@ pub(crate) async fn dispatch(command: Commands) -> Result<ExitCode> {
         #[cfg(feature = "daemon")]
         Commands::Daemon(args) => daemon::execute(args).await,
         Commands::New(args) => new::execute(args).await,
+        Commands::Evolve(args) => evolve::execute(args).await,
         Commands::Config(args) => config::execute(args),
         Commands::Completions(args) => completions::execute(args),
         #[cfg(feature = "setup")]
@@ -326,8 +365,10 @@ pub(crate) async fn dispatch(command: Commands) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Commands::Grants(args) => grants::execute(args),
+        Commands::Approvals(args) => approvals::execute(args),
         Commands::Spec(args) => spec::execute(args),
         Commands::Workflow(args) => workflow::execute(args).await,
+        Commands::Workspace(args) => workspace::execute(args),
         Commands::Mcp(args) => mcp::execute(args).await,
     }
 }
@@ -527,6 +568,122 @@ mod tests {
             two_unknown.to_string().contains("check git status"),
             "{two_unknown}"
         );
+    }
+
+    #[test]
+    fn resolves_qualified_workflows_drafts_ambiguity_and_preserves_shorthand() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tmp.path().join("config");
+        let state_dir = tmp.path().join("state");
+        let personal_dir = tmp.path().join("personal");
+        let team_dir = tmp.path().join("team");
+        let project_dir = tmp.path().join("project");
+
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::create_dir_all(&personal_dir).unwrap();
+        std::fs::create_dir_all(&team_dir).unwrap();
+        std::fs::create_dir_all(&project_dir).unwrap();
+
+        std::fs::write(
+            personal_dir.join("lazyhand.toml"),
+            "[workspace]\nworkflows = [\"workflows/*\"]\n",
+        )
+        .unwrap();
+        write_workflow(&personal_dir.join("workflows/shared"), "shared", &[]);
+        write_workflow(
+            &personal_dir.join("workflows/personal-only"),
+            "personal-only",
+            &[],
+        );
+
+        std::fs::write(
+            team_dir.join("lazyhand.toml"),
+            "[workspace]\nworkflows = [\"workflows/*\"]\n",
+        )
+        .unwrap();
+        write_workflow(&team_dir.join("workflows/shared"), "shared", &[]);
+        write_workflow(&team_dir.join("_drafts/wip"), "wip", &[]);
+
+        std::fs::write(
+            project_dir.join("lazyhand.toml"),
+            "[workspace]\nworkflows = [\".\"]\n",
+        )
+        .unwrap();
+        write_workflow(&project_dir, "triage", &["repo"]);
+
+        std::fs::write(
+            config_dir.join("lazyhand.toml"),
+            format!("[workspaces.team]\npath = \"{}\"\n", team_dir.display()),
+        )
+        .unwrap();
+
+        struct RestoreEnv {
+            cfg: Option<std::ffi::OsString>,
+            state: Option<std::ffi::OsString>,
+            data: Option<std::ffi::OsString>,
+        }
+        impl Drop for RestoreEnv {
+            fn drop(&mut self) {
+                // SAFETY: test restores environment variables before returning.
+                unsafe {
+                    match &self.cfg {
+                        Some(v) => std::env::set_var(lazyhand_secrets::CONFIG_DIR_ENV, v),
+                        None => std::env::remove_var(lazyhand_secrets::CONFIG_DIR_ENV),
+                    }
+                    match &self.state {
+                        Some(v) => std::env::set_var(lazyhand_secrets::STATE_DIR_ENV, v),
+                        None => std::env::remove_var(lazyhand_secrets::STATE_DIR_ENV),
+                    }
+                    match &self.data {
+                        Some(v) => std::env::set_var(lazyhand_format::DATA_DIR_ENV, v),
+                        None => std::env::remove_var(lazyhand_format::DATA_DIR_ENV),
+                    }
+                }
+            }
+        }
+        let _restore = RestoreEnv {
+            cfg: std::env::var_os(lazyhand_secrets::CONFIG_DIR_ENV),
+            state: std::env::var_os(lazyhand_secrets::STATE_DIR_ENV),
+            data: std::env::var_os(lazyhand_format::DATA_DIR_ENV),
+        };
+        // SAFETY: test restores environment variables via Drop guard.
+        unsafe {
+            std::env::set_var(lazyhand_secrets::CONFIG_DIR_ENV, &config_dir);
+            std::env::set_var(lazyhand_secrets::STATE_DIR_ENV, &state_dir);
+            std::env::set_var(lazyhand_format::DATA_DIR_ENV, &personal_dir);
+        }
+
+        // Single-input shorthand with unknown `owner/repo` stays positional value.
+        let shorthand = resolve_run_invocation(&project_dir, Some("owner/repo"), None).unwrap();
+        assert!(same_dir(&shorthand.dir, &project_dir));
+        assert_eq!(shorthand.positional_value.as_deref(), Some("owner/repo"));
+
+        // Qualified workflow resolves across catalog.
+        let qual = resolve_run_invocation(&project_dir, Some("team/shared"), None).unwrap();
+        assert!(same_dir(&qual.dir, &team_dir.join("workflows/shared")));
+        assert!(qual.positional_value.is_none());
+
+        let collision =
+            resolve_run_invocation(&project_dir, Some("personal-only"), None).unwrap_err();
+        assert!(collision.to_string().contains("--input repo=personal-only"));
+        let bare = resolve_run_invocation(tmp.path(), Some("personal-only"), None).unwrap();
+        assert!(same_dir(
+            &bare.dir,
+            &personal_dir.join("workflows/personal-only")
+        ));
+
+        // Ambiguous bare name errors.
+        let amb = resolve_run_invocation(&project_dir, Some("shared"), None).unwrap_err();
+        assert!(amb.to_string().contains("ambiguous"), "{amb}");
+
+        // Qualified draft works for check, rejected for run.
+        let draft =
+            resolve_check_target_from(&project_dir, Some(PathBuf::from("team/_drafts/wip")))
+                .unwrap();
+        assert!(same_dir(&draft, &team_dir.join("_drafts/wip")));
+        let run_draft =
+            resolve_run_invocation(&project_dir, Some("team/_drafts/wip"), None).unwrap_err();
+        assert!(run_draft.to_string().contains("check"), "{run_draft}");
     }
 
     #[test]

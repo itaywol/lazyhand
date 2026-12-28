@@ -10,7 +10,7 @@ use lazyhand_format::{
 use lazyhand_telemetry::{GraphProjector, GraphSnapshot, read_events};
 
 use crate::commands::resolve_workflow_dir;
-use crate::trace_io::default_last_trace_path;
+use crate::trace_io::{resolve_last_trace_path_with_state_dir, resolve_resume_path_with_state_dir};
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, ValueEnum)]
 pub(crate) enum GraphFormat {
@@ -68,10 +68,10 @@ pub(crate) fn execute(args: GraphArgs) -> Result<ExitCode> {
         View::Steps => GraphView::Steps,
         View::Detailed => GraphView::Detailed,
     };
-    let body = if let Some(mut path) = args.from_trace {
-        if path == Path::new("last") {
-            path = default_last_trace_path();
-        }
+    let body = if let Some(from_trace) = args.from_trace {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let state = lazyhand_secrets::state_dir();
+        let path = resolve_from_trace_path(state.as_deref(), &cwd, &pkg, from_trace);
         let mut projector = GraphProjector::new(graph);
         for event in read_events(&path).with_context(|| format!("reading {}", path.display()))? {
             projector.apply(&event);
@@ -136,5 +136,57 @@ fn annotated_graph(snapshot: GraphSnapshot) -> Graph {
         version: snapshot.version,
         nodes,
         edges: snapshot.edges,
+    }
+}
+
+fn resolve_from_trace_path(
+    state_dir: Option<&Path>,
+    cwd: &Path,
+    pkg: &WorkflowPackage,
+    from_trace: PathBuf,
+) -> PathBuf {
+    if from_trace == Path::new("last") {
+        return resolve_last_trace_path_with_state_dir(state_dir, cwd);
+    }
+    if !from_trace.exists()
+        && let Some(raw) = from_trace.to_str()
+        && let Ok(found) = resolve_resume_path_with_state_dir(state_dir, cwd, pkg, raw)
+    {
+        return found;
+    }
+    from_trace
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn from_trace_last_uses_project_scoped_history_with_legacy_fallback() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = tmp.path().join("state");
+        let wf = tmp.path().join("wf");
+        let proj = tmp.path().join("proj");
+        std::fs::create_dir_all(&wf).unwrap();
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::write(
+            wf.join("manifest.yaml"),
+            "schema: lazyhand/1\nname: demo\nversion: 0.1.0\n",
+        )
+        .unwrap();
+        std::fs::write(
+            wf.join("workflow.lua"),
+            "function workflow.main() return {} end\n",
+        )
+        .unwrap();
+        let pkg = WorkflowPackage::load(Utf8Path::from_path(&wf).unwrap()).unwrap();
+
+        let legacy = proj.join(".lazyhand/last-trace.jsonl");
+        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        std::fs::write(&legacy, "").unwrap();
+        assert_eq!(
+            resolve_from_trace_path(Some(&state), &proj, &pkg, PathBuf::from("last")),
+            legacy
+        );
     }
 }

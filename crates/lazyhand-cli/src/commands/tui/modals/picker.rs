@@ -50,6 +50,7 @@ pub(in super::super) enum Menu {
     Confirm {
         promote: bool,
     },
+    RunPromoted,
 }
 
 pub(in super::super) struct Picker {
@@ -96,6 +97,7 @@ impl Picker {
             Menu::ResumeMap { historic, .. } => historic.len(),
             Menu::ResumeTarget { current, .. } => current.len(),
             Menu::Confirm { .. } => 0,
+            Menu::RunPromoted => 2,
         };
         match action {
             Action::Next | Action::Previous => {
@@ -227,6 +229,10 @@ impl Picker {
                 };
                 return Sheet::new("Confirm", vec![Line::from(action)], 0, ATTENTION);
             }
+            Menu::RunPromoted => (
+                "Draft promoted".into(),
+                vec!["Run on current project".into(), "Not now".into()],
+            ),
         };
         let rows = if items.is_empty() {
             vec![Line::from("  No matching commands").fg(MUTED)]

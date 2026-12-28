@@ -15,6 +15,7 @@ use lazyhand_policy::{InputKind, InteractionPayload};
 use tokio::sync::oneshot;
 
 mod commands;
+mod project;
 mod workspaces;
 
 fn fixture() -> (TempDir, App) {
@@ -570,6 +571,9 @@ fn input_prompts_mask_text_select_choices_and_cancel() {
         );
         app.paste("private");
         press(&mut app, Down);
+        if kind == InputKind::Choice {
+            press(&mut app, Down);
+        }
         let text = render(&mut app, 48, 17);
         assert!(
             text.contains("Your answer?") && !text.contains("private"),
@@ -1024,7 +1028,7 @@ fn empty_folder_opens_with_no_workflow_and_reload_picks_up_a_new_one() {
     let screen = render(&mut app, 120, 30);
     assert!(screen.contains("Workspaces"), "{screen}");
     assert!(screen.contains("No workflow loaded"), "{screen}");
-    assert!(screen.contains("lazyhand new <name>"), "{screen}");
+    assert!(screen.contains("create or evolve"), "{screen}");
     assert!(!screen.contains("root"), "{screen}");
     for key in [
         Enter,

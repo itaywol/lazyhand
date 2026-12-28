@@ -14,6 +14,12 @@ pub(in super::super) fn draw(frame: &mut Frame, area: Rect, app: &App) {
         if let Some(reason) = catalog.offline() {
             lines.push(Line::from(clip(&format!("offline: {reason}"), width)).fg(ATTENTION));
         }
+        if catalog.unavailable {
+            if !collapsed {
+                lines.push(Line::from(clip("unavailable", width)).fg(ATTENTION));
+            }
+            continue;
+        }
         if catalog.items.is_empty() {
             if !collapsed {
                 lines.push(Line::from(clip(empty_hint(catalog.is_remote()), width)).fg(MUTED));
@@ -95,7 +101,7 @@ fn empty_hint(remote: bool) -> &'static str {
     if remote {
         "add workflow on daemon"
     } else {
-        "new / Ctrl+P to create"
+        "evolve / Ctrl+P to create"
     }
 }
 

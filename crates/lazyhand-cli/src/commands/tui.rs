@@ -8,6 +8,7 @@ mod keymap;
 mod layout;
 mod modals;
 mod panes;
+mod project;
 mod session;
 mod terminal;
 #[cfg(test)]
@@ -44,21 +45,34 @@ pub(crate) struct TuiArgs {
 }
 
 pub(super) async fn execute(args: TuiArgs) -> Result<ExitCode> {
-    let entries = args.entries()?;
-    terminal::run(App::from_catalogs(workspaces::open(entries)?, None))?;
+    let cwd = project::launch_dir();
+    let catalogs = if args.explicit() {
+        workspaces::open(args.entries()?)?
+    } else {
+        workspaces::load_available(&cwd)?
+    };
+    terminal::run(App::from_catalogs(catalogs, None))?;
     Ok(ExitCode::SUCCESS)
 }
 
 pub(super) fn open(path: &Path, args: Option<RunArgs>) -> Result<ExitCode> {
-    let catalog = Catalog::discover(path)?;
     if args.is_some() {
         ensure!(
             lazyhand_format::is_workflow_dir(path),
             "{} is not a workflow",
             path.display()
         );
+        ensure!(
+            !lazyhand_format::path_is_drafts(path),
+            "drafts must be reviewed and promoted before execution"
+        );
     }
-    terminal::run(App::new(catalog, args))?;
+    let cwd = project::launch_dir();
+    let mut catalogs = workspaces::load_available(&cwd)?;
+    workspaces::ensure_path(&mut catalogs, path)?;
+    let mut app = App::from_catalogs(catalogs, args);
+    app.select_workflow_dir(path);
+    terminal::run(app)?;
     Ok(ExitCode::SUCCESS)
 }
 

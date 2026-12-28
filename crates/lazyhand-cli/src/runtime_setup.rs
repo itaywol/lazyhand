@@ -31,11 +31,27 @@ pub(crate) fn resolve_run_approval_channel(
 }
 
 pub(crate) fn load_secrets_config() -> Result<SecretsConfig> {
-    let project = std::env::current_dir()
-        .ok()
-        .and_then(|cwd| Workspace::discover(&cwd))
-        .map(|workspace| workspace.toml_path());
+    secrets_config_for(&std::env::current_dir()?)
+}
+
+fn secrets_config_for(source: &Path) -> Result<SecretsConfig> {
+    let project = Workspace::discover(source).map(|workspace| workspace.toml_path());
     lazyhand_format::load_secrets_config(project.as_deref()).map_err(anyhow::Error::msg)
+}
+
+pub(crate) fn workflow_secrets(source: &Path) -> Result<Arc<dyn SecretProvider>> {
+    Ok(Arc::new(ChainSecretProvider::from_plan(
+        lazyhand_format::secret_chain_plan(&secrets_config_for(source)?),
+    )))
+}
+
+pub(crate) fn local_channel() -> Option<Arc<dyn lazyhand_policy::InteractionChannel>> {
+    use std::io::IsTerminal;
+    if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+        Some(Arc::new(lazyhand_policy::TerminalChannel::default()))
+    } else {
+        None
+    }
 }
 
 pub(crate) fn host_chain() -> Result<ChainSecretProvider> {

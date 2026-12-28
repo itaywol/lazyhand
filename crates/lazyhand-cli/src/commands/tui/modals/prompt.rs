@@ -14,28 +14,41 @@ pub(in super::super) struct Prompt {
     pub reply: oneshot::Sender<InteractionResponse>,
     text: Editor,
     choice: usize,
+    choice_ready: bool,
+    personal_scope: Option<String>,
     pub scroll: super::super::panes::Viewport,
     deny_feedback: bool,
 }
 
 impl Prompt {
     pub fn new(req: InteractionRequest, reply: oneshot::Sender<InteractionResponse>) -> Self {
-        let choice = match &req.payload {
-            InteractionPayload::UserInput { input, .. } if !input.secret => input
-                .options
-                .iter()
-                .position(|s| input.default.as_ref().is_some_and(|v| v == s))
-                .unwrap_or(0),
-            _ => 0,
+        let (choice, choice_ready) = match &req.payload {
+            InteractionPayload::UserInput { input, .. } if input.kind == InputKind::Choice => {
+                match input
+                    .options
+                    .iter()
+                    .position(|s| input.default.as_ref().is_some_and(|v| v == s))
+                {
+                    Some(index) => (index, true),
+                    None => (0, false),
+                }
+            }
+            _ => (0, true),
         };
         Self {
             req,
             reply,
             text: Editor::default(),
             choice,
+            choice_ready,
+            personal_scope: None,
             scroll: Default::default(),
             deny_feedback: false,
         }
+    }
+
+    pub fn set_personal_scope(&mut self, scope: String) {
+        self.personal_scope = Some(scope);
     }
 
     pub fn collecting_feedback(&self) -> bool {
@@ -139,11 +152,20 @@ impl Prompt {
                         return Some(InteractionResponse::unanswered(InputStatus::Cancelled));
                     }
                     (InputKind::Choice, Action::Next | Action::Previous) => {
-                        self.choice =
-                            next(self.choice, input.options.len(), action == Action::Next);
+                        if self.choice_ready {
+                            self.choice =
+                                next(self.choice, input.options.len(), action == Action::Next);
+                        } else {
+                            self.choice = if action == Action::Next {
+                                0
+                            } else {
+                                input.options.len().saturating_sub(1)
+                            };
+                            self.choice_ready = true;
+                        }
                         return None;
                     }
-                    (InputKind::Choice, Action::Accept) => {
+                    (InputKind::Choice, Action::Accept) if self.choice_ready => {
                         Value::String(input.options.get(self.choice)?.clone())
                     }
                     (InputKind::Confirm, Action::Answer(value)) => Value::Bool(value),
@@ -256,6 +278,12 @@ impl Prompt {
                     )));
                 }
                 rows.push(Line::from(request.reason.clone()).fg(MUTED));
+                if let Some(scope) = &self.personal_scope {
+                    rows.push(Line::from(scope.clone()).fg(MUTED));
+                    rows.push(
+                        Line::from("p remember personally for this source and target").fg(MUTED),
+                    );
+                }
             }
             InteractionPayload::PlanReview {
                 title,
@@ -293,7 +321,11 @@ impl Prompt {
                 rows.push(Line::from("c continue · e edit · s skip · a abort").fg(MUTED));
             }
             InteractionPayload::UserInput { prompt, input } => {
-                rows.push(Line::from(prompt.clone()).bold());
+                rows.extend(
+                    prompt
+                        .lines()
+                        .map(|line| Line::from(line.to_owned()).bold()),
+                );
                 if !input.secret
                     && let Some(default) = &input.default
                 {
@@ -313,14 +345,19 @@ impl Prompt {
                     }
                     InputKind::Confirm => {}
                     InputKind::Choice => {
-                        focus = rows.len() + self.choice;
+                        if self.choice_ready {
+                            focus = rows.len() + self.choice;
+                        }
+                        if !self.choice_ready {
+                            rows.push(Line::from("Select an option").fg(MUTED));
+                        }
                         for (i, option) in input.options.iter().enumerate() {
                             let label = if input.secret {
                                 format!("Option {}", i + 1)
                             } else {
                                 option.clone()
                             };
-                            rows.push(selected(label, self.choice == i));
+                            rows.push(selected(label, self.choice_ready && self.choice == i));
                         }
                     }
                 }

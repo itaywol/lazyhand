@@ -36,6 +36,8 @@ async fn palette_lists_cli_commands_and_check_reports_the_selected_workflow() {
         "review draft",
         "promote draft",
         "add workspace",
+        "remove workspace",
+        "create or evolve workflow",
     ] {
         assert!(screen.contains(command), "{command} missing from {screen}");
     }
@@ -118,13 +120,34 @@ async fn new_rejects_an_empty_name_and_creates_a_project_from_the_form() {
 
 #[tokio::test]
 async fn add_workspace_rejects_a_missing_path_and_opens_a_local_directory() {
+    let state = tempfile::tempdir().unwrap();
+    let previous = std::env::var_os(lazyhand_secrets::STATE_DIR_ENV);
+    unsafe {
+        std::env::set_var(lazyhand_secrets::STATE_DIR_ENV, state.path());
+    }
+    struct Restore(Option<std::ffi::OsString>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            unsafe {
+                match &self.0 {
+                    Some(value) => std::env::set_var(lazyhand_secrets::STATE_DIR_ENV, value),
+                    None => std::env::remove_var(lazyhand_secrets::STATE_DIR_ENV),
+                }
+            }
+        }
+    }
+    let _restore = Restore(previous);
     let (_tmp, mut app) = fixture();
     palette(&mut app, "add workspace");
     press(&mut app, Enter);
     app.paste("/no/such/lazyhand-workspace");
     press(&mut app, Enter);
     press(&mut app, Enter);
-    assert!(app.notice.contains("cannot open"), "{}", app.notice);
+    assert!(
+        app.notice.contains("does not exist") || app.notice.contains("cannot open"),
+        "{}",
+        app.notice
+    );
 
     let extra = tempfile::tempdir().unwrap();
     std::fs::write(

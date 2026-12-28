@@ -28,16 +28,28 @@ pub(in super::super) struct Inputs {
     field: Option<usize>,
     schema: InputSchema,
     scroll: Viewport,
+    run_in: Option<Editor>,
+    preview: String,
 }
 
 impl Inputs {
     pub fn new(pkg: &WorkflowPackage) -> Self {
+        Self::local(pkg, None, String::new())
+    }
+
+    pub fn local(pkg: &WorkflowPackage, run_in: Option<String>, preview: String) -> Self {
         let mut inputs = Self {
             fields: IndexMap::new(),
             meta: IndexMap::new(),
             field: None,
             schema: InputSchema::from_package(pkg),
             scroll: Viewport::default(),
+            run_in: run_in.map(|value| {
+                let mut editor = Editor::default();
+                editor.replace(&value);
+                editor
+            }),
+            preview,
         };
         for (name, spec) in &pkg.manifest.inputs {
             let hint = match &spec.default {
@@ -99,13 +111,21 @@ impl Inputs {
     }
 
     pub fn has_fields(&self) -> bool {
-        !self.fields.is_empty()
+        self.run_in.is_some() || !self.fields.is_empty()
+    }
+
+    pub fn run_dir_text(&self) -> Option<&str> {
+        self.run_in.as_ref().map(Editor::as_str)
+    }
+
+    fn field_count(&self) -> usize {
+        self.fields.len() + usize::from(self.run_in.is_some())
     }
 
     pub fn desired_height(&self, width: u16) -> u16 {
         let inner = width.saturating_sub(2).max(1);
         let wrap = Wrap { trim: false };
-        let rows = self
+        let mut rows: usize = self
             .fields
             .iter()
             .enumerate()
@@ -115,9 +135,20 @@ impl Inputs {
                     .map(|line| Paragraph::new(line.clone()).wrap(wrap).line_count(inner))
                     .sum::<usize>()
             })
-            .sum::<usize>()
+            .sum();
+        if let Some(run_in) = &self.run_in {
+            rows += self
+                .field_lines(self.fields.len(), "Run in", run_in)
+                .iter()
+                .map(|line| Paragraph::new(line.clone()).wrap(wrap).line_count(inner))
+                .sum::<usize>();
+        }
+        if !self.preview.is_empty() {
+            rows += self.preview.lines().count().min(6);
+        }
+        let rows = rows
             .saturating_add(usize::from(self.editing()))
-            .clamp(1, 10);
+            .clamp(1, 12);
         rows as u16 + 2
     }
 
@@ -139,18 +170,20 @@ impl Inputs {
 
     pub fn editor(&mut self) -> Option<&mut Editor> {
         self.scroll.follow();
-        self.fields
-            .get_index_mut(self.field?)
-            .map(|(_, field)| field)
+        let field = self.field?;
+        if field == self.fields.len() {
+            return self.run_in.as_mut();
+        }
+        self.fields.get_index_mut(field).map(|(_, field)| field)
     }
 
     pub fn advance(&mut self, forward: bool) {
-        self.field = self.field.map(|i| next(i, self.fields.len(), forward));
+        self.field = self.field.map(|i| next(i, self.field_count(), forward));
         self.scroll.follow();
     }
 
     pub fn last(&self) -> bool {
-        self.field.is_none_or(|i| i + 1 == self.fields.len())
+        self.field.is_none_or(|i| i + 1 == self.field_count())
     }
 
     pub fn prefill(&mut self, name: &str, value: String) -> Result<()> {
@@ -158,7 +191,10 @@ impl Inputs {
             .get_mut(name)
             .context("inputs changed")?
             .insert(&value);
-        self.focus();
+        self.field = self
+            .fields
+            .get_index_of(name)
+            .or_else(|| self.has_fields().then_some(0));
         Ok(())
     }
 
@@ -208,6 +244,19 @@ impl Inputs {
                 focus = rows.len() + value.cursor_row();
             }
             rows.extend(self.field_lines(i, name, value));
+        }
+        if let Some(run_in) = &self.run_in {
+            let index = self.fields.len();
+            if self.field == Some(index) {
+                focus = rows.len() + run_in.cursor_row();
+            }
+            rows.extend(self.field_lines(index, "Run in", run_in));
+        }
+        if !self.preview.is_empty() {
+            rows.push(Line::from("Access and models").fg(MUTED));
+            for line in self.preview.lines().take(6) {
+                rows.push(Line::from(line.to_string()).fg(MUTED));
+            }
         }
         if self.editing() {
             rows.push(Line::from("Enter newline · Ctrl+S / Ctrl+Enter submit").fg(MUTED));

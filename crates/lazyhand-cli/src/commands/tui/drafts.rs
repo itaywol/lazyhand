@@ -98,6 +98,12 @@ mod tests {
         let child = ws.draft_dir("child");
         package(&main, "workflow.run", "return workflow.run(\"child\", {})");
         package(&child, "fs.read", "return {}");
+        fs::create_dir(child.join("tests")).unwrap();
+        fs::write(
+            child.join("tests/child.test.lua"),
+            "require('lazyhand.test').test('pass', function() end)",
+        )
+        .unwrap();
         fs::create_dir(main.join("tests")).unwrap();
         let test = main.join("tests/main.test.lua");
         fs::write(

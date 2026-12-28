@@ -193,6 +193,14 @@ fn header(
     if draft {
         head.push("  DRAFT".fg(ATTENTION));
     }
+    if !app.catalog().is_remote() {
+        let project = app
+            .launch_dir
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| app.launch_dir.display().to_string());
+        head.push(format!("  project {project}").fg(MUTED));
+    }
     if app.args.dry_run {
         head.push("  DRY RUN".fg(ATTENTION));
     }

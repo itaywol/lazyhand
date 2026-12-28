@@ -10,6 +10,8 @@ pub(in super::super) enum FormKind {
     New,
     Configure,
     AddWorkspace,
+    RemoveWorkspace,
+    Evolve,
     TestFiles { dir: PathBuf },
 }
 
@@ -114,6 +116,51 @@ impl Form {
                     label: "Token secret",
                     editor: Editor::default(),
                     placeholder: "optional secret name",
+                },
+            ],
+            focus: 0,
+            scroll: Default::default(),
+        }
+    }
+
+    pub fn remove_workspace() -> Self {
+        Self {
+            kind: FormKind::RemoveWorkspace,
+            title: "Remove workspace",
+            fields: vec![Field::Text {
+                label: "Alias",
+                editor: Editor::default(),
+                placeholder: "registered alias",
+            }],
+            focus: 0,
+            scroll: Default::default(),
+        }
+    }
+
+    pub fn evolve(workflows: Vec<String>, providers: Vec<String>) -> Self {
+        Self {
+            kind: FormKind::Evolve,
+            title: "Create or evolve workflow",
+            fields: vec![
+                Field::Text {
+                    label: "Task",
+                    editor: Editor::default(),
+                    placeholder: "describe the workflow to create or change",
+                },
+                Field::Choice {
+                    label: "Existing workflow",
+                    options: workflows,
+                    index: 0,
+                },
+                Field::Choice {
+                    label: "Provider",
+                    options: providers,
+                    index: 0,
+                },
+                Field::Text {
+                    label: "Roles",
+                    editor: Editor::default(),
+                    placeholder: "prompt=alias, prompt=alias",
                 },
             ],
             focus: 0,

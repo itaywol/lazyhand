@@ -1,6 +1,6 @@
 mod actions;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result, ensure};
@@ -76,6 +76,10 @@ pub(super) struct App {
     pub reopen_review: bool,
     pub resume_seed: Option<(String, serde_json::Value)>,
     resume_seed_backup: Option<(String, serde_json::Value)>,
+    pub launch_dir: PathBuf,
+    pub run_dir: PathBuf,
+    pub run_dir_explicit: bool,
+    pub run_restricted: bool,
 }
 
 pub(super) enum PendingTextEdit {
@@ -154,12 +158,17 @@ impl App {
             reopen_review: false,
             resume_seed: None,
             resume_seed_backup: None,
+            launch_dir: super::project::launch_dir(),
+            run_dir: PathBuf::new(),
+            run_dir_explicit: false,
+            run_restricted: false,
         };
         app.refresh_hints();
         app.refresh_keys();
         app.debug_run = app.args.debug;
         let key_notice = app.notice.clone();
         app.select(app.catalog().index);
+        app.sync_run_target();
         if app.notice.is_empty() && !key_notice.is_empty() {
             app.notice = key_notice;
         }
@@ -221,6 +230,7 @@ impl App {
     }
 
     pub(super) fn select(&mut self, index: usize) {
+        self.clear_resume();
         self.catalogs[self.current].index = index;
         self.link = Link::Local;
         #[cfg(feature = "remote")]
@@ -273,12 +283,12 @@ impl App {
         }
         match self.catalog().selected().and_then(|item| item.load()) {
             Ok(pkg) => {
-                self.inputs = Inputs::new(&pkg);
                 match graph::load_graph(&pkg, true) {
                     Ok(graph) => self.graph.reset(Some(graph)),
                     Err(err) => self.notice = err.to_string(),
                 }
                 self.pkg = Some(pkg);
+                self.sync_run_target();
             }
             Err(err) => self.notice = err.to_string(),
         }
@@ -406,6 +416,7 @@ impl App {
         );
         for (i, catalog) in self.catalogs.iter_mut().enumerate() {
             if catalog.is_remote()
+                || catalog.unavailable
                 || (i != self.current && !catalog.items.is_empty())
                 || catalog.root.as_os_str().is_empty()
             {
@@ -505,27 +516,38 @@ impl App {
                     self.loading = None;
                     match result.context("workspace job interrupted").and_then(|r| r) {
                         Ok(Loaded::Document(doc)) => {
-                            if let Some(review) = doc.review().cloned()
+                            let ok = if let Some(review) = doc.review().cloned()
                                 && let Ok(item) = self.catalog().selected()
                             {
                                 self.reviewed = Some((item.dir.clone(), review));
-                            }
+                                true
+                            } else {
+                                false
+                            };
                             self.overlay = Some(Overlay::Document(doc));
                             if self.pending_promote {
                                 self.pending_promote = false;
-                                self.overlay =
-                                    Some(Overlay::Picker(Box::new(Picker::new(Menu::Confirm {
-                                        promote: true,
-                                    }))));
+                                if ok {
+                                    self.overlay = Some(Overlay::Picker(Box::new(Picker::new(
+                                        Menu::Confirm { promote: true },
+                                    ))));
+                                }
                             }
                         }
                         Ok(Loaded::Runs(runs)) => self.show(Menu::Runs(runs)),
                         Ok(Loaded::Promoted(dir)) => {
                             self.reviewed = None;
-                            match self.catalogs[self.current].rediscover(&dir) {
+                            let index = self
+                                .catalogs
+                                .iter()
+                                .position(|catalog| catalog.contains_dir(&dir))
+                                .unwrap_or(self.current);
+                            self.current = index;
+                            match self.catalogs[index].rediscover(&dir) {
                                 Ok(()) => {
-                                    self.select(self.catalog().index);
+                                    self.select_workflow_dir(&dir);
                                     self.notice = "Draft promoted".into();
+                                    self.show(Menu::RunPromoted);
                                 }
                                 Err(e) => self.notice = e.to_string(),
                             }
@@ -565,8 +587,18 @@ impl App {
                 Ok(Update::Reset) => self.apply_remote_reset(),
                 Ok(Update::Prompt(request, reply)) => {
                     if !reply.is_closed() && !live.cancel.is_cancelled() {
-                        self.overlay =
-                            Some(Overlay::Prompt(Box::new(Prompt::new(*request, reply))));
+                        let mut prompt = Prompt::new(*request, reply);
+                        if self.personal_persist_offered() {
+                            prompt.set_personal_scope(format!(
+                                "Personal scope · source {} · target {}",
+                                self.pkg
+                                    .as_ref()
+                                    .map(|pkg| pkg.root.to_string())
+                                    .unwrap_or_else(|| self.catalog().root.display().to_string()),
+                                self.run_dir.display()
+                            ));
+                        }
+                        self.overlay = Some(Overlay::Prompt(Box::new(prompt)));
                         break;
                     }
                 }
@@ -594,6 +626,26 @@ impl App {
                     } else {
                         format!("Stopped following {run_id}")
                     };
+                }
+                Ok(Update::Authored(result)) => {
+                    self.live = None;
+                    if matches!(self.overlay, Some(Overlay::Prompt(_))) {
+                        self.overlay = None;
+                    }
+                    match result {
+                        Ok(Some(dir)) => match self.adopt_draft(&dir) {
+                            Ok(()) => {
+                                self.notice = format!("Saved draft {}", dir.display());
+                                let _ = self.run_command(super::keymap::Action::Review);
+                            }
+                            Err(e) => self.notice = e.to_string(),
+                        },
+                        Ok(None) => self.notice = "Authoring cancelled".into(),
+                        Err(e) => {
+                            self.status = "Error".into();
+                            self.notice = format!("{e:#}");
+                        }
+                    }
                 }
                 Ok(Update::Done(result)) => {
                     self.live = None;
@@ -700,7 +752,12 @@ impl App {
         if self.remote_selected() {
             return self.start_remote();
         }
-        let pkg = self.catalog().selected()?.load()?;
+        let item = self.catalog().selected()?;
+        ensure!(
+            !item.draft && !lazyhand_format::path_is_drafts(&item.dir),
+            "drafts must be reviewed and promoted before execution"
+        );
+        let pkg = item.load()?;
         ensure!(
             self.pkg
                 .as_ref()
@@ -708,17 +765,39 @@ impl App {
             "Inputs changed · Esc then r to reload"
         );
         let inputs = self.inputs.parse(&pkg)?;
+        self.apply_run_in()?;
         self.graph.reset(Some(graph::load_graph(&pkg, true)?));
         self.view.close_details();
         self.activity.scroll(false).follow();
         self.activity.scroll(true).follow();
         self.notice.clear();
-        self.inputs = Inputs::new(&pkg);
+        self.inputs = self.local_inputs(&pkg);
         self.status = "Running".into();
         let mut args = self.args.clone();
+        #[cfg(feature = "remote")]
+        {
+            args.remote = None;
+            args.token = None;
+            args.detach = false;
+        }
         args.debug = self.debug_run;
         args.resume_seed = self.resume_seed.clone();
-        if let Some(path) = &self.catalog().standalone_trace {
+        args.launch_dir = Some(self.launch_dir.clone());
+        args.dir = self.explicit_target();
+        args.authoring = false;
+        self.run_restricted = super::project::context(
+            pkg.root.as_std_path(),
+            &self.launch_dir,
+            &self.run_dir,
+            self.run_dir_explicit || args.dir.is_some(),
+            args.provider.as_deref(),
+            &super::project::roles_map(&args.role),
+        )
+        .restricted;
+        if !self.run_restricted
+            && args.trace == "none"
+            && let Some(path) = &self.catalog().standalone_trace
+        {
             args.trace = format!("file:{}", path.display());
         }
         self.live = Some(Live::start(args, pkg, inputs));
@@ -749,6 +828,7 @@ impl App {
         self.inputs = Inputs::from_schema(&meta.inputs);
         self.status = "Running".into();
         self.link = Link::Connected;
+        self.run_restricted = false;
         self.live = Some(Live::attach(client, meta.id, inputs));
         Ok(())
     }
@@ -815,14 +895,179 @@ impl App {
         }
     }
 
+    pub(super) fn selected_is_draft(&self) -> bool {
+        self.catalog()
+            .selected()
+            .is_ok_and(|item| item.draft || lazyhand_format::path_is_drafts(&item.dir))
+    }
+
     pub(super) fn runnable(&self) -> bool {
-        self.pkg.is_some() || self.remote_selected()
+        (self.pkg.is_some() && !self.selected_is_draft()) || self.remote_selected()
     }
 
     pub(super) fn remote_selected(&self) -> bool {
         self.catalog()
             .selected()
             .is_ok_and(|item| item.remote.is_some())
+            || self.catalog().is_remote()
+    }
+
+    pub(super) fn local_inputs(&self, pkg: &WorkflowPackage) -> Inputs {
+        if self.remote_selected() {
+            return Inputs::new(pkg);
+        }
+        let preview = super::project::access_preview(
+            pkg,
+            &self.launch_dir,
+            &self.run_dir,
+            self.run_dir_explicit || self.args.dir.is_some(),
+            self.args.provider.as_deref(),
+            &super::project::roles_map(&self.args.role),
+        );
+        Inputs::local(pkg, Some(self.run_dir.display().to_string()), preview)
+    }
+
+    pub(super) fn sync_run_target(&mut self) {
+        let Some(pkg) = self.pkg.as_ref() else {
+            if self.run_dir.as_os_str().is_empty() {
+                self.run_dir = self.launch_dir.clone();
+            }
+            return;
+        };
+        let explicit = if self.run_dir_explicit {
+            Some(self.run_dir.as_path())
+        } else {
+            self.args.dir.as_deref()
+        };
+        let (dir, restricted) =
+            super::project::default_target(pkg.root.as_std_path(), &self.launch_dir, explicit);
+        self.run_dir_explicit = explicit.is_some();
+        self.run_dir = dir;
+        self.run_restricted = restricted;
+        self.inputs = self.local_inputs(pkg);
+    }
+
+    pub(super) fn apply_run_in(&mut self) -> Result<()> {
+        let Some(text) = self
+            .inputs
+            .run_dir_text()
+            .map(str::trim)
+            .map(str::to_string)
+        else {
+            return Ok(());
+        };
+        ensure!(!text.is_empty(), "Run in directory is required");
+        let path = PathBuf::from(&text);
+        ensure!(path.is_dir(), "cannot run in {}", path.display());
+        if path != self.run_dir {
+            self.run_dir = path;
+            self.run_dir_explicit = true;
+        }
+        Ok(())
+    }
+
+    pub(super) fn explicit_target(&self) -> Option<PathBuf> {
+        (self.run_dir_explicit || self.args.dir.is_some()).then(|| self.run_dir.clone())
+    }
+
+    pub(super) fn clear_resume(&mut self) {
+        self.args.resume = None;
+        self.args.from_step = None;
+        self.args.inject.clear();
+        self.resume_seed = None;
+        self.resume_seed_backup = None;
+    }
+
+    pub(super) fn restore_run_dir(&mut self, run_dir: Option<&PathBuf>) -> Result<()> {
+        if let Some(dir) = run_dir {
+            ensure!(
+                dir.exists(),
+                "recorded run target `{}` does not exist",
+                dir.display()
+            );
+            ensure!(
+                dir.is_dir(),
+                "recorded run target `{}` is not a directory",
+                dir.display()
+            );
+            self.run_dir = dir.clone();
+            self.run_dir_explicit = true;
+        }
+        if let Some(pkg) = self.pkg.clone() {
+            self.inputs = self.local_inputs(&pkg);
+        }
+        Ok(())
+    }
+
+    pub(super) fn select_workflow_dir(&mut self, dir: &Path) {
+        let canon = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        for (workspace, catalog) in self.catalogs.iter().enumerate() {
+            if let Some(index) = catalog.items.iter().position(|item| {
+                item.dir == dir
+                    || item
+                        .dir
+                        .canonicalize()
+                        .ok()
+                        .is_some_and(|item_dir| item_dir == canon)
+            }) {
+                self.current = workspace;
+                self.select(index);
+                self.sync_run_target();
+                return;
+            }
+        }
+    }
+
+    pub(super) fn adopt_draft(&mut self, dir: &Path) -> Result<()> {
+        if let Some(index) = self
+            .catalogs
+            .iter()
+            .position(|catalog| catalog.contains_dir(dir))
+        {
+            self.current = index;
+            self.catalogs[index].rediscover(dir)?;
+            self.select_workflow_dir(dir);
+            return Ok(());
+        }
+        let mut catalog = Catalog::discover(dir)?;
+        let root_canon = catalog
+            .root
+            .canonicalize()
+            .unwrap_or_else(|_| catalog.root.clone());
+        let preferred_alias = lazyhand_format::WorkspaceSet::load(&self.launch_dir)
+            .ok()
+            .and_then(|set| {
+                set.entries.into_iter().find_map(|entry| {
+                    let canon = entry
+                        .root
+                        .canonicalize()
+                        .unwrap_or_else(|_| entry.root.clone());
+                    (canon == root_canon).then_some(entry.alias)
+                })
+            })
+            .unwrap_or_else(|| {
+                catalog
+                    .root
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "workspace".into())
+            });
+        let mut alias = preferred_alias.clone();
+        let mut suffix = 2;
+        while self.catalogs.iter().any(|existing| existing.alias == alias) {
+            alias = format!("{preferred_alias}-{suffix}");
+            suffix += 1;
+        }
+        catalog.alias = alias;
+        self.catalogs.push(catalog);
+        self.collapsed.push(false);
+        self.current = self.catalogs.len() - 1;
+        self.select_workflow_dir(dir);
+        Ok(())
+    }
+
+    pub(super) fn personal_persist_offered(&self) -> bool {
+        self.live.is_some() && self.run_restricted && !self.remote_selected()
     }
 
     pub(super) fn overview_label(&self) -> Option<(String, Option<String>)> {

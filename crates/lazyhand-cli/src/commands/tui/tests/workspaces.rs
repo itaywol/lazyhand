@@ -138,10 +138,18 @@ async fn duplicate_local_names_keep_selection_runs_and_history_across_empty_grou
         "{screen}"
     );
     assert_eq!(app.item_count(), 2);
-    for name in ["one", "two"] {
+    for (idx, name) in ["one", "two"].into_iter().enumerate() {
+        let dir = &paths[if idx == 0 { 0 } else { 2 }];
+        app.launch_dir = dir.clone();
+        app.run_dir_explicit = false;
+        app.sync_run_target();
         assert_eq!(app.catalog().alias, name);
         press(&mut app, Enter);
-        assert!(render(&mut app, 120, 30).contains(&format!("{name} / demo")));
+        assert!(render(&mut app, 120, 30).contains("Run in"));
+        send(
+            &mut app,
+            KeyEvent::new(Char('s'), crossterm::event::KeyModifiers::CONTROL),
+        );
         until(&mut app, |app| app.live.is_none()).await;
         assert_eq!(app.status, "Ok");
         let runs = app
@@ -207,7 +215,7 @@ fn no_workspaces_or_workflows_have_no_synthetic_entries() {
             "{screen}"
         );
         assert_eq!(app.item_count(), 0);
-        assert!(screen.contains("new / Ctrl+P to create"), "{screen}");
+        assert!(screen.contains("evolve / Ctrl+P to create"), "{screen}");
     }
 }
 
