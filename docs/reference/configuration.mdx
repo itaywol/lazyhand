@@ -19,6 +19,21 @@ User config is `$LAZYHAND_CONFIG_DIR/lazyhand.toml`, or the platform config dire
 | `promote_to` | Destination directory for `lazyhand workflow promote` |
 | `default` | Workflow name used from the project folder when no workflow is named |
 
+### `[workspaces.<alias>]`
+
+Declares named local workflow workspaces in user `lazyhand.toml`:
+
+```toml
+[workspaces.team]
+path = "~/src/team-workflows"
+```
+
+| Key | Meaning |
+| --- | --- |
+| `path` | Workspace root directory, absolute or relative to the config file |
+
+`project` (nearest discovered `lazyhand.toml`) and `personal` (user data directory, or `LAZYHAND_DATA_DIR`) are reserved aliases. `lazyhand workspace add` / `remove` persist state-registered aliases in `workspaces.toml` under the Lazyhand state directory. Remembered personal approvals (`personal-approvals.json`) and private per-project external run history also live under the Lazyhand state directory.
+
 ### `[defaults]`
 
 | Key | Meaning |
@@ -104,7 +119,7 @@ Callers can only narrow agent budgets.
 
 Each grant requires `action`. Optional fields: `id`, `when`, `duration` (`once` or `ongoing`, default `ongoing`), `max_uses`.
 
-`when` keys: `program`, `dir`, `path_within`, `host`, `provider`, `secret`, `custom_name`, `target`, `prompt`, `server`, `tool`. Relative `path_within` and `dir` values resolve from the workspace root. Prefix a path with `workflow://` to keep it inside the workflow directory.
+`when` keys: `program`, `dir`, `path_within`, `host`, `provider`, `secret`, `custom_name`, `target`, `prompt`, `server`, `tool`. Relative `path_within` and `dir` values resolve from the execution target (the workflow workspace root for in-workspace runs, or the selected project directory for external / `--dir` runs). Prefix a path with `workflow://` to keep it inside the workflow source directory.
 
 ### Approvals
 

@@ -23,7 +23,25 @@ Actions include `fs.read`, `fs.write`, `shell.run`, `http.request`, `judge.call`
 
 `duration` is `once` or `ongoing`. `max_uses` caps how many times a grant can fire.
 
-Relative `path_within`, `dir`, and `limits.folders` paths resolve from the workspace root. Use `workflow://` or `workflow://prompts` for workflow-local files. With no workspace, relative paths fall back to the workflow directory.
+Relative `path_within`, `dir`, and `limits.folders` paths resolve from the execution target (the workflow's own workspace root when launched inside it, or the selected project directory on external or `--dir` runs). Use `workflow://` or `workflow://prompts` for workflow-local files. With no workspace, relative paths fall back to the workflow directory.
+
+## Restricted project runs and host ceiling
+
+Running a workflow from outside its own workspace or passing `--dir <PROJECT>` starts a **restricted** run with an immutable host ceiling:
+
+- **Project consent:** interactive restricted runs prompt for host consent (`cancel`, `once`, or `remember`) with an access summary before execution starts. Headless external runs require an explicit `--dir <PROJECT>`.
+- **Immutable ceiling:** `--approve allow`, scripts, `permissions.request`, child delegation, and personal approvals cannot widen the ceiling or disable strict mode (`--no-strict` is refused).
+- **Protected paths:** writes are blocked to `.git`, Lazyhand host state/config, `lazyhand.toml`, live workflow sources, and `_drafts/`.
+- **Process isolation (fail-closed):** restricted `shell.run` requires Linux `bwrap` (bubblewrap) on `PATH`. On non-Linux systems or without `bwrap`, restricted shell execution is refused. Restricted runs also refuse CLI model providers (such as `grok_cli`) and stdio MCP servers; use API providers and HTTP MCP servers instead.
+
+## Personal approvals
+
+Remembered project consent and capability grants (`p` in the TUI) are stored in `personal-approvals.json` under the Lazyhand state directory. Each record is bound to the workflow source, revision fingerprint, canonical target directory, and effective configuration, and is automatically ignored when those change. CI and daemon runs ignore personal approvals.
+
+```bash
+lazyhand approvals list
+lazyhand approvals revoke <id>
+```
 
 Lua can request or propose grants:
 

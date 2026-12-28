@@ -5,7 +5,7 @@ description: Browse local and remote workspaces, use the collapsible sidebar, an
 
 The TUI is the operator view for a workspace: graph and prompts on the left, activity on the right, and a footer that only shows keys. Idle provider hints sit in the left Hints Deck so the footer stays clean. Activity rows start collapsed (`▸ Step · brainstorm`) and expand with **Enter** or **Space**. **Z** folds or expands every row.
 
-Run `lazyhand` or `lazyhand tui [path]` in a terminal when the `tui` feature is compiled in. `lazyhand tui --connect <url>` opens the same view against a daemon.
+Run `lazyhand` or `lazyhand tui [path]` in a terminal when the `tui` feature is compiled in—even in a repository with no `lazyhand.toml` (nothing is scaffolded on startup). `lazyhand tui --connect <url>` opens the same view against a daemon.
 
 ```bash
 lazyhand tui
@@ -22,9 +22,9 @@ The Workspaces pane groups workflows by alias, including when only one workspace
 - **←** collapses the current group
 - **→** expands it
 - **w** opens the workspaces list, including on narrow terminals
-- An empty group shows a hint to create a workflow with `lazyhand new` or **Ctrl-P**
+- An empty group shows a hint to create or evolve a workflow with **Ctrl-P** or open a workspace
 
-Local editing and draft actions apply only within the selected local workspace. An offline daemon shows a short reason and retries independently.
+Local workflows show an editable **Run in** directory row in the inputs pane together with an access and model preview. Selecting a different workspace catalog does not retarget your launch project. Local editing and draft actions apply only within the selected local workspace. An offline daemon shows a short reason and retries independently.
 
 ## Command palette
 
@@ -35,10 +35,12 @@ Local editing and draft actions apply only within the selected local workspace. 
 | `check` | Validates the selected local workflow, or every member when none is selected |
 | `test` | Runs the selected workflow's tests. When several `*.test.lua` files exist, asks which file to run |
 | `new` | Asks for a directory and template, writes the project, then shows check and test output |
+| `create or evolve workflow` | Collaboratively authors a new workflow or revises an existing local one with optional provider and per-role bindings |
 | `providers doctor` | Prints provider diagnostics and shared configuration hints for the selected local workspace |
 | `review draft` | Previews the shared file and permissions diff |
 | `promote draft` | Promotes a reviewed draft |
 | `add workspace` | Asks for an optional alias plus a local directory or remote daemon URL and a token secret name |
+| `remove workspace` | Unregisters a persisted local workspace alias |
 | `configure` | Edits workspace or user configuration through the shared config form |
 | `debug run` | Toggles step-by-step debug for the next run |
 
@@ -57,7 +59,7 @@ Palette commands reuse the same `check`, `test`, `new`, `providers doctor`, and 
 - **d** reviews a draft, **a** requests promotion, **n** requests deletion. **r** reloads. **q** quits.
 - **Ctrl-C** cancels a run this session started. On an attached daemon run it stops following and leaves the run running.
 
-When asked for approval, **y** approves once, **a** approves for this run, and **n** denies. Existing grants run silently.
+When asked for approval, **y** approves once, **a** approves for this run, and **n** denies. When persistence is offered, **o** writes to `overrides/`, **m** appends to `manifest.yaml`, and on local restricted runs **p** remembers the approval personally for that workflow source and project target. Existing grants run silently.
 
 Text answers for `input.ask` and workflow run inputs support multiline editing and bracketed paste. **Enter** inserts a newline, and **Ctrl-S** or **Ctrl-Enter** submits. The prompt shows `Enter newline · Ctrl+S / Ctrl+Enter submit`. Long prompt text and pasted answers wrap and scroll in the dock. Choice, confirm, palette, and setup forms still use **Enter** to submit.
 

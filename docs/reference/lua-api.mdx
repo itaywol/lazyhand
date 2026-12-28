@@ -19,15 +19,15 @@ end
 
 | API | Grant | Notes |
 | --- | --- | --- |
-| `fs.read`, `fs.write`, `fs.list`, `fs.exists` | `fs.read` / `fs.write` | Paths are policy-checked. Relative paths resolve from the workspace root; `workflow://` is workflow-local. `fs.read` on a directory fails and points to `fs.list` |
-| `shell.run { program, args, cwd, env, timeout }` | `shell.run` | Returns `exit_code`, `stdout`, `stderr` |
+| `fs.read`, `fs.write`, `fs.list`, `fs.exists` | `fs.read` / `fs.write` | Paths are policy-checked. Relative paths resolve from the execution target (`run_dir`); `workflow://` stays anchored to the workflow source package. `fs.read` on a directory fails and points to `fs.list` |
+| `shell.run { program, args, cwd, env, timeout }` | `shell.run` | Returns `exit_code`, `stdout`, `stderr`. Default `cwd` is the execution target. Restricted runs require Linux `bwrap` (bubblewrap) on `PATH` and refuse uncontained execution |
 | `http.request { method, url, headers, body, timeout }` | `http.request` | Hosts are limited by the manifest |
-| `judge { prompt, inputs, provider }` | `judge.call` | Structured answers from a prompt file |
-| `agent.run(prompt_id, opts)` | tools in `allow`, not `agent.run` itself | Tool-calling agent over `prompts/<prompt_id>.md` |
+| `judge { prompt, inputs, provider }` | `judge.call` | Structured answers from a prompt file. Restricted runs refuse CLI model providers |
+| `agent.run(prompt_id, opts)` | tools in `allow`, not `agent.run` itself | Tool-calling agent over `prompts/<prompt_id>.md`. Restricted runs refuse CLI model providers |
 | `secrets.ref`, `secrets.bearer` | `secret.use` | Secret values stay redacted |
-| `mcp.call`, `mcp.list`, `mcp.search` | `mcp.*` | Allowlisted MCP tools |
-| `introspect.run`, `introspect.spec`, `introspect.workspace`, `introspect.policy` | `introspect` or the specific method | No secret values |
-| `drafts.write`, `drafts.check`, `drafts.test` | matching `drafts.*` grant | Drafts live under `_drafts/` |
+| `mcp.call`, `mcp.list`, `mcp.search` | `mcp.*` | Allowlisted MCP tools. Restricted runs allow HTTP MCP servers and refuse stdio MCP servers |
+| `introspect.run`, `introspect.spec`, `introspect.workspace`, `introspect.policy` | `introspect` or the specific method | No secret values. `introspect.policy()` includes `run_dir`, `authoring`, `existing_workflow`, `provider_inventory`, and `roles` |
+| `drafts.write`, `drafts.check`, `drafts.test` | matching `drafts.*` grant | Drafts live under `_drafts/`. `drafts.test` runs without host secrets and requires at least one registered test case |
 
 `input.plan({ title, summary?, content, path_hint? })` returns `{ decision, content, feedback? }`. Local edit and save stay in the UI. `step(name, fn)` still works; `step(name, input, fn)` passes `input` into `fn`.
 

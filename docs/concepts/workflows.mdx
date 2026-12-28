@@ -5,6 +5,8 @@ description: Workflow packages, manifest.yaml, workspace members, drafts, evolut
 
 A **workflow** is a directory with `manifest.yaml` and `workflow.lua`. A **workspace** is a directory with `lazyhand.toml` that lists workflow members.
 
+Workflow source files (`manifest.yaml`, `workflow.lua`, `prompts/`, `workflow://`) stay anchored to the source package, while relative paths (`./`, `fs.*`, folder grants, and default `shell.run` `cwd`) resolve against the execution target (`--dir` or the launch project for external runs). See [Use on a project](/guides/use-on-a-project) for running workflows across repositories.
+
 ## Manifest
 
 `manifest.yaml` requires `schema: lazyhand/1`, `name`, and `version`. Common fields:
@@ -59,26 +61,26 @@ A target can be a path, a workspace member name, a draft name, or omitted when t
 
 Drafts live under `_drafts/<name>/`. They are not workspace members until promotion.
 
-The default `lazyhand new` project routes a task, explores it, and can draft reusable workflows. It checks each draft and runs sandboxed tests whenever the draft loads. A separate acceptance review reads the successful writes and traces the examples through the code, prompts, and tests. That review is a source review, not a live run of unpromoted code.
+Use `lazyhand evolve "<task>"` (or TUI **Ctrl-P** -> `create or evolve workflow`) to collaboratively design a new workflow or revise an existing one (`--from <path|name>`) from any repository. Evolve reviews a plan via `input.plan`, generates files in an isolated staging directory, validates them with `check` and sandboxed Lua tests (requiring at least one registered test case and no host secrets), and prompts for a save destination (`personal`, `project`, a registered workspace alias, or `cancel`). Saving or promoting a workflow never executes it automatically.
 
 Lua helpers:
 
 - `drafts.write(name, path, content)` writes one file under `_drafts/<name>/`
 - `drafts.check(name)` runs manifest, prompt, Lua syntax, entrypoint load, and static checks
-- `drafts.test(name)` runs `_drafts/<name>/tests/*.test.lua` in a sandbox with no host secrets
+- `drafts.test(name)` runs `_drafts/<name>/tests/*.test.lua` in a sandbox with no host secrets (requires at least one test case)
 
 ## Diff and promote
 
 ```bash
 lazyhand workflow diff <name>
 lazyhand workflow promote <name>
-lazyhand workflow promote <name> --yes
+lazyhand workflow promote personal/<name> --yes
 lazyhand workflow promote <name> --no-diff
 ```
 
-`lazyhand workflow diff <name>` prints the same draft review as the TUI: draft dependencies, the permissions diff, and a unified file diff against the promote destination.
+`lazyhand workflow diff <name>` (or `<alias>/<name>` / `<alias>/_drafts/<name>`) prints the same draft review as the TUI: draft dependencies, the permissions and effective-config diff, and a unified file diff against the promote destination.
 
-`lazyhand workflow promote <name>` shows that review before the confirmation prompt. `--no-diff` skips the review for scripts. `--yes` skips the confirmation prompt.
+`lazyhand workflow promote <name>` snapshots the draft set, checks and tests every draft (requiring passing tests), shows the review before confirmation, and replaces live workflows transactionally so a failed replacement restores the previous version. `--no-diff` skips the review for scripts. `--yes` skips the confirmation prompt.
 
 Promote also promotes `_drafts/` callees named by literal `workflow.run` calls in that draft. It checks and tests every draft in the set, asks once, then moves them. A callee that is already a workspace member is left in place. Promoting a draft outside the configured globs appends its path to `[workspace].workflows`.
 

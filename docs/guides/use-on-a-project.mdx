@@ -1,0 +1,82 @@
+---
+title: Use on a project
+description: Author, review, promote, and run portable workflows against any local repository.
+---
+
+You can run Lazyhand from any repository, even one without a `lazyhand.toml`. Opening `lazyhand` does not scaffold files into the checkout.
+
+## Author or evolve a workflow
+
+Start collaborative authoring from the CLI or the TUI command palette (**Ctrl-P** -> `create or evolve workflow`):
+
+```bash
+lazyhand evolve "review staged changes and run unit tests" \
+  --dir . \
+  --provider openai \
+  --role developer=openai \
+  --role reviewer=openrouter
+```
+
+Pass `--from <path|name>` to seed staging from an existing workflow without changing the live version.
+
+- `--provider` selects the authoring model alias.
+- `--role <prompt>=<alias>` (repeatable) binds individual prompts to configured provider aliases.
+- Evolve reviews a plan through `input.plan`, generates files in an isolated staging directory, and validates the draft with `check` and sandboxed Lua tests (at least one registered test case, no host secrets).
+- After validation, Lazyhand asks where to save the draft (`personal`, `project`, any available registered workspace alias, or `cancel`), revalidates provider bindings against that destination, and shows a file preview before writing.
+- Saving a draft does not promote it and does not run it.
+
+## Review and promote
+
+Inspect the file, grant, and effective-config diff, then promote explicitly:
+
+```bash
+lazyhand workflow diff personal/my-workflow
+lazyhand workflow promote personal/my-workflow
+```
+
+In the TUI, press **d** to review a draft and **a** to promote after confirmation. Promotion checks and tests a snapshot of the draft set and replaces the live workflow transactionally. Promotion does not execute the workflow.
+
+## Run against a repository
+
+Workflow source files (`manifest.yaml`, `workflow.lua`, `prompts/`, `workflow://`) stay anchored to the source package. Relative paths (`./`, `fs.*`, folder grants, and default `shell.run` `cwd`) resolve against the execution target. Lua cannot change either root.
+
+```bash
+lazyhand run personal/my-workflow --dir /path/to/repo --role reviewer=openrouter
+```
+
+- **Interactive TUI:** select any workflow from `project`, `personal`, or a registered workspace, review or edit the **Run in** directory and access/model preview, then run.
+- **Headless / CI:** running a workflow from outside its own workspace requires an explicit `--dir <PROJECT>` target.
+- **REPL:** `lazyhand repl <workflow> --dir /path/to/repo` targets that checkout in dry-run mode.
+
+## Manage workspaces and personal approvals
+
+Register additional local workspaces so their workflows appear in `lazyhand workflow list --all` and the TUI:
+
+```bash
+lazyhand workspace add team ~/src/team-workflows
+lazyhand workspace list
+lazyhand workflow list --all
+```
+
+Running a workflow against an external or explicit `--dir` target starts a **restricted** run:
+
+- Interactive runs ask for project consent (`cancel`, `once`, or `remember`).
+- Remembered host consent and capability grants (`p` in the TUI) are scoped to the workflow source, revision, target directory, and effective configuration. CI and daemon runs ignore personal approvals.
+- List or revoke remembered approvals at any time:
+
+```bash
+lazyhand approvals list
+lazyhand approvals revoke <id>
+```
+
+External run traces are stored privately in the Lazyhand state directory per project so `lazyhand trace last`, `lazyhand graph --from-trace last`, and TUI history (`h`) stay target-aware without writing into the repository.
+
+## Isolation and current limits
+
+Restricted runs enforce an immutable host ceiling that cannot be widened by `--approve allow`, scripts, or personal approvals:
+
+- Strict mode cannot be disabled.
+- Writes are blocked to `.git`, Lazyhand host state/config, `lazyhand.toml`, live workflow sources, and `_drafts/`.
+- Restricted `shell.run` requires Linux `bwrap` (bubblewrap) on `PATH`. On other platforms or when `bwrap` is unavailable, restricted shell commands are refused rather than run uncontained.
+- Restricted runs refuse CLI model providers (such as `grok_cli`) and stdio MCP servers because subprocess isolation is not supported for those launchers. Use API providers and HTTP MCP servers instead.
+- Remote daemon runs (`--remote`) do not support local `--dir`, `--role`, or `--resume`. Hosted project targeting and built-in Git workflow installation are not included.

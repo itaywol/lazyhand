@@ -306,7 +306,8 @@ Grant:
 .BI drafts.test( name )
 Run
 .I _drafts/<name>/tests/*.test.lua
-in sandboxed test mode.
+in sandboxed test mode without host secrets.
+Requires at least one registered test case.
 Returns
 .IR ok ,
 .IR passed ,
@@ -344,7 +345,14 @@ Grant:
 .BR introspect.workspace .
 .TP
 .B introspect.policy()
-Effective grants, approval rules and channel, limits, providers, and MCP allowlist.
+Effective grants, approval rules and channel, limits, providers, MCP allowlist,
+plus execution context fields
+.IR run_dir ,
+.IR authoring ,
+.IR existing_workflow ,
+.IR provider_inventory ,
+and
+.IR roles .
 No secret values.
 Grant:
 .B introspect
@@ -355,9 +363,10 @@ or
 .TP
 .BI fs.read( path )
 Read a file.
-Relative paths resolve from the workspace root.
+Relative paths resolve from the execution target
+.RI ( run_dir ).
 .B workflow://
-is workflow-local.
+is anchored to the workflow source package.
 A directory path fails and points to
 .BR fs.list .
 Grant:
@@ -386,6 +395,14 @@ Grant:
 .TP
 .BI shell.run( opts )
 Run a program.
+Default
+.I cwd
+is the execution target.
+Restricted runs require Linux
+.B bwrap
+(bubblewrap) on
+.B PATH
+and refuse uncontained execution.
 .I opts
 requires
 .IR program .

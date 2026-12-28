@@ -104,6 +104,25 @@ skips editor files and omits the
 .B #:schema
 header.
 .TP
+.B evolve \fItask\fR
+Collaboratively create or evolve a workflow in an interactive terminal.
+.B \-\-from
+seeds staging from an existing workflow path or catalog name.
+.B \-\-dir
+sets the project target and
+.B project
+save destination.
+.B \-\-provider
+selects the authoring model alias, and repeatable
+.B \-\-role \fIprompt\fR=\fIalias\fR
+binds per\-role execution providers.
+Validated drafts ask where to save
+.RI ( personal ,
+.IR project ,
+a registered workspace alias, or
+.IR cancel )
+and are never promoted or executed automatically.
+.TP
 .B completions
 Print or install shell completions.
 .TP
@@ -149,8 +168,18 @@ Ctrl-P or ? opens the command palette, including
 .BR check ,
 .BR test ,
 .BR new ,
+.BR "create or evolve workflow" ,
 .BR "providers doctor" ,
-draft review and promote, and add workspace.
+draft review and promote,
+.BR "add workspace" ,
+and
+.BR "remove workspace" .
+Local workflows include an editable
+.B "Run in"
+project row and access/model preview.
+On local restricted runs,
+.B p
+remembers a capability approval personally for that workflow source and target.
 Mix local directories with running daemons. Each group has a unique alias
 (letters, digits, hyphens and underscores). Defaults use the directory name
 or host:port. An existing literal path takes precedence over alias parsing.
@@ -173,10 +202,23 @@ tool calls appear as a nested subgraph.
 .TP
 .B run
 Run a workflow package.
+.B \-\-dir \fIproject\fR
+sets the execution target directory for relative paths, folder grants, and default shell
+.BR cwd ,
+enabling restricted mode.
+External headless execution requires an explicit
+.BR \-\-dir .
+Repeatable
+.B \-\-role \fIprompt\fR=\fIalias\fR
+pins a prompt to a configured provider alias.
 .B \-\-remote \fIurl\fR
 runs
 .I workflow_id
-on a daemon.
+on a daemon (does not support local
+.BR \-\-dir ,
+.BR \-\-role ,
+or
+.BR \-\-resume ).
 A failed, cancelled, or interrupted run prints the error and exits nonzero.
 If the daemon stays unreachable, the client exits and prints
 .B lazyhand remote logs
@@ -223,6 +265,8 @@ for the most recent run.
 .TP
 .B repl
 Interactive Lua REPL loaded with the workflow environment in dry-run mode.
+.B \-\-dir \fIproject\fR
+sets the project target directory.
 .TP
 .B providers
 Inspect and diagnose configured model providers.
@@ -250,17 +294,44 @@ Promote grants recorded during a run.
 .B grants apply \-\-dry\-run
 prints the grants and target path without writing.
 .TP
+.B approvals
+List
+.RB ( list / ls )
+or revoke
+.RB ( revoke\ \fIid\fR )
+remembered personal host consent and target\-scoped capability grants.
+.TP
 .B spec
 Print the version-locked manifest, overlay, prompt, and Lua API spec.
 .TP
 .B workflow
 List, check, diff, and promote workspace workflows.
+.B workflow list \-\-all
+lists workflows across every available catalog workspace.
+.B workflow diff
+and
+.B workflow promote
+accept a draft name or qualified
+.IB alias / name
+or
+.IB alias /_drafts/ name ,
+and
+.B \-\-workspace
+accepts a root path or catalog alias.
 .B workflow diff
 prints the draft file and permissions review.
 .B workflow promote
 shows that review before confirmation;
 .B \-\-no\-diff
 skips it.
+.TP
+.B workspace
+Manage local workflow workspaces:
+.BR add\ \fIalias\fR\ \fIpath\fR ,
+.BR list / ls
+.RB ( "\-\-format text|json" ),
+and
+.BR remove / rm\ \fIalias\fR .
 .TP
 .B mcp
 Pin or inspect MCP tool contracts.
@@ -304,6 +375,19 @@ or only the outputs object as
 .TP
 .B \-\-provider
 Override the default model provider alias.
+.TP
+.B \-\-dir
+Project directory for relative paths, folder grants, and commands
+.RB ( run ,
+.BR repl ,
+.BR evolve ).
+.TP
+.B \-\-role
+Pin a prompt to a configured provider alias as
+.I prompt=alias
+.RB ( run ,
+.BR evolve ).
+Repeatable.
 .TP
 .B \-\-non\-interactive
 Never prompt.
@@ -406,6 +490,9 @@ init is not included in this build (rebuild with --features setup)
 .TP
 .B LAZYHAND_CONFIG_DIR
 Override the user config directory.
+.TP
+.B LAZYHAND_DATA_DIR
+Override the personal workspace data directory.
 .TP
 .B LAZYHAND_DISABLE_KEYCHAIN
 Skip the OS keychain and use the credentials file.
