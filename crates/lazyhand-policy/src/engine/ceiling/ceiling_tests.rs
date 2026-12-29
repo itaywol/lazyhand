@@ -615,6 +615,43 @@ fn host_store_inside_project_stays_denied() {
 }
 
 #[test]
+fn personal_package_and_drafts_do_not_exempt_nested_host_stores() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = canonical_root(tmp.path());
+    let package = data.join("workflows/evolve");
+    let drafts = data.join("_drafts");
+    let mut ceiling = ProjectCeiling::new(&data, &package, Some(&drafts));
+    ceiling.host_roots = vec![data.clone(), package.join("state"), drafts.join("config")];
+    let resolver = PathResolver::new(&data, HashMap::new());
+
+    assert!(
+        ceiling
+            .check_read(&package.join("workflow.lua"), &resolver)
+            .is_ok()
+    );
+    assert!(
+        ceiling
+            .check_drafts(&drafts.join("demo/workflow.lua"), &resolver)
+            .is_ok()
+    );
+    assert!(
+        ceiling
+            .check_read(&data.join("lazyhand.toml"), &resolver)
+            .is_err()
+    );
+    assert!(
+        ceiling
+            .check_read(&package.join("state/history"), &resolver)
+            .is_err()
+    );
+    assert!(
+        ceiling
+            .check_drafts(&drafts.join("config/workflow.lua"), &resolver)
+            .is_err()
+    );
+}
+
+#[test]
 fn ordinary_repo_filenames_stay_writable_without_workspace() {
     let tmp = tempfile::tempdir().unwrap();
     let project = tmp.path().join("repo");

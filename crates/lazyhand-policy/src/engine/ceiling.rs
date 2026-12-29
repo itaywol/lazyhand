@@ -145,7 +145,10 @@ impl ProjectCeiling {
             });
         };
         let resolved = secure_path(path, resolver)?;
-        if resolved.starts_with(&drafts) && !has_git_component(&resolved) {
+        if resolved.starts_with(&drafts)
+            && !has_git_component(&resolved)
+            && !self.in_host_store(&resolved)
+        {
             Ok(())
         } else {
             Err(path_denied(&resolved, AccessMode::Write))
@@ -196,19 +199,13 @@ impl ProjectCeiling {
     }
 
     fn in_host_store(&self, resolved: &Path) -> bool {
-        if !self
-            .host_roots
-            .iter()
-            .any(|root| resolved.starts_with(root))
-        {
-            return false;
-        }
-        if resolved.starts_with(&self.package) {
-            return false;
-        }
-        self.drafts_root()
-            .as_ref()
-            .is_none_or(|drafts| !resolved.starts_with(drafts))
+        self.host_roots.iter().any(|root| {
+            let in_subtree =
+                |dir: &Path| dir != root && dir.starts_with(root) && resolved.starts_with(dir);
+            resolved.starts_with(root)
+                && !in_subtree(&self.package)
+                && !self.drafts_root().as_deref().is_some_and(in_subtree)
+        })
     }
 }
 
