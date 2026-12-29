@@ -2225,12 +2225,12 @@ function workflow.main()
   if not ok_bad then bad = tostring(err) end
   local blocked = ""
   local ok_fs, fs_err = pcall(function()
-    fs.write("manifest.yaml", "nope")
+    fs.write("workflow://manifest.yaml", "nope")
   end)
   if not ok_fs then blocked = tostring(fs_err) end
   local draft_write = ""
   local ok_dw, dw_err = pcall(function()
-    fs.write("../../_drafts/proposed/workflow.lua", "nope")
+    fs.write("./_drafts/proposed/workflow.lua", "nope")
   end)
   if not ok_dw then draft_write = tostring(dw_err) end
   return {
@@ -2272,9 +2272,13 @@ end
             res.outputs["rel_error"]
         );
         assert_eq!(res.outputs["wrote"], json!(true));
-        assert!(
-            root.join("_drafts/proposed/workflow.lua").is_file(),
-            "draft file missing"
+        assert_eq!(
+            std::fs::read_to_string(parent.join("manifest.yaml")).unwrap(),
+            manifest
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("_drafts/proposed/workflow.lua")).unwrap(),
+            "function workflow.main()\n  return { ok = true }\nend\n"
         );
         assert!(
             res.outputs["bad"].as_str().unwrap().contains("escapes"),

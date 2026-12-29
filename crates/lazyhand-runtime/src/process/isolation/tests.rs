@@ -88,10 +88,12 @@ fn bwrap_plan_isolates_network_env_protects_git_and_honors_folder_limits() {
     let canon_personal = dunce::canonicalize(&personal).unwrap();
 
     let resolver = PathResolver::new(&canon_project, HashMap::new()).with_workflow_dir(&canon_wf);
-    let mut limits = LimitsSpec::default();
-    limits.folders = FolderLimitsSpec {
-        read: vec!["./".into()],
-        write: vec!["./".into()],
+    let limits = LimitsSpec {
+        folders: FolderLimitsSpec {
+            read: vec!["./".into()],
+            write: vec!["./".into()],
+        },
+        ..Default::default()
     };
 
     let plain_env = vec![("CUSTOM_VAR".into(), "plain".into())];
@@ -118,7 +120,7 @@ fn bwrap_plan_isolates_network_env_protects_git_and_honors_folder_limits() {
         Path::new("/usr/bin/bwrap"),
         &req,
         &system_ro,
-        &[canon_personal.clone()],
+        std::slice::from_ref(&canon_personal),
     )
     .expect("plan should succeed");
     let args = arg_strings(&spec);
@@ -179,8 +181,10 @@ fn bwrap_plan_rejects_unimplementable_globs_missing_write_dirs_and_personal_stat
     let system_ro = vec![PathBuf::from("/usr")];
 
     let run_plan = |folders: FolderLimitsSpec| {
-        let mut limits = LimitsSpec::default();
-        limits.folders = folders;
+        let limits = LimitsSpec {
+            folders,
+            ..Default::default()
+        };
         let req = ShellIsolationRequest {
             exec_path: Path::new("/usr/bin/true"),
             resolved_program: Path::new("/usr/bin/true"),
@@ -199,7 +203,7 @@ fn bwrap_plan_rejects_unimplementable_globs_missing_write_dirs_and_personal_stat
             Path::new("/usr/bin/bwrap"),
             &req,
             &system_ro,
-            &[canon_personal.clone()],
+            std::slice::from_ref(&canon_personal),
         )
     };
 
@@ -251,10 +255,12 @@ fn bwrap_plan_falls_back_to_nix_store_exec_and_rejects_unmounted_exec() {
     let canon_project = dunce::canonicalize(&project).unwrap();
     let canon_personal = dunce::canonicalize(&personal).unwrap();
     let resolver = PathResolver::new(&canon_project, HashMap::new());
-    let mut limits = LimitsSpec::default();
-    limits.folders = FolderLimitsSpec {
-        read: vec!["./".into()],
-        write: vec![],
+    let limits = LimitsSpec {
+        folders: FolderLimitsSpec {
+            read: vec!["./".into()],
+            write: vec![],
+        },
+        ..Default::default()
     };
     let system_ro = vec![PathBuf::from("/nix/store")];
 
@@ -277,7 +283,7 @@ fn bwrap_plan_falls_back_to_nix_store_exec_and_rejects_unmounted_exec() {
         Path::new("/usr/bin/bwrap"),
         &req,
         &system_ro,
-        &[canon_personal.clone()],
+        std::slice::from_ref(&canon_personal),
     )
     .expect("should fall back to /nix/store binary");
     let args = arg_strings(&spec);

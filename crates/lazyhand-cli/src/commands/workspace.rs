@@ -151,7 +151,7 @@ mod tests {
         let add = Wrapper::try_parse_from(["ws", "add", "team", "/tmp/team"]).unwrap();
         assert!(matches!(
             add.cmd,
-            WorkspaceCommand::Add { alias, path } if alias == "team" && path == PathBuf::from("/tmp/team")
+            WorkspaceCommand::Add { alias, path } if alias == "team" && path == std::path::Path::new("/tmp/team")
         ));
 
         let ls = Wrapper::try_parse_from(["ws", "ls", "--format", "json"]).unwrap();

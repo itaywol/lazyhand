@@ -572,6 +572,27 @@ fn child_providers_covered(
     Ok(())
 }
 
+fn child_workflow_dir(parent: &str, target: &str) -> String {
+    let parent = parent.trim_matches('/');
+    let parent = if parent.is_empty() || parent == "." {
+        ""
+    } else {
+        parent
+    };
+    let target = target.trim().trim_start_matches("./").trim_end_matches('/');
+    if target.is_empty() || target == "." {
+        if parent.is_empty() {
+            ".".into()
+        } else {
+            parent.to_string()
+        }
+    } else if parent.is_empty() {
+        target.to_string()
+    } else {
+        format!("{parent}/{target}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use lazyhand_format::ProviderPolicy;
@@ -600,26 +621,5 @@ mod tests {
         assert!(child_providers_covered(&parent, &wider).is_err());
         assert!(child_providers_covered(&parent, &open).is_err());
         assert!(child_providers_covered(&open, &wider).is_ok());
-    }
-}
-
-fn child_workflow_dir(parent: &str, target: &str) -> String {
-    let parent = parent.trim_matches('/');
-    let parent = if parent.is_empty() || parent == "." {
-        ""
-    } else {
-        parent
-    };
-    let target = target.trim().trim_start_matches("./").trim_end_matches('/');
-    if target.is_empty() || target == "." {
-        if parent.is_empty() {
-            ".".into()
-        } else {
-            parent.to_string()
-        }
-    } else if parent.is_empty() {
-        target.to_string()
-    } else {
-        format!("{parent}/{target}")
     }
 }

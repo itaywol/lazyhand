@@ -241,7 +241,7 @@ mod tests {
         fs::create_dir_all(live.join("prompts")).unwrap();
         fs::write(
             live.join("prompts/removed.md"),
-            "---\nname: removed\nquestions:\n  ok: noul\n---\nobsolete\n",
+            "---\nname: removed\nquestions:\n  ok: { type: noul, instructions: Check the result }\n---\nobsolete\n",
         )
         .unwrap();
         fs::create_dir_all(live.join("overrides")).unwrap();
@@ -266,7 +266,7 @@ mod tests {
             "effective diff for `main`:",
             "--- live/main/workflow.lua\n+++ _drafts/main/workflow.lua\n@@ -1,3 +1,3 @@",
             "-  return {}\n+  return workflow.run(\"child\", {})",
-            "--- live/main/prompts/removed.md\n+++ /dev/null\n@@ -1,6 +0,0 @@\n----\n-name: removed\n-questions:\n-  ok: noul\n----\n-obsolete",
+            "--- live/main/prompts/removed.md\n+++ /dev/null\n@@ -1,6 +0,0 @@\n----\n-name: removed\n-questions:\n-  ok: { type: noul, instructions: Check the result }\n----\n-obsolete",
             "--- /dev/null\n+++ _drafts/main/tests/new.test.lua\n@@ -0,0 +1 @@\n+new",
         ] {
             assert!(

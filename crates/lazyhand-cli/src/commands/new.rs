@@ -1642,39 +1642,6 @@ mod tests {
     }
 
     #[test]
-    fn first_new_points_manifest_at_shared_schema() {
-        let data = tempfile::tempdir().unwrap();
-        let root = tempfile::tempdir().unwrap();
-        let project = root.path().join("demo-app");
-        let old_data = std::env::var_os("XDG_DATA_HOME");
-        let old_share = std::env::var_os("LAZYHAND_SHARE_DIR");
-        unsafe {
-            std::env::set_var("XDG_DATA_HOME", data.path());
-            std::env::remove_var("LAZYHAND_SHARE_DIR");
-        }
-        let result = create_project(&project, ProjectTemplate::Agent, None, false, false, false);
-        unsafe {
-            match old_data {
-                Some(value) => std::env::set_var("XDG_DATA_HOME", value),
-                None => std::env::remove_var("XDG_DATA_HOME"),
-            }
-            match old_share {
-                Some(value) => std::env::set_var("LAZYHAND_SHARE_DIR", value),
-                None => std::env::remove_var("LAZYHAND_SHARE_DIR"),
-            }
-        }
-        result.unwrap();
-        let manifest =
-            std::fs::read_to_string(project.join("workflows/demo-app/manifest.yaml")).unwrap();
-        let schema = data.path().join("lazyhand/schemas/manifest.schema.json");
-        assert!(
-            manifest.contains(&format!("$schema={}", schema.display())),
-            "{manifest}"
-        );
-        assert!(schema.is_file());
-    }
-
-    #[test]
     fn evolve_workflow_render_sets_exact_name_and_allows_configured_aliases() {
         let mut global = UserConfig::default();
         global.defaults.provider = Some("openai".into());

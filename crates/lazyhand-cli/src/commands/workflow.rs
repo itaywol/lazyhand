@@ -898,7 +898,7 @@ mod tests {
         std::fs::create_dir_all(live.join("prompts")).unwrap();
         std::fs::write(
             live.join("prompts/old.md"),
-            "---\nname: old\nquestions:\n  ok: noul\n---\nold prompt\n",
+            "---\nname: old\nquestions:\n  ok: { type: noul, instructions: Check the result }\n---\nold prompt\n",
         )
         .unwrap();
         std::fs::create_dir_all(live.join("tests")).unwrap();
@@ -923,7 +923,7 @@ mod tests {
         std::fs::create_dir_all(draft.join("prompts")).unwrap();
         std::fs::write(
             draft.join("prompts/new.md"),
-            "---\nname: new\nquestions:\n  ok: noul\n---\nnew prompt\n",
+            "---\nname: new\nquestions:\n  ok: { type: noul, instructions: Check the result }\n---\nnew prompt\n",
         )
         .unwrap();
         write_passing_test(&draft, "new");

@@ -109,9 +109,11 @@ def expect(marker, reply):
     buf = b''
     os.write(master, reply)
 expect(b'Collect', b'\r')
+expect(b'Access and models', b'\x13')
 if len(sys.argv) > 2:
     expect(b'Private', b'neverdisplay\x13')
     expect(b'[o]', b'o')
+    expect(b'Result', b'v')
     expect(b'finished-reading', b'q')
 else:
     expect(b'Private', b'\x03')

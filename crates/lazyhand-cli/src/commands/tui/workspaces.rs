@@ -70,7 +70,7 @@ impl TuiArgs {
         }
         #[cfg(feature = "remote")]
         {
-            return !self.connect.is_empty();
+            !self.connect.is_empty()
         }
         #[cfg(not(feature = "remote"))]
         false

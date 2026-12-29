@@ -198,13 +198,12 @@ impl ActivityLog {
         }
         let owner = match event.graph_effect() {
             GraphEffect::SpanStart(_) | GraphEffect::SpanWait(_) => {
-                if let Some(group) = parent {
-                    if self.owners.insert(key(&event.span_id), group).is_none()
-                        && matches!(event.event, ApprovalRequested | InteractionRequested)
-                        && let Some(step) = &mut self.groups[group].step
-                    {
-                        step.pending += 1;
-                    }
+                if let Some(group) = parent
+                    && self.owners.insert(key(&event.span_id), group).is_none()
+                    && matches!(event.event, ApprovalRequested | InteractionRequested)
+                    && let Some(step) = &mut self.groups[group].step
+                {
+                    step.pending += 1;
                 }
                 parent
             }

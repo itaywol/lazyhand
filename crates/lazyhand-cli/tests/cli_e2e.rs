@@ -7,6 +7,8 @@ use assert_cmd::Command as AssertCommand;
 use lazyhand_testkit::TempWorkflow;
 use predicates::prelude::*;
 
+const EVOLVE_TEST_SUMMARY: &str = "22 passed, 0 failed (22 total)";
+
 fn lazyhand_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_lazyhand"))
 }
@@ -1085,6 +1087,30 @@ end)
 }
 
 #[test]
+fn first_new_points_manifest_at_shared_schema() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("demo-app");
+    let data = root.path().join("data");
+    AssertCommand::new(lazyhand_bin())
+        .env("XDG_DATA_HOME", &data)
+        .env_remove("LAZYHAND_SHARE_DIR")
+        .env("LAZYHAND_CONFIG_DIR", root.path().join("config"))
+        .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
+        .args(["new", "--template", "agent", "--non-interactive"])
+        .arg(&project)
+        .assert()
+        .success();
+    let manifest =
+        std::fs::read_to_string(project.join("workflows/demo-app/manifest.yaml")).unwrap();
+    let schema = data.join("lazyhand/schemas/manifest.schema.json");
+    assert!(
+        manifest.contains(&format!("$schema={}", schema.display())),
+        "{manifest}"
+    );
+    assert!(schema.is_file());
+}
+
+#[test]
 fn cli_new_scaffolds_project_workflow_and_passes_check_test_and_overwrite_guard() {
     let tmp = tempfile::tempdir().unwrap();
     let config = tmp.path().join("config");
@@ -1098,7 +1124,7 @@ fn cli_new_scaffolds_project_workflow_and_passes_check_test_and_overwrite_guard(
         .assert()
         .success()
         .stdout(predicate::str::contains("OK (0 errors, 0 warnings)"))
-        .stdout(predicate::str::contains("19 passed, 0 failed"))
+        .stdout(predicate::str::contains(EVOLVE_TEST_SUMMARY))
         .stdout(predicate::str::contains(
             "lazyhand run \"check git status\"",
         ))
@@ -1120,6 +1146,7 @@ fn cli_new_scaffolds_project_workflow_and_passes_check_test_and_overwrite_guard(
     assert!(workflow.join("manifest.yaml").is_file());
     assert!(workflow.join("workflow.lua").is_file());
     assert!(workflow.join("prompts/route.md").is_file());
+    assert!(workflow.join("prompts/scope.md").is_file());
     assert!(workflow.join("tests/root.test.lua").is_file());
     assert!(!ws.join("manifest.yaml").exists());
     assert!(!ws.join("workflow.lua").exists());
@@ -1164,7 +1191,7 @@ fn cli_new_scaffolds_project_workflow_and_passes_check_test_and_overwrite_guard(
         .args(["test"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("19 passed, 0 failed"));
+        .stdout(predicate::str::contains(EVOLVE_TEST_SUMMARY));
 
     let manifest = std::fs::read_to_string(workflow.join("manifest.yaml")).unwrap();
     assert!(
@@ -1223,7 +1250,7 @@ fn cli_new_scaffolds_project_workflow_and_passes_check_test_and_overwrite_guard(
         .args(["test"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("19 passed, 0 failed"));
+        .stdout(predicate::str::contains(EVOLVE_TEST_SUMMARY));
 
     let no_lsp = tmp.path().join("no-lsp");
     std::fs::create_dir_all(&no_lsp).unwrap();
@@ -1869,7 +1896,7 @@ fn cli_init_noninteractive_show_and_new_inherits_the_global_default() {
         ])
         .assert()
         .success()
-        .stdout(predicate::str::contains("19 passed, 0 failed"))
+        .stdout(predicate::str::contains(EVOLVE_TEST_SUMMARY))
         .stdout(predicate::str::contains(
             "lazyhand run \"check git status\"",
         ));
