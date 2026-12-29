@@ -1,3 +1,6 @@
+mod summary;
+pub use summary::{project_access_preview, project_access_summary};
+
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -8,19 +11,30 @@ use lazyhand_format::{
     EffectiveConfig, GrantSpec, WorkflowPackage, grant_is_covered, load_effective_config,
     workflow_hash,
 };
-use lazyhand_policy::{
-    InputKind, InputSpec, InputStatus, InteractionChannel, InteractionPayload, InteractionRequest,
-    InteractionResponse, await_prompt,
-};
+use lazyhand_policy::{InputStatus, InteractionChannel, InteractionResponse, await_prompt};
 use lazyhand_providers::UserConfig;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use crate::engine::ExecutionContext;
 
 const STORE_FILE: &str = "personal-approvals.json";
 const CONSENT_TIMEOUT: Duration = Duration::from_secs(300);
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConsentError {
+    #[error("project consent cancelled")]
+    Cancelled,
+    #[error("{0}")]
+    Failed(String),
+}
+
+impl From<String> for ConsentError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct ProjectConsent {
@@ -85,9 +99,10 @@ impl ProjectConsent {
         ctx: &ExecutionContext,
         effective: &EffectiveConfig,
         override_provider: Option<&str>,
+        approval_override: Option<lazyhand_format::ApprovalChannelType>,
         terminal: Option<Arc<dyn InteractionChannel>>,
         cancel: &CancellationToken,
-    ) -> Result<Option<Arc<ProjectConsent>>, String> {
+    ) -> Result<Option<Arc<ProjectConsent>>, ConsentError> {
         if !ctx.restricted && !ctx.authoring {
             return Ok(None);
         }
@@ -95,47 +110,24 @@ impl ProjectConsent {
             return Ok(None);
         };
         if !trusted_channel(channel.as_ref()) {
-            return Err("project consent requires a trusted terminal or TUI channel".into());
+            return Err(ConsentError::Failed(
+                "project consent requires a trusted terminal or TUI channel".into(),
+            ));
         }
         let consent = Self::bind(pkg, ctx, effective, override_provider)?;
         if consent.host_remembered() {
             return Ok(Some(Arc::new(consent)));
         }
-        let mut summary = project_access_summary(pkg, ctx);
-        if let Some(alias) = override_provider {
-            summary.push_str(&format!("\nDefault override: {alias}"));
-        }
         let (config, _) = UserConfig::load_with_defaults(Some(pkg.root.as_std_path()))?;
-        for (alias, def) in &config.providers {
-            if effective.providers.allow.is_empty() || effective.providers.allow.contains(alias) {
-                let endpoint = def
-                    .base_url
-                    .as_deref()
-                    .and_then(lazyhand_providers::extract_host_from_url);
-                summary.push_str(&format!(
-                    "\n{alias}: {} / {}",
-                    def.model.as_deref().unwrap_or("provider default"),
-                    endpoint.as_deref().unwrap_or(def.kind.as_str())
-                ));
-            }
-        }
-        let prompt = format!(
-            "Allow this workflow to run on the selected project?\n{summary}\n[cancel] / [once] / [remember]"
-        );
-        let request = InteractionRequest::new(
-            "consent",
-            InteractionPayload::UserInput {
-                prompt,
-                input: InputSpec {
-                    kind: InputKind::Choice,
-                    options: vec!["cancel".into(), "once".into(), "remember".into()],
-                    default: Some(Value::String("cancel".into())),
-                    fallback_default: true,
-                    secret: false,
-                },
-            },
-            CONSENT_TIMEOUT,
-        );
+        let request = summary::review(
+            pkg,
+            ctx,
+            effective,
+            override_provider,
+            approval_override,
+            &config,
+        )
+        .request(CONSENT_TIMEOUT);
         let response = await_prompt(channel.as_ref(), request, CONSENT_TIMEOUT, Some(cancel)).await;
         match response {
             InteractionResponse::UserInput {
@@ -148,9 +140,9 @@ impl ProjectConsent {
                     consent.remember_host()?;
                     Ok(Some(Arc::new(consent)))
                 }
-                _ => Err("project consent cancelled".into()),
+                _ => Err(ConsentError::Cancelled),
             },
-            _ => Err("project consent cancelled".into()),
+            _ => Err(ConsentError::Cancelled),
         }
     }
 
@@ -276,83 +268,6 @@ impl ProjectConsent {
         store.host.push(record);
         save_store(&store)
     }
-}
-
-pub fn project_access_summary(pkg: &WorkflowPackage, ctx: &ExecutionContext) -> String {
-    let mut lines = vec![
-        format!("source: {}", pkg.root),
-        format!("target: {}", ctx.run_dir.display()),
-        format!("restricted: {}", ctx.restricted),
-        format!("authoring: {}", ctx.authoring),
-    ];
-    if ctx.authoring {
-        lines.push("Authoring: direct fs.write, shell.run and workflow.run are blocked. Only approved drafts can be written.".into());
-    }
-    if !pkg.manifest.grants.is_empty() {
-        lines.push("grants:".into());
-        for grant in &pkg.manifest.grants {
-            lines.push(format!("  {}", lazyhand_format::format_grant(grant)));
-        }
-    }
-    let limits = &pkg.manifest.limits;
-    if !limits.folders.read.is_empty() || !limits.folders.write.is_empty() {
-        lines.push(format!(
-            "folders: read={:?} write={:?}",
-            limits.folders.read, limits.folders.write
-        ));
-    }
-    if !limits.hosts.is_empty() {
-        lines.push(format!("hosts: {:?}", limits.hosts));
-    }
-    if let Some(provider) = pkg
-        .manifest
-        .providers
-        .default
-        .as_deref()
-        .or(ctx.roles.get("default").map(String::as_str))
-    {
-        lines.push(format!("provider: {provider}"));
-    }
-    if !pkg.manifest.providers.allow.is_empty() {
-        lines.push(format!(
-            "provider allowlist: {:?}",
-            pkg.manifest.providers.allow
-        ));
-    }
-    for rule in &pkg.manifest.approvals.rules {
-        lines.push(format!(
-            "{:?} {}: {:?}",
-            rule.effect, rule.action, rule.when
-        ));
-    }
-    for (channel, spec) in &pkg.manifest.approvals.channels {
-        lines.push(format!("channel {channel}: {:?}", spec.channel_type));
-    }
-    if !pkg.manifest.secrets.is_empty() {
-        lines.push(format!(
-            "secret references: {:?}",
-            pkg.manifest.secrets.keys().collect::<Vec<_>>()
-        ));
-    }
-    if !pkg.manifest.mcp.is_empty() {
-        lines.push(format!("MCP: {:?}", pkg.manifest.mcp));
-    }
-    if ctx.restricted {
-        lines.push(
-            "Programs: Linux sandbox, no subprocess network. CLI providers and stdio MCP disabled."
-                .into(),
-        );
-    }
-    if let Some(existing) = &ctx.existing_workflow {
-        lines.push(format!(
-            "Share workflow source with the authoring provider: {}",
-            existing["name"]
-        ));
-    }
-    if !ctx.roles.is_empty() {
-        lines.push(format!("roles: {:?}", ctx.roles));
-    }
-    lines.join("\n")
 }
 
 pub fn list_personal_approvals() -> Result<Vec<PersonalApproval>, String> {

@@ -67,11 +67,11 @@ pub(crate) async fn execute(args: ReplArgs) -> Result<ExitCode> {
             &execution,
             &rt.resolve_config(&pkg, false)?,
             args.provider.as_deref(),
+            lazyhand_policy::approval_override_type(Some(&args.approve), None),
             terminal,
             &tokio_util::sync::CancellationToken::new(),
         )
-        .await
-        .map_err(anyhow::Error::msg)?;
+        .await?;
     }
     let session = rt.build_repl_session_with_context(
         &pkg,

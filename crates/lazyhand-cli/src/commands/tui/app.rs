@@ -1,4 +1,5 @@
 mod actions;
+mod navigation;
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -7,18 +8,18 @@ use anyhow::{Context, Result, ensure};
 use lazyhand_format::{
     EdgeKind, GRAPH_VERSION, Graph, GraphEdge, GraphNode, NodeKind, WorkflowPackage,
 };
-use lazyhand_telemetry::GraphEvent;
+use lazyhand_telemetry::{ActivityLevel, GraphEvent, RunFinishedStatus};
 use tokio::sync::{mpsc::error::TryRecvError, oneshot};
 
 use super::{
     catalog::{Catalog, Run},
     drafts::Review,
-    layout::View,
+    layout::{Focus, View},
     modals::{Form, Menu, Picker, Prompt},
     panes::{Activity, Document, GraphPane, Inputs},
     session::{Link, Live, Update},
 };
-use crate::commands::{graph, run::RunArgs};
+use crate::commands::{evolve::Outcome, graph, run::RunArgs};
 
 pub(super) enum Effect {
     None,
@@ -32,9 +33,25 @@ pub(super) enum Effect {
 
 pub(super) enum Loaded {
     Document(Document),
+    Doctor {
+        entries: Vec<lazyhand_providers::DoctorEntry>,
+        level: ActivityLevel,
+        summary: String,
+        report: String,
+    },
+    Report {
+        level: ActivityLevel,
+        summary: String,
+        report: String,
+    },
     Runs(Vec<Run>),
     Promoted(PathBuf),
-    Created { dir: PathBuf, report: String },
+    Created {
+        dir: PathBuf,
+        summary: String,
+        report: String,
+        level: ActivityLevel,
+    },
 }
 
 pub(super) enum Overlay {
@@ -58,6 +75,8 @@ pub(super) struct App {
     pub loading: Option<oneshot::Receiver<Result<Loaded>>>,
     #[cfg(feature = "remote")]
     graph_loading: Option<oneshot::Receiver<Result<Graph>>>,
+    #[cfg(feature = "remote")]
+    awaiting_remote_initial: bool,
     pub history_loading: Option<oneshot::Receiver<Result<Vec<Run>>>>,
     pub live: Option<Live>,
     pub link: Link,
@@ -68,6 +87,7 @@ pub(super) struct App {
     pub reviewed: Option<(PathBuf, Review)>,
     pub pending_promote: bool,
     pub hints: Vec<lazyhand_providers::ConfigHint>,
+    pub doctor: Vec<lazyhand_providers::DoctorEntry>,
     hint_paths: Vec<PathBuf>,
     hint_config: Option<lazyhand_providers::UserConfig>,
     pub key_overrides: std::collections::BTreeMap<String, String>,
@@ -89,6 +109,7 @@ pub(super) enum PendingTextEdit {
 }
 
 impl App {
+    #[cfg(test)]
     pub(super) fn new(catalog: Catalog, args: Option<RunArgs>) -> Self {
         Self::from_catalogs(vec![catalog], args)
     }
@@ -120,6 +141,9 @@ impl App {
         }
         let collapsed = vec![false; catalogs.len()];
         let focus = args.is_some();
+        #[cfg(feature = "remote")]
+        let awaiting_remote_initial =
+            catalogs.iter().all(|c| c.items.is_empty()) && catalogs.iter().any(Catalog::is_remote);
         let mut app = Self {
             current: catalogs
                 .iter()
@@ -140,6 +164,8 @@ impl App {
             loading: None,
             #[cfg(feature = "remote")]
             graph_loading: None,
+            #[cfg(feature = "remote")]
+            awaiting_remote_initial,
             history_loading: None,
             live: None,
             link: Link::Local,
@@ -150,6 +176,7 @@ impl App {
             reviewed: None,
             pending_promote: false,
             hints: Vec::new(),
+            doctor: Vec::new(),
             hint_paths: Vec::new(),
             hint_config: None,
             key_overrides: Default::default(),
@@ -164,14 +191,10 @@ impl App {
             run_restricted: false,
         };
         app.refresh_hints();
-        app.refresh_keys();
         app.debug_run = app.args.debug;
-        let key_notice = app.notice.clone();
         app.select(app.catalog().index);
         app.sync_run_target();
-        if app.notice.is_empty() && !key_notice.is_empty() {
-            app.notice = key_notice;
-        }
+        app.refresh_keys();
         if focus && app.inputs.has_fields() {
             app.inputs.focus();
         }
@@ -191,31 +214,52 @@ impl App {
         &self.catalogs[self.current]
     }
 
+    pub(super) fn report_error(&mut self, message: String) {
+        let text = message.trim().trim_start_matches("runtime error: ");
+        let (title, detail) = text.split_once('\n').unwrap_or((text, ""));
+        let mut summary = if title.is_empty() {
+            "Operation failed"
+        } else {
+            title
+        }
+        .to_owned();
+        if let Some(hint) = crate::commands::run::provider_error_hint(&message) {
+            summary.push('\n');
+            summary.push_str(hint);
+        }
+        self.report(
+            ActivityLevel::Error,
+            summary,
+            (!detail.is_empty()).then(|| detail.to_owned()),
+        );
+    }
+
+    fn report(&mut self, level: ActivityLevel, summary: String, report: Option<String>) {
+        self.notice.clear();
+        self.view.zoom = false;
+        if self.live.is_none() && !self.view.replay {
+            self.status = match level {
+                ActivityLevel::Error => "Error",
+                ActivityLevel::Warn => "Check details",
+                _ => "Ready",
+            }
+            .into();
+        }
+        if report.is_some() && self.live.is_none() && self.overlay.is_none() {
+            self.view.close_details();
+            self.view.focus = Focus::Activity;
+        }
+        self.activity.report(level, summary, report);
+    }
+
     pub(super) fn multiple(&self) -> bool {
         self.catalogs.len() > 1
     }
 
-    pub(super) fn item_count(&self) -> usize {
-        self.catalogs.iter().map(|c| c.items.len()).sum()
-    }
-
-    fn flat_index(&self) -> usize {
-        self.catalogs[..self.current]
-            .iter()
-            .map(|c| c.items.len())
-            .sum::<usize>()
-            + self.catalog().index
-    }
-
-    fn select_flat(&mut self, mut index: usize) {
-        for (workspace, catalog) in self.catalogs.iter().enumerate() {
-            if index < catalog.items.len() {
-                self.current = workspace;
-                self.expand_current();
-                self.select(index);
-                return;
-            }
-            index -= catalog.items.len();
+    fn clear_remote_initial(&mut self) {
+        #[cfg(feature = "remote")]
+        {
+            self.awaiting_remote_initial = false;
         }
     }
 
@@ -271,11 +315,8 @@ impl App {
                 self.status = "Quarantined".into();
             }
             if let Some(error) = meta.load_error.filter(|text| !text.trim().is_empty()) {
-                self.notice = error;
+                self.report_error(error);
                 self.status = "Load error".into();
-            }
-            if let Some(description) = meta.description.filter(|text| !text.trim().is_empty()) {
-                self.notice = description;
             }
             #[cfg(feature = "remote")]
             self.load_remote_graph(meta.id);
@@ -284,13 +325,17 @@ impl App {
         match self.catalog().selected().and_then(|item| item.load()) {
             Ok(pkg) => {
                 match graph::load_graph(&pkg, true) {
-                    Ok(graph) => self.graph.reset(Some(graph)),
-                    Err(err) => self.notice = err.to_string(),
+                    Ok(graph) => {
+                        let authoring = !self.args.dry_run
+                            && crate::commands::evolve::install::is_author(pkg.root.as_std_path());
+                        self.graph.reset(Some(graph.for_authoring(authoring)));
+                    }
+                    Err(err) => self.report_error(err.to_string()),
                 }
                 self.pkg = Some(pkg);
                 self.sync_run_target();
             }
-            Err(err) => self.notice = err.to_string(),
+            Err(err) => self.report_error(err.to_string()),
         }
     }
 
@@ -314,7 +359,7 @@ impl App {
             }
             Err(err) => {
                 self.key_overrides.clear();
-                self.notice = err;
+                self.report_error(err);
             }
         }
     }
@@ -326,7 +371,10 @@ impl App {
         let edited = match result {
             Ok(text) => text,
             Err(err) => {
-                self.notice = err.to_string();
+                if let Some(plan) = self.prompt_mut().and_then(|prompt| prompt.plan.as_mut()) {
+                    plan.expanded = false;
+                }
+                self.report_error(format!("Editor failed: {err:#}"));
                 return;
             }
         };
@@ -346,7 +394,7 @@ impl App {
                     }
                 }
                 Err(_) => {
-                    self.notice = "Invalid JSON · press e to edit again".into();
+                    self.report_error("Invalid JSON · press e to edit again".into());
                 }
             },
             PendingTextEdit::ResumeJson => match serde_json::from_str(&edited) {
@@ -361,7 +409,7 @@ impl App {
                     if self.resume_seed_backup.is_some() {
                         self.resume_seed = self.resume_seed_backup.clone();
                     }
-                    self.notice = "Invalid JSON · previous resume seed kept".into();
+                    self.report_error("Invalid JSON · previous resume seed kept".into());
                 }
             },
         }
@@ -430,16 +478,14 @@ impl App {
                 .clone();
             catalog.rediscover(&start)?;
         }
-        let key_notice = self.notice.clone();
-        self.select_available();
+        self.clear_remote_initial();
+        self.select(self.catalog().index);
         self.refresh_hints();
         self.refresh_keys();
-        if self.notice.is_empty() && key_notice.starts_with("Ignoring ") {
-            self.notice = key_notice;
-        }
         Ok(())
     }
 
+    #[cfg(feature = "remote")]
     fn select_available(&mut self) {
         if self.catalog().items.is_empty()
             && let Some(i) = self.catalogs.iter().position(|c| !c.items.is_empty())
@@ -483,8 +529,19 @@ impl App {
                 changed = true;
             }
         }
-        if browsing && (changed || (self.catalog().items.is_empty() && self.item_count() > 0)) {
-            self.select_available();
+        if browsing {
+            if changed {
+                self.select(self.catalog().index);
+                if !self.catalog().items.is_empty() {
+                    self.awaiting_remote_initial = false;
+                }
+            } else if self.awaiting_remote_initial
+                && self.catalog().items.is_empty()
+                && self.catalogs.iter().any(|c| !c.items.is_empty())
+            {
+                self.awaiting_remote_initial = false;
+                self.select_available();
+            }
         }
         if let Some(rx) = &mut self.graph_loading
             && let Ok(result) = rx.try_recv()
@@ -492,7 +549,7 @@ impl App {
             self.graph_loading = None;
             match result {
                 Ok(graph) => self.graph.reset(Some(graph)),
-                Err(err) => self.notice = format!("graph unavailable: {err:#}"),
+                Err(err) => self.report_error(format!("graph unavailable: {err:#}")),
             }
         }
         if let Some(rx) = &mut self.history_loading
@@ -501,7 +558,7 @@ impl App {
             self.history_loading = None;
             match result {
                 Ok(runs) => self.show(Menu::Runs(runs)),
-                Err(err) => self.notice = format!("{err:#}"),
+                Err(err) => self.report_error(format!("{err:#}")),
             }
         }
     }
@@ -534,6 +591,20 @@ impl App {
                                 }
                             }
                         }
+                        Ok(Loaded::Doctor {
+                            entries,
+                            level,
+                            summary,
+                            report,
+                        }) => {
+                            self.doctor = entries;
+                            self.report(level, summary, Some(report));
+                        }
+                        Ok(Loaded::Report {
+                            level,
+                            summary,
+                            report,
+                        }) => self.report(level, summary, Some(report)),
                         Ok(Loaded::Runs(runs)) => self.show(Menu::Runs(runs)),
                         Ok(Loaded::Promoted(dir)) => {
                             self.reviewed = None;
@@ -546,21 +617,21 @@ impl App {
                             match self.catalogs[index].rediscover(&dir) {
                                 Ok(()) => {
                                     self.select_workflow_dir(&dir);
-                                    self.notice = "Draft promoted".into();
                                     self.show(Menu::RunPromoted);
                                 }
-                                Err(e) => self.notice = e.to_string(),
+                                Err(e) => self.report_error(e.to_string()),
                             }
                         }
-                        Ok(Loaded::Created { dir, report }) => match self.adopt_created(&dir) {
-                            Ok(()) => {
-                                self.overlay =
-                                    Some(Overlay::Document(Document::output("New", report)));
-                                self.notice = format!("Created {}", dir.display());
-                            }
-                            Err(e) => self.notice = e.to_string(),
+                        Ok(Loaded::Created {
+                            dir,
+                            summary,
+                            report,
+                            level,
+                        }) => match self.adopt_created(&dir) {
+                            Ok(()) => self.report(level, summary, Some(report)),
+                            Err(e) => self.report_error(e.to_string()),
                         },
-                        Err(e) => self.notice = format!("{e:#}"),
+                        Err(e) => self.report_error(format!("{e:#}")),
                     }
                 }
             }
@@ -580,13 +651,13 @@ impl App {
                 #[cfg(feature = "remote")]
                 Ok(Update::Link(link)) => self.link = link,
                 #[cfg(feature = "remote")]
-                Ok(Update::Notice(text)) => self.notice = text,
-                #[cfg(feature = "remote")]
+                Ok(Update::Notice(text)) => self.report_error(text),
                 Ok(Update::Graph(graph)) => self.graph.reset(Some(graph)),
                 #[cfg(feature = "remote")]
                 Ok(Update::Reset) => self.apply_remote_reset(),
                 Ok(Update::Prompt(request, reply)) => {
                     if !reply.is_closed() && !live.cancel.is_cancelled() {
+                        self.notice.clear();
                         let mut prompt = Prompt::new(*request, reply);
                         if self.personal_persist_offered() {
                             prompt.set_personal_scope(format!(
@@ -627,6 +698,19 @@ impl App {
                         format!("Stopped following {run_id}")
                     };
                 }
+                Ok(Update::Authored(Err(ref err)) | Update::Done(Err(ref err)))
+                    if matches!(
+                        err.downcast_ref::<lazyhand_runtime::ConsentError>(),
+                        Some(lazyhand_runtime::ConsentError::Cancelled)
+                    ) =>
+                {
+                    self.live = None;
+                    self.overlay = None;
+                    self.status = "Cancelled".into();
+                    self.notice = "Cancelled before starting. No project access granted.".into();
+                    self.graph.finish_root("cancelled");
+                    self.refresh_authoring_catalogs();
+                }
                 Ok(Update::Authored(result)) => {
                     self.live = None;
                     if matches!(self.overlay, Some(Overlay::Prompt(_))) {
@@ -635,18 +719,22 @@ impl App {
                     self.refresh_authoring_catalogs();
                     self.status = "Ready".into();
                     match result {
-                        Ok(Some(dir)) => match self.adopt_draft(&dir) {
+                        Ok(Outcome::Draft(dir)) => match self.adopt_draft(&dir) {
                             Ok(()) => {
                                 self.notice = format!("Saved draft {}", dir.display());
                                 let _ = self.run_command(super::keymap::Action::Review);
                             }
-                            Err(e) => self.notice = e.to_string(),
+                            Err(e) => self.report_error(e.to_string()),
                         },
-                        Ok(None) => self.notice = "Authoring cancelled".into(),
-                        Err(e) => {
-                            self.status = "Error".into();
-                            self.notice = format!("{e:#}");
+                        Ok(Outcome::Paused(id)) => {
+                            self.status = "Planning paused".into();
+                            self.activity.detail(format!(
+                                "Plan {id} saved with feedback · select the author, then h → Continue planning"
+                            ));
+                            self.view.focus = Focus::Activity;
                         }
+                        Ok(Outcome::Stopped) => self.notice = "No draft saved".into(),
+                        Err(e) => self.finish_failed_run(Some(format!("{e:#}")), false),
                     }
                 }
                 Ok(Update::Done(result)) => {
@@ -659,33 +747,18 @@ impl App {
                         self.link = Link::Connected;
                     }
                     match result {
-                        Ok(done) => {
-                            self.status = if done.interrupted {
-                                "Interrupted".into()
-                            } else {
-                                format!("{:?}", done.status)
-                            };
-                            match done.status {
-                                lazyhand_runtime::RunStatus::Cancelled => {
-                                    self.graph.finish_root("cancelled");
-                                }
-                                lazyhand_runtime::RunStatus::Error => {
-                                    self.graph.finish_root(if done.interrupted {
-                                        "interrupted"
-                                    } else {
-                                        "failed"
-                                    });
-                                }
-                                lazyhand_runtime::RunStatus::Ok => {}
+                        Ok(done) => match done.status {
+                            lazyhand_runtime::RunStatus::Cancelled => {
+                                self.status = "Cancelled".into();
+                                self.activity.finish(RunFinishedStatus::Cancelled);
+                                self.graph.finish_root("cancelled");
                             }
-                            if let Some(error) = done.error {
-                                self.activity.error(error);
+                            lazyhand_runtime::RunStatus::Error => {
+                                self.finish_failed_run(done.error, done.interrupted);
                             }
-                        }
-                        Err(e) => {
-                            self.status = "Error".into();
-                            self.activity.error(format!("{e:#}"));
-                        }
+                            lazyhand_runtime::RunStatus::Ok => self.status = "Ok".into(),
+                        },
+                        Err(e) => self.finish_failed_run(Some(format!("{e:#}")), false),
                     }
                     self.refresh_members();
                 }
@@ -699,9 +772,36 @@ impl App {
                     if self.remote_selected() {
                         self.link = Link::Connected;
                     }
-                    self.status = "Interrupted".into();
+                    self.finish_failed_run(
+                        Some("Lost the run update stream before completion".into()),
+                        true,
+                    );
                 }
             }
+        }
+    }
+
+    fn finish_failed_run(&mut self, error: Option<String>, interrupted: bool) {
+        let status = if interrupted {
+            RunFinishedStatus::Interrupted
+        } else {
+            RunFinishedStatus::Error
+        };
+        self.graph.finish_root(status.as_str());
+        self.activity.finish(status);
+        self.report_error(
+            error
+                .filter(|text| !text.trim().is_empty())
+                .unwrap_or_else(|| {
+                    if interrupted {
+                        "Run interrupted".into()
+                    } else {
+                        "Run failed without an error message".into()
+                    }
+                }),
+        );
+        if interrupted {
+            self.status = "Interrupted".into();
         }
     }
 
@@ -746,8 +846,8 @@ impl App {
                 self.collapsed.push(false);
             }
         }
-        if self.pkg.is_none() && self.catalog().items.is_empty() {
-            self.select_available();
+        if self.pkg.is_none() && !self.catalog().items.is_empty() && !self.catalog().is_remote() {
+            self.select(self.catalog().index);
         }
     }
 
@@ -759,7 +859,9 @@ impl App {
                 .map(|status| status.as_str().to_string())
                 .unwrap_or_else(|| "Finished".into());
         }
-        self.activity.event(event);
+        if self.activity.event(event) == Some(lazyhand_telemetry::ActivityLevel::Error) {
+            self.view.zoom = false;
+        }
     }
 
     #[cfg(feature = "remote")]
@@ -801,8 +903,7 @@ impl App {
         self.apply_run_in()?;
         self.graph.reset(Some(graph::load_graph(&pkg, true)?));
         self.view.close_details();
-        self.activity.scroll(false).follow();
-        self.activity.scroll(true).follow();
+        self.activity = Activity::default();
         self.notice.clear();
         self.inputs = self.local_inputs(&pkg);
         self.status = "Running".into();
@@ -1042,6 +1143,7 @@ impl App {
                         .ok()
                         .is_some_and(|item_dir| item_dir == canon)
             }) {
+                self.clear_remote_initial();
                 self.current = workspace;
                 self.select(index);
                 self.sync_run_target();

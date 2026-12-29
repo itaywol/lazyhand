@@ -141,18 +141,39 @@ pub(crate) fn print_check_summary(dir: &Path, summary: &CheckSummary, show_time:
 }
 
 #[cfg(feature = "tui")]
-pub(crate) fn check_targets(dirs: &[PathBuf]) -> (bool, String) {
-    let mut ok = true;
+pub(crate) struct CheckReport {
+    pub failure: Option<String>,
+    pub warnings: usize,
+    pub text: String,
+}
+
+#[cfg(feature = "tui")]
+pub(crate) fn check_targets(dirs: &[PathBuf]) -> CheckReport {
+    let mut failure = None;
+    let mut warnings = 0;
     let mut out = String::new();
     for dir in dirs {
         let summary = run_check_once(dir);
-        ok &= summary.is_ok();
+        warnings += summary.warnings;
+        if failure.is_none() && !summary.is_ok() {
+            failure = summary.load_error.clone().or_else(|| {
+                summary
+                    .diagnostics
+                    .iter()
+                    .find(|d| d.level == DiagnosticLevel::Error)
+                    .map(|d| d.message.clone())
+            });
+        }
         out.push_str(&format_check_summary(dir, &summary, false));
         if dirs.len() > 1 {
             out.push('\n');
         }
     }
-    (ok, out)
+    CheckReport {
+        failure,
+        warnings,
+        text: out,
+    }
 }
 
 pub(crate) async fn execute(args: CheckArgs) -> Result<ExitCode> {

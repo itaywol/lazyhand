@@ -11,11 +11,12 @@ use crate::{
 };
 
 pub(crate) async fn request(
-    payload: InteractionPayload,
+    req: crate::InteractionRequest,
     deadline: Duration,
     personal: bool,
 ) -> InteractionResponse {
-    match payload {
+    let project_access = req.project_access.is_some();
+    match req.payload {
         InteractionPayload::Approval {
             request,
             allow_persist,
@@ -56,13 +57,24 @@ pub(crate) async fn request(
             let suffix = match input.kind {
                 InputKind::Text => String::new(),
                 InputKind::Confirm => " [y/n]".into(),
+                InputKind::Choice if project_access => {
+                    format!("\n  [{}]", input.options.join("] / ["))
+                }
                 InputKind::Choice => format!(" [{}]", input.options.join(" / ")),
             };
             let hint = match &input.default {
+                Some(Value::String(text)) if project_access && !input.secret => {
+                    format!(" (default: {text})")
+                }
                 Some(value) if !input.secret => format!(" (default: {value})"),
                 _ => String::new(),
             };
-            let prompt = format!("[lazyhand input] {prompt}{suffix}{hint}: ");
+            let title = if project_access {
+                "project access"
+            } else {
+                "input"
+            };
+            let prompt = format!("[lazyhand {title}] {prompt}{suffix}{hint}: ");
             match timeout(deadline, read_line(&prompt, input.secret)).await {
                 Err(_) => InteractionResponse::closed(false, true),
                 Ok(Err(_)) => InteractionResponse::closed(false, false),

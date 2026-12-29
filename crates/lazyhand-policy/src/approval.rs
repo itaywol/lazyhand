@@ -193,7 +193,7 @@ impl InteractionChannel for TerminalChannel {
     }
 
     async fn request(&self, req: InteractionRequest, deadline: Duration) -> InteractionResponse {
-        crate::terminal::request(req.payload, deadline, self.personal).await
+        crate::terminal::request(req, deadline, self.personal).await
     }
 
     async fn finish(&self, _request_id: &str, _end: crate::PromptEnd) {}

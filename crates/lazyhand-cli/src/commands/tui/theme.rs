@@ -32,3 +32,12 @@ pub(super) fn selected(text: String, active: bool) -> Line<'static> {
         Line::from(format!("   {text}"))
     }
 }
+
+pub(super) fn access_field(label: &str, text: String, narrow: bool) -> Line<'static> {
+    let key = if narrow {
+        format!(" {label}: ")
+    } else {
+        format!(" {label:<17} ")
+    };
+    Line::from(vec![key.fg(MUTED), text.into()])
+}

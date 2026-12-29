@@ -8,6 +8,7 @@ use lazyhand_policy::{
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use super::super::project;
 use super::super::session::Live;
 use super::super::workspaces::load_available;
 use super::*;
@@ -28,6 +29,260 @@ fn zero_input(root: &std::path::Path) {
         "function workflow.main() return {} end\n",
     )
     .unwrap();
+}
+
+#[test]
+fn project_consent_starts_at_the_question_and_keeps_decisions_visible() {
+    let (_tmp, mut app) = fixture();
+    let access = lazyhand_policy::ProjectAccess {
+        workflow: "share".into(),
+        source: "/workspace/workflows/share".into(),
+        target: "/home/example".into(),
+        warnings: vec!["This is your home folder.".into()],
+        details: (0..25)
+            .map(|i| ("Granted", format!("Read file {i}")))
+            .collect(),
+    };
+    for (downs, expected) in [(0, "cancel"), (1, "once"), (2, "remember")] {
+        let (tx, mut rx) = oneshot::channel();
+        app.overlay = Some(app::Overlay::Prompt(Box::new(Prompt::new(
+            access.clone().request(Duration::from_secs(60)),
+            tx,
+        ))));
+        let view = render(&mut app, 100, 22);
+        for text in [
+            "Project access",
+            "Run share in this folder?",
+            "/workspace/workflows/share",
+            "/home/example",
+            "This is your home folder",
+            "› Cancel",
+            "Allow once",
+            "Remember here",
+        ] {
+            assert!(view.contains(text), "{text}: {view}");
+        }
+        assert!(!view.contains("Default:") && !view.contains("Waiting for input"));
+        let narrow = render(&mut app, 48, 16);
+        assert!(
+            narrow.contains("Run share in this folder?") && narrow.contains("Allow once"),
+            "{narrow}"
+        );
+        assert!(narrow.contains("PgUp/PgDn"), "{narrow}");
+        for _ in 0..8 {
+            press(&mut app, PageDown);
+        }
+        let scrolled = render(&mut app, 48, 16);
+        assert!(
+            scrolled.contains("Read file 24") && scrolled.contains("› Cancel"),
+            "{scrolled}"
+        );
+        for _ in 0..downs {
+            press(&mut app, Down);
+        }
+        press(&mut app, Enter);
+        let InteractionResponse::UserInput { value, .. } = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(value, json!(expected));
+    }
+}
+
+#[test]
+fn project_consent_is_local_and_escape_does_not_report_a_failed_run() {
+    let (_tmp, mut app) = fixture();
+    let request = lazyhand_policy::ProjectAccess {
+        workflow: "first".into(),
+        source: app.catalog().selected().unwrap().dir.clone(),
+        target: app.run_dir.clone(),
+        warnings: vec![],
+        details: vec![],
+    }
+    .request(Duration::from_secs(60));
+    let wire = serde_json::to_value(&request).unwrap();
+    assert!(wire.get("project_access").is_none());
+    let remote: InteractionRequest = serde_json::from_value(wire).unwrap();
+    assert!(remote.project_access.is_none());
+
+    let (tx, updates) = mpsc::unbounded_channel();
+    app.live = Some(Live {
+        cancel: CancellationToken::new(),
+        started: Instant::now(),
+        updates,
+        owned: true,
+    });
+    let (reply, mut rx) = oneshot::channel();
+    tx.send(session::Update::Prompt(Box::new(request), reply))
+        .unwrap();
+    app.tick();
+    let screen = render(&mut app, 140, 28);
+    assert!(
+        screen.contains("Workspaces") && screen.contains("Project access"),
+        "{screen}"
+    );
+    press(&mut app, Down);
+    press(&mut app, Esc);
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        InteractionResponse::UserInput {
+            status: InputStatus::Cancelled,
+            ..
+        }
+    ));
+    tx.send(session::Update::Done(Err(
+        lazyhand_runtime::ConsentError::Cancelled.into(),
+    )))
+    .unwrap();
+    app.tick();
+    let screen = render(&mut app, 140, 28);
+    assert!(screen.contains("No project access granted"), "{screen}");
+    assert!(!screen.contains("project consent cancelled"), "{screen}");
+}
+
+#[test]
+fn a_prompt_names_the_decision_and_step_and_keeps_the_answer_private() {
+    let (_tmp, mut app) = fixture();
+    for (kind, expected) in [
+        (InputKind::Confirm, "Confirmation needed"),
+        (InputKind::Choice, "Choose an option"),
+        (InputKind::Text, "Enter a masked answer"),
+    ] {
+        let mut req = InteractionRequest::new(
+            "run",
+            InteractionPayload::UserInput {
+                prompt: "Choose the destination".into(),
+                input: InputSpec {
+                    kind,
+                    secret: kind == InputKind::Text,
+                    default: match kind {
+                        InputKind::Confirm => Some(json!(false)),
+                        InputKind::Choice => Some(json!("local")),
+                        InputKind::Text => Some(json!("private-value")),
+                    },
+                    options: vec!["local".into(), "shared".into()],
+                    fallback_default: false,
+                },
+            },
+            Duration::from_secs(60),
+        );
+        req.step_id = Some("publish".into());
+        let (tx, _rx) = oneshot::channel();
+        app.overlay = Some(app::Overlay::Prompt(Box::new(Prompt::new(req, tx))));
+        app.notice = "Plan saved".into();
+        let screen = render(&mut app, 88, 22);
+        assert!(
+            screen
+                .lines()
+                .next()
+                .unwrap()
+                .contains(&format!("! {expected}")),
+            "{screen}"
+        );
+        assert!(
+            screen.contains(&format!("{expected} · publish")),
+            "{screen}"
+        );
+        assert!(
+            screen.contains("Plan saved") && screen.contains("Esc cancel"),
+            "{screen}"
+        );
+        assert!(!screen.contains("private-value"), "{screen}");
+        match kind {
+            InputKind::Confirm => assert!(screen.contains("Default: No"), "{screen}"),
+            InputKind::Choice => assert!(
+                screen.contains("› local") && !screen.contains("Default:"),
+                "{screen}"
+            ),
+            InputKind::Text => assert!(screen.contains("Ctrl+S"), "{screen}"),
+        }
+        press(&mut app, Esc);
+    }
+}
+
+#[test]
+fn provider_setup_errors_stay_in_activity_for_runs_and_authoring() {
+    for authoring in [false, true] {
+        let (_tmp, mut app) = fixture();
+        let (tx, updates) = mpsc::unbounded_channel();
+        app.live = Some(Live {
+            cancel: CancellationToken::new(),
+            started: Instant::now(),
+            updates,
+            owned: true,
+        });
+        let error = anyhow::anyhow!("unknown provider alias `openrouter`");
+        tx.send(if authoring {
+            session::Update::Authored(Err(error))
+        } else {
+            session::Update::Done(Err(error))
+        })
+        .unwrap();
+        app.tick();
+        assert_eq!(app.status, "Error");
+        assert!(app.notice.is_empty());
+        let screen = render(&mut app, 146, 30);
+        for text in [
+            "Activity",
+            "unknown provider alias `openrouter`",
+            "lazyhand init",
+        ] {
+            assert!(screen.contains(text), "{text}: {screen}");
+        }
+        assert!(
+            screen.lines().last().unwrap().contains("Ctrl+P"),
+            "{screen}"
+        );
+        press(&mut app, Tab);
+        assert!(render(&mut app, 90, 22).contains("openrouter"));
+    }
+}
+
+#[test]
+fn access_preview_is_separate_from_inputs_and_paging_preserves_the_editor() {
+    let (_tmp, mut app) = fixture();
+    let preview = (0..48)
+        .map(|n| ("Granted", format!("permission-{n}")))
+        .collect();
+    app.inputs = panes::Inputs::local(
+        app.pkg.as_ref().unwrap(),
+        Some("/work/demo".into()),
+        preview,
+    );
+    press(&mut app, Enter);
+    app.paste("still editing");
+    for width in [160, 65] {
+        let screen = render(&mut app, width, 24);
+        let (top, bottom) = screen.split_once("╭ Input ").unwrap();
+        assert!(
+            top.contains("Access and models") && top.contains("permission-0"),
+            "{screen}"
+        );
+        assert!(
+            bottom.contains("still editing") && !bottom.contains("permission-"),
+            "{screen}"
+        );
+        for _ in 0..12 {
+            press(&mut app, PageDown);
+        }
+        let paged = render(&mut app, width, 24);
+        assert!(
+            paged.contains("permission-47") && paged.contains("still editing"),
+            "{paged}"
+        );
+        assert_eq!(app.inputs.editor().unwrap().as_str(), "still editing");
+        press(&mut app, Esc);
+        press(&mut app, Enter);
+    }
+}
+
+#[test]
+fn project_header_uses_the_chosen_run_folder() {
+    let (_tmp, mut app) = fixture();
+    app.run_dir = PathBuf::from("/work/checkout");
+    app.run_dir_explicit = true;
+    app.sync_run_target();
+    let screen = render(&mut app, 130, 30);
+    assert!(screen.contains("project /work/checkout"), "{screen}");
 }
 
 #[test]
@@ -55,6 +310,7 @@ fn rerun_restores_target_and_clears_stale_resume() {
     app.resume_seed = Some(("collect".into(), json!({"n": 1})));
     let run = catalog::Run {
         path: other.path().join("run.jsonl"),
+        authoring: None,
         label: "historic".into(),
         summary: "ok".into(),
         error: None,
@@ -126,6 +382,15 @@ fn empty_catalog_exposes_create_or_evolve() {
     assert!(form.contains("Existing workflow"), "{form}");
     assert!(form.contains("Provider"), "{form}");
     assert!(form.contains("Roles"), "{form}");
+    assert_eq!(
+        app.form().unwrap().text(4),
+        app.launch_dir.to_str().unwrap()
+    );
+    for _ in 0..4 {
+        press(&mut app, Tab);
+    }
+    app.paste("/another-project");
+    assert_eq!(app.project_path(), app.launch_dir.join("another-project"));
 }
 
 #[test]
@@ -268,6 +533,61 @@ fn palette_add(app: &mut App, alias: &str, path: &std::path::Path) {
 }
 
 #[test]
+fn authoring_retry_restores_only_reviewable_settings() {
+    let (tmp, mut app) = fixture();
+    let project = tempfile::tempdir().unwrap();
+    let mut run = catalog::Run {
+        path: tmp.path().join("trace.jsonl"),
+        label: "previous request".into(),
+        summary: "failed".into(),
+        error: None,
+        authoring: Some(Box::new(catalog::history::Authoring {
+            source: tmp.path().to_owned(),
+            provider: Some("old-provider".into()),
+            revision: Some(tmp.path().join("_drafts/demo")),
+            roles: "developer=dev, reviewer=qa".into(),
+            paused_plan: None,
+        })),
+        inputs: Some(json!({"task":"[sensitive]"})),
+        run_dir: Some(project.path().to_owned()),
+        remote_id: None,
+    };
+    assert!(app.apply_history_choice(run.clone(), 3).is_err());
+    app.apply_history_choice(run.clone(), 1).unwrap();
+    let form = app.form().unwrap();
+    assert_eq!(form.text(0), "");
+    assert!(form.choice(1).ends_with("/_drafts/demo"));
+    assert_eq!(form.choice(2), "old-provider");
+    assert_eq!(form.text(3), "developer=dev, reviewer=qa");
+    assert_eq!(form.text(4), project.path().to_str().unwrap());
+    assert!(app.live.is_none());
+    press(&mut app, Esc);
+
+    assert!(app.apply_history_choice(run.clone(), 2).is_err());
+    run.authoring.as_mut().unwrap().paused_plan = Some("plan-42".into());
+    run.inputs = Some(json!({"task":"Create a workflow"}));
+    app.apply_history_choice(run.clone(), 2).unwrap();
+    let form = app.form().unwrap();
+    assert!(
+        matches!(&form.kind, modals::FormKind::RetryEvolve { paused_plan: Some(id), .. } if id == "plan-42")
+    );
+    assert_eq!(form.choice(0), "Create a workflow");
+    assert!(render(&mut app, 140, 36).contains("Continue planning"));
+    assert!(app.live.is_none());
+    press(&mut app, Esc);
+
+    run.authoring.as_mut().unwrap().revision = Some(tmp.path().join("missing"));
+    run.inputs = Some(json!({"task":"Do not reuse [redacted]"}));
+    app.apply_history_choice(run.clone(), 1).unwrap();
+    assert_eq!(app.form().unwrap().text(0), "");
+    assert!(render(&mut app, 140, 36).contains("Previous source unavailable"));
+    press(&mut app, Esc);
+    drop(project);
+    assert!(app.apply_history_choice(run, 1).is_err());
+    assert!(app.live.is_none() && app.form().is_none());
+}
+
+#[test]
 fn rerun_rejects_missing_target_dir_without_fallback() {
     let (_tmp, mut app) = fixture();
     let original = app.run_dir.clone();
@@ -276,6 +596,7 @@ fn rerun_rejects_missing_target_dir_without_fallback() {
     drop(missing);
     let run = catalog::Run {
         path: vanished.join("run.jsonl"),
+        authoring: None,
         label: "historic".into(),
         summary: "ok".into(),
         error: None,
@@ -289,14 +610,17 @@ fn rerun_rejects_missing_target_dir_without_fallback() {
     assert!(!app.run_dir_explicit);
 }
 
-#[test]
-fn unpromoted_draft_cannot_be_run() {
+#[tokio::test]
+async fn enter_reviews_an_unpromoted_draft_without_running_it() {
     let (_tmp, mut app) = fixture();
     press(&mut app, Down);
     press(&mut app, Down);
     assert!(app.catalog().selected().unwrap().draft);
     assert!(!app.runnable());
     press(&mut app, Enter);
+    assert!(app.loading.is_some());
+    super::commands::wait_load(&mut app).await;
+    assert!(render(&mut app, 120, 28).contains("Draft review"));
     assert!(!app.inputs.editing());
     assert!(app.live.is_none());
 }
@@ -328,6 +652,16 @@ fn adopt_draft_and_promote_updates_saved_catalog_and_offers_separate_run() {
     app.adopt_draft(&draft).unwrap();
     assert_eq!(app.catalog().selected().unwrap().name, "factory");
     assert!(app.catalog().selected().unwrap().draft);
+    press(&mut app, Char('n'));
+    let confirm = render(&mut app, 160, 32);
+    assert!(
+        confirm.contains("Delete draft?")
+            && confirm.contains("_drafts/factory")
+            && confirm.contains("[n] keep draft"),
+        "{confirm}"
+    );
+    press(&mut app, Char('n'));
+    assert!(draft.is_dir() && app.picker().is_none());
 
     let promoted = saved.path().join("workflows/factory");
     std::fs::create_dir_all(promoted.parent().unwrap()).unwrap();
@@ -340,6 +674,12 @@ fn adopt_draft_and_promote_updates_saved_catalog_and_offers_separate_run() {
     assert_eq!(app.catalog().selected().unwrap().name, "factory");
     assert!(!app.catalog().selected().unwrap().draft);
     assert!(app.picker().is_some());
+    let next = render(&mut app, 160, 32);
+    assert!(
+        next.contains(&format!("Prepare run in {}", project.path().display())),
+        "{next}"
+    );
+    assert_eq!(next.matches("Draft promoted").count(), 1, "{next}");
 
     let other = tempfile::tempdir().unwrap();
     app.run_dir = other.path().to_path_buf();
@@ -559,4 +899,296 @@ fn draft_edit_invalidates_review_preserves_reopen_and_cancels_cleanly() {
     );
     assert!(app.reopen_review);
     assert!(app.reviewed.is_none());
+}
+
+#[test]
+fn evolve_provider_selector_shows_billing_eligibility_and_keeps_raw_alias() {
+    let cfg: lazyhand_providers::UserConfig = toml::from_str(
+        r#"
+[defaults]
+provider = "bedrock"
+
+[providers.bedrock]
+kind = "bedrock"
+model = "anthropic.claude-sonnet-4-6"
+region = "us-east-1"
+profile = "work"
+
+[providers.grok_build]
+kind = "grok_build"
+model = "grok-4.7"
+
+[providers.grok]
+kind = "grok_cli"
+
+[providers.openai]
+kind = "openai_compat"
+base_url = "https://api.openai.com/v1"
+"#,
+    )
+    .unwrap();
+
+    let (choices, selected) = project::evolve_provider_choices_with(&cfg, None, None);
+    assert_eq!(selected, 0);
+    assert_eq!(choices[0].alias, "");
+    assert_eq!(
+        choices[0].label,
+        "default (bedrock · anthropic.claude-sonnet-4-6)"
+    );
+    assert_eq!(
+        choices[0].detail.as_deref(),
+        Some("user default · AWS billing · work · us-east-1")
+    );
+    assert!(choices[0].attention.is_none());
+
+    let bedrock = choices.iter().find(|c| c.alias == "bedrock").unwrap();
+    assert_eq!(bedrock.label, "bedrock · anthropic.claude-sonnet-4-6");
+    assert_eq!(
+        bedrock.detail.as_deref(),
+        Some("AWS billing · work · us-east-1")
+    );
+    assert!(bedrock.attention.is_none());
+
+    let grok_build = choices.iter().find(|c| c.alias == "grok_build").unwrap();
+    assert_eq!(grok_build.label, "grok_build · grok-4.7");
+    assert_eq!(
+        grok_build.detail.as_deref(),
+        Some("Grok Build · subscription")
+    );
+
+    let grok = choices.iter().find(|c| c.alias == "grok").unwrap();
+    assert_eq!(grok.label, "grok");
+    assert_eq!(grok.detail.as_deref(), Some("Grok CLI · unrestricted only"));
+    assert_eq!(
+        grok.attention.as_deref(),
+        Some("CLI unavailable for restricted runs")
+    );
+
+    let openai = choices.iter().find(|c| c.alias == "openai").unwrap();
+    assert_eq!(openai.label, "openai · gpt-4o-mini");
+    assert_eq!(
+        openai.detail.as_deref(),
+        Some("API billing · api.openai.com")
+    );
+
+    for choice in &choices {
+        let combined = format!(
+            "{} {} {}",
+            choice.label,
+            choice.detail.as_deref().unwrap_or(""),
+            choice.attention.as_deref().unwrap_or("")
+        )
+        .to_ascii_lowercase();
+        assert!(!combined.contains("ready"), "{combined}");
+    }
+
+    let (_tmp, mut app) = fixture();
+    app.overlay = Some(app::Overlay::Form(modals::Form::evolve(
+        vec!["none".into()],
+        choices,
+        selected,
+    )));
+    let initial = render(&mut app, 100, 26);
+    assert!(
+        initial.contains("default (bedrock · anthropic.claude-sonnet-4-6)")
+            && initial.contains("AWS billing · work · us-east-1")
+            && initial.contains("Roles"),
+        "{initial}"
+    );
+    assert_eq!(app.form().unwrap().choice(2), "");
+
+    press(&mut app, Tab);
+    press(&mut app, Tab);
+    press(&mut app, Right);
+    assert_eq!(app.form().unwrap().choice(2), "bedrock");
+    let on_bedrock = render(&mut app, 100, 26);
+    assert!(
+        on_bedrock.contains("‹ bedrock · anthropic.claude-sonnet-4-6 ›")
+            && on_bedrock.contains("AWS billing · work · us-east-1"),
+        "{on_bedrock}"
+    );
+
+    press(&mut app, Right);
+    assert_eq!(app.form().unwrap().choice(2), "grok");
+    let on_grok = render(&mut app, 100, 26);
+    assert!(
+        on_grok.contains("Grok CLI · unrestricted only")
+            && on_grok.contains("! CLI unavailable for restricted runs"),
+        "{on_grok}"
+    );
+
+    press(&mut app, Tab);
+    app.paste("review=openai");
+    press(&mut app, Enter);
+    assert!(app.live.is_none());
+    assert!(app.form().unwrap().choice_focused());
+    assert_eq!(app.form().unwrap().text(3), "review=openai");
+    press(&mut app, Right);
+    assert_eq!(app.form().unwrap().choice(2), "grok_build");
+    let on_gb = render(&mut app, 100, 26);
+    assert!(
+        on_gb.contains("‹ grok_build · grok-4.7 ›") && on_gb.contains("Grok Build · subscription"),
+        "{on_gb}"
+    );
+
+    press(&mut app, Tab);
+    assert_eq!(app.form().unwrap().text(3), "review=openai");
+    assert_eq!(app.form().unwrap().choice(2), "grok_build");
+}
+
+#[test]
+fn evolve_provider_selector_respects_allowlist_explicit_defaults_and_fallback() {
+    let cfg: lazyhand_providers::UserConfig = toml::from_str(
+        r#"
+[defaults]
+provider = "grok_build"
+
+[providers.bedrock]
+kind = "bedrock"
+model = "anthropic.claude-sonnet-4-6"
+region = "us-east-1"
+profile = "work"
+
+[providers.grok_build]
+kind = "grok_build"
+model = "grok-4.7"
+
+[providers.openai]
+kind = "openai_compat"
+model = "gpt-4o"
+base_url = "https://api.openai.com/v1"
+"#,
+    )
+    .unwrap();
+    let author = lazyhand_format::ProviderPolicy {
+        default: Some("openai".into()),
+        allow: vec!["openai".into(), "bedrock".into()],
+    };
+
+    let (choices, selected) = project::evolve_provider_choices_with(&cfg, Some(&author), None);
+    assert_eq!(selected, 0);
+    assert_eq!(choices[0].label, "default (openai · gpt-4o)");
+    assert!(
+        choices[0]
+            .detail
+            .as_deref()
+            .is_some_and(|d| d.starts_with("author default · API billing")),
+        "{:?}",
+        choices[0]
+    );
+    let aliases: Vec<&str> = choices.iter().map(|c| c.alias.as_str()).collect();
+    assert_eq!(aliases, vec!["", "bedrock", "openai", "grok_build"]);
+    assert!(
+        choices[3]
+            .attention
+            .as_deref()
+            .is_some_and(|a| a.contains("providers.allow")),
+        "{:?}",
+        choices[3]
+    );
+
+    let (explicit_choices, explicit_selected) =
+        project::evolve_provider_choices_with(&cfg, Some(&author), Some("missing"));
+    assert_eq!(explicit_choices[explicit_selected].alias, "missing");
+    assert!(
+        explicit_choices[explicit_selected]
+            .attention
+            .as_deref()
+            .is_some_and(|a| a.contains("not configured") && a.contains("providers.allow")),
+        "{:?}",
+        explicit_choices[explicit_selected]
+    );
+
+    let no_default_cfg: lazyhand_providers::UserConfig = toml::from_str(
+        r#"
+[providers.bedrock]
+kind = "bedrock"
+model = "anthropic.claude-sonnet-4-6"
+region = "us-east-1"
+"#,
+    )
+    .unwrap();
+    let (fallback_choices, fallback_selected) =
+        project::evolve_provider_choices_with(&no_default_cfg, None, None);
+    assert_eq!(fallback_selected, 0);
+    assert_eq!(fallback_choices[0].alias, "");
+    assert_eq!(fallback_choices[0].label, "default (ollama)");
+    assert!(
+        fallback_choices[0]
+            .attention
+            .as_deref()
+            .is_some_and(|a| a.contains("ollama") && a.contains("not configured")),
+        "{:?}",
+        fallback_choices[0]
+    );
+
+    let empty_default_author = lazyhand_format::ProviderPolicy {
+        default: None,
+        allow: vec!["openai".into()],
+    };
+    let (unset_choices, _) =
+        project::evolve_provider_choices_with(&cfg, Some(&empty_default_author), None);
+    assert_eq!(unset_choices[0].label, "default (none)");
+    assert!(
+        unset_choices[0]
+            .attention
+            .as_deref()
+            .is_some_and(|a| a.contains("no default provider")),
+        "{:?}",
+        unset_choices[0]
+    );
+}
+
+#[test]
+fn run_preview_and_consent_display_new_provider_billing_region_and_profile() {
+    let (_tmp, mut app) = fixture();
+    let preview = vec![
+        ("Source", "/work/wf/demo".into()),
+        (
+            "Default model",
+            "aws · anthropic.claude-sonnet-4-6 · AWS billing · work · us-east-1".into(),
+        ),
+        (
+            "Role",
+            "review → gb · grok-4.7 · Grok Build · subscription".into(),
+        ),
+    ];
+    app.inputs = panes::Inputs::local(
+        app.pkg.as_ref().unwrap(),
+        Some("/work/demo".into()),
+        preview.clone(),
+    );
+    press(&mut app, Enter);
+    let preview_screen = render(&mut app, 130, 24);
+    for text in [
+        "Access and models",
+        "AWS billing · work · us-east-1",
+        "Grok Build",
+        "subscription",
+    ] {
+        assert!(preview_screen.contains(text), "{text}: {preview_screen}");
+    }
+    press(&mut app, Esc);
+
+    let access = lazyhand_policy::ProjectAccess {
+        workflow: "demo".into(),
+        source: "/work/wf/demo".into(),
+        target: "/work/demo".into(),
+        warnings: vec![],
+        details: preview,
+    };
+    let (tx, _rx) = oneshot::channel();
+    app.overlay = Some(app::Overlay::Prompt(Box::new(Prompt::new(
+        access.request(Duration::from_secs(60)),
+        tx,
+    ))));
+    let consent_screen = render(&mut app, 110, 22);
+    for text in [
+        "Project access",
+        "AWS billing · work",
+        "us-east-1",
+        "Grok Build · subscription",
+    ] {
+        assert!(consent_screen.contains(text), "{text}: {consent_screen}");
+    }
 }

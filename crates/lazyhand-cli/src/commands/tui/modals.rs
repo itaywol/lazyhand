@@ -10,7 +10,7 @@ use ratatui::{
 use super::{panes::Viewport, theme::*};
 pub(super) use form::{Form, FormKind};
 pub(super) use picker::{Menu, PaletteEntry, Picker};
-pub(super) use prompt::Prompt;
+pub(super) use prompt::{PlanReview, Prompt};
 
 pub(super) struct Sheet {
     title: String,

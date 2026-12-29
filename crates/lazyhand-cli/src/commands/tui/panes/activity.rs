@@ -1,7 +1,10 @@
+use std::ops::Range;
+
 use lazyhand_telemetry::{
-    ActivityEntry, ActivityLevel, GraphEvent, activity_entry, coalesce_activity,
+    ActivityEntry, ActivityLevel, ActivityLog, ActivityRow, GraphEvent, StepSummary,
 };
 use ratatui::prelude::*;
+use ratatui::widgets::{Paragraph, Wrap};
 
 use super::super::theme::*;
 use super::Viewport;
@@ -10,8 +13,12 @@ use super::Viewport;
 pub(in super::super) struct Activity {
     summary_scroll: Viewport,
     detail_scroll: Viewport,
-    entries: Vec<ActivityEntry>,
-    selected: usize,
+    log: ActivityLog,
+    selected: Option<usize>,
+    width: usize,
+    height: usize,
+    bounds: Vec<(usize, Range<usize>)>,
+    reveal_children: bool,
 }
 
 impl Activity {
@@ -24,21 +31,22 @@ impl Activity {
     }
 
     pub fn has_run(&self) -> bool {
-        !self.entries.is_empty()
+        !self.log.entries().is_empty()
     }
 
-    pub fn error(&mut self, line: String) {
-        self.push(ActivityEntry {
-            kind: ActivityLevel::Error,
-            summary: line,
-            detail: None,
-            collapsed: false,
+    pub fn report(&mut self, kind: ActivityLevel, summary: String, detail: Option<String>) {
+        self.follow();
+        self.log.push(ActivityEntry {
+            kind,
+            summary,
+            collapsed: detail.is_some(),
+            detail,
             repeat_count: 1,
         });
     }
 
     pub fn detail(&mut self, line: String) {
-        self.push(ActivityEntry {
+        self.log.push(ActivityEntry {
             kind: ActivityLevel::Detail,
             summary: line,
             detail: None,
@@ -47,133 +55,361 @@ impl Activity {
         });
     }
 
-    pub fn event(&mut self, event: &GraphEvent) {
-        if let Some(entry) = activity_entry(event) {
-            self.push(entry);
-        }
+    pub fn event(&mut self, event: &GraphEvent) -> Option<ActivityLevel> {
+        self.log.event(event)
     }
 
-    fn push(&mut self, entry: ActivityEntry) {
-        coalesce_activity(&mut self.entries, entry);
-        self.selected = self.entries.len().saturating_sub(1);
+    pub fn finish(&mut self, status: lazyhand_telemetry::RunFinishedStatus) {
+        self.log.finish(status);
     }
 
-    pub fn toggle_selected(&mut self) {
-        if let Some(entry) = self.entries.get_mut(self.selected) {
-            entry.collapsed = !entry.collapsed;
+    pub fn follow(&mut self) {
+        self.selected = None;
+        self.reveal_children = false;
+        self.summary_scroll.follow();
+        self.detail_scroll.follow();
+    }
+
+    fn selected_row<'a>(&self, rows: &'a [ActivityRow]) -> Option<&'a ActivityRow> {
+        self.selected
+            .and_then(|index| {
+                rows.iter().find(|row| row.index == index).or_else(|| {
+                    let parent = self.log.parent(index)?;
+                    rows.iter().find(|row| row.index == parent)
+                })
+            })
+            .or_else(|| rows.last())
+    }
+
+    pub fn fold_selected(&mut self, collapse: Option<bool>) {
+        let rows = self.log.rows(false);
+        let Some(row) = self.selected_row(&rows) else {
+            return;
+        };
+        let entry = &mut self.log.entries_mut()[row.index];
+        if foldable(row, entry, self.width) && !(collapse == Some(true) && entry.collapsed) {
+            entry.collapsed = collapse.unwrap_or(!entry.collapsed);
+            self.selected = Some(row.index);
+            self.reveal_children = !entry.collapsed && row.step.is_some();
+        } else if collapse == Some(true) && row.nested {
+            self.selected = self.log.parent(row.index);
         }
+        self.summary_scroll.follow();
     }
 
     pub fn toggle_all(&mut self) {
-        let collapse = self
-            .entries
-            .iter()
-            .any(|entry| entry.detail.is_some() && !entry.collapsed);
-        for entry in &mut self.entries {
-            if entry.detail.is_some() {
-                entry.collapsed = collapse;
-            }
+        let rows = self.log.rows(false);
+        let collapse = rows.iter().any(|row| {
+            let entry = &self.log.entries()[row.index];
+            !entry.collapsed && foldable(row, entry, self.width)
+        });
+        if collapse && let Some(parent) = self.selected.and_then(|i| self.log.parent(i)) {
+            self.selected = Some(parent);
         }
+        if self.selected.is_none() {
+            self.selected = rows.last().map(|row| row.index);
+        }
+        self.reveal_children = !collapse;
+        for entry in self.log.entries_mut() {
+            entry.collapsed = collapse;
+        }
+        self.summary_scroll.follow();
     }
 
     #[cfg(test)]
     pub fn collapsible_collapsed(&self) -> Vec<bool> {
-        self.entries
+        self.log
+            .entries()
             .iter()
             .filter(|entry| entry.detail.is_some())
             .map(|entry| entry.collapsed)
             .collect()
     }
 
-    pub fn select(&mut self, delta: i16) {
-        if self.entries.is_empty() {
+    pub fn select(&mut self, delta: i16, detailed: bool) {
+        let rows = self.log.rows(detailed);
+        let Some(row) = self.selected_row(&rows) else {
+            return;
+        };
+        let top = usize::from(self.scroll(detailed).top);
+        if let Some((_, span)) = self.bounds.iter().find(|(index, _)| *index == row.index)
+            && ((delta > 0 && span.end > top + self.height) || (delta < 0 && span.start < top))
+        {
+            self.selected = Some(row.index);
+            self.scroll(detailed).lines(delta);
             return;
         }
-        let next = self.selected as i16 + delta;
-        self.selected = next.clamp(0, self.entries.len() as i16 - 1) as usize;
+        let index = rows
+            .iter()
+            .position(|r| r.index == row.index)
+            .unwrap_or_default();
+        let next = index
+            .saturating_add_signed(delta as isize)
+            .min(rows.len().saturating_sub(1));
+        self.selected = rows.get(next).map(|row| row.index);
+        self.scroll(detailed).follow();
     }
 
-    pub fn draw(
-        &mut self,
-        frame: &mut Frame,
-        area: Rect,
-        overview: Option<(&str, Option<&str>)>,
-        focused: bool,
-        detailed: bool,
-        elapsed_ms: u128,
-    ) {
-        let mut lines = vec![];
-        let title = if !self.has_run() {
-            if let Some((name, description)) = overview {
-                lines.push(Line::from(name).fg(ACCENT).bold());
-                if let Some(description) = description {
-                    lines.push(Line::from(description));
-                }
-            } else {
-                lines.push(Line::from("No workflow loaded").fg(ATTENTION));
-                lines.push(Line::from(
-                    "Create or evolve a workflow with Ctrl+P, or open a workspace.",
-                ));
-            }
-            let inner = panel("Overview", BORDER).inner(area);
-            if let Some(art) = crate::brand::idle_mascot(inner.width, inner.height, elapsed_ms) {
-                let mut painted: Vec<Line> =
-                    art.lines.into_iter().map(|line| line.centered()).collect();
-                painted.push(Line::default());
-                painted.append(&mut lines);
-                lines = painted;
-            }
-            "Overview"
+    pub fn page(&mut self, delta: i16, detailed: bool) {
+        let scroll = self.scroll(detailed);
+        let previous = scroll.top;
+        scroll.pages(delta);
+        if previous == scroll.top {
+            return;
+        }
+        let top = usize::from(scroll.top);
+        let edge = if delta < 0 {
+            top
         } else {
-            for (index, entry) in self.entries.iter().enumerate() {
-                if entry.kind == ActivityLevel::Detail && !detailed && entry.detail.is_none() {
-                    continue;
-                }
-                let color = match entry.kind {
-                    ActivityLevel::Detail => MUTED,
-                    ActivityLevel::Message => Color::Reset,
-                    ActivityLevel::Pass => SUCCESS,
-                    ActivityLevel::Warn => ATTENTION,
-                    ActivityLevel::Error => ERROR,
-                    ActivityLevel::Result => Color::Reset,
-                };
-                let marker = if entry.detail.is_some() {
-                    if entry.collapsed { "▸ " } else { "▾ " }
-                } else {
-                    ""
-                };
-                let repeat = if entry.repeat_count > 1 {
-                    format!(" (×{})", entry.repeat_count)
-                } else {
-                    String::new()
-                };
-                let mut line = Line::from(format!("{marker}{}{repeat}", entry.summary)).fg(color);
-                if index == self.selected && focused {
-                    line = line.bold();
-                }
-                lines.push(line);
-                if (!entry.collapsed || detailed)
-                    && let Some(detail) = &entry.detail
-                {
-                    lines.extend(
-                        detail
-                            .lines()
-                            .map(|text| Line::from(format!("  {text}")).fg(MUTED)),
-                    );
-                }
-            }
-            if lines.is_empty() {
-                lines.push(Line::from("No output yet").fg(MUTED));
-            }
-            if detailed { "Run details" } else { "Activity" }
+            top + self.height.saturating_sub(1)
         };
-        let border = if focused { ACCENT } else { BORDER };
-        let anchor = if self.has_run() { usize::MAX } else { 0 };
-        let scroll = if detailed {
-            &mut self.detail_scroll
-        } else {
-            &mut self.summary_scroll
-        };
-        scroll.draw(frame, area, panel(title, border), lines, anchor);
+        self.selected = self
+            .bounds
+            .iter()
+            .find(|(_, span)| span.contains(&edge))
+            .map(|(index, _)| *index);
     }
+
+    pub fn draw(&mut self, frame: &mut Frame, area: Rect, focused: bool, detailed: bool) {
+        let mut lines = vec![];
+        let width = area.width.saturating_sub(2);
+        let height = usize::from(area.height.saturating_sub(2));
+        let resized = self.width != usize::from(width) || self.height != height;
+        self.width = width.into();
+        self.height = height;
+        let rows = self.log.rows(detailed);
+        let selected = self.selected_row(&rows).map(|row| row.index);
+        let previous_start = self
+            .bounds
+            .iter()
+            .find(|(index, _)| Some(*index) == self.selected)
+            .map(|(_, range)| range.start);
+        let mut position = 0;
+        let mut reveal: Option<Range<usize>> = None;
+        let mut include_children = false;
+        self.bounds.clear();
+        for row in &rows {
+            let entry = &self.log.entries()[row.index];
+            let first = lines.len();
+            draw_row(
+                &mut lines,
+                row,
+                entry,
+                self.width,
+                focused && selected == Some(row.index),
+                detailed,
+            );
+            let start = position;
+            position += lines[first..]
+                .iter()
+                .map(|line| {
+                    if line.width() <= usize::from(width) {
+                        1
+                    } else {
+                        Paragraph::new(line.clone())
+                            .wrap(Wrap { trim: false })
+                            .line_count(width)
+                    }
+                })
+                .sum::<usize>();
+            self.bounds.push((row.index, start..position));
+            if selected == Some(row.index) && self.selected.is_some() {
+                reveal = Some(start..position);
+                include_children = self.reveal_children && row.step.is_some();
+            } else if !row.nested {
+                include_children = false;
+            } else if include_children && let Some(range) = &mut reveal {
+                range.end = position.min(range.start + height);
+            }
+        }
+        self.reveal_children = false;
+        if lines.is_empty() {
+            lines.push(Line::from("No output yet").fg(MUTED));
+        }
+        let scroll = self.scroll(detailed);
+        let mut reading_body = false;
+        if let Some(range) = reveal {
+            if !scroll.manual || resized || previous_start != Some(range.start) {
+                scroll.reveal(range.clone(), height);
+            }
+            reading_body = usize::from(scroll.top) > range.start;
+        } else {
+            scroll.follow();
+        }
+        let title = if detailed { "Run details" } else { "Activity" };
+        let border = if focused { ACCENT } else { BORDER };
+
+        let mut block = if reading_body && let Some(index) = selected {
+            let summary = self.log.entries()[index]
+                .summary
+                .lines()
+                .next()
+                .unwrap_or_default();
+            let room = self.width.saturating_sub(title.len() + 5);
+            let context = if Line::from(summary).width() > room {
+                shorten(summary, room)
+            } else {
+                summary.to_owned()
+            };
+            panel(format!("{title} · {context}"), border)
+        } else {
+            panel(title, border)
+        };
+        if focused && !detailed && area.width >= 46 {
+            let keys = if position > height {
+                " ←→ fold · PgUp/PgDn · End "
+            } else {
+                " ←→ fold · Z all · End follow "
+            };
+            block = block.title_bottom(Line::from(keys).fg(MUTED));
+        }
+        self.scroll(detailed)
+            .draw(frame, area, block, lines, usize::MAX);
+    }
+}
+
+fn foldable(row: &ActivityRow, entry: &ActivityEntry, width: usize) -> bool {
+    let indent = if row.nested { 8 } else { 4 };
+    row.step.is_some()
+        || entry.detail.is_some()
+        || (!matches!(entry.kind, ActivityLevel::Error | ActivityLevel::Warn)
+            && Line::from(entry.summary.as_str()).width() + indent > width)
+}
+
+fn draw_row(
+    lines: &mut Vec<Line<'static>>,
+    row: &ActivityRow,
+    entry: &ActivityEntry,
+    width: usize,
+    selected: bool,
+    detailed: bool,
+) {
+    let color = match entry.kind {
+        ActivityLevel::Detail if row.step.is_none() => MUTED,
+        ActivityLevel::Pass => SUCCESS,
+        ActivityLevel::Result => ACCENT,
+        ActivityLevel::Warn => ATTENTION,
+        ActivityLevel::Error => ERROR,
+        _ => Color::Reset,
+    };
+    let fold = !detailed && foldable(row, entry, width);
+    let marker = if fold {
+        if entry.collapsed { "▸ " } else { "▾ " }
+    } else if entry.kind == ActivityLevel::Error {
+        "! "
+    } else {
+        "  "
+    };
+    let indent = if row.nested { "  │ " } else { "" };
+    let mut line = Line::from(vec![
+        if selected {
+            "› ".fg(ACCENT)
+        } else {
+            "  ".into()
+        },
+        indent.fg(MUTED),
+        marker.fg(if fold && color == Color::Reset {
+            ACCENT
+        } else {
+            color
+        }),
+    ]);
+    let repeat = if entry.repeat_count > 1 {
+        format!(" ×{}", entry.repeat_count)
+    } else {
+        String::new()
+    };
+    let title = format!(
+        "{}{repeat}",
+        entry.summary.lines().next().unwrap_or_default()
+    );
+    let badge = row.step.map(|step| step_badge(step, entry.kind, width));
+    let room = width.saturating_sub(line.width());
+    let badge = badge.filter(|span| span.width() + 8 < room);
+    let limit = room.saturating_sub(badge.as_ref().map_or(0, |s| s.width() + 1));
+    let clipped =
+        fold && (entry.collapsed || badge.is_some()) && Line::from(title.as_str()).width() > limit;
+    let title = if clipped {
+        shorten(&title, limit)
+    } else {
+        title
+    };
+    line.spans.push(title.fg(color));
+    if let Some(badge) = badge {
+        line.spans.push(
+            " ".repeat(width.saturating_sub(line.width() + badge.width()))
+                .into(),
+        );
+        line.spans.push(badge);
+    }
+    if selected {
+        line = line.bg(SELECTION).bold();
+    }
+    lines.push(line);
+    for text in entry.summary.lines().skip(1) {
+        lines.push(Line::from(format!("    {text}")).fg(color));
+    }
+    if !entry.collapsed || detailed {
+        if clipped {
+            lines.push(Line::from(format!(
+                "    {indent}{}",
+                entry.summary.lines().next().unwrap_or_default()
+            )));
+        }
+        if let Some(detail) = &entry.detail
+            && (row.step.is_none()
+                || detail.contains('\n')
+                || row.step.is_some_and(|s| s.count == 0))
+        {
+            lines.extend(
+                detail
+                    .lines()
+                    .map(|text| Line::from(format!("    {indent}│ {text}")).fg(MUTED)),
+            );
+        }
+    }
+}
+
+fn step_badge(step: StepSummary, kind: ActivityLevel, width: usize) -> Span<'static> {
+    if step.pending > 0 {
+        return "awaiting reply ".fg(ATTENTION).bold();
+    }
+    let (state, color) = if step.running {
+        ("running", ATTENTION)
+    } else if step.cancelled {
+        ("cancelled", MUTED)
+    } else if kind == ActivityLevel::Error {
+        ("failed", ERROR)
+    } else {
+        ("done", SUCCESS)
+    };
+    let count = if step.count > 0 && width >= 44 {
+        format!(
+            "{} {} · ",
+            step.count,
+            if step.count == 1 { "event" } else { "events" }
+        )
+    } else {
+        String::new()
+    };
+    let elapsed = match step.duration_ms {
+        Some(ms) if ms >= 1000 => format!(" {:.1}s", ms as f64 / 1000.0),
+        Some(ms) => format!(" {ms}ms"),
+        None => String::new(),
+    };
+    format!("{count}{state}{elapsed} ").fg(color)
+}
+
+fn shorten(text: &str, width: usize) -> String {
+    let mut value = String::new();
+    let mut cells = 0;
+    for ch in text.chars() {
+        cells += Span::raw(ch.to_string()).width();
+        if cells >= width {
+            break;
+        }
+        value.push(ch);
+    }
+    value.push('…');
+    value
 }

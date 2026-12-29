@@ -1,9 +1,11 @@
-use lazyhand_format::EdgeKind;
+use std::collections::HashSet;
+
+use lazyhand_format::{EdgeKind, NodeKind};
 use lazyhand_telemetry::NodeStatus;
 use ratatui::{prelude::*, widgets::Paragraph};
 
 use super::super::super::theme::*;
-use super::layout::{Card, Point, Scale, Scene};
+use super::layout::{Card, NoteTone, Point, Scale, Scene};
 use super::status_icon;
 
 #[derive(Default)]
@@ -114,9 +116,26 @@ impl Surface<'_, '_> {
                 Style::new().fg(if w.lit { SUCCESS } else { MUTED }),
             );
         }
+        let terminal_choices: HashSet<_> = scene
+            .links
+            .iter()
+            .filter(|link| {
+                matches!(link.kind, EdgeKind::True | EdgeKind::False)
+                    && scene.cards[link.to].node.node.kind == NodeKind::Exit
+                    && scene.cards[link.from].node.node.kind != NodeKind::Branch
+            })
+            .map(|link| link.from)
+            .collect();
         for link in &scene.links {
             let name = match link.kind {
                 EdgeKind::Next => continue,
+                EdgeKind::True | EdgeKind::False if terminal_choices.contains(&link.from) => {
+                    if scene.cards[link.to].node.node.kind == NodeKind::Exit {
+                        "finish"
+                    } else {
+                        "continue"
+                    }
+                }
                 EdgeKind::True => "yes",
                 EdgeKind::False => "no",
                 EdgeKind::LoopBody => "loop",
@@ -129,14 +148,15 @@ impl Surface<'_, '_> {
                 Some(lane) if link.to <= link.from => (lane, to.center.y, name.to_owned()),
                 Some(lane) => {
                     let caption = format!(" {name} ");
+                    let caption_width = Line::from(caption.as_str()).width();
                     let start = from.center.x.min(lane);
                     let length = from.center.x.abs_diff(lane);
-                    if length < caption.len() + 4 {
+                    if length < caption_width + 4 {
                         continue;
                     }
-                    let x = start + (length - caption.len()) / 2;
+                    let x = start + (length - caption_width) / 2;
                     let y = from.bottom() + link.bend;
-                    if !(x..x + caption.len())
+                    if !(x..x + caption_width)
                         .all(|col| self.wire(col, y).is_some_and(|w| w.mask == 3))
                     {
                         continue;
@@ -145,10 +165,11 @@ impl Surface<'_, '_> {
                 }
                 None => (to.center.x + 2, to.top() - 1, name.to_owned()),
             };
+            let caption_width = Line::from(caption.as_str()).width();
             self.text(
                 x,
                 y,
-                caption.len(),
+                caption_width,
                 Line::from(caption)
                     .fg(if link.highlighted { SUCCESS } else { MUTED })
                     .bold(),
@@ -156,7 +177,7 @@ impl Surface<'_, '_> {
         }
     }
 
-    fn card(&mut self, card: &Card, selected: bool, scale: Scale, spin: char) {
+    fn card(&mut self, card: &Card, selected: bool, spin: char) {
         let (icon, color) = status_icon(card.node.status, spin);
         let active = matches!(
             card.node.status,
@@ -179,7 +200,8 @@ impl Surface<'_, '_> {
         let top = card.top();
         if card.depth > 0 && x >= 2 {
             let returning = card.node.node.kind == lazyhand_format::NodeKind::Exit;
-            for y in top.saturating_sub(1)..=card.bottom() {
+            let start = card.indent_top.min(top);
+            for y in start..=card.bottom() {
                 if self.wire(x - 2, y).is_some_and(|wire| wire.mask == 0) {
                     let marker = if returning && y == card.bottom() {
                         "╰"
@@ -198,7 +220,9 @@ impl Surface<'_, '_> {
             };
             let pad = (w.saturating_sub(Line::from(text.as_str()).width())) / 2;
             let line = if selected {
-                self.text(x + pad - 1, top, 1, Line::from("▶").fg(ACCENT).bold());
+                if let Some(col) = (x + pad).checked_sub(1) {
+                    self.text(col, top, 1, Line::from("▶").fg(ACCENT).bold());
+                }
                 Line::from(text).fg(ACCENT).bg(SELECTION).bold()
             } else {
                 Line::from(text).fg(color)
@@ -227,7 +251,9 @@ impl Surface<'_, '_> {
             w,
             Line::from(format!("╰{bar}╯")).fg(border),
         );
-        for row in 0..card.height - 2 {
+        let inner_height = card.height - 2;
+        let notes_start = inner_height.saturating_sub(card.notes.len());
+        for row in 0..inner_height {
             let y = top + 1 + row;
             let mut line = if let Some(text) = card.text.get(row) {
                 let prefix = if row == 0 {
@@ -241,8 +267,15 @@ impl Surface<'_, '_> {
                     text.as_str().into()
                 };
                 Line::from(vec![prefix.fg(color).bold(), label])
-            } else if scale == Scale::Expanded && y == card.bottom() - 1 {
-                Line::from(format!("   {}", super::metrics(card.node))).fg(MUTED)
+            } else if let Some(note_idx) = row.checked_sub(notes_start)
+                && let Some(note) = card.notes.get(note_idx)
+            {
+                let tone = match note.tone {
+                    NoteTone::Attention => ATTENTION,
+                    NoteTone::Error => ERROR,
+                    NoteTone::Muted => MUTED,
+                };
+                Line::from(format!("   {}", note.text)).fg(tone)
             } else {
                 Line::default()
             };
@@ -310,12 +343,17 @@ pub(super) fn paint(
     scene: &Scene,
     offset: Point,
     selected: Option<usize>,
-    scale: Scale,
+    _scale: Scale,
     spin: char,
 ) {
     let mut area = area;
     area.x += (area.width as usize).saturating_sub(scene.size.x) as u16 / 2;
     area.width = scene.size.x.min(area.width as usize) as u16;
+    area.y += (area.height as usize).saturating_sub(scene.size.y) as u16 / 2;
+    area.height = scene.size.y.min(area.height as usize) as u16;
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
     let wires = std::iter::repeat_with(Wire::default)
         .take(area.width as usize * area.height as usize)
         .collect();
@@ -327,8 +365,12 @@ pub(super) fn paint(
     };
     surface.edges(scene);
     for (i, card) in scene.cards.iter().enumerate() {
-        if card.bottom() >= offset.y && card.top() < offset.y + area.height as usize {
-            surface.card(card, selected == Some(i), scale, spin);
+        let top = card.indent_top.min(card.top());
+        if card.bottom() >= offset.y && top < offset.y + area.height as usize {
+            surface.card(card, selected == Some(i), spin);
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

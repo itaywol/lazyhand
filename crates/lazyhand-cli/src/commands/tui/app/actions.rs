@@ -84,12 +84,21 @@ impl App {
                         .plan_path_hint()
                         .map(std::path::PathBuf::from)
                         .unwrap_or_else(|| std::path::PathBuf::from("plans/plan.md"));
-                    if let Some(parent) = path.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    match std::fs::write(&path, content) {
+                    let saved = path
+                        .parent()
+                        .map_or(Ok(()), std::fs::create_dir_all)
+                        .and_then(|()| std::fs::write(&path, content));
+                    match saved {
                         Ok(()) => self.notice = format!("Saved {}", path.display()),
-                        Err(err) => self.notice = err.to_string(),
+                        Err(err) => {
+                            if let Some(plan) = &mut prompt.plan {
+                                plan.expanded = false;
+                            }
+                            self.report_error(format!(
+                                "Could not save plan to {}: {err}",
+                                path.display()
+                            ));
+                        }
                     }
                     self.overlay = Some(Overlay::Prompt(prompt));
                     return Ok(Effect::None);
@@ -151,7 +160,7 @@ impl App {
                     });
                 }
                 _ => {
-                    picker.navigate(action, self.item_count());
+                    picker.navigate(action, self.browse_count());
                     self.overlay = Some(Overlay::Picker(picker));
                     return Ok(Effect::None);
                 }
@@ -162,7 +171,7 @@ impl App {
                 }
                 if form.handle(action) {
                     if let Err(err) = self.submit_form(form) {
-                        self.notice = format!("{err:#}");
+                        self.report_error(format!("{err:#}"));
                     }
                 } else {
                     self.overlay = Some(Overlay::Form(form));
@@ -201,6 +210,7 @@ impl App {
 
     fn navigate(&mut self, action: Action) -> Result<Effect> {
         use Action::*;
+        let focus = self.view.active_focus(self.live.is_some());
         if self.remote_selected()
             && matches!(
                 action,
@@ -244,8 +254,34 @@ impl App {
                 );
                 self.show(Menu::Commands(entries));
             }
-            FocusNext | FocusPrevious => self.view.cycle(action == FocusNext, self.live.is_some()),
-            Zoom => self.view.toggle_zoom(),
+            FocusNext | FocusPrevious => {
+                self.view.cycle(
+                    action == FocusNext,
+                    self.live.is_some(),
+                    self.graph.loaded(),
+                );
+                if !self.activity.has_run() {
+                    self.activity.scroll(false).follow();
+                }
+            }
+            Cycle(forward) if self.view.focus == Focus::Activity && !self.activity.has_run() => {
+                self.view.overview_choice = next(
+                    self.view.overview_choice,
+                    keymap::overview_actions(self).len(),
+                    forward,
+                );
+                self.activity.scroll(false).follow();
+            }
+            Accept if self.view.focus == Focus::Activity && !self.activity.has_run() => {
+                if let Some(binding) = keymap::overview_actions(self).get(self.view.overview_choice)
+                {
+                    return self.navigate(binding.action);
+                }
+            }
+            Zoom => {
+                self.view.focus = focus;
+                self.view.toggle_zoom();
+            }
             Resize(delta) => self.view.resize(delta),
             Sidebar => self.view.toggle_sidebar(self.live.is_some()),
             Details => self.view.toggle_details(),
@@ -257,10 +293,15 @@ impl App {
             }
             Scale(more) => self.graph.zoom(more),
             Pan(x, y) => self.graph.pan(x, y),
-            Fold if self.view.focus == Focus::Activity => self.activity.toggle_selected(),
+            Fold if focus == Focus::Activity => self.activity.fold_selected(None),
+            Collapse(collapsed) if focus == Focus::Activity => {
+                self.activity.fold_selected(Some(collapsed));
+            }
             Fold => self.graph.toggle_children(),
             FoldAll => self.activity.toggle_all(),
-            Line(n) if self.view.focus == Focus::Activity => self.activity.select(n),
+            Line(n) if self.doc().is_none() && focus == Focus::Activity => {
+                self.activity.select(n, self.view.showing_details());
+            }
             GraphLine(n) if self.graph.canvas() && self.view.focus != Focus::Graph => {
                 self.view.focus = Focus::Graph;
                 self.graph.select(0, n);
@@ -272,24 +313,26 @@ impl App {
             Page(n) if self.doc().is_none() && self.view.focus == Focus::Graph => {
                 self.graph.page(n)
             }
+            Page(n) if self.doc().is_none() && self.activity.has_run() => {
+                self.activity.page(n, self.view.showing_details())
+            }
             Line(n) => self.scroll().lines(n),
             Page(n) => self.scroll().pages(n),
             Follow => {
                 self.graph.follow();
-                self.activity.scroll(self.view.showing_details()).follow();
+                self.activity.follow();
             }
             _ if self.live.is_some() => {}
             Quit => return Ok(Effect::Quit),
             Switch(forward) => {
-                self.select_flat(next(self.flat_index(), self.item_count(), forward))
+                self.select_flat(next(self.flat_index(), self.browse_count(), forward))
             }
             Collapse(collapsed) => self.set_group_collapsed(collapsed),
             Reload => self.reload()?,
             Check | Test | New | Doctor | AddWorkspace | RemoveWorkspace | Configure | DebugRun
             | Evolve => self.run_command(action)?,
             ApplyHint => self.apply_hint()?,
-            Workspaces | Promote | Discard | EditFile | Target | Review | Inspector | History
-            | Run
+            Promote | Discard | EditFile | Target | Review | Inspector | History | Run
                 if self.catalog().items.is_empty() =>
             {
                 if matches!(action, Review | Promote) {
@@ -391,6 +434,10 @@ impl App {
     }
 
     fn choose(&mut self, menu: Menu, choice: usize) -> Result<Effect> {
+        if matches!(menu, Menu::Workspaces) {
+            self.select_flat(choice);
+            return Ok(Effect::None);
+        }
         if matches!(menu, Menu::Drafts { .. }) {
             return self.choose_draft(menu, choice);
         }
@@ -416,7 +463,7 @@ impl App {
         }
         let item = self.catalog().selected()?;
         match menu {
-            Menu::Workspaces => self.select_flat(choice),
+            Menu::Workspaces => unreachable!("workspaces are handled first"),
             Menu::Edit(files) => {
                 let (label, path) = files.get(choice).context("edit file selection")?;
                 let path = edit_files::validate(&item.dir, path)
@@ -594,11 +641,41 @@ impl App {
             for event in &events {
                 self.event(event);
             }
-            if let Some(error) = &run.error {
-                self.activity.error(error.clone());
+            self.activity.detail(run.summary);
+            if let Some(error) = run.error {
+                self.view.focus = Focus::Activity;
+                self.report_error(error);
             }
-            self.activity.detail(run.summary.clone());
             return Ok(());
+        }
+        if let Some(authoring) = run.authoring.as_deref() {
+            let planning = match choice {
+                1 => None,
+                2 => Some(
+                    authoring
+                        .paused_plan
+                        .as_deref()
+                        .context("No paused plan in this run")?,
+                ),
+                _ => anyhow::bail!("Authoring cannot resume from a saved step"),
+            };
+            let target = run
+                .run_dir
+                .as_deref()
+                .context("Missing authoring project in trace")?;
+            let task = run
+                .inputs
+                .as_ref()
+                .and_then(|inputs| inputs.get("task"))
+                .filter(|value| value.is_string())
+                .and_then(lazyhand_telemetry::reusable_input_text)
+                .filter(|text| !text.contains("[redacted]"));
+            return self.retry_evolve(
+                authoring,
+                target,
+                task.as_deref().unwrap_or_default(),
+                planning,
+            );
         }
         self.restore_run_dir(run.run_dir.as_ref())?;
         if let Some(inputs) = &run.inputs {

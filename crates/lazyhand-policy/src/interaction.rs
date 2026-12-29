@@ -36,6 +36,9 @@ pub struct InteractionRequest {
     /// Absolute deadline in Unix milliseconds.
     pub deadline_ms: u64,
     pub payload: InteractionPayload,
+    /// Local host context, never supplied by Lua or a remote request.
+    #[serde(skip)]
+    pub project_access: Option<Box<ProjectAccess>>,
 }
 
 impl InteractionRequest {
@@ -55,7 +58,57 @@ impl InteractionRequest {
                 .try_into()
                 .unwrap_or(u64::MAX),
             payload,
+            project_access: None,
         }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ProjectAccess {
+    pub workflow: String,
+    pub source: std::path::PathBuf,
+    pub target: std::path::PathBuf,
+    pub warnings: Vec<String>,
+    pub details: Vec<(&'static str, String)>,
+}
+
+impl ProjectAccess {
+    pub fn summary(&self) -> String {
+        let mut lines = vec![
+            format!("Run {} in this folder?", self.workflow),
+            format!("Run in: {}", self.target.display()),
+            format!("Workflow source: {}", self.source.display()),
+        ];
+        lines.extend(self.warnings.iter().map(|text| format!("Warning: {text}")));
+        lines.extend(
+            self.details
+                .iter()
+                .map(|(label, value)| format!("{label}: {value}")),
+        );
+        lines.join("\n")
+    }
+
+    pub fn request(self, timeout: Duration) -> InteractionRequest {
+        let prompt = format!(
+            "{}\n\nCancel stops before the workflow starts. Once allows only this run.\nRemember allows this workflow version in this folder with these settings.",
+            self.summary()
+        );
+        let mut req = InteractionRequest::new(
+            "consent",
+            InteractionPayload::UserInput {
+                prompt,
+                input: InputSpec {
+                    kind: InputKind::Choice,
+                    options: vec!["cancel".into(), "once".into(), "remember".into()],
+                    default: Some(Value::String("cancel".into())),
+                    fallback_default: true,
+                    secret: false,
+                },
+            },
+            timeout,
+        );
+        req.project_access = Some(Box::new(self));
+        req
     }
 }
 

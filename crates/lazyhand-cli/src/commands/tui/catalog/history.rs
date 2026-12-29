@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use lazyhand_format::WorkflowPackage;
-use lazyhand_telemetry::{TraceRecorder, format_trace_summary_line, recorded_run_inputs};
+use lazyhand_telemetry::{
+    SpanRecord, TraceRecorder, format_trace_summary_line, recorded_run_inputs,
+};
 use serde_json::Value;
 
 use crate::trace_io::{
@@ -19,10 +21,63 @@ pub struct Run {
     pub label: String,
     pub summary: String,
     pub error: Option<String>,
+    pub authoring: Option<Box<Authoring>>,
     pub inputs: Option<Value>,
     pub run_dir: Option<PathBuf>,
     #[cfg_attr(not(feature = "remote"), allow(dead_code))]
     pub remote_id: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct Authoring {
+    pub source: PathBuf,
+    pub provider: Option<String>,
+    pub revision: Option<PathBuf>,
+    pub roles: String,
+    pub paused_plan: Option<String>,
+}
+
+impl Authoring {
+    fn recorded(root: &SpanRecord, spans: &[SpanRecord], source: &Path) -> Option<Box<Self>> {
+        let attrs = &root.attributes;
+        if attrs.get("run.authoring")?.as_bool() != Some(true) {
+            return None;
+        }
+        let provider = match attrs.get("authoring.provider") {
+            Some(value) => value.as_str(),
+            None => {
+                let mut aliases = spans
+                    .iter()
+                    .filter(|s| matches!(s.name.as_str(), "lazyhand.agent" | "lazyhand.judge"))
+                    .filter_map(|s| s.attributes.get("provider.alias")?.as_str());
+                aliases
+                    .next()
+                    .filter(|first| aliases.all(|alias| alias == *first))
+            }
+        };
+        let roles = attrs
+            .get("authoring.roles")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter_map(|(prompt, alias)| Some(format!("{prompt}={}", alias.as_str()?)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Some(Box::new(Self {
+            source: source.to_path_buf(),
+            provider: provider.map(str::to_owned),
+            revision: attrs
+                .get("authoring.from")
+                .and_then(Value::as_str)
+                .map(PathBuf::from),
+            roles,
+            paused_plan: attrs
+                .get("run.id")
+                .and_then(Value::as_str)
+                .filter(|_| crate::commands::evolve::planning::can_continue(root, spans))
+                .map(str::to_owned),
+        }))
+    }
 }
 
 #[cfg(feature = "remote")]
@@ -37,6 +92,7 @@ pub async fn remote(client: &crate::remote::RemoteClient, workflow: &str) -> Res
             label: format!("{}  {}", record.status, record.id),
             summary: record.id.clone(),
             error: record.error,
+            authoring: None,
             inputs: Some(record.inputs),
             run_dir: None,
             remote_id: Some(record.id),
@@ -137,7 +193,16 @@ impl Catalog {
             {
                 label.push_str(&format!("  [{name}]"));
             }
+            let authoring = Authoring::recorded(root, &spans, &expected_source);
+            if let Some(author) = &authoring {
+                label.push_str(if author.paused_plan.is_some() {
+                    "  · planning paused"
+                } else {
+                    "  · authoring"
+                });
+            }
             runs.push(Run {
+                authoring,
                 label,
                 path,
                 summary: format_trace_summary_line(&spans),

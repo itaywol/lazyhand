@@ -22,8 +22,8 @@ pub use capabilities::{
     CallCounts, CheckRecord, CheckSeverity, SecretHandle, SensitiveValue, TestMockState,
 };
 pub use consent::{
-    PersonalApproval, ProjectConsent, list_personal_approvals, project_access_summary,
-    revoke_personal_approval,
+    ConsentError, PersonalApproval, ProjectConsent, list_personal_approvals,
+    project_access_preview, project_access_summary, revoke_personal_approval,
 };
 pub use engine::{
     ExecutionContext, GrantPersistCallback, RunMode, RunOptions, RunResult, RunStatus, Runtime,

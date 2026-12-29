@@ -1,4 +1,5 @@
 pub(crate) mod install;
+pub(crate) mod planning;
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -31,7 +32,15 @@ const PROMPT_TIMEOUT: Duration = Duration::from_secs(600);
 #[derive(Args, Debug, Clone)]
 pub(crate) struct EvolveArgs {
     /// Task to design or evolve a workflow for.
-    pub(crate) task: String,
+    #[arg(
+        required_unless_present = "continue_plan",
+        conflicts_with = "continue_plan"
+    )]
+    pub(crate) task: Option<String>,
+
+    /// Start a new review using a paused plan and feedback from private project history.
+    #[arg(long, value_name = "RUN_ID")]
+    pub(crate) continue_plan: Option<String>,
 
     /// Existing workflow or draft to revise (path, alias/name, or alias/_drafts/name).
     #[arg(long)]
@@ -48,6 +57,17 @@ pub(crate) struct EvolveArgs {
     /// Per-role model binding as `prompt=alias`. Repeatable.
     #[arg(long = "role", value_name = "PROMPT=ALIAS")]
     pub(crate) role: Vec<String>,
+}
+
+pub(crate) enum Request {
+    Task(String),
+    Continue(String),
+}
+
+pub(crate) enum Outcome {
+    Draft(PathBuf),
+    Paused(String),
+    Stopped,
 }
 
 pub(crate) async fn execute(args: EvolveArgs) -> Result<ExitCode> {
@@ -70,35 +90,42 @@ pub(crate) async fn execute(args: EvolveArgs) -> Result<ExitCode> {
     };
     let channel: Arc<dyn InteractionChannel> = Arc::new(TerminalChannel::default());
     let cancel = spawn_ctrl_c_token();
-    match author(run_args, args.task, existing, channel, None, cancel).await? {
-        Some(path) => {
+    let request = match args.continue_plan {
+        Some(id) => Request::Continue(id),
+        None => Request::Task(args.task.context("missing task")?),
+    };
+    match author(run_args, request, existing, channel, |_| None, cancel).await? {
+        Outcome::Draft(path) => {
             println!("saved draft `{}`", path.display());
             println!("review the draft before promoting it");
-            Ok(ExitCode::SUCCESS)
         }
-        None => {
-            println!("no draft saved");
-            Ok(ExitCode::SUCCESS)
-        }
+        Outcome::Paused(id) => println!(
+            "Planning paused. No draft saved. Continue with `lazyhand evolve --continue-plan {id}` using the same project and revision."
+        ),
+        Outcome::Stopped => println!("no draft saved"),
     }
+    Ok(ExitCode::SUCCESS)
 }
 
 pub(crate) async fn author(
     mut args: RunArgs,
-    task: String,
+    request: Request,
     existing: Option<PathBuf>,
     channel: Arc<dyn InteractionChannel>,
-    sink: Option<Arc<dyn EventSink>>,
+    start_events: impl FnOnce(&WorkflowPackage) -> Option<Arc<dyn EventSink>>,
     cancel: CancellationToken,
-) -> Result<Option<PathBuf>> {
+) -> Result<Outcome> {
     if cancel.is_cancelled() {
-        return Ok(None);
+        return Ok(Outcome::Stopped);
     }
     let project = resolve_project(args.dir.as_deref())?;
     args.dir = Some(project.clone());
     args.no_tui = true;
     let author = match install::configured_author()? {
         Some(dir) => dir,
+        None if matches!(request, Request::Continue(_)) => {
+            bail!("The original author must be installed to continue planning")
+        }
         None => {
             let root = lazyhand_format::personal_workspace_dir()
                 .context("personal workspace directory unavailable")?;
@@ -128,7 +155,7 @@ pub(crate) async fn author(
                 }
             ) || cancel.is_cancelled()
             {
-                return Ok(None);
+                return Ok(Outcome::Stopped);
             }
             install::install_default(args.provider.as_deref())?
         }
@@ -137,12 +164,27 @@ pub(crate) async fn author(
         Utf8Path::from_path(&author).context("authoring workflow path is not UTF-8")?,
     )?;
     let revision = existing.map(|dir| revision_source(&dir)).transpose()?;
-    let session = Arc::new(AuthoringSession::new(
-        project,
-        Arc::clone(&channel),
-        revision,
-    ));
-    run::run_authoring(&args, &pkg, task, channel, sink, cancel, session).await
+    let (task, notes) = match request {
+        Request::Task(task) => (task, None),
+        Request::Continue(id) => {
+            anyhow::ensure!(
+                pkg.manifest.outputs.contains_key("planning_paused"),
+                "This installed author does not support continuing plans. Merge the updated Evolve template into `{author}` or use Retry authoring to start fresh.",
+                author = author.display()
+            );
+            let from = revision.as_ref().map(|(_, path)| path.as_path());
+            let notes = planning::load(&pkg, &project, from, &id)?;
+            let task = notes["original"]
+                .as_str()
+                .context("missing planning task")?
+                .to_owned();
+            (task, Some(notes))
+        }
+    };
+    let mut session = AuthoringSession::new(project, Arc::clone(&channel), revision);
+    session.planning_notes = notes;
+    let sink = start_events(&pkg);
+    run::run_authoring(&args, &pkg, task, channel, sink, cancel, Arc::new(session)).await
 }
 
 fn revision_source(path: &Path) -> Result<(String, PathBuf)> {
@@ -303,11 +345,19 @@ mod tests {
             "review=grok",
         ])
         .unwrap();
-        assert_eq!(parsed.args.task, "triage incoming issues");
+        assert_eq!(parsed.args.task.as_deref(), Some("triage incoming issues"));
         assert_eq!(parsed.args.from.as_deref(), Some("triage"));
         assert_eq!(parsed.args.dir.as_deref(), Some(Path::new("/tmp/project")));
         assert_eq!(parsed.args.provider.as_deref(), Some("ollama"));
         assert_eq!(parsed.args.role, ["evolve=ollama", "review=grok"]);
+    }
+
+    #[test]
+    fn continue_plan_is_an_alternative_to_a_new_task() {
+        let parsed = Wrapper::try_parse_from(["evolve", "--continue-plan", "run1"]).unwrap();
+        assert_eq!(parsed.args.continue_plan.as_deref(), Some("run1"));
+        assert!(Wrapper::try_parse_from(["evolve"]).is_err());
+        assert!(Wrapper::try_parse_from(["evolve", "other", "--continue-plan", "run1"]).is_err());
     }
 
     #[test]

@@ -414,13 +414,20 @@ pub(super) async fn run_authoring(
     sink: Option<Arc<dyn EventSink>>,
     cancel: CancellationToken,
     session: Arc<lazyhand_runtime::AuthoringSession>,
-) -> Result<Option<PathBuf>> {
+) -> Result<super::evolve::Outcome> {
     let mut events = event_run_config(args, sink.is_none())?;
     events.authoring = Some(session);
     events.sinks.extend(sink);
     events.tui = Some(channel);
     let inputs = IndexMap::from([("task".into(), Value::String(task))]);
-    Ok(run_package(args, pkg, inputs, cancel, &events).await?.2)
+    let (result, _, draft) = run_package(args, pkg, inputs, cancel, &events).await?;
+    Ok(match draft {
+        Some(path) => super::evolve::Outcome::Draft(path),
+        None if result.outputs["planning_paused"] == true => {
+            super::evolve::Outcome::Paused(result.run_id)
+        }
+        None => super::evolve::Outcome::Stopped,
+    })
 }
 
 #[cfg(feature = "tui")]
@@ -515,6 +522,7 @@ async fn run_package(
         Arc::clone(&secrets),
     )?;
     let rt = Runtime::new(providers, Arc::clone(&secrets));
+    let (approvals, script_base) = configured_approvals(dir)?;
     let consent = if execution.restricted {
         let effective = rt.resolve_config(pkg, args.no_strict)?;
         if !effective.strict {
@@ -528,15 +536,17 @@ async fn run_package(
             &execution,
             &effective,
             args.provider.as_deref(),
+            lazyhand_policy::approval_override_type(
+                args.approve.as_deref(),
+                approvals.channel.as_ref(),
+            ),
             terminal.clone(),
             &cancel,
         )
-        .await
-        .map_err(anyhow::Error::msg)?
+        .await?
     } else {
         None
     };
-    let (approvals, script_base) = configured_approvals(dir)?;
     let tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let telegram = approvals.telegram.enabled && args.approve.is_none();
     let resolved = resolve_run_approval_channel(
@@ -629,41 +639,55 @@ async fn run_package(
     opts.events_flow = events.flow;
     opts.events_locals = events.locals;
     opts.on_pending_grants = on_pending_grants;
-    opts.redactor = Some(redactor);
-    let result = rt.run(pkg, opts).await;
-    let retained = || {
-        let paths: Vec<_> = session
+    opts.redactor = Some(redactor.clone());
+    let with_drafts = |err: anyhow::Error| {
+        let paths = session
             .as_ref()
             .map(|a| a.written_drafts())
-            .unwrap_or_default();
-        paths
+            .unwrap_or_default()
             .iter()
             .map(|p| p.display().to_string())
             .collect::<Vec<_>>()
-            .join(", ")
-    };
-    let result = match result {
-        Ok(result) => result,
-        Err(err) if !retained().is_empty() => {
-            bail!("{err}; editable drafts kept at {}", retained())
+            .join(", ");
+        if paths.is_empty() {
+            err
+        } else {
+            anyhow::anyhow!("{err:#}; editable drafts kept at {paths}")
         }
-        Err(err) => return Err(err.into()),
     };
+    let mut result = rt.run(pkg, opts).await.map_err(|e| with_drafts(e.into()))?;
     let draft = if let Some(author) = session.as_ref() {
-        match super::evolve::finish(author, &result, args).await {
-            Ok(path) => path,
-            Err(err) if !retained().is_empty() => {
-                bail!("{err:#}; editable drafts kept at {}", retained())
-            }
-            Err(err) => return Err(err),
-        }
+        super::evolve::finish(author, &result, args)
+            .await
+            .map_err(with_drafts)
     } else {
-        if let Err(err) = record_run(pkg, &execution, &result) {
-            eprintln!("could not record run history: {err:#}");
-        }
-        None
+        Ok(None)
     };
-    Ok((result, prompt_grants, draft))
+    if let Err(err) = &draft
+        && result.status != RunStatus::Cancelled
+        && let Some(root) = result
+            .spans
+            .iter_mut()
+            .find(|span| span.parent_span_id.is_none() && span.name == "lazyhand.run")
+    {
+        root.status = lazyhand_telemetry::SpanStatus::Error;
+        root.attributes.insert(
+            "error".into(),
+            Value::String(redactor.redact(&format!("{err:#}"))),
+        );
+    }
+    let history = record_run(pkg, &execution, &result);
+    if session.is_some() && result.outputs["planning_paused"] == true && draft.is_ok() {
+        history.context("Planning stopped but the plan could not be saved to history")?;
+        anyhow::ensure!(
+            result.spans.iter().any(|span| span.parent_span_id.is_none()
+                && super::evolve::planning::can_continue(span, &result.spans)),
+            "Planning stopped, but the recorded plan is incomplete or redacted. Start a fresh authoring run."
+        );
+    } else if let Err(err) = history {
+        eprintln!("could not record run history: {err:#}");
+    }
+    Ok((result, prompt_grants, draft?))
 }
 
 fn interactive_grant_prompt(
@@ -704,6 +728,9 @@ fn assemble_inputs(
 pub(crate) fn provider_error_hint(error: &str) -> Option<&'static str> {
     if error.contains("call cancelled") {
         return None;
+    }
+    if error.contains("restricted runs do not support CLI model provider") {
+        return Some("Use isolated grok_build for your subscription, or Bedrock / the xAI API.");
     }
     if error.contains("no model provider is configured") || error.contains("unknown provider alias")
     {
@@ -832,6 +859,10 @@ mod tests {
 
     #[test]
     fn provider_errors_hint_at_init_or_doctor() {
+        let restricted =
+            provider_error_hint("restricted runs do not support CLI model provider `grok`")
+                .unwrap();
+        assert!(restricted.contains("xAI API") && !restricted.contains("doctor"));
         assert_eq!(
             provider_error_hint(
                 "unknown provider alias `nope`; add [providers.nope] to lazyhand.toml"

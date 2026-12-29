@@ -30,7 +30,9 @@ pub(crate) async fn execute(args: ProvidersArgs) -> Result<ExitCode> {
     }
 }
 
-pub(crate) async fn doctor_report(cwd: Option<&Path>) -> Result<String> {
+pub(crate) async fn doctor_report(
+    cwd: Option<&Path>,
+) -> Result<(String, Vec<lazyhand_providers::DoctorEntry>)> {
     let (cfg, loaded_paths) =
         UserConfig::load_with_defaults(cwd).map_err(|e| anyhow::anyhow!(e))?;
 
@@ -45,8 +47,16 @@ pub(crate) async fn doctor_report(cwd: Option<&Path>) -> Result<String> {
 
     let secrets = host_secrets()?;
     let entries = run_providers_doctor(&cfg, secrets.as_ref()).await;
-    for entry in entries {
-        let status = if entry.ok {
+    for entry in &entries {
+        let status = if entry.kind.user_global_only() {
+            if entry.ok && cfg.providers[&entry.alias].role_arn.is_some() {
+                "SOURCE AUTH OK · role and inference untested"
+            } else if entry.ok {
+                "AUTH OK · inference untested"
+            } else {
+                "SETUP REQUIRED"
+            }
+        } else if entry.ok {
             "OK"
         } else if entry.reachable {
             "FAILED"
@@ -57,6 +67,11 @@ pub(crate) async fn doctor_report(cwd: Option<&Path>) -> Result<String> {
             "\n[{}] ({:?}) — {}\n",
             entry.alias, entry.kind, status
         ));
+        if entry.kind == lazyhand_providers::ProviderKind::GrokCli && entry.ok {
+            out.push_str(
+                "  Legacy CLI login only. For Evolve use isolated grok_build or an API provider.\n",
+            );
+        }
         if let Some(url) = &entry.base_url {
             out.push_str(&format!("  base_url: {url}\n"));
         }
@@ -92,12 +107,13 @@ pub(crate) async fn doctor_report(cwd: Option<&Path>) -> Result<String> {
             out.push('\n');
         }
     }
-    Ok(out)
+    Ok((out, entries))
 }
 
 async fn doctor() -> Result<ExitCode> {
     let cwd = std::env::current_dir().ok();
-    print!("{}", doctor_report(cwd.as_deref()).await?);
+    let (report, _) = doctor_report(cwd.as_deref()).await?;
+    print!("{report}");
     Ok(ExitCode::SUCCESS)
 }
 

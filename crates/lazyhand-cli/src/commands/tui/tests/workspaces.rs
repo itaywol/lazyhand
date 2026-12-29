@@ -137,7 +137,7 @@ async fn duplicate_local_names_keep_selection_runs_and_history_across_empty_grou
         screen.contains("empty") && screen.contains("local") && screen.contains("one / demo"),
         "{screen}"
     );
-    assert_eq!(app.item_count(), 2);
+    assert_eq!(app.browse_count(), 3);
     for (idx, name) in ["one", "two"].into_iter().enumerate() {
         let dir = &paths[if idx == 0 { 0 } else { 2 }];
         app.launch_dir = dir.clone();
@@ -163,6 +163,11 @@ async fn duplicate_local_names_keep_selection_runs_and_history_across_empty_grou
                 .starts_with(tmp.path().join(name).canonicalize().unwrap())
         );
         press(&mut app, Down);
+        if idx == 0 {
+            assert_eq!(app.catalog().alias, "empty");
+            assert!(app.pkg.is_none());
+            press(&mut app, Down);
+        }
     }
     press(&mut app, Char('h'));
     until(&mut app, |app| app.picker().is_some()).await;
@@ -173,6 +178,7 @@ async fn duplicate_local_names_keep_selection_runs_and_history_across_empty_grou
     press(&mut app, Esc);
     press(&mut app, Char('w'));
     assert!(render(&mut app, 72, 30).contains("two / demo"));
+    press(&mut app, Down);
     press(&mut app, Down);
     press(&mut app, Enter);
     assert_eq!(app.catalog().alias, "two");
@@ -214,8 +220,11 @@ fn no_workspaces_or_workflows_have_no_synthetic_entries() {
             screen.contains("Workspaces") && !screen.contains("root"),
             "{screen}"
         );
-        assert_eq!(app.item_count(), 0);
-        assert!(screen.contains("evolve / Ctrl+P to create"), "{screen}");
+        assert!(app.catalogs.iter().all(|c| c.items.is_empty()));
+        assert_eq!(app.browse_count(), 1);
+        assert!(app.pkg.is_none());
+        assert!(app.catalog().selected().is_err());
+        assert!(screen.contains("No workflows"), "{screen}");
     }
 }
 
@@ -293,6 +302,14 @@ async fn daemon_clients_isolate_approvals_and_history_with_the_same_workflow_id(
     press(&mut app, Down);
     assert!(enabled(&app, 'd') && enabled(&app, 'n'));
     press(&mut app, Down);
+    assert_eq!(app.catalog().alias, "down");
+    assert_eq!(app.catalog().offline(), Some("unreachable"));
+    assert!(
+        !['e', 'x', 'i', 'd', 'n']
+            .into_iter()
+            .any(|key| enabled(&app, key))
+    );
+    press(&mut app, Down);
     assert_eq!(app.catalog().alias, "a");
     assert!(
         !['e', 'x', 'i', 'd', 'n']
@@ -318,4 +335,362 @@ async fn daemon_clients_isolate_approvals_and_history_with_the_same_workflow_id(
     assert!(first.runs().await.unwrap().is_empty());
     a.shutdown().await.unwrap();
     b.shutdown().await.unwrap();
+}
+
+#[test]
+fn sidebar_distinguishes_folder_from_source_shows_paths_and_widens_on_wide_screens() {
+    let tmp = tempfile::tempdir().unwrap();
+    let launch = tmp.path().join("itay");
+    let source = tmp
+        .path()
+        .join("very-long-org-directory/sources/personal-workflows");
+    fs::create_dir_all(&launch).unwrap();
+    fs::create_dir_all(source.join("workflows/review")).unwrap();
+    fs::create_dir_all(source.join("_drafts/draft-demo")).unwrap();
+    fs::write(
+        source.join("lazyhand.toml"),
+        "[workspace]\nworkflows = ['workflows/*']\n",
+    )
+    .unwrap();
+    for (dir, name) in [
+        (source.join("workflows/review"), "review"),
+        (source.join("_drafts/draft-demo"), "draft-demo"),
+    ] {
+        fs::write(
+            dir.join("manifest.yaml"),
+            format!("schema: lazyhand/1\nname: {name}\nversion: 1.0.0\n"),
+        )
+        .unwrap();
+        fs::write(dir.join("workflow.lua"), "function workflow.main() end\n").unwrap();
+    }
+
+    let mut folder = Catalog::discover(&launch).unwrap();
+    folder.alias = "itay".into();
+    let mut personal = Catalog::registered(&source).unwrap();
+    personal.alias = "personal".into();
+    let full_source_loc = personal.location();
+    let mut app = App::from_catalogs(vec![folder, personal], None);
+
+    let view = layout::View::default();
+    let narrow_sidebar = 110 - view.content_width(110, true, false);
+    let wide_sidebar = 160 - view.content_width(160, true, false);
+    assert!(wide_sidebar > narrow_sidebar && narrow_sidebar >= 24);
+    assert_eq!(view.content_width(100, true, false), 100);
+
+    let narrow = render(&mut app, 110, 30);
+    assert!(narrow.contains("○ itay folder"), "{narrow}");
+    assert!(narrow.contains("● personal local"), "{narrow}");
+    assert!(narrow.contains("personal-workflows"), "{narrow}");
+    assert!(narrow.contains('…'), "{narrow}");
+    assert!(narrow.contains("◇ draft-demo"), "{narrow}");
+
+    let short_height = render(&mut app, 120, 10);
+    assert!(
+        short_height.contains("● personal local") && short_height.contains("review"),
+        "{short_height}"
+    );
+
+    press(&mut app, Char('w'));
+    let picker = render(&mut app, 56, 24);
+    let flattened: String = picker
+        .lines()
+        .map(|line| line.trim().trim_matches('│').trim())
+        .collect::<Vec<_>>()
+        .join("");
+    assert!(
+        flattened.contains(&full_source_loc),
+        "expected full path `{full_source_loc}` in small-screen picker:\n{picker}"
+    );
+    assert!(picker.contains("◇ draft-demo  ·  draft"), "{picker}");
+    press(&mut app, Down);
+    press(&mut app, Enter);
+    assert_eq!(app.catalog().selected().unwrap().name, "draft-demo");
+}
+
+#[cfg(feature = "remote")]
+#[test]
+fn remote_catalog_shows_sanitized_origin_only_in_sidebar_and_picker() {
+    let url: url::Url =
+        "https://alice:super-secret@daemon.example.com:8443/v1/base?token=leak#frag"
+            .parse()
+            .unwrap();
+    let mut remote = Catalog::remote_at(
+        &url,
+        vec![catalog::RemoteMeta {
+            id: "ops/deploy".into(),
+            name: "deploy".into(),
+            description: None,
+            quarantined: false,
+            load_error: None,
+            inputs: Default::default(),
+        }],
+    );
+    remote.alias = "prod".into();
+    assert_eq!(remote.location(), "https://daemon.example.com:8443");
+
+    let mut app = App::from_catalogs(vec![remote], None);
+    let sidebar = render(&mut app, 160, 24);
+    assert!(sidebar.contains("☁ prod remote"), "{sidebar}");
+    assert!(
+        sidebar.contains("https://daemon.example.com:8443"),
+        "{sidebar}"
+    );
+    for secret in ["alice", "super-secret", "/v1/base", "token=leak", "#frag"] {
+        assert!(!sidebar.contains(secret), "{sidebar}");
+    }
+
+    press(&mut app, Char('w'));
+    let picker = render(&mut app, 56, 24);
+    assert!(
+        picker.contains("https://daemon.example.com:8443"),
+        "{picker}"
+    );
+    for secret in ["alice", "super-secret", "/v1/base", "token=leak", "#frag"] {
+        assert!(!picker.contains(secret), "{picker}");
+    }
+}
+
+#[test]
+fn empty_navigation_wraps_in_both_directions_without_synthetic_workflows() {
+    let tmp = tempfile::tempdir().unwrap();
+    let empty = tmp.path().join("empty");
+    let workspace = tmp.path().join("team");
+    fs::create_dir(&empty).unwrap();
+    fs::create_dir(&workspace).unwrap();
+    fs::write(
+        workspace.join("lazyhand.toml"),
+        "[workspace]\nworkflows = ['workflows/*']\n",
+    )
+    .unwrap();
+    let missing = Catalog::unavailable("missing".into(), tmp.path().join("missing"));
+    let mut app = App::from_catalogs(
+        vec![
+            Catalog::discover(&empty).unwrap(),
+            Catalog::registered(&workspace).unwrap(),
+            missing,
+        ],
+        None,
+    );
+    assert_eq!(app.browse_count(), 3);
+    for (key, expected) in [
+        (Down, ["team", "missing", "empty"]),
+        (Up, ["missing", "team", "empty"]),
+    ] {
+        for alias in expected {
+            press(&mut app, key);
+            assert_eq!(app.catalog().alias, alias);
+            assert!(app.catalog().items.is_empty() && app.pkg.is_none());
+        }
+    }
+    press(&mut app, Left);
+    press(&mut app, Down);
+    assert!(app.collapsed[0]);
+    press(&mut app, Up);
+    assert!(!app.collapsed[0]);
+}
+
+#[test]
+fn empty_launch_folder_keeps_focus_and_target_across_ticks_and_reload() {
+    let tmp = tempfile::tempdir().unwrap();
+    let launch = tmp.path().join("launch");
+    let source = tmp.path().join("personal");
+    let target = tmp.path().join("target-project");
+    fs::create_dir(&launch).unwrap();
+    fs::create_dir(&target).unwrap();
+    standalone(&source, "review");
+    let mut app = App::from_catalogs(
+        vec![
+            Catalog::discover(&launch).unwrap(),
+            Catalog::discover(&source).unwrap(),
+        ],
+        None,
+    );
+    assert_eq!(app.browse_count(), 2);
+    assert_eq!(app.catalog().alias, "personal");
+    app.run_dir = target.canonicalize().unwrap();
+    app.run_dir_explicit = true;
+    app.sync_run_target();
+    for key in [Down, Up] {
+        press(&mut app, key);
+        app.tick();
+        assert_eq!(app.catalog().alias, "launch");
+        app.reload().unwrap();
+        app.tick();
+        assert_eq!(app.catalog().alias, "launch");
+        assert!(app.pkg.is_none());
+        assert_eq!(app.run_dir, target.canonicalize().unwrap());
+        press(&mut app, key);
+        assert_eq!(app.catalog().alias, "personal");
+        assert!(app.pkg.is_some() && app.run_dir_explicit);
+        assert_eq!(
+            app.inputs.run_dir_text(),
+            target.canonicalize().unwrap().to_str()
+        );
+    }
+}
+
+#[test]
+fn workspace_picker_from_empty_works_in_narrow_terminal_for_empty_and_populated_targets() {
+    let tmp = tempfile::tempdir().unwrap();
+    let launch = tmp.path().join("launch-folder");
+    let missing_path = tmp.path().join("gone-workspace");
+    let source = tmp.path().join("personal-workflows");
+    fs::create_dir_all(&launch).unwrap();
+    standalone(&source, "personal");
+
+    let mut folder = Catalog::discover(&launch).unwrap();
+    folder.alias = "launch".into();
+    let folder_loc = folder.location();
+    let missing = Catalog::unavailable("missing".into(), missing_path);
+    let missing_loc = missing.location();
+    let mut personal = Catalog::discover(&source).unwrap();
+    personal.alias = "personal".into();
+    let personal_loc = personal.location();
+
+    let mut app = App::from_catalogs(vec![folder, missing, personal], None);
+    assert_eq!(app.catalog().alias, "personal");
+
+    press(&mut app, Down);
+    assert_eq!(app.catalog().alias, "launch");
+    assert!(app.pkg.is_none());
+
+    press(&mut app, Char('w'));
+    assert_eq!(app.picker().map(|picker| picker.choice), Some(0));
+    let picker = render(&mut app, 56, 24);
+    let flattened: String = picker
+        .lines()
+        .map(|line| line.trim().trim_matches('│').trim())
+        .collect::<Vec<_>>()
+        .join("");
+    for expected in [
+        "launch / no workflows",
+        "missing / unavailable",
+        "personal / demo",
+        folder_loc.as_str(),
+        missing_loc.as_str(),
+        personal_loc.as_str(),
+    ] {
+        assert!(
+            flattened.contains(expected),
+            "missing `{expected}`:\n{picker}"
+        );
+    }
+
+    for (choice, alias) in ["missing", "personal", "launch"].into_iter().enumerate() {
+        if choice > 0 {
+            press(&mut app, Char('w'));
+        }
+        assert_eq!(app.picker().unwrap().choice, choice);
+        press(&mut app, Down);
+        press(&mut app, Enter);
+        assert!(app.picker().is_none() && app.notice.is_empty());
+        assert_eq!(app.catalog().alias, alias);
+        assert_eq!(app.pkg.is_some(), alias == "personal");
+    }
+
+    #[cfg(feature = "remote")]
+    {
+        let url: url::Url =
+            "https://alice:super-secret@daemon.example.com:8443/v1/base?token=leak#frag"
+                .parse()
+                .unwrap();
+        let mut empty_remote = Catalog::remote_at(&url, Vec::new());
+        empty_remote.alias = "prod".into();
+        let mut empty_local = Catalog::discover(&launch).unwrap();
+        empty_local.alias = "launch".into();
+        let mut remote_app = App::from_catalogs(vec![empty_local, empty_remote], None);
+        press(&mut remote_app, Char('w'));
+        let picker = render(&mut remote_app, 56, 24);
+        assert!(picker.contains("prod / connecting"), "{picker}");
+        assert!(
+            picker.contains("https://daemon.example.com:8443"),
+            "{picker}"
+        );
+        for secret in ["alice", "super-secret", "/v1/base", "token=leak", "#frag"] {
+            assert!(!picker.contains(secret), "{picker}");
+        }
+        press(&mut remote_app, Down);
+        press(&mut remote_app, Enter);
+        assert_eq!(remote_app.catalog().alias, "prod");
+        assert!(remote_app.catalog().is_remote());
+        assert!(remote_app.catalog().items.is_empty());
+    }
+}
+
+#[cfg(all(feature = "remote", feature = "daemon"))]
+#[tokio::test]
+async fn remote_startup_selects_first_workflow_and_empty_selection_persists_across_poll() {
+    use lazyhand_daemon::DaemonOptions;
+    use lazyhand_secrets::MapSecretProvider;
+    use std::sync::Arc;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let daemon_dir = tmp.path().join("daemon");
+    let workflow = daemon_dir.join("workflows/demo");
+    fs::create_dir_all(&workflow).unwrap();
+    fs::write(
+        workflow.join("manifest.yaml"),
+        "schema: lazyhand/1\nname: demo\nversion: 1.0.0\n",
+    )
+    .unwrap();
+    fs::write(
+        workflow.join("workflow.lua"),
+        "function workflow.main() return {} end\n",
+    )
+    .unwrap();
+    let config = daemon_dir.join("lazyhand.toml");
+    fs::write(
+        &config,
+        "[daemon]\nstate_dir = 'state'\nroots = [{ id = 'shared', path = 'workflows' }]\n",
+    )
+    .unwrap();
+    let running = lazyhand_daemon::serve(DaemonOptions {
+        config: Some(config),
+        bind: Some("127.0.0.1:0".into()),
+        secrets: Arc::new(MapSecretProvider::new()),
+        authenticators: vec![],
+    })
+    .await
+    .unwrap();
+
+    let mut down = Catalog::watch("http://127.0.0.1:0".parse().unwrap(), None, false, || {
+        Ok(Arc::new(MapSecretProvider::new()))
+    });
+    down.alias = "down".into();
+    let mut live = Catalog::watch(
+        format!("http://{}", running.addr()).parse().unwrap(),
+        None,
+        false,
+        || Ok(Arc::new(MapSecretProvider::new())),
+    );
+    live.alias = "live".into();
+
+    let mut app = App::from_catalogs(vec![down, live], None);
+    assert_eq!(app.browse_count(), 2);
+    until(&mut app, |app| {
+        app.catalog().alias == "live" && !app.catalog().items.is_empty()
+    })
+    .await;
+    assert_eq!(app.catalog().selected().unwrap().name, "shared/demo");
+
+    press(&mut app, Down);
+    assert_eq!(app.catalog().alias, "down");
+    until(&mut app, |app| app.catalogs[0].offline().is_some()).await;
+    for _ in 0..5 {
+        app.tick();
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(app.catalog().alias, "down");
+    assert!(app.catalog().items.is_empty());
+    assert!(app.pkg.is_none());
+
+    press(&mut app, Char('w'));
+    let picker = render(&mut app, 56, 24);
+    assert!(picker.contains("down / offline: unreachable"), "{picker}");
+    assert!(picker.contains("live / shared/demo"), "{picker}");
+    press(&mut app, Down);
+    press(&mut app, Enter);
+    assert_eq!(app.catalog().alias, "live");
+
+    running.shutdown().await.unwrap();
 }

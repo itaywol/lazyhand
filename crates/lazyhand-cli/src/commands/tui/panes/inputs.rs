@@ -28,22 +28,28 @@ pub(in super::super) struct Inputs {
     field: Option<usize>,
     schema: InputSchema,
     scroll: Viewport,
+    preview_scroll: Viewport,
     run_in: Option<Editor>,
-    preview: String,
+    preview: Vec<(&'static str, String)>,
 }
 
 impl Inputs {
     pub fn new(pkg: &WorkflowPackage) -> Self {
-        Self::local(pkg, None, String::new())
+        Self::local(pkg, None, Vec::new())
     }
 
-    pub fn local(pkg: &WorkflowPackage, run_in: Option<String>, preview: String) -> Self {
+    pub fn local(
+        pkg: &WorkflowPackage,
+        run_in: Option<String>,
+        preview: Vec<(&'static str, String)>,
+    ) -> Self {
         let mut inputs = Self {
             fields: IndexMap::new(),
             meta: IndexMap::new(),
             field: None,
             schema: InputSchema::from_package(pkg),
             scroll: Viewport::default(),
+            preview_scroll: Viewport::default(),
             run_in: run_in.map(|value| {
                 let mut editor = Editor::default();
                 editor.replace(&value);
@@ -114,6 +120,10 @@ impl Inputs {
         self.run_in.is_some() || !self.fields.is_empty()
     }
 
+    pub fn has_preview(&self) -> bool {
+        !self.preview.is_empty()
+    }
+
     pub fn run_dir_text(&self) -> Option<&str> {
         self.run_in.as_ref().map(Editor::as_str)
     }
@@ -143,25 +153,34 @@ impl Inputs {
                 .map(|line| Paragraph::new(line.clone()).wrap(wrap).line_count(inner))
                 .sum::<usize>();
         }
-        if !self.preview.is_empty() {
-            rows += self.preview.lines().count().min(6);
-        }
-        let rows = rows
-            .saturating_add(usize::from(self.editing()))
-            .clamp(1, 12);
-        rows as u16 + 2
+        rows.clamp(1, 12) as u16 + 2
     }
 
     pub fn pages(&mut self, delta: i16) {
-        self.scroll.pages(delta);
+        if self.has_preview() {
+            self.preview_scroll.pages(delta);
+        } else {
+            self.scroll.pages(delta);
+        }
+    }
+
+    pub fn scrollable(&self) -> bool {
+        if self.has_preview() {
+            self.preview_scroll.scrollable()
+        } else {
+            self.scroll.scrollable()
+        }
     }
 
     pub fn focus(&mut self) {
         self.field = self.has_fields().then_some(0);
+        self.scroll.follow();
+        self.preview_scroll = Viewport::default();
     }
 
     pub fn blur(&mut self) {
         self.field = None;
+        self.preview_scroll = Viewport::default();
     }
 
     pub fn editing(&self) -> bool {
@@ -195,6 +214,8 @@ impl Inputs {
             .fields
             .get_index_of(name)
             .or_else(|| self.has_fields().then_some(0));
+        self.scroll.follow();
+        self.preview_scroll = Viewport::default();
         Ok(())
     }
 
@@ -252,17 +273,21 @@ impl Inputs {
             }
             rows.extend(self.field_lines(index, "Run in", run_in));
         }
-        if !self.preview.is_empty() {
-            rows.push(Line::from("Access and models").fg(MUTED));
-            for line in self.preview.lines().take(6) {
-                rows.push(Line::from(line.to_string()).fg(MUTED));
-            }
-        }
-        if self.editing() {
-            rows.push(Line::from("Enter newline · Ctrl+S / Ctrl+Enter submit").fg(MUTED));
-        }
         self.scroll
             .draw(frame, area, panel("Input", ACCENT), rows, focus);
+    }
+
+    pub fn draw_preview(&mut self, frame: &mut Frame, area: Rect) {
+        if !self.has_preview() || area.width == 0 || area.height == 0 {
+            return;
+        }
+        let rows = self
+            .preview
+            .iter()
+            .map(|(label, value)| access_field(label, value.clone(), area.width < 56))
+            .collect();
+        self.preview_scroll
+            .draw(frame, area, panel("Access and models", BORDER), rows, 0);
     }
 
     fn field_lines(&self, index: usize, name: &str, value: &Editor) -> Vec<Line<'static>> {
@@ -302,7 +327,38 @@ impl Inputs {
 #[cfg(test)]
 mod tests {
     use super::Inputs;
+    use camino::Utf8Path;
+    use lazyhand_format::WorkflowPackage;
+    use ratatui::{Frame, Terminal, backend::TestBackend, layout::Rect};
     use serde_json::json;
+
+    fn sample_pkg(dir: &std::path::Path) -> WorkflowPackage {
+        std::fs::write(
+            dir.join("manifest.yaml"),
+            "schema: lazyhand/1\nname: demo\nversion: 1.0.0\ninputs:\n  note: { type: string, description: 'short note' }\n  pin: { type: string, sensitive: true }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("workflow.lua"),
+            "function workflow.main() return {} end\n",
+        )
+        .unwrap();
+        WorkflowPackage::load(Utf8Path::from_path(dir).unwrap()).unwrap()
+    }
+
+    fn render_panel(width: u16, height: u16, draw: impl FnOnce(&mut Frame<'_>, Rect)) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let area = Rect::new(0, 0, width, height);
+        terminal.draw(|frame| draw(frame, area)).unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .chunks(width.into())
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
 
     #[test]
     fn remote_schema_shows_defaults_and_masks_sensitive_fields() {
@@ -345,5 +401,97 @@ mod tests {
         );
         let values = form.values().unwrap();
         assert!(values.is_empty(), "{values:?}");
+    }
+
+    #[test]
+    fn preview_stays_out_of_input_rows_and_preserves_urls_and_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = sample_pkg(tmp.path());
+        let preview = vec![
+            ("Source", "/work/wf/demo".into()),
+            (
+                "Default model",
+                "grok · grok-4 · secret: XAI_API_KEY".into(),
+            ),
+            ("HTTP hosts", "https://api.example.com:8443/v1".into()),
+            ("MCP tools", "github: list_issues".into()),
+        ];
+        let mut form = Inputs::local(&pkg, Some("/work/project".into()), preview);
+        let mut plain = Inputs::local(&pkg, Some("/work/project".into()), Vec::new());
+        assert!(form.has_preview());
+        assert!(!plain.has_preview());
+
+        form.focus();
+        plain.focus();
+        assert_eq!(form.desired_height(70), plain.desired_height(70));
+
+        form.advance(true);
+        form.editor().unwrap().insert("1234");
+        let input = render_panel(70, 6, |frame, area| form.draw(frame, area));
+        assert!(
+            input.contains("note") && input.contains("short note"),
+            "{input}"
+        );
+        assert!(input.contains("••••") && !input.contains("1234"), "{input}");
+        assert!(
+            input.contains("Run in") && input.contains("/work/project"),
+            "{input}"
+        );
+        assert!(
+            !input.contains("Access and models")
+                && !input.contains("XAI_API_KEY")
+                && !input.contains("Enter newline"),
+            "{input}"
+        );
+
+        let access = render_panel(70, 8, |frame, area| form.draw_preview(frame, area));
+        assert!(access.contains("Access and models"), "{access}");
+        assert!(
+            access.contains("Source") && access.contains("/work/wf/demo"),
+            "{access}"
+        );
+        assert!(
+            access.contains("https://api.example.com:8443/v1"),
+            "{access}"
+        );
+        assert!(access.contains("github: list_issues"), "{access}");
+        assert!(access.contains("XAI_API_KEY"), "{access}");
+    }
+
+    #[test]
+    fn pages_scroll_input_without_preview_and_editing_follows_cursor() {
+        let mut form = Inputs::from_schema(
+            &serde_json::from_value(json!({
+                "type": "object",
+                "properties": {
+                    "f0": { "type": "string" },
+                    "f1": { "type": "string" },
+                    "f2": { "type": "string" },
+                    "f3": { "type": "string" },
+                    "f4": { "type": "string" },
+                    "f5": { "type": "string" },
+                    "f6": { "type": "string" },
+                    "f7": { "type": "string" }
+                }
+            }))
+            .unwrap(),
+        );
+        assert!(!form.has_preview());
+        form.focus();
+
+        let first = render_panel(40, 5, |frame, area| form.draw(frame, area));
+        assert!(form.scrollable());
+        assert!(first.contains("f0"), "{first}");
+
+        form.pages(2);
+        let paged = render_panel(40, 5, |frame, area| form.draw(frame, area));
+        assert!(!paged.contains("f0") && paged.contains("f4"), "{paged}");
+
+        form.editor().unwrap().insert("hi");
+        let followed = render_panel(40, 5, |frame, area| form.draw(frame, area));
+        assert!(
+            followed.contains("f0") && followed.contains("hi▏"),
+            "{followed}"
+        );
     }
 }

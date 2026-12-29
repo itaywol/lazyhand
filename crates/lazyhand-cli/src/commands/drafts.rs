@@ -36,7 +36,7 @@ pub(crate) fn review_named(ws: &Workspace, name: &str) -> Result<Review> {
     review_items(name, &drafts, &roots)
 }
 
-pub(crate) fn review_snapshot(drafts: &[Draft], draft_roots: &[PathBuf]) -> Result<Review> {
+pub(super) fn review_snapshot(drafts: &[Draft], draft_roots: &[PathBuf]) -> Result<Review> {
     if drafts.len() != draft_roots.len() {
         bail!("promotion snapshot count mismatch");
     }
@@ -286,7 +286,9 @@ mod tests {
         let draft = ws.draft_dir("demo");
         package(&draft, "fs.read", "return {}");
         fs::write(draft.join("notes.txt"), "nope\n").unwrap();
-        let err = review_named(&ws, "demo").unwrap_err();
+        let err = review_named(&ws, "demo")
+            .err()
+            .expect("unexpected file accepted");
         assert!(err.to_string().contains("notes.txt"), "{err}");
     }
 

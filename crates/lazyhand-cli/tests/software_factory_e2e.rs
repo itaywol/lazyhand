@@ -329,6 +329,25 @@ impl Respond for FactoryStub {
             user: user.clone(),
         });
 
+        if system.contains("Explore the user's goal before writing a plan") {
+            let lookups = if user.contains("github.search_repositories") {
+                json!([{"server":"github","tool":"search_repositories","arguments":"{\"query\":\"org:fixture\"}"}])
+            } else {
+                json!([])
+            };
+            return json_stop_response(
+                &model,
+                json!({
+                    "recommendation": "Start with a ticket or idea and implement through QA.",
+                    "alternative": "Generate a specification only.",
+                    "question": "Should the reviewer run the tests?",
+                    "integrations": "Consider GitHub for repository scope and Linear for ticket intake.",
+                    "inspect_project": user.contains("portable multi-role software factory"),
+                    "lookups": lookups
+                }),
+            );
+        }
+
         if system.contains("Draft a structured workflow plan before any files are written") {
             let revised = user.contains("Add bounded QA retries and explicit publish opt-in");
             let plan = if revised {
@@ -677,10 +696,12 @@ max_output_tokens = 4096
                     "What should this workflow do",
                     "Developer edits ./src, reviewer verifies, bounded QA retries, opt-in publish",
                 ),
+                ("Share a directory map", "y"),
                 (
                     "[lazyhand plan] [a]ccept / [e]dit / [s]ave / [d]eny [reason]:",
                     "d Add bounded QA retries and explicit publish opt-in",
                 ),
+                ("Use your feedback for another model turn?", "revise"),
                 (
                     "[lazyhand plan] [a]ccept / [e]dit / [s]ave / [d]eny [reason]:",
                     "a",
@@ -703,6 +724,47 @@ max_output_tokens = 4096
     );
     assert!(env.data.join("workflows/evolve/manifest.yaml").is_file());
     assert!(env.data.join("workflows/evolve/workflow.lua").is_file());
+    assert_eq!(count_jsonl_files(&env.state.join("history/runs")), 1);
+    env.cmd()
+        .current_dir(&project_a)
+        .args(["trace", "last"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("workflow=evolve"))
+        .stdout(predicate::str::contains("provider=author"));
+    let author_graph = env
+        .cmd()
+        .current_dir(&project_a)
+        .args([
+            "graph",
+            "personal/evolve",
+            "--from-trace",
+            "last",
+            "--view",
+            "steps",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let author_graph: Value = serde_json::from_slice(&author_graph).unwrap();
+    let nodes = author_graph["nodes"].as_array().unwrap();
+    for step in [
+        "plan_workflow",
+        "draft_workflow",
+        "validate_drafts",
+        "review_drafts",
+    ] {
+        let matches: Vec<_> = nodes.iter().filter(|n| n["meta"]["id"] == step).collect();
+        assert_eq!(matches.len(), 1, "{step}: {nodes:?}");
+        assert_eq!(matches[0]["status"], "ok", "{step}: {nodes:?}");
+        assert_ne!(
+            matches[0]["meta"]["runtime"], true,
+            "missing static helper step {step}"
+        );
+    }
+    assert!(!nodes.iter().any(|n| n["meta"]["id"] == "route_task"));
 
     let draft_dir = env.data.join("_drafts/software-factory");
     for rel in [
@@ -732,6 +794,13 @@ max_output_tokens = 4096
         .filter(|c| c.system.contains("Draft a structured workflow plan"))
         .collect();
     assert_eq!(brainstorm_calls.len(), 2);
+    assert!(brainstorm_calls[0].user.contains("app.txt"));
+    assert!(!brainstorm_calls[0].user.contains("initial-project-a"));
+    assert!(
+        brainstorm_calls[0]
+            .user
+            .contains("Should the reviewer run the tests?")
+    );
     assert!(
         brainstorm_calls[1]
             .user
@@ -860,7 +929,7 @@ max_output_tokens = 4096
         "factory-feature"
     );
     assert_eq!(fixture_git(&project_a, &["rev-parse", "main"]), base);
-    assert!(count_jsonl_files(&env.state.join("history/runs")) >= 1);
+    assert_eq!(count_jsonl_files(&env.state.join("history/runs")), 2);
 
     env.cmd()
         .current_dir(&project_a)
@@ -921,7 +990,7 @@ max_output_tokens = 4096
         "BANNER: add-banner-a\nbody\n"
     );
     assert!(!project_b.join(".lazyhand").exists());
-    assert!(count_jsonl_files(&env.state.join("history/runs")) >= 2);
+    assert_eq!(count_jsonl_files(&env.state.join("history/runs")), 3);
 
     env.cmd()
         .current_dir(&project_b)

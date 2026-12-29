@@ -75,7 +75,7 @@ impl Navigation {
     }
 
     pub fn page(&mut self, delta: i16) {
-        let height = self.viewport.y.saturating_sub(2).max(1);
+        let height = self.viewport.y.max(1);
         self.pan(
             0,
             delta.saturating_mul(height.min(i16::MAX as usize) as i16),
@@ -99,6 +99,7 @@ impl Navigation {
         let resized = self.viewport.x != size.x || self.viewport.y != size.y;
         self.viewport = size;
         self.positions = scene.cards.iter().map(|c| c.center).collect();
+        self.selected = self.selected.min(self.positions.len().saturating_sub(1));
         if self.following {
             self.selected = scene
                 .cards
@@ -108,9 +109,11 @@ impl Navigation {
                     use NodeStatus::*;
                     match (c.node.status, c.node.node.kind) {
                         (_, NodeKind::Entry | NodeKind::Exit) => (0, 0),
-                        (WaitingInput | WaitingApproval, _) => (5, 0),
-                        (Running, _) => (4, 0),
-                        (Error, _) => (3, 0),
+                        (WaitingInput | WaitingApproval, _) => {
+                            (5, c.node.started_at_ms.unwrap_or_default())
+                        }
+                        (Running, _) => (4, c.node.started_at_ms.unwrap_or_default()),
+                        (Error, _) => (3, c.node.started_at_ms.unwrap_or_default()),
                         (Ok, _) => (2, c.node.started_at_ms.unwrap_or_default()),
                         _ => (1, u64::MAX - c.center.y as u64),
                     }

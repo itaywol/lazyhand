@@ -155,6 +155,21 @@ impl Catalog {
         false
     }
 
+    pub(super) fn is_folder(&self) -> bool {
+        !self.is_remote() && self.workspace.is_none() && self.items.is_empty() && !self.unavailable
+    }
+
+    pub(super) fn location(&self) -> String {
+        #[cfg(feature = "remote")]
+        if let Some(remote) = &self.remote {
+            return remote.origin.clone();
+        }
+        if self.root.as_os_str().is_empty() {
+            return String::new();
+        }
+        super::project::display_path(&self.root)
+    }
+
     pub fn offline(&self) -> Option<&'static str> {
         #[cfg(feature = "remote")]
         return self.remote.as_ref()?.error;

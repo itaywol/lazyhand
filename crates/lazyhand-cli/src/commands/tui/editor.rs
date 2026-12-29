@@ -23,6 +23,10 @@ impl Editor {
         &self.text
     }
 
+    pub fn before_cursor(&self) -> &str {
+        &self.text[..self.cursor]
+    }
+
     pub fn insert(&mut self, text: &str) {
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         self.text.insert_str(self.cursor, &text);
@@ -107,6 +111,6 @@ impl Editor {
     }
 
     pub fn cursor_row(&self) -> usize {
-        self.text[..self.cursor].matches('\n').count()
+        self.before_cursor().matches('\n').count()
     }
 }

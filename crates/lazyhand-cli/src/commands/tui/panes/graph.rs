@@ -13,7 +13,6 @@ use super::super::theme::*;
 use super::Viewport;
 
 pub(in super::super) struct GraphPane {
-    graph: Option<Graph>,
     projector: Option<GraphProjector>,
     view: GraphView,
     collapsed: bool,
@@ -27,7 +26,6 @@ pub(in super::super) struct GraphPane {
 impl Default for GraphPane {
     fn default() -> Self {
         Self {
-            graph: None,
             projector: None,
             view: GraphView::Steps,
             collapsed: false,
@@ -41,9 +39,16 @@ impl Default for GraphPane {
 }
 
 impl GraphPane {
+    pub fn loaded(&self) -> bool {
+        self.projector.is_some()
+    }
+
     pub fn reset(&mut self, graph: Option<Graph>) {
-        self.graph = graph;
-        self.projector = self.graph.clone().map(GraphProjector::new);
+        self.projector = graph.map(GraphProjector::new);
+        self.reset_view();
+    }
+
+    fn reset_view(&mut self) {
         self.scroll = Viewport::default();
         self.nav.reset();
         self.cached = None;
@@ -62,8 +67,10 @@ impl GraphPane {
 
     #[cfg(feature = "remote")]
     pub fn replay(&mut self) {
-        let graph = self.graph.clone();
-        self.reset(graph);
+        if let Some(projector) = &mut self.projector {
+            projector.reset(None);
+        }
+        self.reset_view();
     }
 
     pub fn apply(&mut self, event: &GraphEvent) {
@@ -73,6 +80,8 @@ impl GraphPane {
                 event.span_id.clone(),
                 event.trace_id.clone(),
             ));
+        } else if event.is_root_finished() {
+            self.root = None;
         }
         if let Some(projector) = &mut self.projector {
             projector.apply(event);
@@ -196,6 +205,12 @@ impl GraphPane {
         let n = card.node;
         let node = &n.node;
         let mut rows = vec![Line::from(node.label.clone()).bold()];
+        if node.kind == NodeKind::Step
+            && let Some(id) = node.meta.get("id").and_then(|value| value.as_str())
+            && id != node.label
+        {
+            rows.push(Line::from(format!("Step · {id}")).fg(MUTED));
+        }
         if let Some(desc) = node.meta.get("description").and_then(|v| v.as_str()) {
             rows.push(Line::from(desc.to_owned()));
         }
@@ -203,13 +218,12 @@ impl GraphPane {
             rows.push(Line::from(detail.clone()).fg(ATTENTION));
         }
         rows.push(Line::from(metrics(n)).fg(ACCENT));
-        rows.push(
-            Line::from(format!(
-                "{} · {}:{}",
-                card.workflow, node.file, node.line_start
-            ))
-            .fg(MUTED),
-        );
+        let source = if node.meta.get("runtime").and_then(|v| v.as_bool()) == Some(true) {
+            format!("{} · observed at runtime", card.workflow)
+        } else {
+            format!("{} · {}:{}", card.workflow, node.file, node.line_start)
+        };
+        rows.push(Line::from(source).fg(MUTED));
         let title = node
             .meta
             .get("group")
@@ -239,12 +253,13 @@ impl GraphPane {
                 self.collapsed,
                 self.nav.scale,
                 inner.width.into(),
+                inner.height.into(),
             );
             self.nav.position(&scene, inner);
             if let Some(card) = scene.cards.get(self.nav.selected) {
                 let n = card.node;
                 let note = match n.status {
-                    NodeStatus::Running => format!(
+                    NodeStatus::Running if card.notes.is_empty() => format!(
                         "{}  {}",
                         metrics(n),
                         n.active_detail.as_deref().unwrap_or_default()
@@ -385,6 +400,13 @@ fn card_label(n: &NodeSnapshot, workflow: &str, depth: usize, view: GraphView) -
 }
 
 fn card_label_text(n: &NodeSnapshot, workflow: &str, depth: usize, view: GraphView) -> String {
+    match n.node.meta.get("action").and_then(|v| v.as_str()) {
+        Some("input.plan") => return "Review plan".into(),
+        Some("input.ask") => return "Answer question".into(),
+        Some("drafts.destination") => return "Choose draft destination".into(),
+        Some("drafts.confirm") => return "Confirm draft writes".into(),
+        _ => {}
+    }
     match n.node.kind {
         NodeKind::Agent => n
             .node

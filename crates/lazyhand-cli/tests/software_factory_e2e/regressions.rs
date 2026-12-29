@@ -184,6 +184,52 @@ fn regression_workspace_name_resolution_and_ambiguity() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn project_consent_explains_home_cli_provider_and_auto_approval_before_start() {
+    let env = IsolatedEnv::new();
+    write_workspace(&env.data);
+    env.write_user_config("[providers.grok_cli]\nkind = 'grok_cli'\n");
+    let source = env.data.join("workflows/share");
+    write_basic_workflow(
+        &source,
+        "share",
+        "function workflow.main() error('should not start') end\n",
+        r#"providers: { default: grok_cli }
+approvals:
+  rules:
+    - action: fs.write
+      when: { path_within: ["./reports"] }
+      effect: ask
+"#,
+    );
+    let args = ["run", "personal/share", "--no-tui", "--approve", "allow"].map(String::from);
+    let choices = "[cancel] / [once] / [remember]";
+    let result = env.run_pty(&env.home, &args, &[(choices, "")]).await;
+    let text = result.transcript;
+    assert_eq!(result.steps_matched, 1, "{text}");
+    assert_ne!(result.exit_code, 0, "{text}");
+    assert_eq!(text.matches(choices).count(), 1, "{text}");
+    for expected in [
+        "Run share in this folder?",
+        &format!("Run in: {}", env.home.canonicalize().unwrap().display()),
+        &format!(
+            "Workflow source: {}",
+            source.canonicalize().unwrap().display()
+        ),
+        "This is your home folder",
+        "Restricted runs require isolated grok_build",
+        "Auto-approved: Write files (within: ./reports)",
+        "default: cancel",
+        "project consent cancelled",
+    ] {
+        assert!(text.contains(expected), "{expected}: {text}");
+    }
+    assert!(
+        !text.contains("WhenSpec") && !text.contains("should not start"),
+        "{text}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn regression_denied_target_consent_and_path_escape() {
     let env = IsolatedEnv::new();
     write_workspace(&env.data);
@@ -587,11 +633,12 @@ async fn regression_evolve_install_edit_persistence_and_reuse() {
                 ("Install personal/evolve", "y"),
                 ("[cancel] / [once] / [remember]", "once"),
                 ("What should this workflow do", "initial install run"),
+                ("Share a directory map", "n"),
                 ("[d]eny [reason]:", "d"),
             ],
         )
         .await;
-    assert_eq!(installed.steps_matched, 4, "{}", installed.transcript);
+    assert_eq!(installed.steps_matched, 5, "{}", installed.transcript);
     let evolve_dir = env.data.join("workflows/evolve");
     let lua_path = evolve_dir.join("workflow.lua");
     let prompt_path = evolve_dir.join("prompts/brainstorm.md");
@@ -622,11 +669,12 @@ async fn regression_evolve_install_edit_persistence_and_reuse() {
             &[
                 ("[cancel] / [once] / [remember]", "once"),
                 ("CUSTOM_LUA_MARKER:", "edited author run"),
+                ("Share a directory map", "n"),
                 ("[d]eny [reason]:", "d"),
             ],
         )
         .await;
-    assert_eq!(reused.steps_matched, 3, "{}", reused.transcript);
+    assert_eq!(reused.steps_matched, 4, "{}", reused.transcript);
     assert!(!reused.transcript.contains("Install personal/evolve"));
     assert!(
         stub.calls().iter().any(|c| c
@@ -639,6 +687,178 @@ async fn regression_evolve_install_edit_persistence_and_reuse() {
         std::fs::read_to_string(&prompt_path).unwrap(),
         edited_prompt
     );
+}
+
+async fn enable_repository_discovery(env: &IsolatedEnv, server: &MockServer) {
+    use wiremock::matchers::body_string_contains;
+    let manifest = env.data.join("workflows/evolve/manifest.yaml");
+    let original = std::fs::read_to_string(&manifest).unwrap();
+    let with_mcp = original.replace(
+        "\ngrants:\n",
+        r#"
+mcp:
+  github: [search_repositories]
+grants:
+  - action: mcp.call
+    when: { server: [github], tool: [search_repositories] }
+"#,
+    );
+    std::fs::write(manifest, with_mcp).unwrap();
+    let config = env.data.join("lazyhand.toml");
+    let original = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        config,
+        format!("{original}\n[mcp.github]\nurl = \"{}/mcp\"\n", server.uri()),
+    )
+    .unwrap();
+    for (rpc, result) in [
+        (
+            "initialize",
+            json!({"protocolVersion":"2025-03-26","capabilities":{}}),
+        ),
+        (
+            "tools/list",
+            json!({"tools":[{"name":"search_repositories","description":"Find repositories","inputSchema":{"type":"object","properties":{"query":{"type":"string"}}}}]}),
+        ),
+        (
+            "tools/call",
+            json!({"content":[{"type":"text","text":"fixture/discovered-repo"}],"isError":false}),
+        ),
+    ] {
+        let mut request = Mock::given(method("POST"))
+            .and(path("/mcp"))
+            .and(body_string_contains(format!("\"method\":\"{rpc}\"")));
+        if rpc == "tools/call" {
+            request = request
+                .and(body_string_contains("org:fixture"))
+                .and(body_string_contains("search_repositories"));
+        }
+        request
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"jsonrpc":"2.0","id":1,"result":result})),
+            )
+            .expect(1)
+            .mount(server)
+            .await;
+    }
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(body_string_contains("notifications/initialized"))
+        .respond_with(ResponseTemplate::new(202))
+        .expect(1)
+        .mount(server)
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn regression_evolve_paused_plan_is_context_for_a_fresh_review() {
+    let env = IsolatedEnv::new();
+    let server = MockServer::start().await;
+    let stub = FactoryStub::default();
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(stub.clone())
+        .mount(&server)
+        .await;
+    write_author_user_config(&env, &server.uri());
+    let project = create_sample_project(env.root(), "planning");
+    let args = [
+        "evolve",
+        "Design a portable multi-role software factory for org:fixture",
+        "--provider",
+        "author",
+    ]
+    .map(String::from);
+    let consent = ("[cancel] / [once] / [remember]", "once");
+    let paused = env
+        .run_pty(
+            &project,
+            &args,
+            &[
+                ("Install personal/evolve", "y"),
+                consent,
+                ("What should this workflow do", "Develop and verify"),
+                ("Share a directory map", "n"),
+                (
+                    "[d]eny [reason]:",
+                    "d Add bounded QA retries and explicit publish opt-in",
+                ),
+                ("Use your feedback for another model turn?", "pause"),
+            ],
+        )
+        .await;
+    assert_eq!(paused.exit_code, 0, "{}", paused.transcript);
+    assert_eq!(
+        paused.steps_matched, paused.steps_total,
+        "{}",
+        paused.transcript
+    );
+    assert!(
+        paused.transcript.contains("Planning paused"),
+        "{}",
+        paused.transcript
+    );
+    assert_eq!(stub.calls().len(), 2);
+    let trace = std::fs::read_dir(env.state.join("history/projects"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path()
+        .join("last-trace.jsonl");
+    let spans = lazyhand_telemetry::TraceRecorder::read_jsonl(&trace).unwrap();
+    let root = spans.iter().find(|s| s.name == "lazyhand.run").unwrap();
+    let id = root.attributes["run.id"].as_str().unwrap();
+    assert!(paused.transcript.contains(id));
+    let events = lazyhand_telemetry::read_events(&trace).unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| event.event == "interaction.resolved"
+                && event.data["has_feedback"] == true
+                && event.data.get("feedback").is_none())
+    );
+    enable_repository_discovery(&env, &server).await;
+    let args = ["evolve", "--provider", "author", "--continue-plan", id].map(String::from);
+    let resumed = env
+        .run_pty(
+            &project,
+            &args,
+            &[
+                consent,
+                ("What should this workflow do", "Continue development"),
+                ("Share a directory map", "n"),
+                ("Call github.search_repositories once", "y"),
+                ("[d]eny [reason]:", "d"),
+            ],
+        )
+        .await;
+    assert_eq!(resumed.exit_code, 0, "{}", resumed.transcript);
+    assert_eq!(
+        resumed.steps_matched, resumed.steps_total,
+        "{}",
+        resumed.transcript
+    );
+    assert!(
+        resumed.transcript.contains("Software Factory v2"),
+        "{}",
+        resumed.transcript
+    );
+    assert!(
+        !resumed
+            .transcript
+            .contains("Where should this workflow be saved?")
+    );
+    let calls = stub.calls();
+    assert_eq!(calls.len(), 4);
+    assert!(calls[2].user.contains("Add bounded QA retries"));
+    assert!(calls[3].user.contains("Software Factory v1"));
+    assert!(calls[3].user.contains("Develop and verify"));
+    assert!(calls[3].user.contains("fixture/discovered-repo"));
+    assert!(!calls[1].user.contains("fixture/discovered-repo"));
+    assert!(!calls.iter().any(|call| call.user.contains("app.txt")));
+    assert!(!env.data.join("_drafts").exists());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -676,6 +896,144 @@ async fn regression_evolve_custom_author_from_user_defaults() {
     assert!(saved_lua.contains("Build custom widget"));
     assert!(!project.join("_drafts").exists());
     assert!(!project.join("lazyhand.toml").exists());
+    assert_eq!(count_jsonl_files(&env.state.join("history/runs")), 1);
+    env.cmd()
+        .current_dir(&project)
+        .args(["trace", "last"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("workflow=custom"))
+        .stdout(predicate::str::contains("[ERROR]").not());
+    let project_trace = std::fs::read_dir(env.state.join("history/projects"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path()
+        .join("last-trace.jsonl");
+    let events = lazyhand_telemetry::read_events(&project_trace).unwrap();
+    let waits = events
+        .iter()
+        .filter(|e| e.event == "interaction.requested")
+        .filter_map(|e| e.data["action"].as_str().map(|action| (action, &e.data)))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        waits.iter().map(|(action, _)| *action).collect::<Vec<_>>(),
+        ["input.plan", "drafts.destination", "drafts.confirm"]
+    );
+    for (_, data) in waits {
+        for field in [
+            "content",
+            "feedback",
+            "value",
+            "options",
+            "prompt",
+            "path_hint",
+        ] {
+            assert!(data.get(field).is_none(), "{field} in authoring wait");
+        }
+    }
+}
+
+#[tokio::test]
+async fn evolve_history_keeps_failures_private_and_diagnosable_after_exit() {
+    let env = IsolatedEnv::new();
+    write_workspace(&env.data);
+    let author = env.data.join("workflows/evolve");
+    let task = "private-authoring-task";
+    let consent = "[cancel] / [once] / [remember]";
+    let cases = [
+        (
+            "error('provider unavailable: ' .. inputs.task)",
+            "provider unavailable",
+        ),
+        (
+            "return { draft_created = 'missing' }",
+            "did not write the reported draft",
+        ),
+        (
+            "return { draft_created = 42 }",
+            "does not match declared type",
+        ),
+    ];
+    for (i, (body, expected)) in cases.into_iter().enumerate() {
+        write_basic_workflow(
+            &author,
+            "evolve",
+            &format!("function workflow.main(inputs) {body} end\n"),
+            "inputs:\n  task: { type: string, required: true, sensitive: true }\noutputs:\n  draft_created: { type: string }\n",
+        );
+        let args = if i == 1 {
+            vec![
+                "run".into(),
+                "personal/evolve".into(),
+                task.into(),
+                "--no-tui".into(),
+            ]
+        } else {
+            vec!["evolve".into(), task.into()]
+        };
+        if i == 0 {
+            let denied = env.run_pty(&env.data, &args, &[(consent, "cancel")]).await;
+            assert_eq!(denied.steps_matched, 1, "{}", denied.transcript);
+            assert!(!env.state.join("history").exists());
+        }
+        let failed = env.run_pty(&env.data, &args, &[(consent, "once")]).await;
+        assert_ne!(failed.exit_code, 0, "{}", failed.transcript);
+        assert!(
+            failed.transcript.contains(expected),
+            "{}",
+            failed.transcript
+        );
+        assert_eq!(count_jsonl_files(&env.state.join("history/runs")), i + 1);
+        assert!(!env.data.join("runs").exists());
+        assert!(!env.data.join(".lazyhand").exists());
+        let projects = env.state.join("history/projects");
+        let project = std::fs::read_dir(projects)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        let last = std::fs::read_to_string(project.path().join("last-trace.jsonl")).unwrap();
+        assert!(!last.contains(task));
+        let root = last
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|span| span["name"] == "lazyhand.run")
+            .unwrap();
+        assert_eq!(root["status"], "error");
+        let attrs = &root["attributes"];
+        assert_eq!(attrs["run.authoring"], true);
+        assert_eq!(attrs["run.dir"], json!(env.data.canonicalize().unwrap()));
+        assert_eq!(
+            attrs["workflow.source"],
+            json!(author.canonicalize().unwrap())
+        );
+        for target in ["last", attrs["run.id"].as_str().unwrap()] {
+            env.cmd()
+                .current_dir(&env.data)
+                .args(["trace", target])
+                .assert()
+                .success()
+                .stdout(predicate::str::contains("[ERROR]"))
+                .stdout(predicate::str::contains(expected))
+                .stdout(predicate::str::contains(task).not());
+        }
+    }
+    env.cmd()
+        .current_dir(&env.data)
+        .args([
+            "run",
+            "personal/evolve",
+            task,
+            "--resume",
+            "last",
+            "--from-step",
+            "example",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("evolve --from"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

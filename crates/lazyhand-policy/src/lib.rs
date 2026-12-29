@@ -9,7 +9,7 @@ mod limits;
 mod resolver;
 mod terminal;
 
-pub use action::Action;
+pub use action::{Action, action_label};
 pub use approval::{
     ApprovalDecision, ApprovalKind, ApprovalOutcome, ApprovalRequest, ApprovalScope,
     ApprovalScript, AutoChannel, ScriptRule, ScriptedChannel, TerminalChannel,
@@ -17,7 +17,7 @@ pub use approval::{
 };
 pub use channel::{
     NON_TTY_TERMINAL_NOTE, ResolvedApprovalChannel, TELEGRAM_HEADLESS_NOTE, TerminalLeg,
-    config_script_path, parse_approval_channel, resolve_approval_channel,
+    approval_override_type, config_script_path, parse_approval_channel, resolve_approval_channel,
 };
 pub use composite::CompositeInteractionChannel;
 pub use engine::{
@@ -27,7 +27,7 @@ pub use grants::{GrantRecordSource, RecordedGrant, action_to_grant, constrain_gr
 pub use interaction::{
     INTERACTION_VERSION, InputKind, InputSpec, InputStatus, InteractionChannel,
     InteractionChannel as ApprovalChannel, InteractionPayload, InteractionRequest,
-    InteractionResponse, PROMPT_CLEANUP_CAP, PersistTarget, PlanDecision, PromptEnd,
+    InteractionResponse, PROMPT_CLEANUP_CAP, PersistTarget, PlanDecision, ProjectAccess, PromptEnd,
     StepDebugAction, await_prompt, interaction_resolution, settle_prompt,
 };
 pub use limits::{

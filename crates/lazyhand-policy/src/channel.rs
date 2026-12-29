@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use lazyhand_format::ApprovalChannelSetting;
+use lazyhand_format::{ApprovalChannelSetting, ApprovalChannelType};
 
 use crate::approval::{AutoChannel, ScriptedChannel, TerminalChannel, UnavailableTerminalChannel};
 use crate::interaction::InteractionChannel as ApprovalChannel;
@@ -86,12 +86,36 @@ fn resolve_terminal(terminal: TerminalLeg) -> ResolvedApprovalChannel {
     }
 }
 
-pub fn parse_approval_channel(spec: &str) -> Result<Arc<dyn ApprovalChannel>, String> {
+fn cli_channel_type(spec: &str) -> ApprovalChannelType {
     match spec.trim() {
-        "deny" => Ok(Arc::new(AutoChannel::deny())),
-        "allow" => Ok(Arc::new(AutoChannel::allow())),
-        "terminal" => Ok(Arc::new(TerminalChannel::default())),
-        path_str => Ok(Arc::new(ScriptedChannel::from_file(Path::new(path_str))?)),
+        "deny" => ApprovalChannelType::Deny,
+        "allow" => ApprovalChannelType::Allow,
+        "terminal" => ApprovalChannelType::Terminal,
+        _ => ApprovalChannelType::Scripted,
+    }
+}
+
+pub fn approval_override_type(
+    cli: Option<&str>,
+    configured: Option<&ApprovalChannelSetting>,
+) -> Option<ApprovalChannelType> {
+    cli.map(cli_channel_type).or_else(|| {
+        configured.map(|setting| match setting {
+            ApprovalChannelSetting::Terminal => ApprovalChannelType::Terminal,
+            ApprovalChannelSetting::Deny => ApprovalChannelType::Deny,
+            ApprovalChannelSetting::Script(_) => ApprovalChannelType::Scripted,
+        })
+    })
+}
+
+pub fn parse_approval_channel(spec: &str) -> Result<Arc<dyn ApprovalChannel>, String> {
+    match cli_channel_type(spec) {
+        ApprovalChannelType::Deny => Ok(Arc::new(AutoChannel::deny())),
+        ApprovalChannelType::Allow => Ok(Arc::new(AutoChannel::allow())),
+        ApprovalChannelType::Terminal => Ok(Arc::new(TerminalChannel::default())),
+        ApprovalChannelType::Scripted => Ok(Arc::new(ScriptedChannel::from_file(Path::new(
+            spec.trim(),
+        ))?)),
     }
 }
 

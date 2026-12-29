@@ -123,6 +123,23 @@ fn external_run_dir(state_dir: &Path, pkg: &WorkflowPackage, target_dir: &Path) 
     workflow_runs_dir(state_dir, pkg).join(path_key(target_dir))
 }
 
+pub(crate) fn private_run_trace_path_with_state_dir(
+    state_dir: &Path,
+    pkg: &WorkflowPackage,
+    target_dir: &Path,
+    run_id: &str,
+) -> Result<PathBuf> {
+    if !is_safe_run_id(run_id)
+        || run_id.contains("..")
+        || !run_id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+    {
+        bail!("unsafe run id `{run_id}`");
+    }
+    Ok(external_run_dir(state_dir, pkg, target_dir).join(format!("{run_id}.jsonl")))
+}
+
 fn create_private_dir_all(root: &Path, dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir)
         .with_context(|| format!("failed to create directory {}", dir.display()))?;
@@ -520,6 +537,16 @@ pub(crate) fn resume_target(
         .iter()
         .find(|span| span.parent_span_id.is_none() && span.name == "lazyhand.run")
         .context("trace has no lazyhand.run span")?;
+    if root
+        .attributes
+        .get("run.authoring")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        bail!(
+            "authoring cannot resume from a step; retry from TUI history or use evolve --from to continue an editable draft"
+        );
+    }
 
     let pkg_source = canonical_path(pkg.root.as_std_path());
     let pkg_own_root = own_root(pkg);
