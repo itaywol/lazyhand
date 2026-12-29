@@ -6,7 +6,7 @@ use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
-use eventsource_stream::Eventsource;
+use eventsource_stream2::{Event, EventStreamError, Eventsource};
 use futures_util::StreamExt;
 use lazyhand_telemetry::GraphEvent;
 use serde_json::Value;
@@ -60,14 +60,7 @@ pub(crate) enum FollowItem {
 }
 
 type EventStream = Pin<
-    Box<
-        dyn futures_util::Stream<
-                Item = Result<
-                    eventsource_stream::Event,
-                    eventsource_stream::EventStreamError<reqwest::Error>,
-                >,
-            > + Send,
-    >,
+    Box<dyn futures_util::Stream<Item = Result<Event, EventStreamError<reqwest::Error>>> + Send>,
 >;
 
 pub(crate) struct EventFollow {
@@ -288,7 +281,7 @@ impl futures_util::Stream for ActivityStream {
     }
 }
 
-fn parse_event(event: eventsource_stream::Event) -> Option<DaemonEvent> {
+fn parse_event(event: Event) -> Option<DaemonEvent> {
     let data: Value = serde_json::from_str(&event.data).ok()?;
     let sse_id = event.id.parse().unwrap_or(0);
     match event.event.as_str() {
@@ -316,11 +309,24 @@ fn now_ms() -> u64 {
 
 #[cfg(test)]
 mod parse_tests {
-    use super::parse_event;
+    use super::{Event, Eventsource, StreamExt, parse_event};
+
+    #[tokio::test]
+    async fn stream_preserves_first_interaction_id_after_utf8_bom() {
+        let frame =
+            "\u{feff}id: 42\r\nevent: interaction\r\ndata: {\"request_id\":\"r-1\"}\r\n\r\n";
+        let mut stream =
+            futures_util::stream::iter([Ok::<_, reqwest::Error>(frame.as_bytes())]).eventsource();
+        let event = stream.next().await.unwrap().unwrap();
+        assert!(matches!(
+            parse_event(event),
+            Some(super::DaemonEvent::Interaction { sse_id: 42, data }) if data["request_id"] == "r-1"
+        ));
+    }
 
     #[test]
     fn parser_reads_workflow_interaction_and_reset() {
-        let workflow = parse_event(eventsource_stream::Event {
+        let workflow = parse_event(Event {
             event: "message".into(),
             data: r#"{"v":1,"seq":4,"ts_ms":1,"trace_id":"t","run_id":"r","span_id":"s","parent_span_id":null,"event":"run.started","data":{}}"#.into(),
             id: "4".into(),
@@ -331,7 +337,7 @@ mod parse_tests {
             workflow,
             super::DaemonEvent::Workflow { sse_id: 4, .. }
         ));
-        let interaction = parse_event(eventsource_stream::Event {
+        let interaction = parse_event(Event {
             event: "interaction".into(),
             data: r#"{"request_id":"r-1","kind":"user_input"}"#.into(),
             id: "3".into(),
@@ -342,7 +348,7 @@ mod parse_tests {
             interaction,
             super::DaemonEvent::Interaction { sse_id: 3, .. }
         ));
-        let reset = parse_event(eventsource_stream::Event {
+        let reset = parse_event(Event {
             event: "reset".into(),
             data: r#"{"reason":"retention"}"#.into(),
             id: String::new(),
@@ -353,7 +359,7 @@ mod parse_tests {
             reset,
             super::DaemonEvent::Reset { ref reason } if reason == "retention"
         ));
-        let finished = parse_event(eventsource_stream::Event {
+        let finished = parse_event(Event {
             event: "message".into(),
             data: r#"{"v":1,"seq":5,"ts_ms":2,"trace_id":"t","run_id":"r","span_id":"s5","parent_span_id":null,"event":"run.finished","data":{"status":"interrupted"}}"#.into(),
             id: "10".into(),
