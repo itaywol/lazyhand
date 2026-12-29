@@ -68,13 +68,15 @@ For a new core feature, say which trait it implements, which config table config
 
 Start in [`crates/lazyhand-cli/src/commands/tui/`](../crates/lazyhand-cli/src/commands/tui/).
 
-- **Arrangement:** `layout.rs` computes regions, breakpoints, split ratios and zoom. `ui.rs` places panes in those regions. Change the default split in `View::split` without editing either pane.
-- **Appearance:** `theme.rs` defines colors, panel borders, selection, and spinner. Each file in `panes/` owns its content and state. `Viewport` in `panes.rs` handles wrapping, page ranges and automatic following.
+- **Screens:** `App::screen()` derives `Home`, `Launch`, or `Run` from the app state; nothing stores the current screen. `ui.rs` draws the header and footer from `chrome/` and one screen from `screens/`. `screens.rs` holds what the screens share: the sidebar, the prompt dock, and the hints.
+- **Arrangement:** `layout.rs` computes regions, breakpoints, split ratios and zoom. `HomeRegions` places the summary card and graph, `View::split_launch` places the two Launch panes, and `Regions` places the graph and Activity. Change the default split ratio in `View::split_ratio` without editing a pane.
+- **Appearance:** `theme.rs` defines colors, the spinner, and shared styles: `panel`, `modal`, `pill`, `keycap`, and `selected`. Use them instead of styling borders or keys in a pane. Each file in `panes/` owns its content and state. `Viewport` in `panes.rs` handles wrapping, page ranges and automatic following.
 - **Graph:** `panes/graph.rs` chooses canvas or list from the same projected snapshot. Inside `panes/graph/`, change `layout.rs` for card placement and edge routing, `canvas.rs` for drawing, or `navigation.rs` for selection, panning, scale and live follow.
-- **Interaction:** `keymap.rs` maps keys to actions and supplies the footer and command palette. Add behavior in `app/actions.rs`, not in the terminal loop. CLI commands in the palette live in `commands.rs` and call the same check, test, new, doctor, and draft helpers as the CLI. `modals/` owns the docked pickers, forms, and prompts; `editor.rs` handles text editing and masking.
+- **Interaction:** `keymap.rs` maps keys to actions and supplies the footer, the summary card's actions, and the command palette. Add behavior in `app/actions.rs`, not in the terminal loop. CLI commands in the palette live in `commands.rs` and call the same check, test, new, doctor, and draft helpers as the CLI. `modals/` owns the content of pickers, forms, and prompts, and the screens decide where it goes; `editor.rs` handles text editing and masking.
+- **Mouse:** while drawing, each pane records what is at each position in the `HitMap` in `mouse.rs`, and `mouse::handle` turns an event at that position into an existing action or selection change. When you add a clickable row, record a `Target` for it, and never let a click answer a prompt.
 - **Runtime boundary:** `session.rs` forwards events and interaction requests. `app.rs` applies updates to the panes. Keep rendering independent of the terminal backend and policy decisions out of the UI.
 
-Run `cargo test -p lazyhand-cli --lib commands::tui` for in-memory rendering and keyboard tests, and `cargo test -p lazyhand-cli --test control_plane` for CLI and terminal behavior.
+Run `cargo test -p lazyhand-cli --lib commands::tui` for in-memory rendering, keyboard, and mouse tests (screens are in `tests/screens.rs`, the header and footer in `tests/chrome.rs`, the mouse in `tests/mouse.rs`), and `cargo test -p lazyhand-cli --test control_plane` for CLI and terminal behavior.
 
 ## Commits and PRs
 

@@ -10,13 +10,57 @@ use ratatui::{
     widgets::{Block, Paragraph, Wrap},
 };
 
-use super::theme::MUTED;
+use super::{
+    mouse::{HitMap, Target},
+    theme::{MUTED, access_field, fill_selected, panel},
+};
 pub(super) use activity::Activity;
 pub(super) use document::Document;
 pub(super) use graph::GraphPane;
 pub(super) use inputs::Inputs;
-pub(super) use overview::draw as overview;
+pub(super) use overview::{Overview, flow};
 pub(super) use workspace::draw as sidebar;
+
+pub(super) fn draw_access<'a>(
+    frame: &mut Frame,
+    area: Rect,
+    fields: impl Iterator<Item = (&'a str, String)>,
+    scroll: &mut Viewport,
+) {
+    let rows = fields
+        .map(|(label, value)| access_field(label, value, area.width < 56))
+        .collect();
+    scroll.draw(frame, area, panel("Access and models", false), rows, 0);
+}
+
+pub(super) fn shorten(text: &str, width: usize) -> String {
+    if Span::raw(text).width() <= width {
+        return text.to_owned();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    let mut value = String::new();
+    let mut cells = 0;
+    for ch in text.chars() {
+        cells += Span::raw(ch.to_string()).width();
+        if cells >= width {
+            break;
+        }
+        value.push(ch);
+    }
+    value.push('…');
+    value
+}
+
+fn wrapped_rows(line: &Line, width: u16) -> usize {
+    if line.width() <= width.into() {
+        return 1;
+    }
+    Paragraph::new(line.clone())
+        .wrap(Wrap { trim: false })
+        .line_count(width)
+}
 
 #[derive(Default)]
 pub(super) struct Viewport {
@@ -24,6 +68,8 @@ pub(super) struct Viewport {
     max: u16,
     page: i16,
     manual: bool,
+    window: Rect,
+    starts: Vec<usize>,
 }
 
 impl Viewport {
@@ -33,6 +79,18 @@ impl Viewport {
 
     pub fn follow(&mut self) {
         self.manual = false;
+    }
+
+    pub fn hold(&mut self) {
+        self.lines(0);
+    }
+
+    pub fn record(&self, hits: &mut HitMap, targets: impl IntoIterator<Item = Option<Target>>) {
+        for (span, target) in self.starts.windows(2).zip(targets) {
+            if let Some(target) = target {
+                hits.add_rows(self.window, self.top.into(), span[0]..span[1], target);
+            }
+        }
     }
 
     pub fn lines(&mut self, delta: i16) {
@@ -63,22 +121,16 @@ impl Viewport {
     ) {
         let inner = block.inner(area);
         let height = usize::from(inner.height);
-        let wrap = Wrap { trim: false };
-        let position = if anchor >= lines.len() {
-            usize::MAX
-        } else {
-            lines
-                .iter()
-                .take(anchor)
-                .map(|line| {
-                    Paragraph::new(line.clone())
-                        .wrap(wrap)
-                        .line_count(inner.width)
-                })
-                .sum()
-        };
-        let text = Paragraph::new(lines).wrap(wrap);
-        let count = text.line_count(inner.width);
+        let mut count = 0;
+        self.window = inner;
+        self.starts.clear();
+        for line in &lines {
+            self.starts.push(count);
+            count += wrapped_rows(line, inner.width);
+        }
+        let position = self.starts.get(anchor).copied().unwrap_or(usize::MAX);
+        self.starts.push(count);
+        let text = Paragraph::new(lines).wrap(Wrap { trim: false });
         self.max = count.saturating_sub(height).min(u16::MAX.into()) as u16;
         self.page = inner.height.saturating_sub(1).clamp(1, i16::MAX as u16) as i16;
         self.top = if self.manual {
@@ -92,5 +144,6 @@ impl Viewport {
             block = block.title_bottom(Line::from(range).fg(MUTED).right_aligned());
         }
         frame.render_widget(text.scroll((self.top, 0)).block(block), area);
+        fill_selected(frame.buffer_mut(), inner);
     }
 }

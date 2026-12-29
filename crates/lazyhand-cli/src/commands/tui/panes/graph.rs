@@ -8,9 +8,11 @@ use ratatui::prelude::*;
 
 use self::layout::Scene;
 use self::navigation::Navigation;
+use super::super::layout::Focus;
 use super::super::modals::Sheet;
+use super::super::mouse::{HitMap, Target};
 use super::super::theme::*;
-use super::Viewport;
+use super::{Viewport, shorten};
 
 pub(in super::super) struct GraphPane {
     projector: Option<GraphProjector>,
@@ -195,6 +197,14 @@ impl GraphPane {
         }
     }
 
+    pub fn pick(&mut self, index: usize) -> bool {
+        let shown = self.canvas() || !self.nav.following;
+        if !self.canvas() {
+            self.scroll.hold();
+        }
+        self.nav.pick(index) && shown
+    }
+
     pub fn inspect(&mut self) {
         self.nav.pan(0, 0);
     }
@@ -239,13 +249,14 @@ impl GraphPane {
         graph: Option<&GraphSnapshot>,
         spin: char,
         focused: bool,
+        hits: &mut HitMap,
     ) {
-        let border = if focused { ACCENT } else { BORDER };
+        hits.add(area, Target::Pane(Focus::Graph));
         self.nav.visible = area.width >= 50 && area.height >= 12 && graph.is_some();
         if self.canvas()
             && let Some(graph) = graph
         {
-            let mut block = panel(format!("Graph · {:?} · Canvas", self.view), border);
+            let mut block = panel(format!("Graph · {:?} · Canvas", self.view), focused);
             let inner = block.inner(area);
             let scene = Scene::new(
                 graph,
@@ -256,28 +267,34 @@ impl GraphPane {
                 inner.height.into(),
             );
             self.nav.position(&scene, inner);
+            let range = (scene.size.y > inner.height as usize
+                || scene.size.x > inner.width as usize)
+                .then(|| format!(" {} / {} ", self.nav.selected + 1, scene.cards.len()));
             if let Some(card) = scene.cards.get(self.nav.selected) {
                 let n = card.node;
-                let note = match n.status {
-                    NodeStatus::Running if card.notes.is_empty() => format!(
-                        "{}  {}",
-                        metrics(n),
-                        n.active_detail.as_deref().unwrap_or_default()
+                let (note, color) = match n.status {
+                    NodeStatus::Running if card.notes.is_empty() => (
+                        [metrics(n), n.active_detail.clone().unwrap_or_default()]
+                            .join("  ")
+                            .trim_end()
+                            .to_owned(),
+                        ACCENT,
                     ),
-                    NodeStatus::WaitingApproval => "Waiting for approval".into(),
-                    NodeStatus::WaitingInput => "Waiting for input".into(),
+                    NodeStatus::WaitingApproval => ("Waiting for approval".into(), ATTENTION),
+                    NodeStatus::WaitingInput => ("Waiting for input".into(), ATTENTION),
                     _ if focused && inner.width >= 58 => {
-                        "Enter inspect   +/- scale   c list".into()
+                        ("Enter inspect · +/- scale · c list".into(), MUTED)
                     }
-                    _ if focused => "Enter inspect".into(),
-                    _ => String::new(),
+                    _ if focused => ("Enter inspect".into(), MUTED),
+                    _ => (String::new(), MUTED),
                 };
+                let taken = range.as_ref().map_or(0, |range| range.len() + 1);
+                let note = shorten(&note, (inner.width as usize).saturating_sub(taken + 2));
                 if !note.is_empty() {
-                    block = block.title_bottom(Line::from(format!(" {note} ")).fg(ACCENT));
+                    block = block.title_bottom(Line::from(format!(" {note} ")).fg(color));
                 }
             }
-            if scene.size.y > inner.height as usize || scene.size.x > inner.width as usize {
-                let range = format!(" {} / {} ", self.nav.selected + 1, scene.cards.len());
+            if let Some(range) = range {
                 block = block.title_bottom(Line::from(range).right_aligned().fg(MUTED));
             }
             frame.render_widget(block, area);
@@ -287,34 +304,53 @@ impl GraphPane {
                 &scene,
                 self.nav.offset,
                 focused.then_some(self.nav.selected),
-                self.nav.scale,
                 spin,
+                hits,
             );
             return;
         }
         let mut lines = vec![];
+        let mut targets = vec![];
         let mut focus = 0;
         if let Some(graph) = graph {
+            let mut rows = vec![];
             nodes(
                 graph,
-                &mut lines,
+                &mut rows,
                 &mut focus,
                 0,
                 self.collapsed,
                 spin,
                 self.view,
             );
+            let scene = Scene::topology(graph, self.collapsed);
+            let marked = (focused && !self.nav.following).then_some(self.nav.selected);
+            for (line, node) in rows {
+                let card = node.and_then(|node| {
+                    scene
+                        .cards
+                        .iter()
+                        .position(|card| std::ptr::eq(card.node, node))
+                });
+                targets.push(card.map(Target::Node));
+                lines.push(if card.is_some() && card == marked {
+                    line.bg(SELECTION).bold()
+                } else {
+                    line
+                });
+            }
         }
         let title = format!(
             "Graph · {:?} {}",
             self.view,
             if self.collapsed { "▸" } else { "▾" }
         );
-        let mut block = panel(title, border);
+        let mut block = panel(title, focused);
         if focused && self.fits_canvas() {
-            block = block.title_bottom(Line::from(" ↑↓ scroll   c canvas ").fg(ACCENT));
+            block = block.title_bottom(Line::from(" ↑↓ scroll · c canvas ").fg(MUTED));
         }
         self.scroll.draw(frame, area, block, lines, focus);
+        self.scroll.record(hits, targets);
     }
 }
 
@@ -513,9 +549,9 @@ fn fold_mark(n: &NodeSnapshot, collapsed: bool) -> Option<String> {
     }
 }
 
-fn nodes(
-    graph: &GraphSnapshot,
-    lines: &mut Vec<Line<'static>>,
+fn nodes<'a>(
+    graph: &'a GraphSnapshot,
+    lines: &mut Vec<(Line<'static>, Option<&'a NodeSnapshot>)>,
     focus: &mut usize,
     depth: usize,
     collapsed: bool,
@@ -535,11 +571,8 @@ fn nodes(
         }
         let new_group = n.node.meta.get("group").and_then(|g| g.as_str());
         if new_group.is_some() && group != new_group {
-            lines.push(
-                Line::from(format!("{indent}  {}", new_group.unwrap_or_default()))
-                    .fg(MUTED)
-                    .bold(),
-            );
+            let heading = Line::from(format!("{indent}  {}", new_group.unwrap_or_default()));
+            lines.push((heading.fg(MUTED).bold(), None));
             group = new_group;
         }
         let (icon, color) = status_icon(n.status, spin);
@@ -595,7 +628,7 @@ fn nodes(
         if view == GraphView::Detailed && n.usage.tokens() > 0 {
             suffix.push_str(&format!("  {} tok", n.usage.tokens()));
         }
-        lines.push(Line::from(vec![
+        let row = Line::from(vec![
             format!("{indent}{branch} ").fg(BORDER),
             format!("{icon} ").fg(color),
             label.fg(if n.status == Pending {
@@ -604,13 +637,15 @@ fn nodes(
                 color
             }),
             suffix.fg(MUTED),
-        ]));
+        ]);
+        lines.push((row, Some(n)));
         if let Some(detail) = &n.active_detail
             && !matches!(n.status, WaitingInput | WaitingApproval)
             && (collapsed || n.subgraph.is_none())
             && detail != &n.node.label
         {
-            lines.push(Line::from(format!("{indent}│   ↳ {detail}")).fg(ATTENTION));
+            let detail = Line::from(format!("{indent}│   ↳ {detail}")).fg(ATTENTION);
+            lines.push((detail, Some(n)));
         }
         if !collapsed && let Some(child) = &n.subgraph {
             nodes(child, lines, focus, depth + 1, collapsed, spin, view);

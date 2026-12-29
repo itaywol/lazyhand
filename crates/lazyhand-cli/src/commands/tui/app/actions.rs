@@ -23,10 +23,8 @@ impl App {
             prompt.paste(text);
         } else if let Some(form) = self.form_mut() {
             form.paste(text);
-        } else if self.picker().is_none()
-            && let Some(editor) = self.inputs.editor()
-        {
-            editor.insert(text);
+        } else if self.picker().is_none() {
+            self.inputs.paste(text);
         }
     }
 
@@ -117,6 +115,10 @@ impl App {
                         scroll.pages(delta);
                         self.overlay = Some(Overlay::Node(scroll));
                     }
+                    Line(delta) => {
+                        scroll.lines(delta);
+                        self.overlay = Some(Overlay::Node(scroll));
+                    }
                     _ => self.overlay = Some(Overlay::Node(scroll)),
                 }
                 return Ok(Effect::None);
@@ -189,6 +191,7 @@ impl App {
                 Accept | Next => self.inputs.advance(true),
                 Previous => self.inputs.advance(false),
                 Page(delta) => self.inputs.pages(delta),
+                Line(delta) => self.inputs.scroll(false).lines(delta),
                 Edit(edit) => {
                     if let Some(editor) = self.inputs.editor() {
                         editor.edit(edit);
@@ -230,7 +233,7 @@ impl App {
             Back if self.view.zoom => self.view.zoom = false,
             Back if self.view.showing_details() => self.view.close_details(),
             Back if self.view.replay => self.select(self.catalog().index),
-            Back => self.view.focus = Focus::Browse,
+            Back => self.view.browse(),
             Commands => {
                 let mut entries: Vec<_> = COMMANDS
                     .iter()
@@ -283,7 +286,7 @@ impl App {
                 self.view.toggle_zoom();
             }
             Resize(delta) => self.view.resize(delta),
-            Sidebar => self.view.toggle_sidebar(self.live.is_some()),
+            Sidebar => self.view.toggle_sidebar(self.hides_sidebar()),
             Details => self.view.toggle_details(),
             Graph => self.graph.toggle_view(),
             Canvas => self.graph.toggle_canvas(),
@@ -321,6 +324,15 @@ impl App {
             Follow => {
                 self.graph.follow();
                 self.activity.follow();
+            }
+            Mouse => {
+                self.mouse.on = !self.mouse.on;
+                self.notice = if self.mouse.on {
+                    "Mouse on. Hold Shift and drag to select text."
+                } else {
+                    "Mouse off. Select text with the terminal as usual."
+                }
+                .into();
             }
             _ if self.live.is_some() => {}
             Quit => return Ok(Effect::Quit),

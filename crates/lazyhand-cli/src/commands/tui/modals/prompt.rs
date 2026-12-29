@@ -6,7 +6,13 @@ use ratatui::prelude::*;
 use serde_json::Value;
 use tokio::sync::oneshot;
 
-use super::super::{editor::Editor, keymap::Action, next, theme::*};
+use super::super::{
+    editor::Editor,
+    keymap::Action,
+    mouse::{HitMap, Target},
+    next,
+    theme::*,
+};
 use super::Sheet;
 
 mod access;
@@ -63,7 +69,7 @@ impl Prompt {
         self.plan.as_ref().is_some_and(|plan| plan.expanded)
     }
 
-    pub fn draw_plan(&mut self, frame: &mut Frame, area: Rect) {
+    pub fn draw_plan(&mut self, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
         if let (
             Some(plan),
             InteractionPayload::PlanReview {
@@ -74,7 +80,7 @@ impl Prompt {
             },
         ) = (&mut self.plan, &self.req.payload)
         {
-            plan.draw(frame, area, title, summary.as_deref(), content);
+            plan.draw(frame, area, title, summary.as_deref(), content, hits);
         }
     }
 
@@ -168,12 +174,22 @@ impl Prompt {
         }
     }
 
+    pub fn pick(&mut self, choice: usize) {
+        self.choice = choice;
+        self.choice_ready = true;
+        self.scroll.hold();
+    }
+
     pub fn handle(&mut self, action: Action) -> Option<InteractionResponse> {
         if let InteractionPayload::PlanReview { content, .. } = &self.req.payload {
             return self.plan.as_mut()?.handle(action, content);
         }
         if let Action::Page(delta) = action {
             self.scroll.pages(delta);
+            return None;
+        }
+        if let Action::Line(delta) = action {
+            self.scroll.lines(delta);
             return None;
         }
         if self.req.project_access.is_none() {
@@ -271,6 +287,7 @@ impl Prompt {
 
     pub fn sheet(&self, _width: u16) -> Sheet {
         let mut rows = vec![];
+        let mut targets = vec![];
         let mut focus = 0;
         match self.payload() {
             InteractionPayload::Approval {
@@ -345,6 +362,7 @@ impl Prompt {
                         if !self.choice_ready {
                             rows.push(Line::from("Select an option").fg(MUTED));
                         }
+                        targets.resize(rows.len(), None);
                         for (i, option) in input.options.iter().enumerate() {
                             let label = if input.secret {
                                 format!("Option {}", i + 1)
@@ -352,6 +370,7 @@ impl Prompt {
                                 option.clone()
                             };
                             rows.push(selected(label, self.choice_ready && self.choice == i));
+                            targets.push(Some(Target::Choice(i)));
                         }
                     }
                 }
@@ -361,6 +380,6 @@ impl Prompt {
             Some(step) => format!("{} · {step}", self.title()),
             None => self.title().to_owned(),
         };
-        Sheet::new(title, rows, focus, ATTENTION)
+        Sheet::new(title, rows, focus, ATTENTION).targets(targets)
     }
 }

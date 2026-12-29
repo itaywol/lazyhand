@@ -4,10 +4,13 @@ use lazyhand_telemetry::{
     ActivityEntry, ActivityLevel, ActivityLog, ActivityRow, GraphEvent, StepSummary,
 };
 use ratatui::prelude::*;
-use ratatui::widgets::{Paragraph, Wrap};
 
-use super::super::theme::*;
-use super::Viewport;
+use super::super::{
+    layout::Focus,
+    mouse::{HitMap, Target},
+    theme::*,
+};
+use super::{Viewport, shorten, wrapped_rows};
 
 #[derive(Default)]
 pub(in super::super) struct Activity {
@@ -19,6 +22,7 @@ pub(in super::super) struct Activity {
     height: usize,
     bounds: Vec<(usize, Range<usize>)>,
     reveal_children: bool,
+    run_events: bool,
 }
 
 impl Activity {
@@ -32,6 +36,10 @@ impl Activity {
 
     pub fn has_run(&self) -> bool {
         !self.log.entries().is_empty()
+    }
+
+    pub fn has_run_events(&self) -> bool {
+        self.run_events && self.has_run()
     }
 
     pub fn report(&mut self, kind: ActivityLevel, summary: String, detail: Option<String>) {
@@ -56,6 +64,7 @@ impl Activity {
     }
 
     pub fn event(&mut self, event: &GraphEvent) -> Option<ActivityLevel> {
+        self.run_events = true;
         self.log.event(event)
     }
 
@@ -150,15 +159,28 @@ impl Activity {
         self.scroll(detailed).follow();
     }
 
+    pub fn pick(&mut self, index: usize, detailed: bool) -> bool {
+        let rows = self.log.rows(detailed);
+        let current = self.selected_row(&rows).map(|row| row.index);
+        self.selected = Some(index);
+        self.scroll(detailed).hold();
+        current == Some(index)
+    }
+
     pub fn page(&mut self, delta: i16, detailed: bool) {
+        let page = self.scroll(detailed).page;
+        self.scroll_by(delta.saturating_mul(page), detailed);
+    }
+
+    pub fn scroll_by(&mut self, lines: i16, detailed: bool) {
         let scroll = self.scroll(detailed);
         let previous = scroll.top;
-        scroll.pages(delta);
+        scroll.lines(lines);
         if previous == scroll.top {
             return;
         }
         let top = usize::from(scroll.top);
-        let edge = if delta < 0 {
+        let edge = if lines < 0 {
             top
         } else {
             top + self.height.saturating_sub(1)
@@ -170,7 +192,14 @@ impl Activity {
             .map(|(index, _)| *index);
     }
 
-    pub fn draw(&mut self, frame: &mut Frame, area: Rect, focused: bool, detailed: bool) {
+    pub fn draw(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        focused: bool,
+        detailed: bool,
+        hits: &mut HitMap,
+    ) {
         let mut lines = vec![];
         let width = area.width.saturating_sub(2);
         let height = usize::from(area.height.saturating_sub(2));
@@ -202,15 +231,7 @@ impl Activity {
             let start = position;
             position += lines[first..]
                 .iter()
-                .map(|line| {
-                    if line.width() <= usize::from(width) {
-                        1
-                    } else {
-                        Paragraph::new(line.clone())
-                            .wrap(Wrap { trim: false })
-                            .line_count(width)
-                    }
-                })
+                .map(|line| wrapped_rows(line, width))
                 .sum::<usize>();
             self.bounds.push((row.index, start..position));
             if selected == Some(row.index) && self.selected.is_some() {
@@ -237,8 +258,6 @@ impl Activity {
             scroll.follow();
         }
         let title = if detailed { "Run details" } else { "Activity" };
-        let border = if focused { ACCENT } else { BORDER };
-
         let mut block = if reading_body && let Some(index) = selected {
             let summary = self.log.entries()[index]
                 .summary
@@ -246,14 +265,9 @@ impl Activity {
                 .next()
                 .unwrap_or_default();
             let room = self.width.saturating_sub(title.len() + 5);
-            let context = if Line::from(summary).width() > room {
-                shorten(summary, room)
-            } else {
-                summary.to_owned()
-            };
-            panel(format!("{title} · {context}"), border)
+            panel(format!("{title} · {}", shorten(summary, room)), focused)
         } else {
-            panel(title, border)
+            panel(title, focused)
         };
         if focused && !detailed && area.width >= 46 {
             let keys = if position > height {
@@ -265,6 +279,12 @@ impl Activity {
         }
         self.scroll(detailed)
             .draw(frame, area, block, lines, usize::MAX);
+        hits.add(area, Target::Pane(Focus::Activity));
+        let window = area.inner(Margin::new(1, 1));
+        let top = usize::from(self.scroll(detailed).top);
+        for (index, span) in &self.bounds {
+            hits.add_rows(window, top, span.clone(), Target::ActivityRow(*index));
+        }
     }
 }
 
@@ -398,18 +418,4 @@ fn step_badge(step: StepSummary, kind: ActivityLevel, width: usize) -> Span<'sta
         None => String::new(),
     };
     format!("{count}{state}{elapsed} ").fg(color)
-}
-
-fn shorten(text: &str, width: usize) -> String {
-    let mut value = String::new();
-    let mut cells = 0;
-    for ch in text.chars() {
-        cells += Span::raw(ch.to_string()).width();
-        if cells >= width {
-            break;
-        }
-        value.push(ch);
-    }
-    value.push('…');
-    value
 }

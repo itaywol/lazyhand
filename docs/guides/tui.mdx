@@ -1,9 +1,7 @@
 ---
 title: Interactive TUI
-description: Browse local and remote workspaces, use the collapsible sidebar, and run command palette actions.
+description: Browse local and remote workspaces, prepare and follow runs, and use the command palette.
 ---
-
-Select a workflow to see its graph and **Overview**. For a local workflow, compare **Run in** (the project) with **Source** (the editable workflow files). Press a shortcut directly, or press **Tab** to focus **Actions**, **↑/↓** to choose, then **Enter**. **Esc** returns to browsing. When the run starts, **Activity** replaces the overview.
 
 Run `lazyhand` or `lazyhand tui [path]` in a terminal when the `tui` feature is compiled in—even in a repository with no `lazyhand.toml` (nothing is scaffolded on startup). `lazyhand tui --connect <url>` opens the same view against a daemon.
 
@@ -15,6 +13,50 @@ lazyhand tui app=./my-app tools=./tools --connect server=http://100.64.0.10:7420
 
 On a TTY, `lazyhand run [target]` with no supplied inputs opens the interactive view. A positional value, `--input`, pipes, `--output json`, `--events jsonl`, `--step`, `--step-lines`, `--hot`, `--trace console`, `--trace stdout-otel`, and `--no-tui` keep the line-oriented CLI.
 
+## Screens
+
+The TUI has three screens. It moves between them as you work, and the header shows where you are: **Workflows · Launch · Run**.
+
+- **Workflows** is where you browse. The workspace list is on the left. On the right, a summary card sits above the graph.
+- **Launch** is where you fill in the inputs and confirm access.
+- **Run** shows the graph beside **Activity**, for live, finished, and replayed runs.
+
+### Header and footer
+
+The header reads from left to right: the `lazyhand` label, `workspace / workflow`, any flags (`DRAFT`, `DRY RUN`, `REPLAY`, or a daemon's connection state), the current screen, the folder a local workflow runs in, token use and cost, and a colored status. On a narrow terminal, the less important parts are shortened or left out. The workflow name and status always stay.
+
+The footer lists the keys that work right now. When you can open the command palette, **Ctrl-P** is at the right end.
+
+The focused pane has a colored border and a bold title.
+
+### Workflows
+
+The summary card is titled with the workflow name. It shows the description, **Run in** (the project folder), **Source** (the editable workflow files), and **Model** when one is set. For a workflow on a daemon, it shows the daemon's address instead of these fields.
+
+A row of actions runs along the bottom of the card, such as **Prepare run**, **Evolve**, **Edit**, **Models**, and **History**. The actions depend on what you selected. Press an action's key directly, or press **Tab** to focus the card, choose with **←/→** or **↑/↓**, and press **Enter**. **Esc** returns to the list.
+
+On a short terminal, the card and the graph take turns in the same space. Press **Tab** to switch.
+
+### Launch
+
+Press **Enter** on a workflow to open its form, titled `Run <workflow>`. It has the workflow's inputs, followed by **Run in** for a local workflow. **Access and models** beside it previews the declared permissions and model settings. **PgUp/PgDn** scrolls the preview without moving the input cursor. On a terminal narrower than 82 columns, the preview is below the form. For a workflow without a preview, such as one on a daemon, the graph takes its place. A daemon workflow with no inputs starts right away, without a form.
+
+- In an input, **Enter** adds a line and **Ctrl-S** moves to the next field. On the last field, **Ctrl-S** starts the run.
+- In **Run in**, **Enter** also starts the run. Line breaks in a pasted path are removed.
+- **Tab** and **Shift-Tab** move between fields. **Esc** goes back.
+
+If a run input or folder is not valid, the error appears in **Activity** and the form stays open.
+
+Before a restricted run, the form shows **Checking project access**, and then [**Project access**](#project-access) asks for your decision in the same place. Nothing runs until you confirm.
+
+**Create or evolve workflow** and **Retry authoring** use this screen too, with the loaded graph beside the form. In these forms, **Enter** moves to the next field and submits on the last one.
+
+### Run
+
+**Activity** takes focus when a run starts, and the workspace list is hidden to make room. Press **b** to show it. Approvals and questions open below the graph and **Activity**.
+
+When the run ends, you stay on this screen so you can read the result. **Esc** returns to the workspace list. Select another workflow, or press **r** to reload a local one, to see the summary card again.
+
 ## Workspaces sidebar
 
 The Workspaces pane shows **where workflows live**. Each alias has a location underneath it. `local` shows a workflow directory or workspace, `folder` is a directory without a Lazyhand workspace, and `remote` shows a daemon's origin. `~` means your home directory. Long paths use `…` in the middle. Remote headers also show `connecting`, `offline`, or `reconnecting` when that applies.
@@ -23,15 +65,13 @@ The Workspaces pane shows **where workflows live**. Each alias has a location un
 - **w** opens the same selection list with full locations, even when the sidebar is hidden.
 - **Enter** on an empty local folder opens **Create or evolve workflow**. You can also press **+** while browsing local workflows. Opening the form doesn't create files or select a save destination.
 
-The **project** path in the header shows **where the workflow runs**. Press **Enter** to review the inputs, edit **Run in**, and preview access and models. For example, `personal/share` can live in `~/.local/share/lazyhand` and run in `~/Work/my-app`. Editing the workflow still changes its source, not `my-app`.
-
-While editing, **Input** contains just the fields and **Run in**. The separate **Access and models** pane previews the workflow's declared permissions and model settings. **PgUp/PgDn** scrolls that pane without moving the input cursor.
+The folder in the header is **where the workflow runs**. To change it, press **Enter** and edit **Run in**. For example, `personal/share` can live in `~/.local/share/lazyhand` and run in `~/Work/my-app`. Editing the workflow still changes its source, not `my-app`.
 
 ## Project access
 
 In **Create or evolve workflow**, check **Run in** before starting. Set it to the project checkout, not the folder where you want to save the workflow. Use **←/→** on **Provider** to choose the authoring alias. The picker shows the model, billing route, Bedrock role and tag keys when configured, and any known setup or allowlist problem. A blocked choice returns focus to the field without discarding the task. Run **providers doctor** to display the last check for matching configurations. Checks for Grok Build and Bedrock do not run inference. **Roles** controls the generated workflow separately. See [provider setup](/concepts/providers-and-secrets).
 
-Before a restricted run starts, **Project access** shows the resolved **Run in** folder and workflow **Source** separately. Check the warnings if you selected your home folder, the filesystem root, or a CLI model provider that cannot run in restricted mode. Review the permissions and models with **PgUp/PgDn**. The choices stay visible while you scroll.
+Before a restricted run starts, **Project access** shows the resolved **Run in** folder, any warnings, and the choices. Check the warnings if you selected your home folder, the filesystem root, or a CLI model provider that cannot run in restricted mode. **Access and models** beside it lists the workflow **Source**, permissions, and models. Scroll it with **PgUp/PgDn**. The choices stay visible while you scroll. If the terminal is too small for two panes, the details are in the same pane as the choices.
 
 Use **↑/↓** and **Enter** to choose:
 
@@ -57,22 +97,22 @@ Use **↑/↓** and **Enter** to choose:
 | `configure` | Edits workspace or user configuration through the shared config form |
 | `debug run` | Toggles step-by-step debug for the next run |
 
-Palette commands reuse the same `check`, `test`, `new`, `providers doctor`, and draft helpers as the CLI. Local-only commands say so on a remote workspace. An empty folder can still run `new`, `providers doctor`, and `add workspace`. Forms use **Tab** / **Shift-Tab** to change fields, **←/→** to change a choice, and **Enter** to submit.
+Palette commands reuse the same `check`, `test`, `new`, `providers doctor`, and draft helpers as the CLI. Local-only commands say so on a remote workspace. An empty folder can still run `new`, `providers doctor`, and `add workspace`. Forms use **Tab** / **Shift-Tab** to change fields and **←/→** to change a choice. **Enter** moves to the next field and submits on the last one.
 
 ## Keyboard
 
-- **Enter** on a local workflow opens the run form, including **Run in** for workflows without inputs. On a draft, **Enter** opens review.
+- **Enter** on a workflow opens the run form. A local workflow without inputs still shows **Run in**. A daemon workflow without inputs starts right away. On a draft, **Enter** opens review.
 - **Tab** and **Shift-Tab** cycle focus. **z** zooms the focused pane. **Esc** restores the split.
-- **[** gives more space to the graph and **]** to activity. **b** overrides sidebar visibility on wide terminals.
-- Activity takes focus when a run starts from the sidebar. Use **Tab** to return to it from another pane. **Enter** or **Space** toggles a row, **→** expands it, and **←** collapses it or returns to its step. **Z** expands or collapses all rows.
+- During and after a run, **[** gives more space to the graph and **]** to **Activity**. **b** shows or hides the sidebar on wide terminals, and your choice is kept when the screen changes.
+- Use **Tab** to return to **Activity** from another pane. **Enter** or **Space** toggles a row, **→** expands it, and **←** collapses it or returns to its step. **Z** expands or collapses all rows.
 - **↑/↓** moves between visible rows. If an expanded report is taller than the pane, the arrows scroll through it before moving to the next row. **PgUp/PgDn** moves a page at a time and keeps the fold controls on the entry you're reading. **End** resumes following new output.
 - **v** switches Activity to Run details, including debug logs, inputs, and expanded event text. **g** switches the graph between steps and detailed nodes. **Space** on the graph folds child graphs.
 - **c** switches between canvas and list when both fit. With the graph canvas focused, **+** and **-** change node scale. Pan with **H/J/K/L**.
 - **i** opens the inspector. **h** lists recorded runs. Choose a run to replay it, re-run it with the recorded inputs, or edit those inputs first. Sensitive values stay blank. On a daemon catalog, replaying a run follows it and does not cancel it when you leave.
 - For Evolve, select the author workflow, press **h**, and choose an **authoring** entry. **Replay this run** shows the trace without calling a model; press **Enter** on a failure in Activity to expand it. **Retry authoring…** opens an editable form with the saved task, provider, roles, source workflow and **Run in** folder when available. Redacted tasks stay blank. Review the fields, especially on older traces, and submit to start a fresh run. Prior plan approvals and save decisions are never reused. To continue an unfinished draft, select it in **Existing workflow**.
-- When a provider or config advisory is present, the idle Hints Deck shows the hint. **f** applies the recommended fix and writes it through the existing config helpers.
+- When a provider or config advisory is present, it appears under **Hints** below the graph while nothing is running. **f** applies the recommended fix and writes it through the existing config helpers.
 - **e** lets you select `workflow.lua`, `manifest.yaml`, a prompt, a loaded Lua module, a test or an override and open it in `$VISUAL` or `$EDITOR`, including when the installed `personal/evolve` (or custom `[defaults].evolve`) author is selected in the sidebar. **x** selects another workflow to prefill with this workflow's name or path.
-- **d** reviews a draft, **a** requests promotion, **n** requests deletion. **r** reloads. **q** quits.
+- **d** reviews a draft, **a** requests promotion, **n** requests deletion. **r** reloads a local workspace, or prepares a run on a daemon. **q** quits.
 - **Ctrl-C** cancels a run this session started. On an attached daemon run it stops following and leaves the run running.
 
 For an **individual action** during a run, check the requested action, target, and reason. **y** approves once, **a** approves for this run, and **n** denies. When persistence is offered, **o** writes to `overrides/`, **m** appends to `manifest.yaml`, and on local restricted runs **p** remembers the approval personally for that workflow source and project target. Existing grants run silently.
@@ -83,9 +123,22 @@ For an **individual action** during a run, check the requested action, target, a
 
 **Results:** `check`, `test`, `new`, and `providers doctor` select a summary row in Activity. Press **Enter** to read the full report beside the graph. A run's result highlights the reported outcome and next step when available. Expand it for the complete output. A failed call stays visible even when its step is collapsed. Run, provider setup, editor, and plan-save errors restore the split view.
 
-**When Lazyhand needs you:** the header names the decision, such as **Approval needed** or **Review plan**. The prompt identifies the step when available, and the footer keeps the relevant keys visible. Activity records decisions and timeouts without repeating input answers. Draft promotion and deletion confirmations identify the draft and its location. After promotion, you can prepare a run in the displayed project or choose **Not now**.
+**When Lazyhand needs you:** the status in the header names the decision, such as **! Approval needed** or **! Review plan**. The prompt identifies the step when available, and the footer keeps the relevant keys visible. Activity records decisions and timeouts without repeating input answers. Draft promotion and deletion confirmations identify the draft and its location. After promotion, you can prepare a run in the displayed project or choose **Not now**.
 
-Text answers for `input.ask` and workflow run inputs support multiline editing and bracketed paste. **Enter** inserts a newline, and **Ctrl-S** or **Ctrl-Enter** submits. Long prompt text and pasted answers wrap and scroll in the dock. For a confirmation use **y** or **n**; **Enter** uses the default only when offered.
+Text answers for `input.ask` support multiline editing and bracketed paste. **Enter** inserts a newline, and **Ctrl-S** or **Ctrl-Enter** submits. Long prompts and pasted answers wrap and scroll. For run inputs, see [Launch](#launch). For a confirmation use **y** or **n**; **Enter** uses the default only when offered.
+
+## Mouse
+
+The mouse works alongside the keys, and no action needs it.
+
+- **Wheel** scrolls the pane under the pointer without focusing it. Over the workspace list it moves the selection.
+- **Click** a pane to focus it, or a row, form field, or graph node to select it. Click a workspace header to fold it, or an action on the summary card to run it.
+- **Click the selected row again** to do what **Enter** does: open the run form, choose an entry in a list, fold a row in **Activity**, or inspect a node. In a form, clicking only moves between fields.
+- **Drag** the graph canvas to pan it. During and after a run, drag the border between the graph and **Activity** to resize them.
+
+A click never answers **Project access**, an approval, a question, or a plan. It only moves the highlight, and you confirm with the keyboard. While a form, list, or prompt is open, clicks outside it do nothing.
+
+Hold **Shift** and drag to select text; some terminals use a different key. To give the mouse back to the terminal, press **m** while browsing or following a run, or choose **turn mouse off** in the command palette. The mouse is on again the next time you start the TUI.
 
 ## Plan review
 

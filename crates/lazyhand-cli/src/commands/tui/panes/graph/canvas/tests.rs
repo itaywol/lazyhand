@@ -42,13 +42,20 @@ fn render_scene(
     height: u16,
     offset: Point,
     selected: Option<usize>,
-    scale: Scale,
 ) -> String {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal
         .draw(|frame| {
             let area = frame.area();
-            paint(frame, area, scene, offset, selected, scale, '⠋');
+            paint(
+                frame,
+                area,
+                scene,
+                offset,
+                selected,
+                '⠋',
+                &mut Default::default(),
+            );
         })
         .unwrap();
     terminal
@@ -105,7 +112,7 @@ fn wide_canvas_renders_centered_cards_with_active_progress_and_clean_nested_rail
     };
 
     let scene = Scene::new(&g, GraphView::Steps, false, Scale::Normal, 83, 45);
-    let output = render_scene(&scene, 83, 45, Point::default(), Some(1), Scale::Normal);
+    let output = render_scene(&scene, 83, 45, Point::default(), Some(1));
     let lines: Vec<&str> = output.lines().collect();
     let first_non_empty = lines
         .iter()
@@ -145,13 +152,6 @@ fn wide_canvas_renders_centered_cards_with_active_progress_and_clean_nested_rail
         "expected nested rail right below parent border:\n{output}"
     );
 
-    let clipped = render_scene(
-        &scene,
-        36,
-        12,
-        Point { x: 10, y: 6 },
-        Some(2),
-        Scale::Normal,
-    );
+    let clipped = render_scene(&scene, 36, 12, Point { x: 10, y: 6 }, Some(2));
     assert!(!clipped.trim().is_empty(), "{clipped}");
 }

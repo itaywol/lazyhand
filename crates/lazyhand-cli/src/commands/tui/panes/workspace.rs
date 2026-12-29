@@ -1,9 +1,12 @@
 use ratatui::{prelude::*, widgets::Paragraph};
 
-use super::super::{App, layout::Focus, theme::*};
+use super::super::{App, layout::Focus, mouse::Target, theme::*};
 
-pub(in super::super) fn draw(frame: &mut Frame, area: Rect, app: &App) {
+pub(in super::super) fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
     let mut lines = vec![];
+    let mut targets = vec![];
+    let mut first = 0;
+    let (mut skipped, mut start) = app.view.list_top;
     let max = area.height.saturating_sub(2) as usize;
     let width = area.width.saturating_sub(2) as usize;
     let mut focus = 0;
@@ -16,6 +19,7 @@ pub(in super::super) fn draw(frame: &mut Frame, area: Rect, app: &App) {
         if workspace > 0 && max >= 12 {
             lines.push(Line::default());
         }
+        targets.resize(lines.len(), Target::Pane(Focus::Browse));
         let collapsed = app.collapsed.get(workspace).copied().unwrap_or(false);
         let selected_here = workspace == app.current;
         let group_start = lines.len();
@@ -37,6 +41,7 @@ pub(in super::super) fn draw(frame: &mut Frame, area: Rect, app: &App) {
         if let Some(reason) = catalog.offline() {
             lines.push(Line::from(clip(&format!("offline: {reason}"), width)).fg(ATTENTION));
         }
+        targets.resize(lines.len(), Target::Workspace(workspace));
         if catalog.items.is_empty() {
             if !collapsed || selected_here {
                 let label = if catalog.unavailable {
@@ -55,11 +60,16 @@ pub(in super::super) fn draw(frame: &mut Frame, area: Rect, app: &App) {
                     });
                 }
                 lines.push(row);
+                targets.push(Target::Workflow(first));
             }
         } else {
             let header_rows = lines.len() - group_start;
             let skip = if selected_here && !collapsed && max > header_rows {
-                (catalog.index + 1).saturating_sub(max - header_rows)
+                let room = max - header_rows;
+                let last = catalog.items.len().saturating_sub(room);
+                let low = (catalog.index + 1).saturating_sub(room);
+                skipped = skipped.clamp(low, catalog.index.min(last).max(low));
+                skipped
             } else {
                 0
             };
@@ -85,8 +95,10 @@ pub(in super::super) fn draw(frame: &mut Frame, area: Rect, app: &App) {
                     line = line.fg(ATTENTION);
                 }
                 lines.push(line);
+                targets.push(Target::Workflow(first + i));
             }
         }
+        first += catalog.items.len().max(1);
         if selected_here {
             let group_end = lines.len().saturating_sub(1);
             if !item_focused {
@@ -95,20 +107,31 @@ pub(in super::super) fn draw(frame: &mut Frame, area: Rect, app: &App) {
             active_group = Some((group_start, group_end));
         }
     }
-    let start = match active_group {
+    let (high, end) = match active_group {
         Some((group_start, group_end)) if max > 0 && group_end + 1 - group_start <= max => {
-            (group_end + 1).saturating_sub(max).min(group_start)
+            (group_start, group_end)
         }
-        _ => (focus + 1).saturating_sub(max),
+        _ => (focus, focus),
     };
-    let mut block = panel("Workspaces", if browsing { ACCENT } else { BORDER });
+    let low = (end + 1).saturating_sub(max);
+    start = start.clamp(low, high.min(lines.len().saturating_sub(max)).max(low));
+    app.view.list_top = (skipped, start);
+    let mut block = panel("Workspaces", browsing);
     if browsing && width >= 22 {
-        block = block.title_bottom(Line::from(" ←→ fold  w list ").fg(MUTED));
+        block = block.title_bottom(Line::from(" ←→ fold · w list ").fg(MUTED));
+    }
+    let inner = block.inner(area);
+    if app.live.is_none() && !app.view.replay {
+        app.mouse.hits.add(area, Target::Pane(Focus::Browse));
+        for (row, target) in inner.rows().zip(targets.into_iter().skip(start)) {
+            app.mouse.hits.add(row, target);
+        }
     }
     frame.render_widget(
         Paragraph::new(lines.split_off(start.min(lines.len()))).block(block),
         area,
     );
+    fill_selected(frame.buffer_mut(), inner);
 }
 
 fn header(app: &App, workspace: usize, collapsed: bool, width: usize) -> Line<'static> {

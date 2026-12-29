@@ -13,7 +13,10 @@ use lazyhand_runtime::RunStatus;
 use lazyhand_telemetry::EventKind;
 use lazyhand_telemetry::{EventSink, GraphEvent, TelemetryError};
 use serde_json::Value;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{
+    mpsc::{self, error::TryRecvError},
+    oneshot,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::commands::{
@@ -124,10 +127,52 @@ pub(super) struct Live {
     pub started: Instant,
     pub updates: mpsc::UnboundedReceiver<Update>,
     pub owned: bool,
+    pub authoring: bool,
+    launching: bool,
 }
 
 impl Live {
-    pub fn start(args: RunArgs, pkg: WorkflowPackage, inputs: IndexMap<String, Value>) -> Self {
+    pub fn new(
+        cancel: CancellationToken,
+        updates: mpsc::UnboundedReceiver<Update>,
+        owned: bool,
+    ) -> Self {
+        Self {
+            cancel,
+            started: Instant::now(),
+            updates,
+            owned,
+            authoring: false,
+            launching: false,
+        }
+    }
+
+    pub fn awaiting_access(mut self, launching: bool, authoring: bool) -> Self {
+        self.launching = launching;
+        self.authoring = authoring;
+        self
+    }
+
+    pub fn launching(&self) -> bool {
+        self.launching
+    }
+
+    pub fn next_update(&mut self) -> Result<Update, TryRecvError> {
+        let update = self.updates.try_recv();
+        self.launching &= match &update {
+            Err(TryRecvError::Empty) | Ok(Update::Graph(_) | Update::Cancel(_)) => true,
+            Ok(Update::Prompt(request, _)) => request.project_access.is_some(),
+            _ => false,
+        };
+        update
+    }
+
+    pub fn start(
+        args: RunArgs,
+        pkg: WorkflowPackage,
+        inputs: IndexMap<String, Value>,
+        restricted: bool,
+    ) -> Self {
         let (tx, updates) = mpsc::unbounded_channel();
         let cancel = CancellationToken::new();
         let token = cancel.clone();
@@ -149,12 +194,7 @@ impl Live {
                 };
             let _ = tx.send(update);
         });
-        Self {
-            cancel,
-            started: Instant::now(),
-            updates,
-            owned: true,
-        }
+        Self::new(cancel, updates, true).awaiting_access(restricted, false)
     }
 
     pub fn author(
@@ -179,12 +219,7 @@ impl Live {
                 evolve::author(args, request, existing, channel, start_events, token).await;
             let _ = tx.send(Update::Authored(result));
         });
-        Self {
-            cancel,
-            started: Instant::now(),
-            updates,
-            owned: true,
-        }
+        Self::new(cancel, updates, true).awaiting_access(true, true)
     }
 
     #[cfg(feature = "remote")]
@@ -214,12 +249,7 @@ impl Live {
         tokio::spawn(async move {
             drive_remote(client, start, run_id, owned, token, tx).await;
         });
-        Self {
-            cancel,
-            started: Instant::now(),
-            updates,
-            owned,
-        }
+        Self::new(cancel, updates, owned)
     }
 }
 

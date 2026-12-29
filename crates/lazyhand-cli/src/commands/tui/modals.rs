@@ -7,7 +7,11 @@ use ratatui::{
     widgets::{Paragraph, Wrap},
 };
 
-use super::{panes::Viewport, theme::*};
+use super::{
+    mouse::{HitMap, Target},
+    panes::Viewport,
+    theme::*,
+};
 pub(super) use form::{Form, FormKind};
 pub(super) use picker::{Menu, PaletteEntry, Picker};
 pub(super) use prompt::{PlanReview, Prompt};
@@ -17,6 +21,7 @@ pub(super) struct Sheet {
     rows: Vec<Line<'static>>,
     focus: usize,
     color: Color,
+    targets: Vec<Option<Target>>,
 }
 
 impl Sheet {
@@ -31,7 +36,13 @@ impl Sheet {
             rows,
             focus,
             color,
+            targets: Vec::new(),
         }
+    }
+
+    pub fn targets(mut self, targets: Vec<Option<Target>>) -> Self {
+        self.targets = targets;
+        self
     }
 
     pub fn desired_height(&self, width: u16) -> u16 {
@@ -48,13 +59,16 @@ impl Sheet {
             .min(u16::MAX as usize) as u16
     }
 
-    pub fn draw(self, frame: &mut Frame, area: Rect, scroll: &mut Viewport) {
+    pub fn draw(self, frame: &mut Frame, area: Rect, scroll: &mut Viewport, hits: &mut HitMap) {
         scroll.draw(
             frame,
             area,
-            panel(self.title, self.color),
+            modal(self.title, self.color),
             self.rows,
             self.focus,
         );
+        hits.clear();
+        hits.add(area, Target::Modal);
+        scroll.record(hits, self.targets);
     }
 }

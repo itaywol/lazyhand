@@ -6,7 +6,13 @@ use ratatui::{
     widgets::{Paragraph, Wrap},
 };
 
-use super::super::super::{editor::Editor, keymap::Action, panes::Viewport, theme::*};
+use super::super::super::{
+    editor::Editor,
+    keymap::Action,
+    mouse::{HitMap, Target},
+    panes::Viewport,
+    theme::*,
+};
 
 #[derive(Default, PartialEq)]
 enum Mode {
@@ -105,6 +111,20 @@ impl PlanReview {
         self.top = self.starts[line].saturating_sub(1);
     }
 
+    pub fn go_to(&mut self, line: usize) {
+        if (self.top..self.top + self.height).contains(&self.starts[line]) {
+            self.line = line;
+            self.within = 0;
+        } else {
+            self.jump(line);
+        }
+    }
+
+    fn scroll(&mut self, distance: isize) {
+        self.top = self.top.saturating_add_signed(distance);
+        self.move_rows(distance);
+    }
+
     fn move_rows(&mut self, delta: isize) {
         let last = self.starts.last().copied().unwrap_or(0).saturating_sub(1);
         let row = (self.starts[self.line] + self.within)
@@ -175,10 +195,9 @@ impl PlanReview {
             Previous | Line(-1) => self.move_rows(-1),
             Next | Line(1) => self.move_rows(1),
             Page(delta) => {
-                let distance = delta as isize * self.height.saturating_sub(1).max(1) as isize;
-                self.top = self.top.saturating_add_signed(distance);
-                self.move_rows(distance);
+                self.scroll(delta as isize * self.height.saturating_sub(1).max(1) as isize);
             }
+            Line(delta) => self.scroll(delta.into()),
             PlanBoundary(false) => self.jump(0),
             PlanBoundary(true) => {
                 self.jump(self.last_line());
@@ -241,7 +260,10 @@ impl PlanReview {
         title: &str,
         summary: Option<&str>,
         content: &str,
+        hits: &mut HitMap,
     ) {
+        hits.clear();
+        hits.add(area, Target::Modal);
         let outline = self.expanded && area.width >= 132 && self.sections.len() > 1;
         let width = area.width.min(if outline { 150 } else { 116 });
         let area = Rect::new(
@@ -266,16 +288,22 @@ impl PlanReview {
         ])
         .areas(main);
         if outline {
-            self.draw_outline(frame, sidebar);
+            self.draw_outline(frame, sidebar, hits);
         }
         self.draw_content(frame, body, title, summary, content);
+        if self.mode == Mode::Read {
+            let window = body.inner(Margin::new(1, 1));
+            for (line, span) in self.starts.windows(2).enumerate() {
+                hits.add_rows(window, self.top, span[0]..span[1], Target::PlanLine(line));
+            }
+        }
         if self.editing() {
             let title = if self.commenting() {
                 format!("Comment on line {} · Ctrl+S to keep", self.line + 1)
             } else {
                 "What should change? · Enter to send".into()
             };
-            let block = panel(title, ACCENT);
+            let block = panel(title, true);
             let inner = block.inner(input);
             let wrap = Wrap { trim: false };
             let rows = self.editor.rows(false, true);
@@ -296,13 +324,13 @@ impl PlanReview {
         } else if self.discarding() {
             frame.render_widget(
                 Paragraph::new("Discard unsent comments and decline the plan?")
-                    .block(panel("Discard comments?", ATTENTION)),
+                    .block(modal("Discard comments?", ATTENTION)),
                 input,
             );
         }
     }
 
-    fn draw_outline(&mut self, frame: &mut Frame, area: Rect) {
+    fn draw_outline(&mut self, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
         let active = self
             .sections
             .partition_point(|(i, _)| *i <= self.line)
@@ -319,7 +347,12 @@ impl PlanReview {
             })
             .collect();
         self.outline_scroll
-            .draw(frame, area, panel("Sections · Tab", BORDER), items, active);
+            .draw(frame, area, panel("Sections · Tab", false), items, active);
+        if self.mode == Mode::Read {
+            let lines = self.sections.iter().map(|(line, _)| *line);
+            self.outline_scroll
+                .record(hits, lines.map(|line| Some(Target::PlanLine(line))));
+        }
     }
 
     fn draw_content(
@@ -330,7 +363,12 @@ impl PlanReview {
         summary: Option<&str>,
         content: &str,
     ) {
-        let mut block = panel(format!("Review plan · {title}"), ATTENTION);
+        let title = format!("Review plan · {title}");
+        let mut block = if self.mode == Mode::Read {
+            modal(title, ATTENTION)
+        } else {
+            panel(title, false)
+        };
         let inner = block.inner(area);
         if inner.is_empty() {
             return;
@@ -411,6 +449,7 @@ impl PlanReview {
                 .block(block),
             area,
         );
+        fill_selected(frame.buffer_mut(), inner);
     }
 }
 

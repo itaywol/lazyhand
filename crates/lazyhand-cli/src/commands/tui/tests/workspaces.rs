@@ -162,6 +162,7 @@ async fn duplicate_local_names_keep_selection_runs_and_history_across_empty_grou
                 .path
                 .starts_with(tmp.path().join(name).canonicalize().unwrap())
         );
+        press(&mut app, Esc);
         press(&mut app, Down);
         if idx == 0 {
             assert_eq!(app.catalog().alias, "empty");

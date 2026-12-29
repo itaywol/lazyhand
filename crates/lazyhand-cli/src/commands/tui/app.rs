@@ -14,8 +14,9 @@ use tokio::sync::{mpsc::error::TryRecvError, oneshot};
 use super::{
     catalog::{Catalog, Run},
     drafts::Review,
-    layout::{Focus, View},
+    layout::{Focus, Screen, View},
     modals::{Form, Menu, Picker, Prompt},
+    mouse::Mouse,
     panes::{Activity, Document, GraphPane, Inputs},
     session::{Link, Live, Update},
 };
@@ -71,6 +72,7 @@ pub(super) struct App {
     pub activity: Activity,
     pub inputs: Inputs,
     pub view: View,
+    pub mouse: Mouse,
     pub overlay: Option<Overlay>,
     pub loading: Option<oneshot::Receiver<Result<Loaded>>>,
     #[cfg(feature = "remote")]
@@ -160,6 +162,7 @@ impl App {
             activity: Activity::default(),
             inputs: Inputs::default(),
             view: View::default(),
+            mouse: Mouse::default(),
             overlay: None,
             loading: None,
             #[cfg(feature = "remote")]
@@ -212,6 +215,25 @@ impl App {
 
     pub(super) fn catalog(&self) -> &Catalog {
         &self.catalogs[self.current]
+    }
+
+    pub(super) fn screen(&self) -> Screen {
+        let consent = self
+            .prompt()
+            .is_some_and(|prompt| prompt.project_access().is_some());
+        let authoring = self.form().is_some_and(Form::is_evolve);
+        let launching = self.live.as_ref().is_some_and(Live::launching);
+        if self.inputs.editing() || consent || authoring || launching {
+            Screen::Launch
+        } else if self.showing_run() {
+            Screen::Run
+        } else {
+            Screen::Home
+        }
+    }
+
+    pub(super) fn showing_run(&self) -> bool {
+        self.live.is_some() || self.view.replay || self.activity.has_run()
     }
 
     pub(super) fn report_error(&mut self, message: String) {
@@ -642,11 +664,12 @@ impl App {
         ) {
             self.overlay = None;
         }
+        let was_live = self.live.is_some();
         for _ in 0..512 {
             let Some(live) = self.live.as_mut() else {
                 break;
             };
-            match live.updates.try_recv() {
+            match live.next_update() {
                 Ok(Update::Event(event)) => self.event(&event),
                 #[cfg(feature = "remote")]
                 Ok(Update::Link(link)) => self.link = link,
@@ -779,6 +802,12 @@ impl App {
                 }
             }
         }
+        if was_live && self.live.is_none() {
+            self.view.after_run = self.activity.has_run_events();
+            if self.activity.has_run() {
+                self.view.finish_run();
+            }
+        }
     }
 
     fn finish_failed_run(&mut self, error: Option<String>, interrupted: bool) {
@@ -902,7 +931,7 @@ impl App {
         let inputs = self.inputs.parse(&pkg)?;
         self.apply_run_in()?;
         self.graph.reset(Some(graph::load_graph(&pkg, true)?));
-        self.view.close_details();
+        self.view.start_run();
         self.activity = Activity::default();
         self.notice.clear();
         self.inputs = self.local_inputs(&pkg);
@@ -933,7 +962,7 @@ impl App {
         {
             args.trace = format!("file:{}", path.display());
         }
-        self.live = Some(Live::start(args, pkg, inputs));
+        self.live = Some(Live::start(args, pkg, inputs, self.run_restricted));
         Ok(())
     }
 
@@ -954,7 +983,7 @@ impl App {
         self.graph_loading = None;
         self.graph.replay();
         self.activity = Activity::default();
-        self.view.close_details();
+        self.view.start_run();
         self.activity.scroll(false).follow();
         self.activity.scroll(true).follow();
         self.notice.clear();
@@ -972,7 +1001,7 @@ impl App {
         self.graph_loading = None;
         self.graph.replay();
         self.activity = Activity::default();
-        self.view.close_details();
+        self.view.start_run();
         self.activity.scroll(false).follow();
         self.activity.scroll(true).follow();
         self.notice.clear();
@@ -1202,26 +1231,6 @@ impl App {
 
     pub(super) fn personal_persist_offered(&self) -> bool {
         self.live.is_some() && self.run_restricted && !self.remote_selected()
-    }
-
-    pub(super) fn overview_label(&self) -> Option<(String, Option<String>)> {
-        if let Some(pkg) = &self.pkg {
-            return Some((pkg.manifest.name.clone(), pkg.manifest.description.clone()));
-        }
-        if self.catalog().is_remote() && self.catalog().items.is_empty() {
-            if let Some(reason) = self.catalog().offline() {
-                return Some((
-                    format!("{} offline", self.catalog().alias),
-                    Some(reason.into()),
-                ));
-            }
-            return Some((
-                "Empty catalog".into(),
-                Some("Add a workflow to the daemon.".into()),
-            ));
-        }
-        let meta = self.catalog().selected().ok()?.remote.as_ref()?;
-        Some((meta.id.clone(), meta.description.clone()))
     }
 
     pub(super) fn doc_mut(&mut self) -> Option<&mut Document> {

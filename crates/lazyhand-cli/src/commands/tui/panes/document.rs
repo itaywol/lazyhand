@@ -1,6 +1,11 @@
 use ratatui::prelude::*;
 
-use super::super::{drafts::Review, next, theme::*};
+use super::super::{
+    drafts::Review,
+    mouse::{HitMap, Target},
+    next,
+    theme::*,
+};
 use super::Viewport;
 
 pub(in super::super) struct Document {
@@ -66,14 +71,15 @@ impl Document {
         }
     }
 
-    pub fn draw(&mut self, frame: &mut Frame, area: Rect) {
+    pub fn draw(&mut self, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
+        hits.add(area, Target::Modal);
         let mut lines = Vec::new();
         let block = match &self.content {
             Content::Inspector { pages, page } => {
                 let (name, body) = &pages[*page];
                 lines.extend(body.lines().map(Line::from));
                 if area.width >= 68 {
-                    panel("Inspector", ACCENT).title(Line::from(
+                    panel("Inspector", true).title(Line::from(
                         pages
                             .iter()
                             .enumerate()
@@ -88,16 +94,16 @@ impl Document {
                             .collect::<Vec<_>>(),
                     ))
                 } else {
-                    panel(format!("Inspector · {name}"), ACCENT)
+                    panel(format!("Inspector · {name}"), true)
                 }
             }
             Content::Draft(review) => {
                 lines.extend(review.text.lines().map(diff_line));
-                panel("Draft review", ACCENT)
+                panel("Draft review", true)
             }
             Content::Output { title, body } => {
                 lines.extend(body.lines().map(output_line));
-                panel(title.as_str(), ACCENT)
+                panel(title.as_str(), true)
             }
         };
         self.scroll.draw(frame, area, block, lines, 0);

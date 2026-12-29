@@ -3,7 +3,8 @@ use std::path::PathBuf;
 use ratatui::prelude::*;
 
 use super::super::{
-    App, catalog::Run, editor::Editor, keymap::Action, next, project::display_path, theme::*,
+    App, catalog::Run, editor::Editor, keymap::Action, mouse::Target, next, panes::Viewport,
+    project::display_path, theme::*,
 };
 use super::Sheet;
 
@@ -60,6 +61,7 @@ pub(in super::super) enum Menu {
 pub(in super::super) struct Picker {
     pub menu: Menu,
     pub choice: usize,
+    pub scroll: Viewport,
     query: Editor,
 }
 
@@ -80,11 +82,16 @@ fn history_actions(run: &Run) -> &'static [&'static str] {
     }
 }
 
+fn choices(count: usize) -> Vec<Option<Target>> {
+    (0..count).map(|i| Some(Target::Choice(i))).collect()
+}
+
 impl Picker {
     pub fn new(menu: Menu) -> Self {
         Self {
             menu,
             choice: 0,
+            scroll: Viewport::default(),
             query: Editor::default(),
         }
     }
@@ -105,6 +112,11 @@ impl Picker {
         self.matches().nth(self.choice).map(|entry| entry.action)
     }
 
+    pub fn pick(&mut self, choice: usize) -> bool {
+        self.scroll.hold();
+        std::mem::replace(&mut self.choice, choice) == choice
+    }
+
     pub fn navigate(&mut self, action: Action, browse_count: usize) {
         let len = match &self.menu {
             Menu::Commands(_) => self.matches().count(),
@@ -122,11 +134,14 @@ impl Picker {
         };
         match action {
             Action::Next | Action::Previous => {
-                self.choice = next(self.choice, len, action == Action::Next)
+                self.choice = next(self.choice, len, action == Action::Next);
+                self.scroll.follow();
             }
+            Action::Line(delta) => self.scroll.lines(delta),
             Action::Edit(edit) if matches!(self.menu, Menu::Commands(_)) => {
                 self.query.edit(edit);
                 self.choice = 0;
+                self.scroll.follow();
             }
             _ => {}
         }
@@ -249,6 +264,7 @@ impl Picker {
                 ],
             ),
         };
+        let targets = choices(items.len());
         let rows = if items.is_empty() {
             vec![Line::from("  No matching commands").fg(MUTED)]
         } else {
@@ -258,7 +274,7 @@ impl Picker {
                 .map(|(i, s)| selected(s, self.choice == i))
                 .collect()
         };
-        Sheet::new(title, rows, self.choice, ACCENT)
+        Sheet::new(title, rows, self.choice, ACCENT).targets(targets)
     }
 
     fn workspace_sheet(&self, app: &App) -> Sheet {
@@ -322,11 +338,12 @@ impl Picker {
                 Line::from(spans)
             })
             .collect();
+        let targets = choices(rows.len());
         let rows = if rows.is_empty() {
             vec![Line::from("  No workflows").fg(MUTED)]
         } else {
             rows
         };
-        Sheet::new("Workspaces", rows, self.choice, ACCENT)
+        Sheet::new("Workspaces", rows, self.choice, ACCENT).targets(targets)
     }
 }
