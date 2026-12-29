@@ -463,23 +463,9 @@ fn personal_approval_is_offered_on_local_restricted_runs() {
 
 #[tokio::test]
 async fn persisted_workspace_add_and_remove_round_trip() {
-    let state = tempfile::tempdir().unwrap();
-    let previous = std::env::var_os(lazyhand_secrets::STATE_DIR_ENV);
-    unsafe {
-        std::env::set_var(lazyhand_secrets::STATE_DIR_ENV, state.path());
+    if crate::commands::isolated_workspace().is_none() {
+        return;
     }
-    struct Restore(Option<std::ffi::OsString>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            unsafe {
-                match &self.0 {
-                    Some(value) => std::env::set_var(lazyhand_secrets::STATE_DIR_ENV, value),
-                    None => std::env::remove_var(lazyhand_secrets::STATE_DIR_ENV),
-                }
-            }
-        }
-    }
-    let _restore = Restore(previous);
     let (_tmp, mut app) = fixture();
     let extra = tempfile::tempdir().unwrap();
     std::fs::write(

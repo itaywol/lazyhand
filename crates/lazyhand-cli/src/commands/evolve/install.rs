@@ -407,47 +407,7 @@ fn require_regular_file_if_exists(path: &Path, label: &str) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::OsString;
-    use std::sync::Mutex;
-
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-    struct EnvGuard {
-        _lock: std::sync::MutexGuard<'static, ()>,
-        saved: Vec<(&'static str, Option<OsString>)>,
-    }
-
-    impl EnvGuard {
-        fn set(pairs: &[(&'static str, Option<&Path>)]) -> Self {
-            let lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            let mut saved = Vec::with_capacity(pairs.len());
-            for &(key, val) in pairs {
-                saved.push((key, std::env::var_os(key)));
-                // SAFETY: guarded by ENV_LOCK across tests in this module.
-                unsafe {
-                    match val {
-                        Some(path) => std::env::set_var(key, path),
-                        None => std::env::remove_var(key),
-                    }
-                }
-            }
-            Self { _lock: lock, saved }
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            for (key, val) in self.saved.iter().rev() {
-                // SAFETY: guarded by ENV_LOCK across tests in this module.
-                unsafe {
-                    match val {
-                        Some(v) => std::env::set_var(key, v),
-                        None => std::env::remove_var(key),
-                    }
-                }
-            }
-        }
-    }
+    use crate::commands::isolated_workspace;
 
     fn write_minimal_workflow(dir: &Path, name: &str) {
         std::fs::create_dir_all(dir).unwrap();
@@ -465,11 +425,12 @@ mod tests {
 
     #[test]
     fn install_is_idempotent_preserves_edits_and_allows_configured_providers() {
-        let tmp = tempfile::tempdir().unwrap();
-        let config = tmp.path().join("config");
-        let state = tmp.path().join("state");
-        let personal = tmp.path().join("personal");
-        let share = tmp.path().join("share");
+        let Some(root) = isolated_workspace() else {
+            return;
+        };
+        let config = root.join("config");
+        let personal = root.join("personal");
+        let share = root.join("share");
         std::fs::create_dir_all(&config).unwrap();
         std::fs::create_dir_all(share.join("schemas")).unwrap();
         std::fs::write(
@@ -488,13 +449,6 @@ model = "grok"
 "#,
         )
         .unwrap();
-
-        let _env = EnvGuard::set(&[
-            (lazyhand_secrets::CONFIG_DIR_ENV, Some(&config)),
-            (lazyhand_secrets::STATE_DIR_ENV, Some(&state)),
-            (lazyhand_format::DATA_DIR_ENV, Some(&personal)),
-            (lazyhand_format::SHARE_DIR_ENV, Some(&share)),
-        ]);
 
         assert_eq!(configured_author().unwrap(), None);
 
@@ -535,7 +489,7 @@ model = "grok"
     }
 
     #[test]
-    fn install_rolls_back_on_partial_failure_and_respects_custom_globs_and_symlinks() {
+    fn install_rolls_back_on_partial_failure() {
         let tmp = tempfile::tempdir().unwrap();
         let fresh = tmp.path().join("fresh-personal");
         let broken_files = vec![
@@ -551,61 +505,51 @@ model = "grok"
         ];
         assert!(install_files(&fresh, &broken_files).is_err());
         assert!(!fresh.exists());
+    }
 
-        let custom = tmp.path().join("custom-personal");
-        let config = tmp.path().join("config");
-        let state = tmp.path().join("state");
+    #[test]
+    fn install_respects_custom_globs() {
+        let Some(root) = isolated_workspace() else {
+            return;
+        };
+        let custom = root.join("personal");
         std::fs::create_dir_all(&custom).unwrap();
-        std::fs::create_dir_all(&config).unwrap();
         let custom_toml = "[workspace]\nworkflows = [\"custom/*\"]\n";
         std::fs::write(custom.join("lazyhand.toml"), custom_toml).unwrap();
-        {
-            let _env = EnvGuard::set(&[
-                (lazyhand_secrets::CONFIG_DIR_ENV, Some(&config)),
-                (lazyhand_secrets::STATE_DIR_ENV, Some(&state)),
-                (lazyhand_format::DATA_DIR_ENV, Some(&custom)),
-            ]);
-            let err = install_default(Some("ollama")).unwrap_err();
-            assert!(err.to_string().contains("workflows/evolve"), "{err}");
-            assert_eq!(
-                std::fs::read_to_string(custom.join("lazyhand.toml")).unwrap(),
-                custom_toml
-            );
-            assert!(!custom.join("workflows/evolve").exists());
-        }
+        let err = install_default(Some("ollama")).unwrap_err();
+        assert!(err.to_string().contains("workflows/evolve"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(custom.join("lazyhand.toml")).unwrap(),
+            custom_toml
+        );
+        assert!(!custom.join("workflows/evolve").exists());
+    }
 
-        #[cfg(unix)]
-        {
-            let linked = tmp.path().join("linked-personal");
-            let target = tmp.path().join("real-target");
-            std::fs::create_dir_all(&target).unwrap();
-            std::os::unix::fs::symlink(&target, &linked).unwrap();
-            let _env = EnvGuard::set(&[
-                (lazyhand_secrets::CONFIG_DIR_ENV, Some(&config)),
-                (lazyhand_secrets::STATE_DIR_ENV, Some(&state)),
-                (lazyhand_format::DATA_DIR_ENV, Some(&linked)),
-            ]);
-            let err = install_default(Some("ollama")).unwrap_err();
-            assert!(err.to_string().contains("real directory"), "{err}");
-        }
+    #[cfg(unix)]
+    #[test]
+    fn install_rejects_personal_workspace_symlinks() {
+        let Some(root) = isolated_workspace() else {
+            return;
+        };
+        let target = root.join("real-target");
+        std::fs::create_dir_all(&target).unwrap();
+        std::os::unix::fs::symlink(&target, root.join("personal")).unwrap();
+        let err = install_default(Some("ollama")).unwrap_err();
+        assert!(err.to_string().contains("real directory"), "{err}");
     }
 
     #[test]
     fn corrupt_package_and_custom_defaults_evolve_config() {
-        let tmp = tempfile::tempdir().unwrap();
-        let config = tmp.path().join("config");
-        let state = tmp.path().join("state");
-        let personal = tmp.path().join("personal");
-        let team = tmp.path().join("team");
+        let Some(root) = isolated_workspace() else {
+            return;
+        };
+        let config = root.join("config");
+        let personal = root.join("personal");
+        let team = root.join("team");
         std::fs::create_dir_all(&config).unwrap();
         std::fs::create_dir_all(personal.join("workflows/evolve")).unwrap();
         std::fs::write(personal.join("workflows/evolve/workflow.lua"), "-- keep\n").unwrap();
 
-        let _env = EnvGuard::set(&[
-            (lazyhand_secrets::CONFIG_DIR_ENV, Some(&config)),
-            (lazyhand_secrets::STATE_DIR_ENV, Some(&state)),
-            (lazyhand_format::DATA_DIR_ENV, Some(&personal)),
-        ]);
         assert!(configured_author().is_err());
         assert!(install_default(Some("ollama")).is_err());
         assert_eq!(

@@ -374,6 +374,35 @@ pub(crate) async fn dispatch(command: Commands) -> Result<ExitCode> {
 }
 
 #[cfg(test)]
+fn isolated_workspace() -> Option<PathBuf> {
+    let thread = std::thread::current();
+    let name = thread.name().expect("named test thread");
+    if std::env::var("LAZYHAND_ISOLATED_TEST").as_deref() == Ok(name) {
+        return Some(std::env::current_dir().unwrap());
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name])
+        .current_dir(&root)
+        .env("LAZYHAND_ISOLATED_TEST", name)
+        .env(lazyhand_secrets::CONFIG_DIR_ENV, root.join("config"))
+        .env(lazyhand_secrets::STATE_DIR_ENV, root.join("state"))
+        .env(lazyhand_format::DATA_DIR_ENV, root.join("personal"))
+        .env(lazyhand_format::SHARE_DIR_ENV, root.join("share"))
+        .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    None
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -572,12 +601,13 @@ mod tests {
 
     #[test]
     fn resolves_qualified_workflows_drafts_ambiguity_and_preserves_shorthand() {
-        let tmp = tempfile::tempdir().unwrap();
-        let config_dir = tmp.path().join("config");
-        let state_dir = tmp.path().join("state");
-        let personal_dir = tmp.path().join("personal");
-        let team_dir = tmp.path().join("team");
-        let project_dir = tmp.path().join("project");
+        let Some(root) = isolated_workspace() else {
+            return;
+        };
+        let config_dir = root.join("config");
+        let personal_dir = root.join("personal");
+        let team_dir = root.join("team");
+        let project_dir = root.join("project");
 
         std::fs::create_dir_all(&config_dir).unwrap();
         std::fs::create_dir_all(&personal_dir).unwrap();
@@ -617,42 +647,6 @@ mod tests {
         )
         .unwrap();
 
-        struct RestoreEnv {
-            cfg: Option<std::ffi::OsString>,
-            state: Option<std::ffi::OsString>,
-            data: Option<std::ffi::OsString>,
-        }
-        impl Drop for RestoreEnv {
-            fn drop(&mut self) {
-                // SAFETY: test restores environment variables before returning.
-                unsafe {
-                    match &self.cfg {
-                        Some(v) => std::env::set_var(lazyhand_secrets::CONFIG_DIR_ENV, v),
-                        None => std::env::remove_var(lazyhand_secrets::CONFIG_DIR_ENV),
-                    }
-                    match &self.state {
-                        Some(v) => std::env::set_var(lazyhand_secrets::STATE_DIR_ENV, v),
-                        None => std::env::remove_var(lazyhand_secrets::STATE_DIR_ENV),
-                    }
-                    match &self.data {
-                        Some(v) => std::env::set_var(lazyhand_format::DATA_DIR_ENV, v),
-                        None => std::env::remove_var(lazyhand_format::DATA_DIR_ENV),
-                    }
-                }
-            }
-        }
-        let _restore = RestoreEnv {
-            cfg: std::env::var_os(lazyhand_secrets::CONFIG_DIR_ENV),
-            state: std::env::var_os(lazyhand_secrets::STATE_DIR_ENV),
-            data: std::env::var_os(lazyhand_format::DATA_DIR_ENV),
-        };
-        // SAFETY: test restores environment variables via Drop guard.
-        unsafe {
-            std::env::set_var(lazyhand_secrets::CONFIG_DIR_ENV, &config_dir);
-            std::env::set_var(lazyhand_secrets::STATE_DIR_ENV, &state_dir);
-            std::env::set_var(lazyhand_format::DATA_DIR_ENV, &personal_dir);
-        }
-
         // Single-input shorthand with unknown `owner/repo` stays positional value.
         let shorthand = resolve_run_invocation(&project_dir, Some("owner/repo"), None).unwrap();
         assert!(same_dir(&shorthand.dir, &project_dir));
@@ -666,7 +660,7 @@ mod tests {
         let collision =
             resolve_run_invocation(&project_dir, Some("personal-only"), None).unwrap_err();
         assert!(collision.to_string().contains("--input repo=personal-only"));
-        let bare = resolve_run_invocation(tmp.path(), Some("personal-only"), None).unwrap();
+        let bare = resolve_run_invocation(&root, Some("personal-only"), None).unwrap();
         assert!(same_dir(
             &bare.dir,
             &personal_dir.join("workflows/personal-only")
