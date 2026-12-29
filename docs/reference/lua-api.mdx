@@ -19,17 +19,19 @@ end
 
 | API | Grant | Notes |
 | --- | --- | --- |
-| `fs.read`, `fs.write`, `fs.list`, `fs.exists` | `fs.read` / `fs.write` | Paths are policy-checked. Relative paths resolve from the workspace root; `workflow://` is workflow-local. `fs.read` on a directory fails and points to `fs.list` |
-| `shell.run { program, args, cwd, env, timeout }` | `shell.run` | Returns `exit_code`, `stdout`, `stderr` |
+| `fs.read`, `fs.write`, `fs.list`, `fs.exists` | `fs.read` / `fs.write` | Paths are policy-checked. Relative paths resolve from the execution target (`run_dir`); `workflow://` stays anchored to the workflow source package. `fs.read` on a directory fails and points to `fs.list` |
+| `shell.run { program, args, cwd, env, timeout }` | `shell.run` | Returns `exit_code`, `stdout`, `stderr`. Default `cwd` is the execution target. Restricted runs require Linux `bwrap` (bubblewrap) on `PATH` and refuse uncontained execution |
 | `http.request { method, url, headers, body, timeout }` | `http.request` | Hosts are limited by the manifest |
-| `judge { prompt, inputs, provider }` | `judge.call` | Structured answers from a prompt file |
-| `agent.run(prompt_id, opts)` | tools in `allow`, not `agent.run` itself | Tool-calling agent over `prompts/<prompt_id>.md` |
+| `judge { prompt, inputs, provider }` | `judge.call` | Structured answers from a prompt file. Restricted runs refuse CLI model providers |
+| `agent.run(prompt_id, opts)` | tools in `allow`, not `agent.run` itself | Tool-calling agent over `prompts/<prompt_id>.md`. Restricted runs refuse CLI model providers |
 | `secrets.ref`, `secrets.bearer` | `secret.use` | Secret values stay redacted |
-| `mcp.call`, `mcp.list`, `mcp.search` | `mcp.*` | Allowlisted MCP tools |
-| `introspect.run`, `introspect.spec`, `introspect.workspace`, `introspect.policy` | `introspect` or the specific method | No secret values |
-| `drafts.write`, `drafts.check`, `drafts.test` | matching `drafts.*` grant | Drafts live under `_drafts/` |
+| `mcp.call`, `mcp.list`, `mcp.search` | `mcp.*` | Allowlisted MCP tools. Restricted runs allow HTTP MCP servers and refuse stdio MCP servers |
+| `introspect.run`, `introspect.spec`, `introspect.workspace`, `introspect.policy` | `introspect` or the specific method | No secret values. `introspect.policy()` includes `run_dir`, `authoring`, `existing_workflow`, `provider_inventory`, and `roles`, plus `mcp_inventory` (explicit restricted authoring only) and optional `planning_notes` |
+| `drafts.write`, `drafts.check`, `drafts.test` | matching `drafts.*` grant | Drafts live under `_drafts/`. During authoring, `drafts.check(name).files` contains the current files read from the selected draft on disk. During authoring (`lazyhand evolve`), drafts write directly to the user-confirmed destination's `_drafts/<name>/` after `input.plan` acceptance (no implicit overwrite), and the host denies `fs.write`, `shell.run`, and `workflow.run`. `drafts.test` runs without host secrets and requires at least one registered test case |
 
-`input.plan({ title, summary?, content, path_hint? })` returns `{ decision, content, feedback? }`. Local edit and save stay in the UI. `step(name, fn)` still works; `step(name, input, fn)` passes `input` into `fn`.
+During explicit restricted authoring, `introspect.policy().mcp_inventory` is a purely offline map keyed by server alias (the union of configured and manifest-declared servers). Each value is `{ configured, declared, transport_allowed, tools }`, where `tools` contains only exact explicitly named manifest tools (no wildcards) for which the server is configured, restricted HTTP transport is allowed, and policy would allow or ask via `mcp.call`. It never performs network calls, tool listing, logins, secret resolution, or lockfile reads, and never exposes commands, URLs, env, credentials, lock data, or secret names. It reports eligibility only—not proof that a tool is online or read-only—and does not change grants. When present during authoring, `introspect.policy().planning_notes` is `{ original, vision, content, feedback_log, discussion }` for user-selected prior plan notes only and never confers approvals.
+
+`input.plan({ title, summary?, content, path_hint? })` returns `{ decision, content, feedback? }`. Local edit and save stay in the UI. During authoring, accepting `input.plan` prompts for the destination workspace and confirms before any draft writes. `step(name, fn)` still works; `step(name, input, fn)` passes `input` into `fn`.
 
 `input.ask` does not require a grant. It accepts `text` (default), `confirm`, or `choice`. Status is `answered`, `cancelled`, `timeout`, or `unavailable`. `secret = true` hides text and registers it for redaction. A default is used without an interactive channel only with `fallback_default = true`. `--approve allow` does not answer `input.ask`. Non-interactive runs (`--no-tui`, no TTY) return `unavailable` unless a default fallback is set.
 

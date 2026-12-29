@@ -3,6 +3,8 @@ use lazyhand_policy::{ApprovalScope, InputKind, InteractionPayload, PersistTarge
 
 use super::{App, editor::Edit, layout::Focus, modals::Menu};
 
+mod plan;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
     Interrupt,
@@ -49,7 +51,14 @@ pub(super) enum Action {
     New,
     Doctor,
     AddWorkspace,
+    RemoveWorkspace,
+    Evolve,
     ApplyHint,
+    Comment,
+    RemoveComment,
+    NextComment,
+    SendComments,
+    PlanBoundary(bool),
     Cycle(bool),
     FoldAll,
     DebugRun,
@@ -143,29 +152,33 @@ fn text_submit(label: &'static str) -> [Binding; 4] {
 }
 
 pub(super) fn bindings(app: &App) -> Vec<Binding> {
+    let mut keys = context_keys(app);
+    apply_key_overrides(app, &mut keys);
+    keys
+}
+
+fn page_keys() -> [Binding; 2] {
+    [
+        bind(KeyCode::PageUp, Action::Page(-1), "page up"),
+        bind(KeyCode::PageDown, Action::Page(1), "page down"),
+    ]
+}
+
+fn context_keys(app: &App) -> Vec<Binding> {
     use Action::*;
-    use KeyCode::{BackTab, Char, Down, Enter, Esc, Left, PageDown, PageUp, Right, Tab, Up};
+    use KeyCode::{BackTab, Char, Down, Enter, Esc, Left, Right, Tab, Up};
     let back = bind(Esc, Back, "back");
     let arrows = [bind(Up, Previous, "previous"), bind(Down, Next, "next")];
-    let pages = [
-        bind(PageUp, Page(-1), "page up"),
-        bind(PageDown, Page(1), "page down"),
-    ];
+    let pages = page_keys();
     if app.loading.is_some() {
         return vec![];
     }
     if let Some(prompt) = app.prompt() {
-        let mut keys = if prompt.collecting_feedback() {
-            vec![
-                bind(KeyCode::Enter, Accept, "deny"),
-                bind(Esc, Back, "cancel feedback"),
-            ]
-        } else {
-            prompt_bindings(prompt.payload())
-        };
-        if !prompt.collecting_feedback() {
-            keys.push(bind(Esc, Back, "cancel"));
+        if let Some(review) = &prompt.plan {
+            return plan::bindings(review);
         }
+        let mut keys = prompt_bindings(prompt.payload(), app.personal_persist_offered());
+        keys.push(bind(Esc, Back, prompt.escape_label()));
         keys.extend(pages);
         return keys;
     }
@@ -193,10 +206,14 @@ pub(super) fn bindings(app: &App) -> Vec<Binding> {
         return keys;
     }
     if let Some(picker) = app.picker() {
-        if matches!(picker.menu, Menu::Confirm { .. }) {
+        if let Menu::Confirm { promote } = &picker.menu {
             return vec![
-                bind(Char('y'), Accept, "confirm"),
-                bind(Char('n'), Back, "cancel"),
+                bind(
+                    Char('y'),
+                    Accept,
+                    if *promote { "promote" } else { "delete" },
+                ),
+                bind(Char('n'), Back, "keep draft"),
                 back,
             ];
         }
@@ -243,12 +260,15 @@ pub(super) fn bindings(app: &App) -> Vec<Binding> {
         keys.extend(pages);
         return keys;
     }
-    navigation(app, pages)
+    navigation(app, app.view.active_focus(app.live.is_some()))
 }
 
 pub(super) fn hints(app: &App) -> Vec<Binding> {
     use Action::*;
     let mut keys = bindings(app);
+    if app.prompt().is_some_and(|p| p.plan.is_some()) {
+        return plan::hints(keys);
+    }
     if app.prompt().is_some()
         || app.picker().is_some()
         || app.form().is_some()
@@ -259,19 +279,45 @@ pub(super) fn hints(app: &App) -> Vec<Binding> {
     if matches!(app.overlay, Some(super::app::Overlay::Node(_))) {
         return keys;
     }
-    if app.doc().is_none() {
-        keys.retain(|key| {
-            matches!(
-                key.action,
-                Run | Back | Review | Details | Commands | FocusNext
-            )
-        });
+    if app.doc().is_some() {
+        keys.truncate(3);
+        return keys;
     }
-    keys.truncate(3);
-    keys
+    let wanted =
+        if app.view.active_focus(app.live.is_some()) == Focus::Activity && app.activity.has_run() {
+            &[Fold, Details, Back, FocusNext, Commands][..]
+        } else if app.view.focus == Focus::Activity && !app.activity.has_run() {
+            &[Accept, Back, FocusNext, Commands][..]
+        } else if app.view.focus == Focus::Browse && app.live.is_none() && !app.view.replay {
+            &[
+                Run, Review, Evolve, Details, FocusNext, Commands, Workspaces,
+            ][..]
+        } else {
+            &[Back, InspectNode, Details, FocusNext, Commands][..]
+        };
+    ordered(&keys, wanted)
 }
 
-fn prompt_bindings(payload: &InteractionPayload) -> Vec<Binding> {
+pub(super) fn overview_actions(app: &App) -> Vec<Binding> {
+    use Action::*;
+    let mut keys = navigation(app, Focus::Browse);
+    apply_key_overrides(app, &mut keys);
+    let wanted = if app.catalog().items.is_empty() {
+        &[Evolve, Workspaces, Commands][..]
+    } else {
+        &[Run, Review, Evolve, EditFile, Inspector, History][..]
+    };
+    ordered(&keys, wanted)
+}
+
+fn ordered(keys: &[Binding], wanted: &[Action]) -> Vec<Binding> {
+    wanted
+        .iter()
+        .filter_map(|action| keys.iter().find(|key| key.action == *action).copied())
+        .collect()
+}
+
+fn prompt_bindings(payload: &InteractionPayload, personal: bool) -> Vec<Binding> {
     use Action::*;
     use KeyCode::{Char, Down, Enter, Up};
     let mut keys = Vec::new();
@@ -294,18 +340,18 @@ fn prompt_bindings(payload: &InteractionPayload) -> Vec<Binding> {
                     Approve(ApprovalScope::Run, Some(PersistTarget::Manifest)),
                     "manifest",
                 ));
+                if personal {
+                    keys.push(bind(
+                        Char('p'),
+                        Approve(ApprovalScope::Run, Some(PersistTarget::Personal)),
+                        "remember personally",
+                    ));
+                }
             }
             keys.push(bind(Char('n'), Deny, "deny"));
         }
         InteractionPayload::PlanReview { .. } => {
-            keys.push(bind(
-                Char('a'),
-                Approve(ApprovalScope::Once, None),
-                "accept",
-            ));
-            keys.push(bind(Char('e'), EditFile, "edit"));
-            keys.push(bind(Char('s'), ApplyHint, "save"));
-            keys.push(bind(Char('d'), Deny, "deny"));
+            unreachable!("plan bindings depend on review state")
         }
         InteractionPayload::StepDebug { .. } => {
             keys.push(bind(Char('c'), Accept, "continue"));
@@ -331,13 +377,13 @@ fn prompt_bindings(payload: &InteractionPayload) -> Vec<Binding> {
     keys
 }
 
-fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
+fn navigation(app: &App, focus: Focus) -> Vec<Binding> {
     use Action::*;
     use KeyCode::{BackTab, Char, Down, End, Enter, Esc, Left, Right, Tab, Up};
     let mut keys = vec![];
     let live = app.live.is_some();
     let browse = !live && !app.view.replay;
-    let canvas = app.view.focus == Focus::Graph && app.graph.canvas();
+    let canvas = focus == Focus::Graph && app.graph.canvas();
     let catalog = app.catalog();
     let draft = catalog.selected().is_ok_and(|item| item.draft);
     if app.view.zoom {
@@ -346,29 +392,35 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
         keys.push(bind(Esc, Back, "close details"));
     } else if app.view.replay {
         keys.push(bind(Esc, Back, "leave replay"));
-    } else if app.view.focus != Focus::Browse && !live {
+    } else if focus != Focus::Browse && !live {
         keys.push(bind(Esc, Back, "browse"));
     }
     if canvas {
         keys.push(bind(Enter, InspectNode, "inspect node"));
-    } else if app.view.focus == Focus::Activity && app.activity.has_run() {
-        keys.push(bind(Enter, Fold, "fold / expand"));
-    } else if browse
-        && app.view.focus != Focus::Graph
-        && app.view.focus != Focus::Activity
-        && (app.runnable() || catalog.items.is_empty())
-    {
-        keys.push(bind(
-            Enter,
-            Run,
-            if app.inputs.has_fields() {
-                "edit inputs"
-            } else if app.runnable() {
-                "run"
+    } else if focus == Focus::Activity && app.activity.has_run() {
+        if !app.view.showing_details() {
+            keys.push(bind(Enter, Fold, "fold / expand"));
+        }
+    } else if browse && focus == Focus::Activity {
+        keys.push(bind(Enter, Accept, "choose action"));
+    } else if browse && focus == Focus::Browse {
+        if catalog.items.is_empty() {
+            if !catalog.is_remote() && !catalog.unavailable {
+                keys.push(bind(Enter, Evolve, "create or evolve"));
+            }
+        } else if draft {
+            keys.push(bind(Enter, Review, "review draft"));
+        } else if app.runnable() {
+            let label = if app.inputs.has_fields() {
+                "prepare run"
             } else {
-                "no workflow loaded"
-            },
-        ));
+                "run"
+            };
+            keys.push(bind(Enter, Run, label));
+        }
+    }
+    if browse && !catalog.is_remote() && !catalog.unavailable && focus != Focus::Graph {
+        keys.push(bind(Char('+'), Evolve, "create or evolve"));
     }
     keys.push(bind(Char('?'), Commands, "commands"));
     if draft && browse {
@@ -386,7 +438,15 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
         ));
     }
     keys.extend([
-        bind(Tab, FocusNext, "focus pane"),
+        bind(
+            Tab,
+            FocusNext,
+            if browse && focus == Focus::Browse && !app.activity.has_run() {
+                "actions"
+            } else {
+                "focus pane"
+            },
+        ),
         bind(
             Char('z'),
             Zoom,
@@ -398,22 +458,22 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
         ),
         bind(Char('g'), Graph, "steps / detailed"),
     ]);
-    if app.graph.fits_canvas() && (!app.view.zoom || app.view.focus == Focus::Graph) {
+    if app.graph.fits_canvas() && (!app.view.zoom || focus == Focus::Graph) {
         keys.push(bind(Char('c'), Canvas, "canvas / list"));
     }
-    if browse && (app.multiple() || catalog.workspace.is_some()) && app.item_count() > 0 {
+    if browse && (app.multiple() || catalog.shows_sidebar()) {
         keys.push(bind(Char('w'), Workspaces, "workspaces"));
     }
     if browse && app.pkg.is_some() {
         keys.push(bind(Char('i'), Inspector, "inspector"));
     }
-    if !live && app.runnable() {
+    if !live && app.runnable() && !catalog.items.is_empty() {
         keys.push(bind(Char('h'), History, "run history"));
     }
     if !live && app.hints.iter().any(|hint| hint.fix.is_some()) {
         keys.push(bind(Char('f'), ApplyHint, "apply hint"));
     }
-    keys.extend(pages);
+    keys.extend(page_keys());
     keys.extend([
         bind(End, Follow, "follow activity"),
         bind(Char(' '), Fold, "fold / expand"),
@@ -433,10 +493,15 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
             bind(Char('K'), Pan(0, -3), "pan up"),
             bind(Char('J'), Pan(0, 3), "pan down"),
         ]);
-    } else if app.view.focus == Focus::Browse && browse && app.item_count() > 1 {
+    } else if focus == Focus::Activity && browse && !app.activity.has_run() {
         keys.extend([
-            bind(Up, Switch(false), "previous workflow"),
-            bind(Down, Switch(true), "next workflow"),
+            bind(Up, Cycle(false), "previous action"),
+            bind(Down, Cycle(true), "next action"),
+        ]);
+    } else if focus == Focus::Browse && browse && app.browse_count() > 1 {
+        keys.extend([
+            bind(Up, Switch(false), "previous entry"),
+            bind(Down, Switch(true), "next entry"),
         ]);
     } else {
         keys.extend([
@@ -444,12 +509,17 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
             bind(Down, Line(1), "scroll down"),
         ]);
     }
-    if browse && app.view.focus == Focus::Browse && !canvas {
+    if focus == Focus::Activity && app.activity.has_run() && !app.view.showing_details() {
+        keys.extend([
+            bind(Left, Collapse(true), "collapse / parent"),
+            bind(Right, Collapse(false), "expand row"),
+        ]);
+    } else if browse && focus == Focus::Browse && !canvas {
         keys.extend([
             bind(Left, Collapse(true), "collapse workspace"),
             bind(Right, Collapse(false), "expand workspace"),
         ]);
-    } else if !canvas && (!app.view.zoom || app.view.focus == Focus::Graph) {
+    } else if !canvas && (!app.view.zoom || focus == Focus::Graph) {
         keys.extend([
             bind(Left, GraphLine(-1), "graph up"),
             bind(Right, GraphLine(1), "graph down"),
@@ -467,12 +537,12 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
     }
     if browse {
         if !app.remote_selected() && !catalog.items.is_empty() {
-            keys.push(bind(Char('e'), EditFile, "edit source or manifest"));
+            keys.push(bind(Char('e'), EditFile, "edit workflow files"));
             if catalog.items.len() > 1 {
                 keys.push(bind(Char('x'), Target, "run another workflow"));
             }
         }
-        if app.remote_selected() {
+        if app.remote_selected() && !catalog.items.is_empty() {
             keys.push(bind(
                 Char('r'),
                 Run,
@@ -482,7 +552,7 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
                     "run"
                 },
             ));
-        } else {
+        } else if !app.remote_selected() {
             keys.push(bind(Char('r'), Reload, "reload workspace"));
         }
         if draft {
@@ -491,6 +561,26 @@ fn navigation(app: &App, pages: [Binding; 2]) -> Vec<Binding> {
     }
     if !live {
         keys.push(bind(Char('q'), Quit, "quit"));
+    }
+    if app.view.showing_details() {
+        keys.retain(|binding| {
+            binding.action != FoldAll && (focus != Focus::Activity || binding.action != Fold)
+        });
+    }
+    if !app.graph.loaded() {
+        keys.retain(|binding| {
+            !matches!(
+                binding.action,
+                Graph
+                    | GraphLine(_)
+                    | Canvas
+                    | InspectNode
+                    | Scale(_)
+                    | Pan(_, _)
+                    | Zoom
+                    | Resize(_)
+            )
+        });
     }
     keys
 }
@@ -629,8 +719,7 @@ pub(super) fn resolve(app: &App, key: KeyEvent) -> Option<Action> {
     if key.modifiers == KeyModifiers::CONTROL && key.code == Char('c') {
         return Some(Action::Interrupt);
     }
-    let mut keys = bindings(app);
-    apply_key_overrides(app, &mut keys);
+    let keys = bindings(app);
     if key.modifiers == KeyModifiers::CONTROL && key.code == Char('p') {
         return keys
             .iter()

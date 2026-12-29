@@ -32,9 +32,23 @@ pub(crate) fn review(ws: &Workspace, dir: &Path) -> Result<Review> {
 
 pub(crate) fn review_named(ws: &Workspace, name: &str) -> Result<Review> {
     let drafts = workflow::promotion_set(ws, name)?;
+    let roots: Vec<&Path> = drafts.iter().map(|item| item.draft.as_path()).collect();
+    review_items(name, &drafts, &roots)
+}
+
+pub(super) fn review_snapshot(drafts: &[Draft], draft_roots: &[PathBuf]) -> Result<Review> {
+    if drafts.len() != draft_roots.len() {
+        bail!("promotion snapshot count mismatch");
+    }
+    let root_name = drafts.last().context("empty promotion set")?.name.as_str();
+    let roots: Vec<&Path> = draft_roots.iter().map(PathBuf::as_path).collect();
+    review_items(root_name, drafts, &roots)
+}
+
+fn review_items(root_name: &str, drafts: &[Draft], draft_roots: &[&Path]) -> Result<Review> {
     let dependencies = drafts
         .iter()
-        .filter(|item| item.name != name)
+        .filter(|item| item.name != root_name)
         .map(|item| item.name.as_str())
         .collect::<Vec<_>>();
     let mut out = format!(
@@ -46,10 +60,12 @@ pub(crate) fn review_named(ws: &Workspace, name: &str) -> Result<Review> {
         }
     );
     let mut fingerprint = String::new();
-    for item in &drafts {
+    for (item, draft_root) in drafts.iter().zip(draft_roots.iter()) {
         writeln!(out, "\n_drafts/{} -> {}", item.name, item.dest_rel)?;
         writeln!(out, "{}", item.permissions())?;
-        file_diff(&mut out, &mut fingerprint, item)?;
+        writeln!(out, "{}", item.effective_diff())?;
+        writeln!(fingerprint, "{}:{}", item.name, item.dest_rel)?;
+        file_diff(&mut out, &mut fingerprint, item, draft_root)?;
     }
     Ok(Review {
         text: out,
@@ -57,33 +73,66 @@ pub(crate) fn review_named(ws: &Workspace, name: &str) -> Result<Review> {
     })
 }
 
-fn collect_files(root: &Path) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
+fn collect_managed_files(root: &Path) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
     let mut files = BTreeMap::new();
-    let mut stack = vec![PathBuf::new()];
-    while let Some(rel) = stack.pop() {
-        for entry in fs::read_dir(root.join(&rel))? {
-            let entry = entry?;
-            let path = rel.join(entry.file_name());
-            let kind = entry.file_type()?;
-            if kind.is_dir() {
-                stack.push(path);
-            } else if kind.is_file() {
-                files.insert(path, fs::read(entry.path())?);
-            } else {
-                bail!("cannot review symlink or special file `{}`", path.display());
+    for top in ["manifest.yaml", "workflow.lua"] {
+        let rel = PathBuf::from(top);
+        let path = root.join(&rel);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if !meta.file_type().is_symlink() && meta.is_file() => {
+                files.insert(rel, fs::read(&path)?);
             }
+            Ok(_) => bail!("cannot review symlink or special file `{top}`"),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
+        }
+    }
+    for dir_name in ["prompts", "tests"] {
+        let dir = root.join(dir_name);
+        match fs::symlink_metadata(&dir) {
+            Ok(meta) if !meta.file_type().is_symlink() && meta.is_dir() => {
+                for entry in fs::read_dir(&dir)? {
+                    let entry = entry?;
+                    let rel = Path::new(dir_name).join(entry.file_name());
+                    if !Workspace::is_draft_file_rel(&rel) {
+                        continue;
+                    }
+                    let meta = fs::symlink_metadata(entry.path())?;
+                    if meta.file_type().is_symlink() || !meta.is_file() {
+                        bail!("cannot review symlink or special file `{}`", rel.display());
+                    }
+                    files.insert(rel, fs::read(entry.path())?);
+                }
+            }
+            Ok(meta) if meta.file_type().is_symlink() => {
+                bail!("cannot review symlink or special file `{dir_name}`");
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
         }
     }
     Ok(files)
 }
 
-fn file_diff(out: &mut String, fingerprint: &mut String, item: &Draft) -> Result<()> {
-    let old = if item.dest.try_exists()? {
-        collect_files(&item.dest)?
-    } else {
-        BTreeMap::new()
+fn file_diff(
+    out: &mut String,
+    fingerprint: &mut String,
+    item: &Draft,
+    draft_root: &Path,
+) -> Result<()> {
+    let old = match item.dest.symlink_metadata() {
+        Ok(meta) if !meta.file_type().is_symlink() && meta.is_dir() => {
+            collect_managed_files(&item.dest)?
+        }
+        Ok(_) => bail!(
+            "cannot review `{}` because it is not a real directory",
+            item.dest.display()
+        ),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+        Err(err) => return Err(err.into()),
     };
-    let new = collect_files(&item.draft)?;
+    let new = collect_managed_files(draft_root)?;
     let start = out.len();
     for rel in old
         .keys()
@@ -92,13 +141,19 @@ fn file_diff(out: &mut String, fingerprint: &mut String, item: &Draft) -> Result
     {
         let before = old.get(rel);
         let after = new.get(rel);
-        if before == after {
-            continue;
-        }
         let path = rel
             .to_str()
             .context("file path is not UTF-8")?
             .replace('\\', "/");
+        writeln!(
+            fingerprint,
+            "{path}\t{}\t{}",
+            before.map(|b| sha256_hex(b)).unwrap_or_default(),
+            after.map(|b| sha256_hex(b)).unwrap_or_default()
+        )?;
+        if before == after {
+            continue;
+        }
         let from = if before.is_some() {
             format!("{}/{path}", item.dest_rel)
         } else {
@@ -110,12 +165,6 @@ fn file_diff(out: &mut String, fingerprint: &mut String, item: &Draft) -> Result
             "/dev/null".into()
         };
         writeln!(out, "\n--- {from}\n+++ {to}")?;
-        writeln!(
-            fingerprint,
-            "{path}\t{}\t{}",
-            before.map(|b| sha256_hex(b)).unwrap_or_default(),
-            after.map(|b| sha256_hex(b)).unwrap_or_default()
-        )?;
         match (
             text(before.map(Vec::as_slice)),
             text(after.map(Vec::as_slice)),
@@ -189,7 +238,19 @@ mod tests {
         let live = tmp.path().join("live/main");
         let main = ws.draft_dir("main");
         package(&live, "fs.read", "return {}");
-        fs::write(live.join("removed.txt"), "obsolete\n").unwrap();
+        fs::create_dir_all(live.join("prompts")).unwrap();
+        fs::write(
+            live.join("prompts/removed.md"),
+            "---\nname: removed\nquestions:\n  ok: { type: noul, instructions: Check the result }\n---\nobsolete\n",
+        )
+        .unwrap();
+        fs::create_dir_all(live.join("overrides")).unwrap();
+        fs::write(
+            live.join("overrides/local.yaml"),
+            "v: 1\ncreated_at: \"2026-12-12T19:00:00Z\"\nreason: local\ngrants: []\n",
+        )
+        .unwrap();
+        fs::write(live.join("notes.txt"), "keep\n").unwrap();
         package(&main, "workflow.run", "return workflow.run(\"child\", {})");
         package(&ws.draft_dir("child"), "fs.write", "return {}");
         fs::create_dir(main.join("tests")).unwrap();
@@ -201,9 +262,11 @@ mod tests {
             "  + fs.write",
             "  - fs.read",
             "  + workflow.run",
+            "effective config for new workflow `child`:",
+            "effective diff for `main`:",
             "--- live/main/workflow.lua\n+++ _drafts/main/workflow.lua\n@@ -1,3 +1,3 @@",
             "-  return {}\n+  return workflow.run(\"child\", {})",
-            "--- live/main/removed.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-obsolete",
+            "--- live/main/prompts/removed.md\n+++ /dev/null\n@@ -1,6 +0,0 @@\n----\n-name: removed\n-questions:\n-  ok: { type: noul, instructions: Check the result }\n----\n-obsolete",
             "--- /dev/null\n+++ _drafts/main/tests/new.test.lua\n@@ -0,0 +1 @@\n+new",
         ] {
             assert!(
@@ -212,7 +275,21 @@ mod tests {
                 diff.text
             );
         }
-        assert!(main.exists() && live.join("removed.txt").exists());
+        assert!(!diff.text.contains("notes.txt"), "{}", diff.text);
+        assert!(!diff.text.contains("overrides/local.yaml"), "{}", diff.text);
+        assert!(main.exists() && live.join("prompts/removed.md").exists());
+    }
+
+    #[test]
+    fn review_rejects_unexpected_draft_files() {
+        let (_tmp, ws) = workspace();
+        let draft = ws.draft_dir("demo");
+        package(&draft, "fs.read", "return {}");
+        fs::write(draft.join("notes.txt"), "nope\n").unwrap();
+        let err = review_named(&ws, "demo")
+            .err()
+            .expect("unexpected file accepted");
+        assert!(err.to_string().contains("notes.txt"), "{err}");
     }
 
     #[test]
@@ -220,9 +297,10 @@ mod tests {
         let (_tmp, ws) = workspace();
         let draft = ws.draft_dir("demo");
         package(&draft, "fs.read", "return {}");
-        fs::write(draft.join("logo.bin"), [0, 1, 2, 0]).unwrap();
+        fs::create_dir(draft.join("tests")).unwrap();
+        fs::write(draft.join("tests/blob.lua"), [0, 1, 2, 0]).unwrap();
         let first = review_named(&ws, "demo").unwrap();
-        fs::write(draft.join("logo.bin"), [0, 1, 9, 0]).unwrap();
+        fs::write(draft.join("tests/blob.lua"), [0, 1, 9, 0]).unwrap();
         let second = review_named(&ws, "demo").unwrap();
         assert_ne!(first.fingerprint, second.fingerprint);
         assert!(first.text.contains("Binary files differ"));

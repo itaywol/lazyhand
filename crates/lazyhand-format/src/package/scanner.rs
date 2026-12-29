@@ -1,6 +1,7 @@
 #[derive(Debug, Clone)]
 pub struct ScannedJudgeCall {
     pub prompt: String,
+    pub provider: Option<String>,
     pub input_keys: Option<Vec<String>>,
     pub line: usize,
 }
@@ -8,6 +9,7 @@ pub struct ScannedJudgeCall {
 #[derive(Debug, Clone)]
 pub struct ScannedAgentCall {
     pub prompt: String,
+    pub provider: Option<String>,
     /// `Some` keys to check. Empty when `inputs` was omitted.
     /// `None` when `inputs` (or the options argument) is not a literal table.
     pub input_keys: Option<Vec<String>>,
@@ -104,9 +106,11 @@ pub fn scan_judge_calls(src: &str) -> Vec<ScannedJudgeCall> {
             && let Some(body) = extract_table_arg(&clean[abs + "judge".len()..])
             && let Some(prompt) = extract_string_field(body, "prompt")
         {
+            let provider = extract_string_field(body, "provider");
             let input_keys = extract_table_field(body, "inputs").map(extract_top_level_table_keys);
             results.push(ScannedJudgeCall {
                 prompt,
+                provider,
                 input_keys,
                 line: line_at_offset(&clean, abs),
             });
@@ -131,10 +135,11 @@ pub fn scan_agent_calls(src: &str) -> Vec<ScannedAgentCall> {
             .is_none_or(|c| c.is_whitespace() || c == '(' || c == '"' || c == '\'');
         if is_ident_boundary_before(&clean, abs, true)
             && next_ok
-            && let Some((prompt, input_keys)) = parse_agent_run_args(after)
+            && let Some((prompt, provider, input_keys)) = parse_agent_run_args(after)
         {
             results.push(ScannedAgentCall {
                 prompt,
+                provider,
                 input_keys,
                 line: line_at_offset(&clean, abs),
             });
@@ -161,7 +166,7 @@ pub fn scan_shell_programs(src: &str) -> Vec<(String, usize)> {
     results
 }
 
-fn parse_agent_run_args(after: &str) -> Option<(String, Option<Vec<String>>)> {
+fn parse_agent_run_args(after: &str) -> Option<(String, Option<String>, Option<Vec<String>>)> {
     let trimmed = after.trim_start();
     let (inner, paren) = if let Some(rest) = trimmed.strip_prefix('(') {
         (rest.trim_start(), true)
@@ -173,19 +178,20 @@ fn parse_agent_run_args(after: &str) -> Option<(String, Option<Vec<String>>)> {
     let (prompt, end) = take_lua_string(inner)?;
     let rest = inner[end..].trim_start();
     if !paren || rest.is_empty() || rest.starts_with(')') {
-        return Some((prompt, Some(Vec::new())));
+        return Some((prompt, None, Some(Vec::new())));
     }
     let after_comma = rest.strip_prefix(',').map(str::trim_start).unwrap_or(rest);
     if after_comma.starts_with('{') {
         let Some(body) = extract_balanced_braces(after_comma) else {
-            return Some((prompt, None));
+            return Some((prompt, None, None));
         };
-        return Some((prompt, input_keys_from_opts(body)));
+        let provider = extract_string_field(body, "provider");
+        return Some((prompt, provider, input_keys_from_opts(body)));
     }
     if after_comma.starts_with(')') {
-        return Some((prompt, Some(Vec::new())));
+        return Some((prompt, None, Some(Vec::new())));
     }
-    Some((prompt, None))
+    Some((prompt, None, None))
 }
 
 fn input_keys_from_opts(body: &str) -> Option<Vec<String>> {
@@ -272,8 +278,24 @@ fn extract_balanced_braces(s: &str) -> Option<&str> {
 
 fn find_top_level_field_rhs<'a>(table_body: &'a str, field: &str) -> Option<&'a str> {
     let mut depth = 0usize;
+    let mut in_quote: Option<char> = None;
+    let mut escaped = false;
     for (i, ch) in table_body.char_indices() {
+        if let Some(q) = in_quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                in_quote = None;
+            }
+            continue;
+        }
         match ch {
+            '"' | '\'' => {
+                in_quote = Some(ch);
+                continue;
+            }
             '{' => depth += 1,
             '}' => depth = depth.saturating_sub(1),
             _ => {}
@@ -349,4 +371,39 @@ fn extract_top_level_table_keys(table_body: &str) -> Vec<String> {
         }
     }
     keys
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scans_provider_literals_for_agent_and_judge_calls() {
+        let src = r#"
+function workflow.main()
+  agent.run("dev", { provider = "openai", inputs = { note = 'provider = "fake"' } })
+  agent.run('bare')
+  agent.run("dyn", { provider = selected })
+  judge { prompt = "review", provider = 'judge_only', inputs = { text = "provider = 'no'" } }
+  judge({ prompt = "plain", inputs = { x = 1 } })
+end
+"#;
+        let agents = scan_agent_calls(src);
+        assert_eq!(agents.len(), 3);
+        assert_eq!(agents[0].prompt, "dev");
+        assert_eq!(agents[0].provider.as_deref(), Some("openai"));
+        assert_eq!(agents[0].input_keys, Some(vec!["note".into()]));
+        assert_eq!(agents[1].prompt, "bare");
+        assert_eq!(agents[1].provider, None);
+        assert_eq!(agents[2].prompt, "dyn");
+        assert_eq!(agents[2].provider, None);
+
+        let judges = scan_judge_calls(src);
+        assert_eq!(judges.len(), 2);
+        assert_eq!(judges[0].prompt, "review");
+        assert_eq!(judges[0].provider.as_deref(), Some("judge_only"));
+        assert_eq!(judges[0].input_keys, Some(vec!["text".into()]));
+        assert_eq!(judges[1].prompt, "plain");
+        assert_eq!(judges[1].provider, None);
+    }
 }

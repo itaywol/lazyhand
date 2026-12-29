@@ -40,6 +40,121 @@ fn event(kind: EventKind, id: &str, parent: &str, data: Value) -> GraphEvent {
 }
 
 #[test]
+fn execution_mode_selects_the_reachable_branch_and_matches_out_of_line_agents() {
+    let mut template = graph(vec![
+        json!({"kind":"entry"}),
+        json!({"kind":"branch","meta":{"authoring_when":true}}),
+        json!({"kind":"step","meta":{"id":"plan"}}),
+        json!({"kind":"agent","meta":{"prompt_id":"brainstorm","step_owner":"n2"}}),
+        json!({"kind":"step","meta":{"id":"route"}}),
+        json!({"kind":"exit"}),
+    ]);
+    template.nodes[3].line_start = 40;
+    template.nodes[3].line_end = 42;
+    use lazyhand_format::{EdgeKind::*, GraphEdge};
+    for (from, to, kind) in [
+        (0, 1, Next),
+        (1, 2, True),
+        (1, 4, False),
+        (2, 3, Next),
+        (3, 5, Next),
+        (4, 5, Next),
+    ] {
+        template.edges.push(GraphEdge {
+            from: format!("n{from}"),
+            to: format!("n{to}"),
+            kind,
+        });
+    }
+    let mut p = GraphProjector::new(template);
+    p.apply(&event(RunStarted, "root", "", json!({"authoring":true})));
+    p.apply(&event(StepStarted, "p", "root", json!({"name":"plan"})));
+    p.apply(&event(AgentStart, "a", "p", json!({"prompt":"brainstorm"})));
+    let live = p.snapshot(GraphView::Steps);
+    assert_eq!(live.nodes.len(), 3);
+    assert_eq!(live.nodes[1].node.id, "n2");
+    let agent = &live.nodes[1].subgraph.as_ref().unwrap().nodes[0];
+    assert_eq!(agent.node.id, "n3");
+    assert_eq!(agent.status, NodeStatus::Running);
+    p.apply(&event(AgentEnd, "a", "p", json!({"status":"ok"})));
+    p.apply(&event(
+        InteractionRequested,
+        "q",
+        "p",
+        json!({"kind":"plan_review"}),
+    ));
+    let live = p.snapshot(GraphView::Steps);
+    let calls = &live.nodes[1].subgraph.as_ref().unwrap().nodes;
+    assert_eq!(calls[1].node.label, "input.plan");
+    assert_eq!(calls[1].status, NodeStatus::WaitingInput);
+    p.apply(&event(
+        InteractionResolved,
+        "q",
+        "p",
+        json!({"status":"answered"}),
+    ));
+    p.apply(&event(StepFinished, "p", "root", json!({"status":"ok"})));
+    assert!(p.snapshot(GraphView::Steps).nodes[1].subgraph.is_none());
+    p.apply(&event(RunStarted, "next", "", json!({"authoring":false})));
+    let normal = p.snapshot(GraphView::Steps);
+    assert_eq!(normal.nodes.len(), 3);
+    assert_eq!(normal.nodes[1].node.id, "n4");
+    assert_eq!(normal.nodes[1].status, NodeStatus::Pending);
+}
+
+#[test]
+fn runtime_only_steps_and_agents_survive_replay_but_not_the_next_run() {
+    let mut p = GraphProjector::new(graph(vec![json!({"kind":"entry"}), json!({"kind":"exit"})]));
+    p.apply(&event(RunStarted, "r", "", json!({})));
+    let _cached = p.snapshot(GraphView::Steps);
+    p.apply(&event(StepStarted, "s", "r", json!({"name":"custom_step"})));
+    p.apply(&event(AgentStart, "a", "s", json!({"prompt":"review"})));
+    p.apply(&event(
+        ApprovalRequested,
+        "p",
+        "a",
+        json!({"action":"fs.read","target":"file"}),
+    ));
+    let live = p.snapshot(GraphView::Steps);
+    assert_eq!(live.nodes.len(), 3);
+    assert_eq!(live.edges[0].to, live.nodes[1].node.id);
+    let step = &live.nodes[1];
+    assert_eq!(step.status, NodeStatus::WaitingApproval);
+    assert_eq!(step.node.meta["id"], "custom_step");
+    let agent = &step.subgraph.as_ref().unwrap().nodes[0];
+    assert_eq!(agent.node.meta["prompt_id"], "review");
+    assert_eq!(
+        agent.subgraph.as_ref().unwrap().nodes[0].node.label,
+        "fs.read file"
+    );
+    for (kind, id, parent, data) in [
+        (ApprovalResolved, "p", "a", json!({"outcome":"denied"})),
+        (
+            AgentEnd,
+            "a",
+            "s",
+            json!({"status":"error","usage":{"input_tokens":7}}),
+        ),
+        (StepFinished, "s", "r", json!({"status":"error"})),
+        (RunFinished, "r", "", json!({"status":"error"})),
+    ] {
+        p.apply(&event(kind, id, parent, data));
+    }
+    let failed = p.snapshot(GraphView::Steps);
+    assert_eq!(failed.nodes[1].status, NodeStatus::Error);
+    assert!(failed.nodes[1].subgraph.is_some());
+    assert_eq!(failed.usage.tokens(), 7);
+    assert!(
+        failed
+            .edges
+            .iter()
+            .any(|e| e.from == step.node.id && e.to == "n1")
+    );
+    p.apply(&event(RunStarted, "another", "", json!({})));
+    assert_eq!(p.snapshot(GraphView::Detailed).nodes.len(), 2);
+}
+
+#[test]
 fn steps_follow_nested_waits_and_count_usage_once() {
     let mut p = GraphProjector::new(graph(vec![
         json!({"kind":"step","meta":{"id":"work"}}),
@@ -49,6 +164,18 @@ fn steps_follow_nested_waits_and_count_usage_once() {
     p.apply(&event(RunStarted, "r", "", json!({})));
     p.apply(&event(StepStarted, "s", "r", json!({"name":"work"})));
     p.apply(&event(AgentStart, "a", "s", json!({"prompt":"draft"})));
+    p.apply(&event(
+        AgentProgress,
+        "p1",
+        "a",
+        json!({"kind":"generation","bytes":256}),
+    ));
+    assert_eq!(
+        p.snapshot(GraphView::Steps).nodes[0]
+            .active_detail
+            .as_deref(),
+        Some("receiving response · 256 bytes")
+    );
     p.apply(&event(AgentTurn, "t", "a", json!({"turn":1})));
     p.apply(&event(
         InteractionRequested,
@@ -107,7 +234,19 @@ fn steps_follow_nested_waits_and_count_usage_once() {
     assert_eq!(snapshot.nodes[0].duration_ms, 23);
     assert_eq!(snapshot.nodes[0].started_at_ms, Some(50));
     assert_eq!(snapshot.nodes[0].active_detail, None);
-    assert_eq!(snapshot.nodes[2].status, NodeStatus::Skipped);
+    assert_eq!(
+        snapshot
+            .nodes
+            .iter()
+            .find(|n| n.node.id == "n2")
+            .unwrap()
+            .status,
+        NodeStatus::Skipped
+    );
+    assert!(snapshot.nodes.iter().any(|n| {
+        n.node.meta.get("id").and_then(Value::as_str) == Some("dynamic")
+            && n.status == NodeStatus::Ok
+    }));
 }
 
 #[test]

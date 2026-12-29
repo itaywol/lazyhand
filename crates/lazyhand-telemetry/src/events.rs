@@ -193,6 +193,7 @@ fn shape_span_data(
             copy_attr(&mut data, attrs, "workflow.name", "workflow");
             copy_attr(&mut data, attrs, "workflow.version", "version");
             copy_attr(&mut data, attrs, "run.mode", "mode");
+            copy_attr(&mut data, attrs, "run.authoring", "authoring");
             copy_attr(&mut data, attrs, "strict_mode", "strict");
             copy_attr(&mut data, attrs, "inputs", "inputs");
             if finished {

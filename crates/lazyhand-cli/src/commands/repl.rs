@@ -7,16 +7,20 @@ use anyhow::{Context, Result};
 use camino::Utf8Path;
 use clap::Args;
 use lazyhand_format::WorkflowPackage;
-use lazyhand_runtime::Runtime;
+use lazyhand_runtime::{ExecutionContext, ProjectConsent, Runtime};
 use lazyhand_telemetry::format_trace_tree;
 
 use crate::commands::resolve_workflow_dir;
-use crate::runtime_setup::{build_provider_registry, host_secrets};
+use crate::runtime_setup::{build_provider_registry, local_channel, workflow_secrets};
 
 #[derive(Args)]
 pub(crate) struct ReplArgs {
     /// Path to the workflow folder (defaults to the current directory if it is a workflow).
     pub(crate) dir: Option<PathBuf>,
+
+    /// Project directory for relative paths and folder grants.
+    #[arg(long = "dir", value_name = "PROJECT")]
+    pub(crate) project: Option<PathBuf>,
 
     /// Provider alias override.
     #[arg(long)]
@@ -32,12 +36,23 @@ pub(crate) struct ReplArgs {
 }
 
 pub(crate) async fn execute(args: ReplArgs) -> Result<ExitCode> {
-    let dir = resolve_workflow_dir(args.dir)?;
+    let dir = resolve_workflow_dir(args.dir)?.canonicalize()?;
+    if lazyhand_format::path_is_drafts(&dir) {
+        anyhow::bail!("drafts must be reviewed and promoted before starting a REPL");
+    }
+    let terminal = local_channel();
+    let execution = ExecutionContext::resolve(
+        &dir,
+        &std::env::current_dir()?,
+        args.project.as_deref(),
+        terminal.is_none(),
+    )
+    .map_err(anyhow::Error::msg)?;
     let utf8 = Utf8Path::from_path(&dir).context("workflow path is not UTF-8")?;
     let pkg = WorkflowPackage::load(utf8)?;
     let approval_channel =
         lazyhand_policy::parse_approval_channel(&args.approve).map_err(anyhow::Error::msg)?;
-    let secrets = host_secrets()?;
+    let secrets = workflow_secrets(&dir)?;
     let providers = build_provider_registry(
         &dir,
         &pkg,
@@ -46,7 +61,24 @@ pub(crate) async fn execute(args: ReplArgs) -> Result<ExitCode> {
         Arc::clone(&secrets),
     )?;
     let rt = Runtime::new(providers, secrets);
-    let session = rt.build_repl_session(&pkg, args.provider, Some(approval_channel))?;
+    if execution.restricted {
+        ProjectConsent::authorize(
+            &pkg,
+            &execution,
+            &rt.resolve_config(&pkg, false)?,
+            args.provider.as_deref(),
+            lazyhand_policy::approval_override_type(Some(&args.approve), None),
+            terminal,
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await?;
+    }
+    let session = rt.build_repl_session_with_context(
+        &pkg,
+        args.provider,
+        Some(approval_channel),
+        Some(Arc::new(execution)),
+    )?;
     session
         .trace()
         .add_sink(Arc::new(super::run::PlainOutput::default()));

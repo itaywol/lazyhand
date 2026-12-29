@@ -26,14 +26,50 @@ pub(super) fn step_docs<'a>(src: &'a str, root: Node<'_>) -> HashMap<usize, Vec<
     docs
 }
 
-pub(super) fn statement_row(mut node: Node<'_>) -> usize {
+pub(super) fn statement_node(mut node: Node<'_>) -> Node<'_> {
     while let Some(parent) = node.parent() {
-        if parent.kind() == "block" {
+        if matches!(parent.kind(), "block" | "chunk") {
             break;
         }
         node = parent;
     }
-    node.start_position().row
+    node
+}
+
+pub(super) fn starts_line(node: Node<'_>, src: &str) -> bool {
+    let start = node.start_byte();
+    let line_start = src[..start].rfind('\n').map_or(0, |idx| idx + 1);
+    src[line_start..start]
+        .bytes()
+        .all(|b| b == b' ' || b == b'\t')
+}
+
+pub(super) fn is_local_decl(node: Node<'_>) -> bool {
+    node.child(0)
+        .is_some_and(|child| !child.is_named() && child.kind() == "local")
+}
+
+pub(super) fn param_names(params: Option<Node<'_>>, src: &str) -> (Vec<String>, Vec<String>) {
+    let Some(params) = params else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut positional = Vec::new();
+    let mut all = Vec::new();
+    let mut saw_vararg = false;
+    for child in named_children(params) {
+        if child.kind() == "vararg_expression" {
+            saw_vararg = true;
+            continue;
+        }
+        if child.kind() == "identifier" {
+            let name = text(child, src).to_string();
+            if !saw_vararg {
+                positional.push(name.clone());
+            }
+            all.push(name);
+        }
+    }
+    (positional, all)
 }
 
 pub(super) fn graph_err(file: &str, line: usize, message: impl Into<String>) -> FormatError {
@@ -79,14 +115,17 @@ pub(super) fn first_error(node: Node<'_>) -> Option<Node<'_>> {
 
 pub(super) struct MainFn<'a> {
     pub(super) span: Node<'a>,
+    pub(super) params: Option<Node<'a>>,
     pub(super) body: Option<Node<'a>>,
+    pub(super) stmt_index: usize,
 }
 
 pub(super) fn find_main<'a>(root: Node<'a>, src: &str) -> Option<MainFn<'a>> {
     let mut found = None;
     let mut cursor = root.walk();
-    for child in root.named_children(&mut cursor) {
-        if let Some(main) = as_main(child, src) {
+    for (stmt_index, child) in root.named_children(&mut cursor).enumerate() {
+        if let Some(mut main) = as_main(child, src) {
+            main.stmt_index = stmt_index;
             found = Some(main);
         }
     }
@@ -118,7 +157,9 @@ pub(super) fn main_from_node<'a>(node: Node<'a>, src: &str) -> Option<MainFn<'a>
             }
             Some(MainFn {
                 span: node,
+                params: node.child_by_field_name("parameters"),
                 body: node.child_by_field_name("body"),
+                stmt_index: 0,
             })
         }
         "assignment_statement" => {
@@ -134,7 +175,9 @@ pub(super) fn main_from_node<'a>(node: Node<'a>, src: &str) -> Option<MainFn<'a>
             }
             Some(MainFn {
                 span: expr,
+                params: expr.child_by_field_name("parameters"),
                 body: expr.child_by_field_name("body"),
+                stmt_index: 0,
             })
         }
         _ => None,

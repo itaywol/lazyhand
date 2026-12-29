@@ -9,8 +9,8 @@ use clap::{Args, ValueEnum};
 use indexmap::IndexMap;
 use lazyhand_format::{ApprovalsConfig, WorkflowPackage, Workspace};
 use lazyhand_runtime::{
-    DEFAULT_DEBOUNCE_MS, DryRunStubs, GrantPersistCallback, RunMode, RunOptions, RunResult,
-    RunStatus, Runtime, start_debounced_watcher,
+    DEFAULT_DEBOUNCE_MS, DryRunStubs, ExecutionContext, GrantPersistCallback, ProjectConsent,
+    RunMode, RunOptions, RunResult, RunStatus, Runtime, start_debounced_watcher,
 };
 use lazyhand_telemetry::{
     EventKind, EventSink, EventsTarget, GraphEvent, JsonlEventSink, OtelGuard, TelemetryError,
@@ -23,10 +23,10 @@ use tokio_util::sync::CancellationToken;
 use crate::commands::{grants, require_sole_input, resolve_run_invocation};
 use crate::inputs::parse_cli_inputs;
 use crate::runtime_setup::{
-    build_provider_registry, host_secrets, resolve_run_approval_channel, signal_exit_code,
-    spawn_ctrl_c_token,
+    build_provider_registry, local_channel, resolve_run_approval_channel, signal_exit_code,
+    spawn_ctrl_c_token, workflow_secrets,
 };
-use crate::trace_io::{default_last_trace_path, write_spans_jsonl};
+use crate::trace_io::{record_run, resolve_resume_path, resume_target, write_spans_jsonl};
 use crate::watch;
 
 #[derive(Args, Clone, Default)]
@@ -74,6 +74,17 @@ pub(crate) struct RunArgs {
     /// Override default model provider alias for this run.
     #[arg(long)]
     pub(crate) provider: Option<String>,
+
+    /// Project directory for relative paths, folder grants and commands.
+    #[arg(long, value_name = "PROJECT")]
+    pub(crate) dir: Option<PathBuf>,
+
+    /// Pin a prompt to a configured provider alias (repeatable).
+    #[arg(long, value_name = "PROMPT=ALIAS")]
+    pub(crate) role: Vec<String>,
+
+    #[arg(skip)]
+    pub(crate) launch_dir: Option<PathBuf>,
 
     /// Replay judge() answers from recorded fixtures in this directory (no network).
     #[arg(long)]
@@ -185,23 +196,41 @@ struct EventRunConfig {
     locals: bool,
     jsonl_stdout: bool,
     tui: Option<Arc<dyn lazyhand_policy::InteractionChannel>>,
+    authoring: Option<Arc<lazyhand_runtime::AuthoringSession>>,
 }
 
-pub(crate) async fn execute(args: RunArgs) -> Result<ExitCode> {
+pub(crate) async fn execute(mut args: RunArgs) -> Result<ExitCode> {
     #[cfg(feature = "remote")]
     if args.remote.is_some() {
+        if args.dir.is_some() || !args.role.is_empty() || args.resume.is_some() {
+            bail!("remote runs do not support local --dir, --role or --resume");
+        }
         return super::remote::execute_run(args).await;
     }
     #[cfg(not(feature = "tui"))]
     if args.tui {
         anyhow::bail!(crate::commands::feature_excluded("tui", "tui"));
     }
-    let invocation = resolve_run_invocation(
-        &std::env::current_dir()?,
-        args.target.as_deref(),
-        args.value.as_deref(),
-    )?;
-    let dir = invocation.dir;
+    let launch = std::env::current_dir()?;
+    args.launch_dir = Some(launch.clone());
+    let invocation = if let Some(target) = &args.target
+        && args.value.is_none()
+        && (!args.inputs.is_empty() || args.dir.is_some())
+    {
+        super::RunInvocation {
+            dir: super::resolve_named_workflow(&launch, Path::new(target))?,
+            positional_value: None,
+        }
+    } else {
+        resolve_run_invocation(&launch, args.target.as_deref(), args.value.as_deref())?
+    };
+    let dir = invocation
+        .dir
+        .canonicalize()
+        .with_context(|| format!("cannot resolve workflow {}", invocation.dir.display()))?;
+    if lazyhand_format::path_is_drafts(&dir) {
+        bail!("drafts must be reviewed and promoted before execution");
+    }
     let positional_value = invocation.positional_value;
     let trace_target = TraceTarget::parse(&args.trace)?;
     let _otel_guard: Option<OtelGuard> = match &trace_target {
@@ -329,6 +358,7 @@ fn event_run_config(args: &RunArgs, plain: bool) -> Result<EventRunConfig> {
         locals: args.events_locals,
         jsonl_stdout: matches!(target, EventsTarget::Jsonl),
         tui: None,
+        authoring: None,
     })
 }
 
@@ -341,7 +371,10 @@ async fn execute_single_run(
     events: &EventRunConfig,
 ) -> Result<RunResult> {
     let inputs = assemble_inputs(&args.inputs, positional_value, &pkg)?;
-    let (result, prompt_grants) = run_package(args, &pkg, inputs, cancel, events).await?;
+    let (result, prompt_grants, draft) = run_package(args, &pkg, inputs, cancel, events).await?;
+    if let Some(path) = draft {
+        eprintln!("saved draft {}", path.display());
+    }
     let jsonl_stdout = events.jsonl_stdout;
     match trace_target {
         TraceTarget::Console if jsonl_stdout => {
@@ -373,6 +406,30 @@ async fn execute_single_run(
     Ok(result)
 }
 
+pub(super) async fn run_authoring(
+    args: &RunArgs,
+    pkg: &WorkflowPackage,
+    task: String,
+    channel: Arc<dyn lazyhand_policy::InteractionChannel>,
+    sink: Option<Arc<dyn EventSink>>,
+    cancel: CancellationToken,
+    session: Arc<lazyhand_runtime::AuthoringSession>,
+) -> Result<super::evolve::Outcome> {
+    let mut events = event_run_config(args, sink.is_none())?;
+    events.authoring = Some(session);
+    events.sinks.extend(sink);
+    events.tui = Some(channel);
+    let inputs = IndexMap::from([("task".into(), Value::String(task))]);
+    let (result, _, draft) = run_package(args, pkg, inputs, cancel, &events).await?;
+    Ok(match draft {
+        Some(path) => super::evolve::Outcome::Draft(path),
+        None if result.outputs["planning_paused"] == true => {
+            super::evolve::Outcome::Paused(result.run_id)
+        }
+        None => super::evolve::Outcome::Stopped,
+    })
+}
+
 #[cfg(feature = "tui")]
 pub(super) async fn interactive_run(
     args: &RunArgs,
@@ -381,15 +438,15 @@ pub(super) async fn interactive_run(
     cancel: CancellationToken,
     sink: Arc<dyn EventSink>,
     channel: Arc<dyn lazyhand_policy::InteractionChannel>,
-) -> Result<RunResult> {
+) -> Result<(RunResult, Option<PathBuf>)> {
     let mut events = event_run_config(args, false)?;
     events.sinks.push(sink);
     events.tui = Some(channel);
-    let (result, _) = run_package(args, pkg, inputs, cancel, &events).await?;
+    let (result, _, draft) = run_package(args, pkg, inputs, cancel, &events).await?;
     if let TraceTarget::File(path) = TraceTarget::parse(&args.trace)? {
         write_spans_jsonl(&path, &result.spans)?;
     }
-    Ok(result)
+    Ok((result, draft))
 }
 
 async fn run_package(
@@ -398,9 +455,98 @@ async fn run_package(
     inputs: IndexMap<String, Value>,
     cancel: CancellationToken,
     events: &EventRunConfig,
-) -> Result<(RunResult, bool)> {
+) -> Result<(RunResult, bool, Option<PathBuf>)> {
     let dir = pkg.root.as_std_path();
+    let terminal = events.tui.clone().or_else(local_channel);
+    let resume_path = args
+        .resume
+        .as_deref()
+        .map(|id| resolve_resume_path(pkg, id))
+        .transpose()?;
+    let launch = match &args.launch_dir {
+        Some(dir) => dir.clone(),
+        None => std::env::current_dir()?,
+    };
+    let target = if let Some(path) = &resume_path {
+        let recorded = resume_target(pkg, path, args.dir.as_deref())?;
+        let default =
+            ExecutionContext::resolve(dir, &launch, None, false).map_err(anyhow::Error::msg)?;
+        if args.dir.is_none() && !default.restricted && recorded.as_ref() == Some(&default.run_dir)
+        {
+            None
+        } else {
+            recorded
+        }
+    } else {
+        args.dir.clone()
+    };
+    let mut execution =
+        ExecutionContext::resolve(dir, &launch, target.as_deref(), terminal.is_none())
+            .map_err(anyhow::Error::msg)?;
+    let session = if let Some(author) = &events.authoring {
+        Some(Arc::clone(author))
+    } else if !args.dry_run && super::evolve::install::is_author(dir) {
+        let channel = terminal
+            .clone()
+            .context("the installed authoring workflow requires a local terminal or TUI")?;
+        Some(Arc::new(lazyhand_runtime::AuthoringSession::new(
+            execution.run_dir.clone(),
+            channel,
+            None,
+        )))
+    } else {
+        None
+    };
+    execution.roles = lazyhand_providers::role_bindings(&args.role).map_err(anyhow::Error::msg)?;
+    if let Some(author) = &session {
+        if args.resume.is_some() || args.hot {
+            bail!(
+                "use evolve --from to continue an editable draft; authoring cannot replay approvals"
+            );
+        }
+        execution.authoring = true;
+        execution.restricted = true;
+        execution.existing_workflow = author.revision_context().map_err(anyhow::Error::msg)?;
+        execution.provider_inventory =
+            lazyhand_providers::provider_inventory(dir).map_err(anyhow::Error::msg)?;
+    }
+    lazyhand_providers::validate_run_bindings(pkg, dir, &execution.roles, execution.authoring)
+        .map_err(anyhow::Error::msg)?;
+    let execution = Arc::new(execution);
+    let secrets = workflow_secrets(dir)?;
+    let providers = build_provider_registry(
+        dir,
+        pkg,
+        &args.judge_fixtures,
+        &args.record_judge,
+        Arc::clone(&secrets),
+    )?;
+    let rt = Runtime::new(providers, Arc::clone(&secrets));
     let (approvals, script_base) = configured_approvals(dir)?;
+    let consent = if execution.restricted {
+        let effective = rt.resolve_config(pkg, args.no_strict)?;
+        if !effective.strict {
+            bail!("restricted project runs require strict mode");
+        }
+        if terminal.is_none() && args.dir.is_none() {
+            bail!("external headless execution requires an explicit --dir target");
+        }
+        ProjectConsent::authorize(
+            pkg,
+            &execution,
+            &effective,
+            args.provider.as_deref(),
+            lazyhand_policy::approval_override_type(
+                args.approve.as_deref(),
+                approvals.channel.as_ref(),
+            ),
+            terminal.clone(),
+            &cancel,
+        )
+        .await?
+    } else {
+        None
+    };
     let tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let telegram = approvals.telegram.enabled && args.approve.is_none();
     let resolved = resolve_run_approval_channel(
@@ -413,7 +559,8 @@ async fn run_package(
     if let Some(note) = resolved.note {
         eprintln!("{note}");
     }
-    let prompt_grants = events.tui.is_none()
+    let prompt_grants = !execution.restricted
+        && events.tui.is_none()
         && resolved
             .channel
             .as_ref()
@@ -422,7 +569,6 @@ async fn run_package(
         Some(p) => DryRunStubs::load(p).map_err(|e| anyhow::anyhow!(e))?,
         None => DryRunStubs::default(),
     };
-    let secrets = host_secrets()?;
     let redactor = lazyhand_secrets::Redactor::new();
     let companion = if telegram
         && resolved
@@ -434,15 +580,6 @@ async fn run_package(
     } else {
         None
     };
-    let providers = build_provider_registry(
-        dir,
-        pkg,
-        &args.judge_fixtures,
-        &args.record_judge,
-        Arc::clone(&secrets),
-    )?;
-
-    let rt = Runtime::new(providers, secrets);
     let mode = if args.dry_run {
         RunMode::DryRun
     } else {
@@ -456,6 +593,9 @@ async fn run_package(
 
     let mut opts = RunOptions::default();
     opts.inputs = inputs;
+    opts.execution = Some(Arc::clone(&execution));
+    opts.consent = consent;
+    opts.authoring_session = session.clone();
     opts.mode = mode;
     opts.provider_override = args.provider.clone();
     opts.no_strict = args.no_strict;
@@ -463,12 +603,11 @@ async fn run_package(
     opts.step_mode = args.step;
     opts.step_lines = args.step_lines;
     opts.debug = args.debug;
-    if let Some(run) = &args.resume {
+    if let Some(path) = resume_path {
         let from = args
             .from_step
             .as_deref()
             .ok_or_else(|| anyhow::anyhow!("--resume requires --from-step"))?;
-        let path = resolve_resume_path(pkg, run)?;
         let historic = lazyhand_runtime::load_historic_run(&path).map_err(anyhow::Error::msg)?;
         let inject = args
             .inject
@@ -487,23 +626,68 @@ async fn run_package(
     }
     opts.cancel = cancel;
     opts.approval_channel = resolved.channel;
-    opts.terminal_channel = events.tui.clone();
+    opts.terminal_channel = events.tui.clone().or_else(|| {
+        if opts.consent.is_some() && tty {
+            Some(Arc::new(lazyhand_policy::TerminalChannel::project())
+                as Arc<dyn lazyhand_policy::InteractionChannel>)
+        } else {
+            None
+        }
+    });
     opts.companion_channel = companion;
     opts.event_sinks = events.sinks.clone();
     opts.events_flow = events.flow;
     opts.events_locals = events.locals;
     opts.on_pending_grants = on_pending_grants;
-    opts.redactor = Some(redactor);
-    let result = rt.run(pkg, opts).await?;
-
-    let last_path = default_last_trace_path();
-    let _ = write_spans_jsonl(&last_path, &result.spans);
-    if let Some(workspace) = Workspace::discover(pkg.root.as_std_path()) {
-        let path = workspace.run_trace_path(&result.run_id);
-        let _ = write_spans_jsonl(&path, &result.spans);
+    opts.redactor = Some(redactor.clone());
+    let with_drafts = |err: anyhow::Error| {
+        let paths = session
+            .as_ref()
+            .map(|a| a.written_drafts())
+            .unwrap_or_default()
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        if paths.is_empty() {
+            err
+        } else {
+            anyhow::anyhow!("{err:#}; editable drafts kept at {paths}")
+        }
+    };
+    let mut result = rt.run(pkg, opts).await.map_err(|e| with_drafts(e.into()))?;
+    let draft = if let Some(author) = session.as_ref() {
+        super::evolve::finish(author, &result, args)
+            .await
+            .map_err(with_drafts)
+    } else {
+        Ok(None)
+    };
+    if let Err(err) = &draft
+        && result.status != RunStatus::Cancelled
+        && let Some(root) = result
+            .spans
+            .iter_mut()
+            .find(|span| span.parent_span_id.is_none() && span.name == "lazyhand.run")
+    {
+        root.status = lazyhand_telemetry::SpanStatus::Error;
+        root.attributes.insert(
+            "error".into(),
+            Value::String(redactor.redact(&format!("{err:#}"))),
+        );
     }
-
-    Ok((result, prompt_grants))
+    let history = record_run(pkg, &execution, &result);
+    if session.is_some() && result.outputs["planning_paused"] == true && draft.is_ok() {
+        history.context("Planning stopped but the plan could not be saved to history")?;
+        anyhow::ensure!(
+            result.spans.iter().any(|span| span.parent_span_id.is_none()
+                && super::evolve::planning::can_continue(span, &result.spans)),
+            "Planning stopped, but the recorded plan is incomplete or redacted. Start a fresh authoring run."
+        );
+    } else if let Err(err) = history {
+        eprintln!("could not record run history: {err:#}");
+    }
+    Ok((result, prompt_grants, draft?))
 }
 
 fn interactive_grant_prompt(
@@ -544,6 +728,9 @@ fn assemble_inputs(
 pub(crate) fn provider_error_hint(error: &str) -> Option<&'static str> {
     if error.contains("call cancelled") {
         return None;
+    }
+    if error.contains("restricted runs do not support CLI model provider") {
+        return Some("Use isolated grok_build for your subscription, or Bedrock / the xAI API.");
     }
     if error.contains("no model provider is configured") || error.contains("unknown provider alias")
     {
@@ -615,24 +802,6 @@ fn write_run_summary(result: &RunResult, to_stderr: bool, output: RunOutput) -> 
     Ok(())
 }
 
-fn resolve_resume_path(pkg: &WorkflowPackage, run: &str) -> Result<PathBuf> {
-    let as_path = PathBuf::from(run);
-    if as_path.is_file() {
-        return Ok(as_path);
-    }
-    if let Some(workspace) = Workspace::discover(pkg.root.as_std_path()) {
-        let path = workspace.run_trace_path(run);
-        if path.is_file() {
-            return Ok(path);
-        }
-    }
-    let last = crate::trace_io::default_last_trace_path();
-    if last.is_file() && run == "last" {
-        return Ok(last);
-    }
-    bail!("run `{run}` was not found")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -690,6 +859,10 @@ mod tests {
 
     #[test]
     fn provider_errors_hint_at_init_or_doctor() {
+        let restricted =
+            provider_error_hint("restricted runs do not support CLI model provider `grok`")
+                .unwrap();
+        assert!(restricted.contains("xAI API") && !restricted.contains("doctor"));
         assert_eq!(
             provider_error_hint(
                 "unknown provider alias `nope`; add [providers.nope] to lazyhand.toml"

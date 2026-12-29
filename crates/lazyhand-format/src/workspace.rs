@@ -240,38 +240,57 @@ impl Workspace {
     }
 
     pub fn pattern_matches_rel(&self, rel: &str) -> Result<bool, String> {
-        let target = normalize_rel_segments(rel, false)?;
-        for pattern in self.member_patterns()? {
-            let pat = normalize_rel_segments(&pattern, true)?;
-            if pat.len() == target.len()
-                && pat
-                    .iter()
-                    .zip(target.iter())
-                    .all(|(p, t)| p == "*" || p == t)
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        patterns_match_rel(&self.member_patterns()?, rel)
     }
 
     pub fn append_member_to_toml(&self, rel: &str) -> Result<bool, String> {
-        if self.pattern_matches_rel(rel)? {
+        let Some((_, updated)) = self.plan_append_members_to_toml(&[rel])? else {
             return Ok(false);
-        }
-        let path = self.toml_path();
-        let existing = if path.is_file() {
-            std::fs::read_to_string(&path)
-                .map_err(|e| format!("failed to read {}: {e}", path.display()))?
-        } else {
-            String::new()
         };
-        let updated = insert_workspace_workflow(&existing, rel)?;
-        toml::from_str::<toml::Value>(&updated)
-            .map_err(|e| format!("failed to update {}: {e}", path.display()))?;
+        let path = self.toml_path();
         std::fs::write(&path, updated)
             .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
         Ok(true)
+    }
+
+    pub fn plan_append_members_to_toml(
+        &self,
+        rels: &[&str],
+    ) -> Result<Option<(Vec<String>, String)>, String> {
+        let path = self.toml_path();
+        let existing = match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
+                return Err(format!(
+                    "cannot update {}: must be a regular file",
+                    path.display()
+                ));
+            }
+            Ok(_) => std::fs::read_to_string(&path)
+                .map_err(|e| format!("failed to read {}: {e}", path.display()))?,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(err) => return Err(format!("failed to inspect {}: {err}", path.display())),
+        };
+        let mut patterns = self.member_patterns()?;
+        let mut updated = existing;
+        let mut added = Vec::new();
+        for &rel in rels {
+            if patterns_match_rel(&patterns, rel)? {
+                continue;
+            }
+            updated = insert_workspace_workflow(&updated, rel)?;
+            patterns.push(rel.to_string());
+            added.push(rel.to_string());
+        }
+        if added.is_empty() {
+            return Ok(None);
+        }
+        toml::from_str::<toml::Value>(&updated)
+            .map_err(|e| format!("failed to update {}: {e}", path.display()))?;
+        Ok(Some((added, updated)))
+    }
+
+    pub fn is_draft_file_rel(rel: &Path) -> bool {
+        allowed_draft_rel(rel)
     }
 
     pub fn workflows_dir(&self) -> PathBuf {
@@ -297,6 +316,14 @@ impl Workspace {
         self.drafts_dir().join(name)
     }
 
+    pub fn inspect_draft(&self, name: &str) -> Result<(), String> {
+        validate_workflow_name(name)?;
+        assert_real_dir(&self.drafts_dir(), "`_drafts`")?;
+        let draft = self.draft_dir(name);
+        assert_real_dir(&draft, &format!("`_drafts/{name}`"))?;
+        inspect_draft_tree(&draft, Path::new(""))
+    }
+
     pub fn run_trace_path(&self, run_id: &str) -> PathBuf {
         self.runs_dir().join(format!("{run_id}.jsonl"))
     }
@@ -315,6 +342,22 @@ impl Workspace {
 
 fn is_excluded_segment(seg: &str) -> bool {
     seg.starts_with('.') || seg == DRAFTS_DIR || seg == RUNS_DIR
+}
+
+fn patterns_match_rel(patterns: &[String], rel: &str) -> Result<bool, String> {
+    let target = normalize_rel_segments(rel, false)?;
+    for pattern in patterns {
+        let pat = normalize_rel_segments(pattern, true)?;
+        if pat.len() == target.len()
+            && pat
+                .iter()
+                .zip(target.iter())
+                .all(|(p, t)| p == "*" || p == t)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn normalize_rel_segments(raw: &str, allow_wildcard: bool) -> Result<Vec<String>, String> {
@@ -799,6 +842,15 @@ pub fn mentions_drafts(target: &str) -> bool {
 }
 
 pub fn path_is_drafts(path: &Path) -> bool {
+    if path_has_drafts_component(path) {
+        return true;
+    }
+    path.canonicalize()
+        .ok()
+        .is_some_and(|canon| path_has_drafts_component(&canon))
+}
+
+fn path_has_drafts_component(path: &Path) -> bool {
     path.components()
         .any(|component| matches!(component, Component::Normal(name) if name == DRAFTS_DIR))
 }
@@ -851,12 +903,124 @@ pub fn resolve_draft_file(workspace: &Workspace, name: &str, rel: &str) -> Resul
             clean.display()
         ));
     }
-    let path = workspace.draft_dir(name).join(&clean);
+    workspace.assert_drafts_root()?;
+    let draft_dir = workspace.draft_dir(name);
+    reject_symlink_if_present(&draft_dir, &format!("`_drafts/{name}`"))?;
+    let path = draft_dir.join(&clean);
     let drafts = workspace.drafts_dir();
     if !path.starts_with(&drafts) {
         return Err("drafts.write path escapes `_drafts/`".into());
     }
+    reject_symlink_chain(&drafts, &path)?;
+    if let Ok(meta) = std::fs::symlink_metadata(&path)
+        && (meta.file_type().is_symlink() || !meta.is_file())
+    {
+        return Err(format!(
+            "draft path `{}` must be a regular file",
+            path.display()
+        ));
+    }
     Ok(path)
+}
+
+impl Workspace {
+    fn assert_drafts_root(&self) -> Result<(), String> {
+        let drafts = self.drafts_dir();
+        match std::fs::symlink_metadata(&drafts) {
+            Ok(meta) if !meta.file_type().is_symlink() && meta.is_dir() => Ok(()),
+            Ok(_) => Err("`_drafts` must be a real directory".into()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(format!("failed to inspect `_drafts`: {err}")),
+        }
+    }
+}
+
+fn assert_real_dir(path: &Path, label: &str) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("{label} is not a readable directory: {e}"))?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(format!("{label} must be a real directory"));
+    }
+    Ok(())
+}
+
+fn reject_symlink_if_present(path: &Path, label: &str) -> Result<(), String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(format!("{label} must not be a symlink")),
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("failed to inspect {label}: {err}")),
+    }
+}
+
+fn reject_symlink_chain(root: &Path, path: &Path) -> Result<(), String> {
+    let rel = path
+        .strip_prefix(root)
+        .map_err(|_| "draft path escapes `_drafts/`".to_string())?;
+    let mut cur = root.to_path_buf();
+    reject_symlink_if_present(&cur, "`_drafts`")?;
+    let components: Vec<_> = rel.components().collect();
+    for (idx, component) in components.iter().enumerate() {
+        cur.push(component);
+        let is_parent = idx + 1 < components.len();
+        match std::fs::symlink_metadata(&cur) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(format!("{} must not be a symlink", cur.display()));
+            }
+            Ok(meta) if is_parent && !meta.is_dir() => {
+                return Err(format!("{} must be a real directory", cur.display()));
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(format!("failed to inspect {}: {err}", cur.display())),
+        }
+    }
+    Ok(())
+}
+
+fn inspect_draft_tree(root: &Path, rel: &Path) -> Result<(), String> {
+    let dir = root.join(rel);
+    for entry in
+        std::fs::read_dir(&dir).map_err(|e| format!("failed to read `{}`: {e}", dir.display()))?
+    {
+        let entry = entry.map_err(|e| format!("failed to read `{}`: {e}", dir.display()))?;
+        let name = entry.file_name();
+        let child_rel = rel.join(&name);
+        let meta = std::fs::symlink_metadata(entry.path())
+            .map_err(|e| format!("failed to inspect `{}`: {e}", child_rel.display()))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "draft path `{}` must not be a symlink",
+                child_rel.display()
+            ));
+        }
+        if meta.is_dir() {
+            if !matches!(
+                child_rel.components().next(),
+                Some(Component::Normal(dir)) if (dir == "prompts" || dir == "tests") && child_rel.components().count() == 1
+            ) {
+                return Err(format!(
+                    "draft directory `{}` is not allowed",
+                    child_rel.display()
+                ));
+            }
+            inspect_draft_tree(root, &child_rel)?;
+            continue;
+        }
+        if !meta.is_file() {
+            return Err(format!(
+                "draft path `{}` must be a regular file",
+                child_rel.display()
+            ));
+        }
+        if !allowed_draft_rel(&child_rel) {
+            return Err(format!(
+                "draft path `{}` is not an allowed draft file",
+                child_rel.display()
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn clean_draft_rel(rel: &str) -> Result<PathBuf, String> {
@@ -892,10 +1056,15 @@ fn allowed_draft_rel(rel: &Path) -> bool {
         }
         (Some(Component::Normal(dir)), Some(Component::Normal(file)), None) => {
             let file = file.to_string_lossy();
-            (dir == "prompts" && file.ends_with(".md") && !file.contains('/') && file != ".md")
+            (dir == "prompts"
+                && file.ends_with(".md")
+                && !file.contains('/')
+                && !file.contains('\\')
+                && file != ".md")
                 || (dir == "tests"
                     && file.ends_with(".lua")
                     && !file.contains('/')
+                    && !file.contains('\\')
                     && file != ".lua")
         }
         _ => false,
@@ -1015,6 +1184,19 @@ mod tests {
         assert!(resolve_draft_file(&ws, "proposed", "src/main.rs").is_err());
         assert!(resolve_draft_file(&ws, "proposed", "workflow.lua").is_ok());
         assert!(resolve_draft_file(&ws, "..", "manifest.yaml").is_err());
+
+        let draft = tmp.path().join("_drafts/proposed");
+        std::fs::create_dir_all(draft.join("prompts")).unwrap();
+        std::fs::write(draft.join("manifest.yaml"), "schema: lazyhand/1\n").unwrap();
+        std::fs::write(draft.join("workflow.lua"), "function workflow.main() end\n").unwrap();
+        std::fs::write(draft.join("prompts/triage.md"), "ok\n").unwrap();
+        ws.inspect_draft("proposed").unwrap();
+        std::fs::write(draft.join("notes.txt"), "nope\n").unwrap();
+        assert!(
+            ws.inspect_draft("proposed")
+                .unwrap_err()
+                .contains("notes.txt")
+        );
 
         let live = ws.workflow_dir("demo").join("manifest.yaml");
         assert!(blocks_promoted_source(&ws, &live));
@@ -1199,5 +1381,66 @@ mod tests {
         .unwrap();
         let err = ws.approvals().unwrap_err();
         assert!(err.contains("bot_token"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn draft_paths_reject_symlinks_and_escaped_trees() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).unwrap();
+        std::fs::write(root.join("lazyhand.toml"), "").unwrap();
+        let ws = Workspace::at(&root);
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "secret\n").unwrap();
+
+        std::fs::create_dir_all(tmp.path().join("_drafts")).unwrap();
+        symlink(&outside, tmp.path().join("_drafts/linked")).unwrap();
+        assert!(ws.inspect_draft("linked").is_err());
+        assert!(resolve_draft_file(&ws, "linked", "manifest.yaml").is_err());
+
+        std::fs::remove_file(tmp.path().join("_drafts/linked")).unwrap();
+        let draft = tmp.path().join("_drafts/proposed");
+        std::fs::create_dir_all(&draft).unwrap();
+        std::fs::write(draft.join("manifest.yaml"), "schema: lazyhand/1\n").unwrap();
+        symlink(outside.join("secret.txt"), draft.join("workflow.lua")).unwrap();
+        assert!(ws.inspect_draft("proposed").is_err());
+        assert!(resolve_draft_file(&ws, "proposed", "workflow.lua").is_err());
+        assert!(path_is_drafts(&draft.join("workflow.lua")));
+
+        std::fs::remove_dir_all(tmp.path().join("_drafts")).unwrap();
+        symlink(
+            tmp.path().join("missing-target"),
+            tmp.path().join("_drafts"),
+        )
+        .unwrap();
+        assert!(resolve_draft_file(&ws, "proposed", "manifest.yaml").is_err());
+    }
+
+    #[test]
+    fn plan_append_members_batches_updates_without_mutating_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).unwrap();
+        let original = "[workspace]\nworkflows = [\"live/existing\"]\npromote_to = \"live\"\n";
+        std::fs::write(root.join("lazyhand.toml"), original).unwrap();
+        let ws = Workspace::at(&root);
+
+        let (added, updated) = ws
+            .plan_append_members_to_toml(&[
+                "live/existing",
+                "live/child",
+                "live/parent",
+                "live/child",
+            ])
+            .unwrap()
+            .unwrap();
+        assert_eq!(added, vec!["live/child", "live/parent"]);
+        assert!(updated.contains("live/child") && updated.contains("live/parent"));
+        assert_eq!(
+            std::fs::read_to_string(root.join("lazyhand.toml")).unwrap(),
+            original
+        );
     }
 }

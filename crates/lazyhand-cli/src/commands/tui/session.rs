@@ -16,7 +16,10 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use crate::commands::run::{self, RunArgs};
+use crate::commands::{
+    evolve,
+    run::{self, RunArgs},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Link {
@@ -43,7 +46,6 @@ pub(super) enum Update {
     Link(Link),
     #[cfg(feature = "remote")]
     Notice(String),
-    #[cfg(feature = "remote")]
     Graph(lazyhand_format::Graph),
     #[cfg(feature = "remote")]
     Reset,
@@ -58,6 +60,7 @@ pub(super) enum Update {
         still_running: bool,
     },
     Done(Result<RunDone>),
+    Authored(Result<evolve::Outcome>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,10 +133,51 @@ impl Live {
         let token = cancel.clone();
         let channel = Arc::new(Channel(tx.clone()));
         tokio::spawn(async move {
-            let result = run::interactive_run(&args, &pkg, inputs, token, channel.clone(), channel)
-                .await
-                .map(|r| RunDone::local(r.status, r.error));
-            let _ = tx.send(Update::Done(result));
+            let update =
+                match run::interactive_run(&args, &pkg, inputs, token, channel.clone(), channel)
+                    .await
+                {
+                    Ok((_, Some(path))) => Update::Authored(Ok(evolve::Outcome::Draft(path))),
+                    Ok((run, None))
+                        if run.outputs["planning_paused"] == true
+                            && evolve::install::is_author(pkg.root.as_std_path()) =>
+                    {
+                        Update::Authored(Ok(evolve::Outcome::Paused(run.run_id)))
+                    }
+                    Ok((run, None)) => Update::Done(Ok(RunDone::local(run.status, run.error))),
+                    Err(err) => Update::Done(Err(err)),
+                };
+            let _ = tx.send(update);
+        });
+        Self {
+            cancel,
+            started: Instant::now(),
+            updates,
+            owned: true,
+        }
+    }
+
+    pub fn author(
+        args: RunArgs,
+        request: evolve::Request,
+        existing: Option<std::path::PathBuf>,
+    ) -> Self {
+        let (tx, updates) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let token = cancel.clone();
+        let channel = Arc::new(Channel(tx.clone()));
+        tokio::spawn(async move {
+            let sink: Arc<dyn EventSink> = channel.clone();
+            let channel: Arc<dyn InteractionChannel> = channel;
+            let start_events = |pkg: &WorkflowPackage| {
+                if let Ok(graph) = crate::commands::graph::load_graph(pkg, true) {
+                    let _ = tx.send(Update::Graph(graph.for_authoring(true)));
+                }
+                Some(sink)
+            };
+            let result =
+                evolve::author(args, request, existing, channel, start_events, token).await;
+            let _ = tx.send(Update::Authored(result));
         });
         Self {
             cancel,

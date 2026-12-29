@@ -16,13 +16,57 @@ pub(crate) fn prepare_prompts(policy: &mut PolicyEngine, trace: TraceRecorder) {
         Arc::new(ObservedChannel {
             trace: trace.clone(),
             channel,
+            private_input: false,
         })
     });
+}
+
+pub(super) fn authoring_input(
+    trace: &TraceRecorder,
+    channel: &Arc<dyn InteractionChannel>,
+) -> Arc<dyn InteractionChannel> {
+    Arc::new(ObservedChannel {
+        trace: trace.clone(),
+        channel: Arc::clone(channel),
+        private_input: true,
+    })
+}
+
+pub(crate) async fn await_authoring_prompt(
+    trace: &TraceRecorder,
+    channel: &dyn InteractionChannel,
+    mut request: InteractionRequest,
+    timeout: Duration,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> InteractionResponse {
+    let (kind, action) = match &request.payload {
+        InteractionPayload::PlanReview { .. } => ("plan_review", "input.plan"),
+        InteractionPayload::UserInput { input, .. } if input.kind == InputKind::Confirm => {
+            ("user_input", "drafts.confirm")
+        }
+        _ => ("user_input", "drafts.destination"),
+    };
+    request.step_id = STEP_ID.try_with(|s| trace.redactor().redact(s)).ok();
+    let data = json!({
+        "v": request.v,
+        "run_id": request.run_id,
+        "request_id": request.request_id,
+        "step_id": request.step_id,
+        "deadline_ms": request.deadline_ms,
+        "channel": channel.id(),
+        "kind": kind,
+        "action": action,
+    });
+    let mut pending = Pending::start(trace, data, timeout);
+    let response = lazyhand_policy::await_prompt(channel, request, timeout, Some(cancel)).await;
+    pending.finish(&response);
+    response
 }
 
 struct ObservedChannel {
     trace: TraceRecorder,
     channel: Arc<dyn InteractionChannel>,
+    private_input: bool,
 }
 
 #[async_trait::async_trait]
@@ -133,7 +177,9 @@ impl InteractionChannel for ObservedChannel {
             }
             InteractionPayload::UserInput { prompt, input } => {
                 data["kind"] = json!("user_input");
-                data["prompt"] = json!(prompt);
+                if !self.private_input {
+                    data["prompt"] = json!(prompt);
+                }
                 data["type"] = json!(input.kind);
                 data["secret"] = json!(input.secret);
                 let original = input.clone();
@@ -325,8 +371,16 @@ impl<'a> Pending<'a> {
                 self.data["status"] = json!(outcome);
             }
             InteractionResponse::UserInput { status, .. } => self.data["status"] = json!(status),
-            InteractionResponse::PlanReview { decision, .. } => {
+            InteractionResponse::PlanReview {
+                decision, feedback, ..
+            } => {
                 self.data["status"] = json!(decision);
+                if feedback
+                    .as_deref()
+                    .is_some_and(|text| !text.trim().is_empty())
+                {
+                    self.data["has_feedback"] = json!(true);
+                }
             }
             InteractionResponse::StepDebug { action, .. } => {
                 self.data["status"] = json!(action);
@@ -344,6 +398,9 @@ impl<'a> Pending<'a> {
         if let Some(mut span) = self.span.take() {
             self.data["wait_ms"] = json!(self.start.elapsed().as_millis());
             span.set_attr("status", self.data["status"].clone());
+            if self.data["has_feedback"] == true {
+                span.set_attr("has_feedback", json!(true));
+            }
             if let Some(source) = self.data.get("source") {
                 span.set_attr("source", source.clone());
             }

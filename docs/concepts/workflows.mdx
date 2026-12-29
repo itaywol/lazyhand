@@ -5,6 +5,8 @@ description: Workflow packages, manifest.yaml, workspace members, drafts, evolut
 
 A **workflow** is a directory with `manifest.yaml` and `workflow.lua`. A **workspace** is a directory with `lazyhand.toml` that lists workflow members.
 
+Workflow source files (`manifest.yaml`, `workflow.lua`, `prompts/`, `workflow://`) stay anchored to the source package, while relative paths (`./`, `fs.*`, folder grants, and default `shell.run` `cwd`) resolve against the execution target (`--dir` or the launch project for external runs). See [Use on a project](/guides/use-on-a-project) for running workflows across repositories.
+
 ## Manifest
 
 `manifest.yaml` requires `schema: lazyhand/1`, `name`, and `version`. Common fields:
@@ -59,26 +61,32 @@ A target can be a path, a workspace member name, a draft name, or omitted when t
 
 Drafts live under `_drafts/<name>/`. They are not workspace members until promotion.
 
-The default `lazyhand new` project routes a task, explores it, and can draft reusable workflows. It checks each draft and runs sandboxed tests whenever the draft loads. A separate acceptance review reads the successful writes and traces the examples through the code, prompts, and tests. That review is a source review, not a live run of unpromoted code.
+Use `lazyhand evolve "<task>"` (or TUI **Ctrl-P** -> `create or evolve workflow`) to collaboratively design a new workflow or revise an existing workflow or draft (`--from <path|alias/name|alias/_drafts/name>`) from any repository. Both surfaces run the same installed disk-based author: `personal/workflows/evolve` (`personal/evolve`), installed from the built-in template by `lazyhand init` or on first use after confirmation. Lazyhand never overwrites your edits to `personal/evolve` and does not fall back to an ephemeral copy. To use a custom author, set `[defaults].evolve = "<workspace>/<name>"` in user config pointing to a promoted workflow in `personal` or a user-registered workspace alias (`project` cannot override it). Malformed author packages or invalid `[defaults].evolve` values fail immediately.
+
+In the current template, the **scope** call proposes an approach, an alternative, useful integrations and a question before the model writes a plan. It has no tools. If relevant, the workflow offers [opt-in discovery](/guides/use-on-a-project) and shares the evidence with the planning model. A configured integration is not automatically available to Evolve. Likewise, the future workflow can propose permissions the author does not have. Neither discussing them nor accepting the plan authorizes them.
+
+Review the Markdown with [`input.plan`](/guides/plan-review). After feedback you can revise, explore the scope again, pause, or cancel. A pause saves the last plan and discussion in private run history, not as a draft. Continuing starts a new authoring run and imports only planning notes. Existing installations keep their own Lua, prompts and manifest; updating Lazyhand alone does not change them.
+
+Once you accept the plan, the host asks where to save (`personal`, `project`, a registered workspace alias, or `cancel`) and confirms before any generation writes. `drafts.write`, `drafts.check`, and `drafts.test` then operate directly on `<destination>/_drafts/<name>/` (requiring at least one registered test case and no host secrets). Unfinished drafts persist on disk so you can edit them and resume with `--from <alias>/_drafts/<name>` or the TUI **Existing workflow** dropdown without implicit overwrites. Custom authors accept a `task` input, return `draft_created`, and must call `input.plan`; during authoring the host denies direct `fs.write`, `shell.run`, and `workflow.run`. Saving or promoting a workflow never executes it automatically.
 
 Lua helpers:
 
 - `drafts.write(name, path, content)` writes one file under `_drafts/<name>/`
 - `drafts.check(name)` runs manifest, prompt, Lua syntax, entrypoint load, and static checks
-- `drafts.test(name)` runs `_drafts/<name>/tests/*.test.lua` in a sandbox with no host secrets
+- `drafts.test(name)` runs `_drafts/<name>/tests/*.test.lua` in a sandbox with no host secrets (requires at least one test case)
 
 ## Diff and promote
 
 ```bash
 lazyhand workflow diff <name>
 lazyhand workflow promote <name>
-lazyhand workflow promote <name> --yes
+lazyhand workflow promote personal/<name> --yes
 lazyhand workflow promote <name> --no-diff
 ```
 
-`lazyhand workflow diff <name>` prints the same draft review as the TUI: draft dependencies, the permissions diff, and a unified file diff against the promote destination.
+`lazyhand workflow diff <name>` (or `<alias>/<name>` / `<alias>/_drafts/<name>`) prints the same draft review as the TUI: draft dependencies, the permissions and effective-config diff, and a unified file diff against the promote destination.
 
-`lazyhand workflow promote <name>` shows that review before the confirmation prompt. `--no-diff` skips the review for scripts. `--yes` skips the confirmation prompt.
+`lazyhand workflow promote <name>` checks and tests the saved drafts, verifies their contents have not changed since review, shows the review before confirmation, and replaces live workflows transactionally so a failed replacement restores the previous version. `--no-diff` skips the review for scripts. `--yes` skips the confirmation prompt.
 
 Promote also promotes `_drafts/` callees named by literal `workflow.run` calls in that draft. It checks and tests every draft in the set, asks once, then moves them. A callee that is already a workspace member is left in place. Promoting a draft outside the configured globs appends its path to `[workspace].workflows`.
 

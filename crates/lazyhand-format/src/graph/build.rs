@@ -5,7 +5,7 @@ use crate::error::FormatError;
 use crate::package::WorkflowPackage;
 use crate::{Workspace, is_logical_workflow_name, mentions_drafts, path_is_drafts};
 
-use super::ast::{find_main, graph_err, parse_tree, step_docs};
+use super::ast::{find_main, graph_err, parse_tree};
 use super::builder::Builder;
 use super::model::{GRAPH_VERSION, Graph, NodeKind};
 
@@ -21,13 +21,7 @@ pub fn build_graph(pkg: &WorkflowPackage) -> Result<Graph, FormatError> {
             "workflow.lua must define `function workflow.main`",
         )
     })?;
-    let mut builder = Builder {
-        src,
-        file,
-        docs: step_docs(src, tree.root_node()),
-        nodes: Vec::new(),
-        edges: Vec::new(),
-    };
+    let mut builder = Builder::new(src, file, tree.root_node(), main.stmt_index);
     builder.lower_main(main);
     Ok(Graph {
         v: GRAPH_VERSION,

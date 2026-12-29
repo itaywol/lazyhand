@@ -11,11 +11,26 @@ pub(crate) enum ProviderPreset {
     OpenaiCompat,
     #[value(alias = "grok_cli", alias = "grok-cli")]
     Grok,
+    Bedrock,
+    #[value(name = "grok-build", alias = "grok_build")]
+    GrokBuild,
 }
 
 impl ProviderPreset {
     pub(crate) fn spec(self) -> PresetSpec {
         self.core().spec()
+    }
+
+    pub(crate) fn cli_name(self) -> &'static str {
+        match self {
+            Self::Openai => "openai",
+            Self::Openrouter => "openrouter",
+            Self::Ollama => "ollama",
+            Self::OpenaiCompat => "openai-compat",
+            Self::Grok => "grok",
+            Self::Bedrock => "bedrock",
+            Self::GrokBuild => "grok-build",
+        }
     }
 
     fn core(self) -> CorePreset {
@@ -25,6 +40,8 @@ impl ProviderPreset {
             Self::Ollama => CorePreset::Ollama,
             Self::OpenaiCompat => CorePreset::OpenaiCompat,
             Self::Grok => CorePreset::Grok,
+            Self::Bedrock => CorePreset::Bedrock,
+            Self::GrokBuild => CorePreset::GrokBuild,
         }
     }
 }
@@ -37,6 +54,8 @@ impl From<CorePreset> for ProviderPreset {
             CorePreset::Ollama => Self::Ollama,
             CorePreset::OpenaiCompat => Self::OpenaiCompat,
             CorePreset::Grok => Self::Grok,
+            CorePreset::Bedrock => Self::Bedrock,
+            CorePreset::GrokBuild => Self::GrokBuild,
         }
     }
 }

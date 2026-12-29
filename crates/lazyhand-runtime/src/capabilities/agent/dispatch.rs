@@ -159,11 +159,7 @@ fn action_for(
         }
         "judge" => {
             let prompt = required_string(args, "prompt")?;
-            let provider = args
-                .get("provider")
-                .and_then(|v| v.as_str())
-                .unwrap_or(provider_alias)
-                .to_string();
+            let provider = judge_tool_provider(cx, provider_alias, &prompt, args);
             Ok(Action::JudgeCall { provider, prompt })
         }
         "workflow.run" => Ok(Action::WorkflowRun {
@@ -172,10 +168,7 @@ fn action_for(
         "drafts.write" => {
             let name = required_string(args, "name")?;
             let rel = required_string(args, "path")?;
-            let workspace = cx
-                .workspace
-                .as_ref()
-                .ok_or_else(|| "drafts.write requires a workspace (lazyhand.toml)".to_string())?;
+            let workspace = cx.require_draft_workspace("drafts.write")?;
             let path = resolve_draft_file(workspace, &name, &rel)?;
             Ok(Action::DraftsWrite { name, rel, path })
         }
@@ -249,12 +242,10 @@ async fn invoke_lua(
         }
         "judge" => {
             let opts = lua.create_table().map_err(|err| err.to_string())?;
-            opts.set("prompt", required_string(args, "prompt")?)
+            let prompt = required_string(args, "prompt")?;
+            opts.set("prompt", prompt.as_str())
                 .map_err(|err| err.to_string())?;
-            let provider = args
-                .get("provider")
-                .and_then(|v| v.as_str())
-                .unwrap_or(provider_alias);
+            let provider = judge_tool_provider(cx, provider_alias, &prompt, args);
             opts.set("provider", provider)
                 .map_err(|err| err.to_string())?;
             if let Some(inputs) = args.get("inputs") {
@@ -329,6 +320,33 @@ fn lua_method(lua: &Lua, table: &str, method: &str) -> Result<Function, String> 
     tbl.get(method).map_err(|err| err.to_string())
 }
 
+fn judge_tool_provider(
+    cx: &CapabilityCx,
+    agent_provider: &str,
+    prompt: &str,
+    args: &JsonValue,
+) -> String {
+    resolve_judge_tool_provider(cx.execution.as_deref(), agent_provider, prompt, args)
+}
+
+fn resolve_judge_tool_provider(
+    execution: Option<&crate::engine::ExecutionContext>,
+    agent_provider: &str,
+    prompt: &str,
+    args: &JsonValue,
+) -> String {
+    if let Some(bound) = execution
+        .filter(|exec| !exec.authoring)
+        .and_then(|exec| exec.roles.get(prompt))
+    {
+        return bound.clone();
+    }
+    args.get("provider")
+        .and_then(|v| v.as_str())
+        .unwrap_or(agent_provider)
+        .to_string()
+}
+
 fn required_string(args: &JsonValue, key: &str) -> Result<String, String> {
     args.get(key)
         .and_then(|value| value.as_str())
@@ -370,4 +388,53 @@ pub(super) fn record_tool_step(
         "ok": ok,
         "result": redact_json_value(redactor, result.clone()),
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::engine::ExecutionContext;
+
+    #[test]
+    fn judge_tool_provider_locks_role_unless_authoring() {
+        let roles = BTreeMap::from([("review".into(), "reviewer_model".into())]);
+        let run_exec = ExecutionContext {
+            run_dir: PathBuf::from("/tmp/project"),
+            restricted: false,
+            authoring: false,
+            existing_workflow: None,
+            provider_inventory: json!({}),
+            roles: roles.clone(),
+        };
+        let auth_exec = ExecutionContext {
+            authoring: true,
+            ..run_exec.clone()
+        };
+
+        assert_eq!(
+            resolve_judge_tool_provider(
+                Some(&run_exec),
+                "agent_model",
+                "review",
+                &json!({ "provider": "other" }),
+            ),
+            "reviewer_model"
+        );
+        assert_eq!(
+            resolve_judge_tool_provider(Some(&run_exec), "agent_model", "other_prompt", &json!({})),
+            "agent_model"
+        );
+        assert_eq!(
+            resolve_judge_tool_provider(
+                Some(&auth_exec),
+                "agent_model",
+                "review",
+                &json!({ "provider": "other" }),
+            ),
+            "other"
+        );
+    }
 }

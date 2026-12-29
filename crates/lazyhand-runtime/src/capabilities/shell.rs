@@ -139,16 +139,40 @@ impl Capability for ShellCapability {
                     } else {
                         which::which(&program_raw).unwrap_or_else(|_| resolved_prog.clone())
                     };
-                    let mut cmd = tokio::process::Command::new(&exec_path);
-                    cmd.args(&args)
-                        .current_dir(&resolved_cwd)
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::piped())
-                        .stderr(Stdio::piped())
-                        .kill_on_drop(true);
-                    crate::process::isolate_process_group(&mut cmd);
-                    cmd.envs(plain_env);
-                    cmd.envs(resolved_secret_env);
+                    let mut cmd = if crate::process::isolation::is_restricted(cx.as_ref()) {
+                        let req = crate::process::isolation::ShellIsolationRequest {
+                            exec_path: &exec_path,
+                            resolved_program: &resolved_prog,
+                            args: &args,
+                            cwd: &resolved_cwd,
+                            run_dir: crate::process::isolation::restricted_run_dir(cx.as_ref()),
+                            pkg_root: cx.pkg.root.as_std_path(),
+                            workspace_root: cx.workspace.as_ref().map(|w| w.root.as_std_path()),
+                            protected_roots: &cx.protected_roots,
+                            limits: &cx.effective.limits,
+                            resolver: cx.policy.resolver(),
+                            plain_env: &plain_env,
+                            secret_env: &resolved_secret_env,
+                        };
+                        crate::process::isolation::build_restricted_shell_command(&req).map_err(
+                            |msg| {
+                                span.set_status(SpanStatus::Error);
+                                mlua::Error::RuntimeError(msg)
+                            },
+                        )?
+                    } else {
+                        let mut cmd = tokio::process::Command::new(&exec_path);
+                        cmd.args(&args)
+                            .current_dir(&resolved_cwd)
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::piped())
+                            .stderr(Stdio::piped())
+                            .kill_on_drop(true);
+                        crate::process::isolate_process_group(&mut cmd);
+                        cmd.envs(plain_env);
+                        cmd.envs(resolved_secret_env);
+                        cmd
+                    };
 
                     let mut child = cmd.spawn().map_err(|e| {
                         span.set_status(SpanStatus::Error);

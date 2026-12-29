@@ -37,6 +37,10 @@ const SELF_EVOLVING_WORKFLOW_FILES: &[(&str, &str)] = &[
         include_str!("../../templates/self-evolving-workflow/workflows/root/prompts/route.md"),
     ),
     (
+        "workflows/root/prompts/scope.md",
+        include_str!("../../templates/self-evolving-workflow/workflows/root/prompts/scope.md"),
+    ),
+    (
         "workflows/root/prompts/brainstorm.md",
         include_str!("../../templates/self-evolving-workflow/workflows/root/prompts/brainstorm.md"),
     ),
@@ -901,7 +905,7 @@ fn prompt_for_template() -> Result<ProjectTemplate> {
 }
 
 fn scaffold_from(global: &UserConfig, explicit: Option<&str>) -> Result<Scaffold> {
-    let alias = if let Some(alias) = explicit {
+    let requested = if let Some(alias) = explicit {
         if !valid_alias(alias) {
             bail!("provider alias `{alias}` must be letters, digits, `_`, `.`, or `-`");
         }
@@ -917,9 +921,16 @@ fn scaffold_from(global: &UserConfig, explicit: Option<&str>) -> Result<Scaffold
         "ollama".to_string()
     };
 
-    let known = lazyhand_providers::ProviderPreset::from_alias(&alias);
-    let defined_globally = global.providers.contains_key(&alias);
+    let known = lazyhand_providers::ProviderPreset::from_alias(&requested);
     let spec = known.map(|preset| preset.spec());
+    let alias = if global.providers.contains_key(&requested) {
+        requested
+    } else if let Some(spec) = spec.as_ref() {
+        spec.alias.to_string()
+    } else {
+        requested
+    };
+    let defined_globally = global.providers.contains_key(&alias);
     let kind = global
         .providers
         .get(&alias)
@@ -927,13 +938,13 @@ fn scaffold_from(global: &UserConfig, explicit: Option<&str>) -> Result<Scaffold
         .or_else(|| spec.as_ref().map(|spec| spec.kind))
         .ok_or_else(|| {
             anyhow::anyhow!(
-                "unknown provider `{alias}`; add [providers.{alias}] to the user config or pass a built-in alias (openai, openrouter, ollama, openai-compat, grok)"
+                "unknown provider `{alias}`; add [providers.{alias}] to the user config or pass a built-in alias (openai, openrouter, ollama, openai-compat, grok, bedrock, grok_build)"
             )
         })?;
     Ok(Scaffold {
         alias,
         kind,
-        include_provider_block: !defined_globally && spec.is_some(),
+        include_provider_block: !defined_globally && spec.is_some() && !kind.user_global_only(),
         base_url: spec.as_ref().and_then(|spec| {
             spec.base_url.map(str::to_string).or_else(|| {
                 (spec.kind == ProviderKind::OpenaiCompat)
@@ -970,20 +981,63 @@ fn render_file(template: ProjectTemplate, rel: &str, raw: &str, scaffold: &Scaff
 fn render_simple(rel: &str, raw: &str, scaffold: &Scaffold) -> String {
     match rel {
         rel if rel.ends_with("manifest.yaml") => raw.replace("__PROVIDER__", &scaffold.alias),
-        "lazyhand.toml" if scaffold.include_provider_block => {
+        "lazyhand.toml" if scaffold.include_provider_block && !scaffold.kind.user_global_only() => {
             format!("{raw}\n{}", provider_block(scaffold))
         }
         _ => raw.to_string(),
     }
 }
 
+pub(crate) fn render_evolve_workflow_files(
+    provider: Option<&str>,
+) -> Result<Vec<(PathBuf, String)>> {
+    let global = UserConfig::load_global().map_err(anyhow::Error::msg)?;
+    render_evolve_workflow_files_with(&global, provider)
+}
+
+fn render_evolve_workflow_files_with(
+    global: &UserConfig,
+    provider: Option<&str>,
+) -> Result<Vec<(PathBuf, String)>> {
+    let scaffold = scaffold_from(global, provider)?;
+    let allowed = allowed_provider_aliases(global, &scaffold.alias);
+    let raised = scaffold.kind.raised_limits();
+    let mut files = Vec::new();
+    for &(rel, raw) in SELF_EVOLVING_WORKFLOW_FILES {
+        let Some(rest) = rel.strip_prefix("workflows/root/") else {
+            continue;
+        };
+        let mut content = if rel.ends_with("manifest.yaml") {
+            let rendered = apply_manifest(raw, &scaffold, &allowed, raised);
+            rewrite_manifest_schema(&rendered, false, false)
+        } else {
+            render_self_evolving_workflow(rel, raw, &scaffold)
+        };
+        content = apply_workflow_name(rel, content, "evolve");
+        files.push((PathBuf::from(rest), content));
+    }
+    Ok(files)
+}
+
+fn allowed_provider_aliases(global: &UserConfig, primary: &str) -> Vec<String> {
+    let mut allowed = vec![primary.to_string()];
+    for alias in global.providers.keys() {
+        if alias != primary && valid_alias(alias) {
+            allowed.push(alias.clone());
+        }
+    }
+    allowed
+}
+
 fn render_self_evolving_workflow(rel: &str, raw: &str, scaffold: &Scaffold) -> String {
     let raised = scaffold.kind.raised_limits();
     match rel {
-        "lazyhand.toml" if scaffold.include_provider_block => {
+        "lazyhand.toml" if scaffold.include_provider_block && !scaffold.kind.user_global_only() => {
             format!("{raw}\n{}", provider_block(scaffold))
         }
-        rel if rel.ends_with("manifest.yaml") => apply_manifest(raw, scaffold, raised),
+        rel if rel.ends_with("manifest.yaml") => {
+            apply_manifest(raw, scaffold, std::slice::from_ref(&scaffold.alias), raised)
+        }
         rel if rel.ends_with("workflow.lua") && raised => raw
             .replace(
                 "local EVOLVE_MAX_TOKENS = 20480",
@@ -997,13 +1051,19 @@ fn render_self_evolving_workflow(rel: &str, raw: &str, scaffold: &Scaffold) -> S
     }
 }
 
-fn apply_manifest(raw: &str, scaffold: &Scaffold, raised: bool) -> String {
+fn apply_manifest(raw: &str, scaffold: &Scaffold, allowed: &[String], raised: bool) -> String {
+    let allow_yaml = allowed.join(", ");
+    let provider_yaml = allowed
+        .iter()
+        .map(|alias| format!("\"{alias}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
     let mut rendered = raw
         .replace("default: ollama", &format!("default: {}", scaffold.alias))
-        .replace("allow: [ollama]", &format!("allow: [{}]", scaffold.alias))
+        .replace("allow: [ollama]", &format!("allow: [{allow_yaml}]"))
         .replace(
             "provider: [\"ollama\"]",
-            &format!("provider: [\"{}\"]", scaffold.alias),
+            &format!("provider: [{provider_yaml}]"),
         );
     if raised {
         rendered = rendered
@@ -1354,6 +1414,10 @@ mod tests {
                 max_context_tokens: None,
                 max_output_tokens: None,
                 command: None,
+                region: None,
+                profile: None,
+                role_arn: None,
+                session_tags: Default::default(),
             },
         );
         let raised = scaffold_from(&ollama_as_compat, Some("ollama")).unwrap();
@@ -1380,6 +1444,10 @@ mod tests {
                 max_context_tokens: None,
                 max_output_tokens: None,
                 command: None,
+                region: None,
+                profile: None,
+                role_arn: None,
+                session_tags: Default::default(),
             },
         );
         let local = scaffold_from(&openai_as_ollama, Some("openai")).unwrap();
@@ -1412,6 +1480,10 @@ mod tests {
                 max_context_tokens: Some(128_000),
                 max_output_tokens: Some(16_384),
                 command: None,
+                region: None,
+                profile: None,
+                role_arn: None,
+                session_tags: Default::default(),
             },
         );
         let inherited = scaffold_from(&global, None).unwrap();
@@ -1443,6 +1515,10 @@ mod tests {
                 max_context_tokens: None,
                 max_output_tokens: None,
                 command: None,
+                region: None,
+                profile: None,
+                role_arn: None,
+                session_tags: Default::default(),
             },
         );
         let inherited = scaffold_from(&configured, Some("grok")).unwrap();
@@ -1456,6 +1532,93 @@ mod tests {
             unknown.contains("unknown provider `missing-llm`"),
             "{unknown}"
         );
+    }
+
+    #[test]
+    fn bedrock_and_grok_build_never_emit_workspace_provider_blocks() {
+        let toml_raw = SELF_EVOLVING_WORKFLOW_FILES
+            .iter()
+            .find(|(rel, _)| *rel == "lazyhand.toml")
+            .unwrap()
+            .1;
+        let manifest_raw = SELF_EVOLVING_WORKFLOW_FILES
+            .iter()
+            .find(|(rel, _)| *rel == "workflows/root/manifest.yaml")
+            .unwrap()
+            .1;
+
+        let bedrock = scaffold_from(&UserConfig::default(), Some("bedrock")).unwrap();
+        assert_eq!(bedrock.alias, "bedrock");
+        assert_eq!(bedrock.kind, ProviderKind::Bedrock);
+        assert!(!bedrock.include_provider_block);
+        assert_eq!(
+            render_self_evolving_workflow("lazyhand.toml", toml_raw, &bedrock),
+            toml_raw
+        );
+        assert_eq!(render_simple("lazyhand.toml", toml_raw, &bedrock), toml_raw);
+        let bedrock_manifest =
+            render_self_evolving_workflow("workflows/root/manifest.yaml", manifest_raw, &bedrock);
+        assert!(bedrock_manifest.contains("default: bedrock"));
+        assert!(bedrock_manifest.contains("timeout: 15m"));
+
+        for flag in ["grok_build", "grok-build"] {
+            let gb = scaffold_from(&UserConfig::default(), Some(flag)).unwrap();
+            assert_eq!(gb.alias, "grok_build");
+            assert_eq!(gb.kind, ProviderKind::GrokBuild);
+            assert!(!gb.include_provider_block);
+            assert_eq!(
+                render_self_evolving_workflow("lazyhand.toml", toml_raw, &gb),
+                toml_raw
+            );
+            assert_eq!(render_simple("lazyhand.toml", toml_raw, &gb), toml_raw);
+            let gb_manifest =
+                render_self_evolving_workflow("workflows/root/manifest.yaml", manifest_raw, &gb);
+            assert!(gb_manifest.contains("default: grok_build"));
+            assert!(gb_manifest.contains("timeout: 15m"));
+        }
+
+        let mut global = UserConfig::default();
+        global.defaults.provider = Some("bedrock".into());
+        global.providers.insert(
+            "bedrock".into(),
+            lazyhand_providers::ProviderDef {
+                kind: ProviderKind::Bedrock,
+                base_url: None,
+                model: Some("us.xai.grok-4.7".into()),
+                api_key: None,
+                reasoning_effort: Some("medium".into()),
+                max_context_tokens: Some(128_000),
+                max_output_tokens: Some(16_384),
+                command: None,
+                region: Some("us-east-1".into()),
+                profile: None,
+                role_arn: None,
+                session_tags: Default::default(),
+            },
+        );
+        global.providers.insert(
+            "grok_build".into(),
+            lazyhand_providers::ProviderDef {
+                kind: ProviderKind::GrokBuild,
+                base_url: None,
+                model: Some("grok-4.7".into()),
+                api_key: None,
+                reasoning_effort: Some("medium".into()),
+                max_context_tokens: Some(128_000),
+                max_output_tokens: Some(16_384),
+                command: None,
+                region: None,
+                profile: None,
+                role_arn: None,
+                session_tags: Default::default(),
+            },
+        );
+        let inherited = scaffold_from(&global, None).unwrap();
+        assert_eq!(inherited.alias, "bedrock");
+        assert!(!inherited.include_provider_block);
+        let gb_from_flag = scaffold_from(&global, Some("grok-build")).unwrap();
+        assert_eq!(gb_from_flag.alias, "grok_build");
+        assert!(!gb_from_flag.include_provider_block);
     }
 
     #[test]
@@ -1479,35 +1642,65 @@ mod tests {
     }
 
     #[test]
-    fn first_new_points_manifest_at_shared_schema() {
-        let data = tempfile::tempdir().unwrap();
-        let root = tempfile::tempdir().unwrap();
-        let project = root.path().join("demo-app");
-        let old_data = std::env::var_os("XDG_DATA_HOME");
-        let old_share = std::env::var_os("LAZYHAND_SHARE_DIR");
-        unsafe {
-            std::env::set_var("XDG_DATA_HOME", data.path());
-            std::env::remove_var("LAZYHAND_SHARE_DIR");
-        }
-        let result = create_project(&project, ProjectTemplate::Agent, None, false, false, false);
-        unsafe {
-            match old_data {
-                Some(value) => std::env::set_var("XDG_DATA_HOME", value),
-                None => std::env::remove_var("XDG_DATA_HOME"),
-            }
-            match old_share {
-                Some(value) => std::env::set_var("LAZYHAND_SHARE_DIR", value),
-                None => std::env::remove_var("LAZYHAND_SHARE_DIR"),
-            }
-        }
-        result.unwrap();
-        let manifest =
-            std::fs::read_to_string(project.join("workflows/demo-app/manifest.yaml")).unwrap();
-        let schema = data.path().join("lazyhand/schemas/manifest.schema.json");
+    fn evolve_workflow_render_sets_exact_name_and_allows_configured_aliases() {
+        let mut global = UserConfig::default();
+        global.defaults.provider = Some("openai".into());
+        global.providers.insert(
+            "openai".into(),
+            lazyhand_providers::ProviderDef {
+                kind: ProviderKind::OpenaiCompat,
+                base_url: Some("https://api.openai.com/v1".into()),
+                model: Some("gpt-4o-mini".into()),
+                api_key: None,
+                reasoning_effort: None,
+                max_context_tokens: None,
+                max_output_tokens: None,
+                command: None,
+                region: None,
+                profile: None,
+                role_arn: None,
+                session_tags: Default::default(),
+            },
+        );
+        global.providers.insert(
+            "grok".into(),
+            lazyhand_providers::ProviderDef {
+                kind: ProviderKind::GrokCli,
+                base_url: None,
+                model: Some("grok".into()),
+                api_key: None,
+                reasoning_effort: None,
+                max_context_tokens: None,
+                max_output_tokens: None,
+                command: None,
+                region: None,
+                profile: None,
+                role_arn: None,
+                session_tags: Default::default(),
+            },
+        );
+        let files = render_evolve_workflow_files_with(&global, None).unwrap();
         assert!(
-            manifest.contains(&format!("$schema={}", schema.display())),
+            files
+                .iter()
+                .all(|(rel, _)| rel != Path::new("lazyhand.toml"))
+        );
+        let manifest = &files
+            .iter()
+            .find(|(rel, _)| rel == Path::new("manifest.yaml"))
+            .unwrap()
+            .1;
+        assert!(manifest.contains("name: evolve"), "{manifest}");
+        assert!(manifest.contains("default: openai"), "{manifest}");
+        assert!(manifest.contains("allow: [openai, grok]"), "{manifest}");
+        assert!(
+            manifest.contains("provider: [\"openai\", \"grok\"]"),
             "{manifest}"
         );
-        assert!(schema.is_file());
+        let parsed: lazyhand_format::Manifest =
+            lazyhand_format::yaml::parse_yaml(camino::Utf8Path::new("manifest.yaml"), manifest, 0)
+                .unwrap();
+        assert_eq!(parsed.name, "evolve");
+        assert_eq!(parsed.providers.allow, vec!["openai", "grok"]);
     }
 }

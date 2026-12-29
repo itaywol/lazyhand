@@ -49,14 +49,31 @@ When
 is enabled, daemon prompts are also sent to Telegram.
 .TP
 .B init
-Configure the model provider and editor hints for this machine.
+Configure the model provider, install the editable
+.I personal/evolve
+workflow under
+.I personal/workflows/evolve
+(without overwriting existing edits), and write editor hints for this machine.
 Each preset collects only the fields that provider uses.
 HTTP presets take a model and base URL.
 API presets also take a key.
 .B grok
 takes a model and an optional
 .B \-\-command
-for the local CLI.
+for the legacy local CLI (unrestricted runs only).
+.B grok\-build
+saves the grok_build alias for subscription login, requiring Linux, Bubblewrap and grok login.
+.B bedrock
+uses AWS billing and accepts
+.BR \-\-region " (default us-east-1),"
+.BR \-\-profile ,
+.B \-\-role\-arn
+and repeatable
+.BR "\-\-session\-tag KEY=VALUE" .
+Session tags require a role ARN and STS TagSession permission.
+Lazyhand does not fall back to untagged credentials if role assumption fails.
+These two providers are configured in the user config only.
+Existing Evolve manifests retain their provider defaults and allowlists.
 .TP
 .B new
 Create a project.
@@ -92,7 +109,7 @@ block for
 .B lazyhand daemon .
 .B \-\-provider
 selects a built-in alias
-.RI ( openai , openrouter , ollama , openai\-compat , grok )
+.RI ( openai , openrouter , ollama , openai\-compat , grok , grok_build , bedrock )
 or an alias already defined in the user config.
 Cloud and CLI providers raise the default template budgets.
 Local
@@ -103,6 +120,80 @@ skips editor files and omits the
 .B lazyhand.toml
 .B #:schema
 header.
+.TP
+.B evolve \fItask\fR | evolve \-\-continue\-plan \fIrun_id\fR
+Collaboratively create or evolve a workflow in an interactive terminal using the installed
+.I personal/evolve
+package (prompting to install on first use if absent; never overwriting user edits or using an ephemeral fallback) or a custom promoted author configured via
+.B [defaults].evolve
+in user config
+.RI ( personal
+or a user-registered workspace alias;
+.I project
+is disallowed; malformed packages or invalid config fail).
+.B \-\-from
+revises an existing workflow or resumes an unfinished draft
+.RI ( path ,
+.IR alias/name ,
+or
+.IR alias/_drafts/name )
+without implicit overwrites.
+.B \-\-dir
+sets the project target and
+.B project
+save destination.
+.B \-\-provider
+selects the authoring model alias, and repeatable
+.B \-\-role \fIprompt\fR=\fIalias\fR
+binds per\-role execution providers.
+The current template asks about scope and offers optional discovery.
+Check the project in the TUI's Run in field.
+Sharing a directory map or calling a particular eligible MCP tool requires
+separate confirmation. A proposed workflow can request permissions
+the author does not have.
+After accepting
+.BR input.plan ,
+the host prompts for the destination
+.RI ( personal ,
+.IR project ,
+a registered workspace alias, or
+.IR cancel )
+and confirms before any generation writes directly to
+.IR _drafts/<name>/ .
+Unfinished drafts persist on disk for editing and resumption.
+Custom authors accept
+.IR task ,
+return
+.IR draft_created ,
+must call
+.BR input.plan ,
+and are denied direct
+.BR fs.write ,
+.BR shell.run ,
+and
+.BR workflow.run
+during authoring.
+Promotion is separate and never executes the workflow automatically.
+Authoring results are recorded in private project history, including failures.
+Use
+.B lazyhand trace last
+in the target directory to inspect the outcome, or press
+.B h
+on the author in the TUI for read-only replay or
+.B Retry authoring
+to review the saved inputs and start a fresh session without reusing plan or save decisions.
+After giving the template feedback, choose revise, explore, pause or cancel.
+Use
+.B Continue planning
+on a paused run or
+.B evolve \-\-continue\-plan \fIrun_id\fR
+in the same project with the same author and revision
+.RB ( \-\-from )
+to share the prior task, discussion, plan and comments with the selected model.
+This starts a fresh review. It does not replay approvals.
+Continue drafts with
+.BR "evolve \-\-from" ,
+not step resume.
 .TP
 .B completions
 Print or install shell completions.
@@ -123,9 +214,20 @@ modules, and Lua syntax without executing the workflow.
 .TP
 .B tui \fR[[\fIalias\fR=]\fIpath\fR]... [\fB\-\-connect \fR[\fIalias\fR=]\fIurl\fR]...
 Explore workspace workflows, run workflows, and review drafts and traces.
-The default Activity view shows live step and agent work, passing checks, and approved decisions.
+Activity shows run and provider setup errors, live steps, checks, and approved decisions.
+Failures restore the split view. Check, test, new and providers doctor show a summary
+in Activity; press Enter to expand the full report beside the graph. Run results
+highlight the reported outcome and next step when available.
+When input or approval is needed, the header names the decision and the prompt
+shows the requesting step when available. The footer shows the relevant keys.
+Each step starts as one collapsed row with status, event count and duration when available.
+Expand it to see calls, tools, messages and grouped streams. Errors, warnings and
+approval decisions stay visible even when their step is collapsed.
+Up/Down in Activity scrolls through expanded content before selecting the next row.
+PgUp/PgDn pages through visible content. End resumes following new output.
+Right expands a row. Left collapses it or returns to its parent step.
 .B v
-opens run details.
+opens run details without changing the folds.
 .B h
 lists recorded runs and can replay, re-run, or edit the recorded inputs.
 .B f
@@ -145,17 +247,118 @@ inserts a newline, and
 or
 .B Ctrl\-Enter
 submits.
+Plan review prompts
+.RB ( input.plan )
+open expanded across the terminal by default (with a Sections outline on wide
+terminals for multi\-heading plans); press
+.B z
+to dock or expand.
+Navigate with
+.BR Up / Down ,
+.BR PgUp / PgDn ,
+.BR Home / End ,
+and
+.BR Tab / Shift\-Tab
+between sections.
+Press
+.B c
+to add or edit a local line comment
+.RB ( Enter
+inserts a newline,
+.BR Ctrl\-S ,
+.BR Ctrl\-Enter ,
+or
+.B Alt\-Enter
+keeps it,
+.B Esc
+cancels),
+.B n
+for the next comment, and
+.B x
+to remove the focused comment.
+Comments stay local until sent; while comments exist,
+.B a
+(accept) and
+.B e
+(edit) are disabled,
+.B Esc
+prompts to discard comments and deny
+.RB ( y
+or
+.BR Esc ),
+.B r
+sends the batched comments as a deny with feedback and the original markdown, and
+.B d
+adds overall feedback sent together on
+.BR Enter .
+Sent comments are interpreted by the workflow, not automatically accepted.
+Without comments,
+.B a
+accepts,
+.B e
+edits in
+.BR $VISUAL / $EDITOR ,
+.B d
+requests changes with feedback, and
+.B Esc
+denies.
+.B s
+saves only the plan markdown locally (not comments).
 Ctrl-P or ? opens the command palette, including
 .BR check ,
 .BR test ,
 .BR new ,
+.BR "create or evolve workflow"
+(which runs the same installed author and lets the
+.B "Existing workflow"
+dropdown revise workflows or resume
+.IR _drafts/<name> ),
 .BR "providers doctor" ,
-draft review and promote, and add workspace.
+draft review and promote,
+.BR "add workspace" ,
+and
+.BR "remove workspace" .
+For the installed author or any local workflow, edit Lua, the manifest, prompts, loaded modules, tests and overrides with
+.BR e .
+The sidebar shows the workspace directory or daemon origin beneath each alias.
+Up/Down cycles through workflows, including one stop for each empty or unavailable workspace.
+.B w
+lists the same entries with their full workspace locations.
+.B Enter
+prepares a local workflow run, reviews a draft, or opens Create or evolve workflow
+in an empty local folder.
+.B +
+opens the authoring form while browsing local workflows; on the focused graph canvas it zooms in.
+The graph follows local Lua helpers and the active execution branch.
+Steps view shows calls and approvals under active and failed steps.
+Press
+.B Space
+on the graph to fold child cards,
+.B g
+to switch between steps and detailed control flow, or
+.B End
+to resume following the run.
+In Overview, press Tab to focus Actions, Up/Down to select, Enter to choose and Esc to return to browsing.
+Local workflows include an editable
+.B "Run in"
+project row. The project path in the header follows this row.
+PgUp/PgDn scrolls the separate Access and models preview while editing inputs.
+Before a restricted run, Project access shows the run folder, workflow source and permissions.
+Use PgUp/PgDn to scroll and Up/Down followed by Enter to select
+.B Cancel
+(default, also Esc),
+.B "Allow once"
+or
+.BR "Remember here" .
+Remembering project consent applies only to this workflow revision, folder and settings;
+it does not approve individual actions.
+On local restricted runs,
+.B p
+remembers a capability approval personally for that workflow source and target.
 Mix local directories with running daemons. Each group has a unique alias
 (letters, digits, hyphens and underscores). Defaults use the directory name
 or host:port. An existing literal path takes precedence over alias parsing.
 Offline daemons retry independently. Editing and draft actions are local only.
-An empty catalog opens with an empty Workspaces pane.
 .B h
 follows an existing daemon run.
 Leaving an attached run does not cancel it.
@@ -173,10 +376,23 @@ tool calls appear as a nested subgraph.
 .TP
 .B run
 Run a workflow package.
+.B \-\-dir \fIproject\fR
+sets the execution target directory for relative paths, folder grants, and default shell
+.BR cwd ,
+enabling restricted mode.
+External headless execution requires an explicit
+.BR \-\-dir .
+Repeatable
+.B \-\-role \fIprompt\fR=\fIalias\fR
+pins a prompt to a configured provider alias.
 .B \-\-remote \fIurl\fR
 runs
 .I workflow_id
-on a daemon.
+on a daemon (does not support local
+.BR \-\-dir ,
+.BR \-\-role ,
+or
+.BR \-\-resume ).
 A failed, cancelled, or interrupted run prints the error and exits nonzero.
 If the daemon stays unreachable, the client exits and prints
 .B lazyhand remote logs
@@ -223,6 +439,8 @@ for the most recent run.
 .TP
 .B repl
 Interactive Lua REPL loaded with the workflow environment in dry-run mode.
+.B \-\-dir \fIproject\fR
+sets the project target directory.
 .TP
 .B providers
 Inspect and diagnose configured model providers.
@@ -232,6 +450,11 @@ OpenRouter keys are checked with
 checks that the binary is installed and authenticated, and notes
 .B \-\-json\-schema
 fallback to prompt\-embedded JSON.
+.B grok_build
+checks sandboxed sign-in and
+.B bedrock
+checks source credentials without assuming the configured role.
+Neither check performs model inference.
 .TP
 .B init\-lsp
 Refresh shared LuaLS typings and schemas in the user data directory.
@@ -250,17 +473,44 @@ Promote grants recorded during a run.
 .B grants apply \-\-dry\-run
 prints the grants and target path without writing.
 .TP
+.B approvals
+List
+.RB ( list / ls )
+or revoke
+.RB ( revoke\ \fIid\fR )
+remembered personal host consent and target\-scoped capability grants.
+.TP
 .B spec
 Print the version-locked manifest, overlay, prompt, and Lua API spec.
 .TP
 .B workflow
 List, check, diff, and promote workspace workflows.
+.B workflow list \-\-all
+lists workflows across every available catalog workspace.
+.B workflow diff
+and
+.B workflow promote
+accept a draft name or qualified
+.IB alias / name
+or
+.IB alias /_drafts/ name ,
+and
+.B \-\-workspace
+accepts a root path or catalog alias.
 .B workflow diff
 prints the draft file and permissions review.
 .B workflow promote
 shows that review before confirmation;
 .B \-\-no\-diff
 skips it.
+.TP
+.B workspace
+Manage local workflow workspaces:
+.BR add\ \fIalias\fR\ \fIpath\fR ,
+.BR list / ls
+.RB ( "\-\-format text|json" ),
+and
+.BR remove / rm\ \fIalias\fR .
 .TP
 .B mcp
 Pin or inspect MCP tool contracts.
@@ -304,6 +554,19 @@ or only the outputs object as
 .TP
 .B \-\-provider
 Override the default model provider alias.
+.TP
+.B \-\-dir
+Project directory for relative paths, folder grants, and commands
+.RB ( run ,
+.BR repl ,
+.BR evolve ).
+.TP
+.B \-\-role
+Pin a prompt to a configured provider alias as
+.I prompt=alias
+.RB ( run ,
+.BR evolve ).
+Repeatable.
 .TP
 .B \-\-non\-interactive
 Never prompt.
@@ -406,6 +669,9 @@ init is not included in this build (rebuild with --features setup)
 .TP
 .B LAZYHAND_CONFIG_DIR
 Override the user config directory.
+.TP
+.B LAZYHAND_DATA_DIR
+Override the personal workspace data directory.
 .TP
 .B LAZYHAND_DISABLE_KEYCHAIN
 Skip the OS keychain and use the credentials file.

@@ -186,6 +186,16 @@ async fn run_child(
             Some("child mcp allowlist widens the parent".into()),
         );
     }
+    if cx
+        .execution
+        .as_ref()
+        .is_some_and(|execution| execution.restricted)
+        && let Err(err) =
+            child_providers_covered(&cx.effective.providers, &child_pkg.manifest.providers)
+    {
+        span.set_status(SpanStatus::Error);
+        return result_table(lua, "denied", JsonValue::Null, "", &[], Some(err));
+    }
 
     let inputs_json = match inputs {
         None | Some(LuaValue::Nil) => JsonValue::Object(serde_json::Map::new()),
@@ -221,11 +231,14 @@ async fn run_child(
                 companion_channel: cx.companion_channel.clone(),
                 test_mocks: cx.test_mocks.clone(),
                 work_base_override: work_base,
+                execution: cx.execution.clone(),
+                consent: cx.consent.clone(),
                 shared_trace: Some(cx.trace.clone()),
                 depth: cx.depth + 1,
                 max_depth,
                 parent_limits: Some(cx.effective.limits.clone()),
                 parent_enforcer: Some(Arc::clone(cx.policy.enforcer())),
+                parent_policy: Some(Arc::clone(&cx.policy)),
                 approval_tag: Some(child_pkg.manifest.name.clone()),
                 workflow_dir: rel,
                 allow_grants: allow,
@@ -402,6 +415,34 @@ fn parse_timeout(opts: Option<&Table>) -> mlua::Result<Option<DurationSpec>> {
 
 fn check_workflow_run_path(cx: &CapabilityCx, child_dir: &Path) -> Result<(), String> {
     if cx
+        .execution
+        .as_ref()
+        .is_some_and(|context| context.restricted)
+    {
+        let child = dunce::canonicalize(child_dir).map_err(|err| err.to_string())?;
+        if path_is_drafts(&child) {
+            return Err("cannot execute a draft".into());
+        }
+        let package =
+            dunce::canonicalize(cx.pkg.root.as_std_path()).map_err(|err| err.to_string())?;
+        if child.starts_with(&package) {
+            return Ok(());
+        }
+        if let Some(workspace) = &cx.workspace {
+            let root =
+                dunce::canonicalize(workspace.root.as_std_path()).map_err(|err| err.to_string())?;
+            if child.starts_with(root)
+                && workspace
+                    .members()?
+                    .iter()
+                    .any(|member| dunce::canonicalize(&member.dir).is_ok_and(|path| path == child))
+            {
+                return Ok(());
+            }
+        }
+        return Err("child must belong to the workflow source, not the target project".into());
+    }
+    if cx
         .policy
         .enforcer()
         .check_path(child_dir, AccessMode::Read)
@@ -508,6 +549,29 @@ pub(crate) fn resolve_child_dir(parent_root: &Path, target: &str) -> Result<Path
     Ok(canon)
 }
 
+fn child_providers_covered(
+    parent: &lazyhand_format::ProviderPolicy,
+    child: &lazyhand_format::ProviderPolicy,
+) -> Result<(), String> {
+    if parent.allow.is_empty() {
+        return Ok(());
+    }
+    if child.allow.is_empty()
+        || child
+            .allow
+            .iter()
+            .any(|alias| !parent.allow.iter().any(|allowed| allowed == alias))
+    {
+        return Err("child provider allowlist widens the parent".into());
+    }
+    if let Some(default) = &child.default
+        && !parent.allow.iter().any(|allowed| allowed == default)
+    {
+        return Err("child provider allowlist widens the parent".into());
+    }
+    Ok(())
+}
+
 fn child_workflow_dir(parent: &str, target: &str) -> String {
     let parent = parent.trim_matches('/');
     let parent = if parent.is_empty() || parent == "." {
@@ -526,5 +590,36 @@ fn child_workflow_dir(parent: &str, target: &str) -> String {
         target.to_string()
     } else {
         format!("{parent}/{target}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use lazyhand_format::ProviderPolicy;
+
+    use super::*;
+
+    #[test]
+    fn child_provider_allowlist_cannot_widen_parent() {
+        let parent = ProviderPolicy {
+            default: Some("mock".into()),
+            allow: vec!["mock".into(), "ollama".into()],
+        };
+        let narrower = ProviderPolicy {
+            default: Some("mock".into()),
+            allow: vec!["mock".into()],
+        };
+        let wider = ProviderPolicy {
+            default: Some("grok".into()),
+            allow: vec!["grok".into()],
+        };
+        let open = ProviderPolicy {
+            default: Some("mock".into()),
+            allow: vec![],
+        };
+        assert!(child_providers_covered(&parent, &narrower).is_ok());
+        assert!(child_providers_covered(&parent, &wider).is_err());
+        assert!(child_providers_covered(&parent, &open).is_err());
+        assert!(child_providers_covered(&open, &wider).is_ok());
     }
 }

@@ -1,4 +1,6 @@
+mod authoring;
 mod capabilities;
+mod consent;
 mod engine;
 mod prepare;
 mod resume;
@@ -15,10 +17,17 @@ mod stubs;
 mod test_runner;
 mod watcher;
 
+pub use authoring::AuthoringSession;
 pub use capabilities::{
     CallCounts, CheckRecord, CheckSeverity, SecretHandle, SensitiveValue, TestMockState,
 };
-pub use engine::{GrantPersistCallback, RunMode, RunOptions, RunResult, RunStatus, Runtime};
+pub use consent::{
+    ConsentError, PersonalApproval, ProjectConsent, list_personal_approvals,
+    project_access_preview, project_access_summary, revoke_personal_approval,
+};
+pub use engine::{
+    ExecutionContext, GrantPersistCallback, RunMode, RunOptions, RunResult, RunStatus, Runtime,
+};
 pub use error::RuntimeError;
 pub use prepare::{PreparedRun, prepare_run};
 pub use repl::ReplSession;
@@ -66,7 +75,7 @@ fn scripted_approval_diagnostics(
     let root = pkg.root.as_std_path();
     let workspace = lazyhand_format::Workspace::discover(root);
     let resolver =
-        engine::path_resolver_for_run(pkg, workspace.as_ref(), None, None, HashMap::new());
+        engine::path_resolver_for_run(pkg, workspace.as_ref(), None, None, HashMap::new(), None);
     let enforcer = Arc::new(HostEnforcer::new(
         &lazyhand_format::LimitsSpec::default(),
         &resolver,
@@ -2216,12 +2225,12 @@ function workflow.main()
   if not ok_bad then bad = tostring(err) end
   local blocked = ""
   local ok_fs, fs_err = pcall(function()
-    fs.write("manifest.yaml", "nope")
+    fs.write("workflow://manifest.yaml", "nope")
   end)
   if not ok_fs then blocked = tostring(fs_err) end
   local draft_write = ""
   local ok_dw, dw_err = pcall(function()
-    fs.write("../../_drafts/proposed/workflow.lua", "nope")
+    fs.write("./_drafts/proposed/workflow.lua", "nope")
   end)
   if not ok_dw then draft_write = tostring(dw_err) end
   return {
@@ -2263,9 +2272,13 @@ end
             res.outputs["rel_error"]
         );
         assert_eq!(res.outputs["wrote"], json!(true));
-        assert!(
-            root.join("_drafts/proposed/workflow.lua").is_file(),
-            "draft file missing"
+        assert_eq!(
+            std::fs::read_to_string(parent.join("manifest.yaml")).unwrap(),
+            manifest
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("_drafts/proposed/workflow.lua")).unwrap(),
+            "function workflow.main()\n  return { ok = true }\nend\n"
         );
         assert!(
             res.outputs["bad"].as_str().unwrap().contains("escapes"),

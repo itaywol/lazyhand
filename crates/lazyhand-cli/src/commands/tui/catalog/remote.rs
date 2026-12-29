@@ -11,9 +11,24 @@ use crate::remote::{RemoteClient, RemoteWorkflow, resolve_daemon_token};
 type Snapshot = Result<(Arc<RemoteClient>, Vec<RemoteMeta>), &'static str>;
 
 pub(in super::super) struct Daemon {
+    pub origin: String,
     pub client: Option<Arc<RemoteClient>>,
     pub error: Option<&'static str>,
     updates: mpsc::Receiver<Snapshot>,
+}
+
+fn sanitized_origin(url: &url::Url) -> String {
+    let origin = url.origin().ascii_serialization();
+    if origin != "null" {
+        return origin;
+    }
+    match url.host_str() {
+        Some(host) => match url.port() {
+            Some(port) => format!("{}://{host}:{port}", url.scheme()),
+            None => format!("{}://{host}", url.scheme()),
+        },
+        None => String::new(),
+    }
 }
 
 impl From<RemoteWorkflow> for RemoteMeta {
@@ -48,9 +63,10 @@ async fn fetch(client: &Arc<RemoteClient>) -> Snapshot {
 }
 
 impl Catalog {
-    fn with_updates(updates: mpsc::Receiver<Snapshot>) -> Self {
+    fn with_updates(origin: String, updates: mpsc::Receiver<Snapshot>) -> Self {
         Self {
             remote: Some(Daemon {
+                origin,
                 client: None,
                 error: None,
                 updates,
@@ -65,6 +81,7 @@ impl Catalog {
         single: bool,
         secrets: fn() -> Result<Arc<dyn SecretProvider>>,
     ) -> Self {
+        let origin = sanitized_origin(&url);
         let (tx, rx) = mpsc::channel(1);
         tokio::spawn(async move {
             let mut client = None;
@@ -92,7 +109,7 @@ impl Catalog {
                 tokio::time::sleep(Duration::from_secs(3)).await;
             }
         });
-        Self::with_updates(rx)
+        Self::with_updates(origin, rx)
     }
 
     pub fn client(&self) -> Result<Arc<RemoteClient>> {
@@ -142,7 +159,14 @@ impl Catalog {
 
     #[cfg(test)]
     pub fn remote(metas: Vec<RemoteMeta>) -> Self {
-        let mut catalog = Self::with_updates(mpsc::channel(1).1);
+        let mut catalog = Self::with_updates(String::new(), mpsc::channel(1).1);
+        catalog.replace_remote(metas);
+        catalog
+    }
+
+    #[cfg(test)]
+    pub fn remote_at(url: &url::Url, metas: Vec<RemoteMeta>) -> Self {
+        let mut catalog = Self::with_updates(sanitized_origin(url), mpsc::channel(1).1);
         catalog.replace_remote(metas);
         catalog
     }

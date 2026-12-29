@@ -51,12 +51,20 @@ pub fn inspect(
     match UserConfig::load_with_defaults(Some(pkg.root.as_std_path())) {
         Ok((cfg, _)) => {
             for (name, def) in cfg.providers {
-                writeln!(
-                    models,
-                    "{name}  {:?}  {}",
-                    def.kind,
-                    def.model.as_deref().unwrap_or("default model")
-                )?;
+                let model = def.model.as_deref().unwrap_or("default model");
+                write!(models, "{name}  {model}")?;
+                let usage = def.usage_label();
+                let usage = usage.trim();
+                if !usage.is_empty() {
+                    write!(models, "  ·  {usage}")?;
+                }
+                if let Some(issue) = def.availability_issue(false) {
+                    let issue = issue.trim().trim_end_matches('.');
+                    if !issue.is_empty() {
+                        write!(models, "  ·  ! {issue}")?;
+                    }
+                }
+                writeln!(models)?;
             }
         }
         Err(err) => writeln!(models, "{err}")?,

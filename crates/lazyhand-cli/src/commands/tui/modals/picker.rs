@@ -1,6 +1,10 @@
+use std::path::PathBuf;
+
 use ratatui::prelude::*;
 
-use super::super::{App, catalog::Run, editor::Editor, keymap::Action, next, theme::*};
+use super::super::{
+    App, catalog::Run, editor::Editor, keymap::Action, next, project::display_path, theme::*,
+};
 use super::Sheet;
 
 pub(in super::super) struct PaletteEntry {
@@ -13,7 +17,7 @@ pub(in super::super) struct PaletteEntry {
 pub(in super::super) enum Menu {
     Commands(Vec<PaletteEntry>),
     Workspaces,
-    Edit,
+    Edit(Vec<(String, PathBuf)>),
     Actions(Vec<usize>),
     Inputs {
         runner: usize,
@@ -50,12 +54,30 @@ pub(in super::super) enum Menu {
     Confirm {
         promote: bool,
     },
+    RunPromoted,
 }
 
 pub(in super::super) struct Picker {
     pub menu: Menu,
     pub choice: usize,
     query: Editor,
+}
+
+fn history_actions(run: &Run) -> &'static [&'static str] {
+    if let Some(author) = &run.authoring {
+        if author.paused_plan.is_some() {
+            &["Replay this run", "Retry authoring…", "Continue planning…"]
+        } else {
+            &["Replay this run", "Retry authoring…"]
+        }
+    } else {
+        &[
+            "Replay this run",
+            "Re-run with recorded inputs",
+            "Edit inputs, then run",
+            "Resume from step...",
+        ]
+    }
 }
 
 impl Picker {
@@ -83,19 +105,20 @@ impl Picker {
         self.matches().nth(self.choice).map(|entry| entry.action)
     }
 
-    pub fn navigate(&mut self, action: Action, item_count: usize) {
+    pub fn navigate(&mut self, action: Action, browse_count: usize) {
         let len = match &self.menu {
             Menu::Commands(_) => self.matches().count(),
-            Menu::Workspaces => item_count,
-            Menu::Edit => 2,
+            Menu::Workspaces => browse_count,
+            Menu::Edit(files) => files.len(),
             Menu::Actions(items) | Menu::Drafts { drafts: items, .. } => items.len(),
             Menu::Inputs { names, .. } => names.len(),
             Menu::Runs(runs) => runs.len(),
-            Menu::RunHistory { .. } => 4,
+            Menu::RunHistory { run } => history_actions(run).len(),
             Menu::ResumeSteps { steps, .. } => steps.len(),
             Menu::ResumeMap { historic, .. } => historic.len(),
             Menu::ResumeTarget { current, .. } => current.len(),
             Menu::Confirm { .. } => 0,
+            Menu::RunPromoted => 2,
         };
         match action {
             Action::Next | Action::Previous => {
@@ -127,29 +150,10 @@ impl Picker {
                         .collect(),
                 )
             }
-            Menu::Workspaces => (
-                "Workspaces".into(),
-                app.catalogs
-                    .iter()
-                    .flat_map(|group| {
-                        group.items.iter().map(move |item| {
-                            let label = if item.draft {
-                                format!("◇ {}  ·  draft", item.name)
-                            } else {
-                                item.name.clone()
-                            };
-                            if app.multiple() {
-                                format!("{} / {label}", group.alias)
-                            } else {
-                                label
-                            }
-                        })
-                    })
-                    .collect(),
-            ),
-            Menu::Edit => (
+            Menu::Workspaces => return self.workspace_sheet(app),
+            Menu::Edit(files) => (
                 "Edit".into(),
-                vec!["workflow.lua".into(), "manifest.yaml".into()],
+                files.iter().map(|(label, _)| label.clone()).collect(),
             ),
             Menu::Actions(indices) => (
                 "Run another workflow on this target".into(),
@@ -171,12 +175,10 @@ impl Picker {
             ),
             Menu::RunHistory { run } => (
                 run.label.clone(),
-                vec![
-                    "Replay this run".into(),
-                    "Re-run with recorded inputs".into(),
-                    "Edit inputs, then run".into(),
-                    "Resume from step...".into(),
-                ],
+                history_actions(run)
+                    .iter()
+                    .map(|item| (*item).to_owned())
+                    .collect(),
             ),
             Menu::ResumeSteps { steps, drifted, .. } => (
                 if *drifted {
@@ -220,13 +222,32 @@ impl Picker {
                     .collect(),
             ),
             Menu::Confirm { promote } => {
-                let action = if *promote {
-                    "Promote this draft and its listed dependencies, replacing existing destinations?"
+                let (title, action) = if *promote {
+                    (
+                        "Promote draft?",
+                        "The reviewed files and dependencies will replace matching workflows. This does not run them.",
+                    )
                 } else {
-                    "Permanently delete this draft and all its files?"
+                    (
+                        "Delete draft?",
+                        "This permanently deletes the draft and all its files.",
+                    )
                 };
-                return Sheet::new("Confirm", vec![Line::from(action)], 0, ATTENTION);
+                let mut rows = Vec::new();
+                if let Ok(item) = catalog.selected() {
+                    rows.push(Line::from(format!("{} / {}", catalog.alias, item.name)).bold());
+                    rows.push(Line::from(display_path(&item.dir)).fg(MUTED));
+                }
+                rows.push(Line::from(action));
+                return Sheet::new(title, rows, 0, ATTENTION);
             }
+            Menu::RunPromoted => (
+                "Draft promoted".into(),
+                vec![
+                    format!("Prepare run in {}", display_path(&app.launch_dir)),
+                    "Not now".into(),
+                ],
+            ),
         };
         let rows = if items.is_empty() {
             vec![Line::from("  No matching commands").fg(MUTED)]
@@ -238,5 +259,74 @@ impl Picker {
                 .collect()
         };
         Sheet::new(title, rows, self.choice, ACCENT)
+    }
+
+    fn workspace_sheet(&self, app: &App) -> Sheet {
+        let rows: Vec<Line<'static>> = app
+            .browse_rows()
+            .enumerate()
+            .map(|(i, row)| {
+                let group = &app.catalogs[row.workspace];
+                let location = group.location();
+                let active = self.choice == i;
+                let (label, attention, muted) = match row.item {
+                    Some(index) => {
+                        let item = &group.items[index];
+                        let quarantined = item.remote.as_ref().is_some_and(|meta| meta.quarantined);
+                        let label = if quarantined {
+                            format!("! {}", item.name)
+                        } else if item.draft {
+                            format!("◇ {}  ·  draft", item.name)
+                        } else {
+                            item.name.clone()
+                        };
+                        (label, item.draft || quarantined, false)
+                    }
+                    None => {
+                        let (label, attention) = if group.unavailable {
+                            ("unavailable".into(), true)
+                        } else if let Some(reason) = group.offline() {
+                            (format!("offline: {reason}"), true)
+                        } else if group.connecting() {
+                            ("connecting".into(), false)
+                        } else {
+                            ("no workflows".into(), false)
+                        };
+                        (label, attention, !attention)
+                    }
+                };
+                let entry = if app.multiple() {
+                    format!("{} / {label}", group.alias)
+                } else {
+                    label
+                };
+                let lead = if active { " › " } else { "   " };
+                let style = if active {
+                    Style::default().fg(ACCENT).bg(SELECTION).bold()
+                } else if attention {
+                    Style::default().fg(ATTENTION)
+                } else if muted {
+                    Style::default().fg(MUTED)
+                } else {
+                    Style::default()
+                };
+                let mut spans = vec![Span::styled(format!("{lead}{entry}"), style)];
+                if !location.is_empty() {
+                    let loc_style = if active {
+                        Style::default().fg(MUTED).bg(SELECTION)
+                    } else {
+                        Style::default().fg(MUTED)
+                    };
+                    spans.push(Span::styled(format!("  {location}"), loc_style));
+                }
+                Line::from(spans)
+            })
+            .collect();
+        let rows = if rows.is_empty() {
+            vec![Line::from("  No workflows").fg(MUTED)]
+        } else {
+            rows
+        };
+        Sheet::new("Workspaces", rows, self.choice, ACCENT)
     }
 }

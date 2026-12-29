@@ -610,6 +610,13 @@ fn answer_from_body(
                     "approval responses require `outcome`",
                 )
             })?;
+            if matches!(body.persist, Some(PersistTarget::Personal)) {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "bad_request",
+                    "daemon approvals cannot persist personal grants",
+                ));
+            }
             Ok(InteractionResponse::Approval {
                 outcome,
                 scope: body.scope.unwrap_or_default(),

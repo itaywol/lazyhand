@@ -7,6 +7,8 @@ use assert_cmd::Command as AssertCommand;
 use lazyhand_testkit::TempWorkflow;
 use predicates::prelude::*;
 
+const EVOLVE_TEST_SUMMARY: &str = "22 passed, 0 failed (22 total)";
+
 fn lazyhand_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_lazyhand"))
 }
@@ -268,6 +270,7 @@ end
     let trace_file = tmp.path().join("run.trace.jsonl");
 
     AssertCommand::new(lazyhand_bin())
+        .current_dir(h.root())
         .arg("run")
         .arg(h.root())
         .arg("--dry-run")
@@ -386,6 +389,7 @@ end
         .build();
 
     let output = AssertCommand::new(lazyhand_bin())
+        .current_dir(h.root())
         .arg("run")
         .arg(h.root())
         .arg("--approve")
@@ -446,6 +450,7 @@ end
     assert!(saw_run && saw_flow && saw_check, "{stdout}");
 
     AssertCommand::new(lazyhand_bin())
+        .current_dir(h.root())
         .arg("run")
         .arg(h.root())
         .arg("--approve")
@@ -475,6 +480,7 @@ end
         .build();
 
     let mut child = Command::new(lazyhand_bin())
+        .current_dir(h.root())
         .arg("run")
         .arg(h.root())
         .arg("--approve")
@@ -1081,6 +1087,30 @@ end)
 }
 
 #[test]
+fn first_new_points_manifest_at_shared_schema() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("demo-app");
+    let data = root.path().join("data");
+    AssertCommand::new(lazyhand_bin())
+        .env("XDG_DATA_HOME", &data)
+        .env_remove("LAZYHAND_SHARE_DIR")
+        .env("LAZYHAND_CONFIG_DIR", root.path().join("config"))
+        .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
+        .args(["new", "--template", "agent", "--non-interactive"])
+        .arg(&project)
+        .assert()
+        .success();
+    let manifest =
+        std::fs::read_to_string(project.join("workflows/demo-app/manifest.yaml")).unwrap();
+    let schema = data.join("lazyhand/schemas/manifest.schema.json");
+    assert!(
+        manifest.contains(&format!("$schema={}", schema.display())),
+        "{manifest}"
+    );
+    assert!(schema.is_file());
+}
+
+#[test]
 fn cli_new_scaffolds_project_workflow_and_passes_check_test_and_overwrite_guard() {
     let tmp = tempfile::tempdir().unwrap();
     let config = tmp.path().join("config");
@@ -1094,7 +1124,7 @@ fn cli_new_scaffolds_project_workflow_and_passes_check_test_and_overwrite_guard(
         .assert()
         .success()
         .stdout(predicate::str::contains("OK (0 errors, 0 warnings)"))
-        .stdout(predicate::str::contains("13 passed, 0 failed"))
+        .stdout(predicate::str::contains(EVOLVE_TEST_SUMMARY))
         .stdout(predicate::str::contains(
             "lazyhand run \"check git status\"",
         ))
@@ -1116,6 +1146,7 @@ fn cli_new_scaffolds_project_workflow_and_passes_check_test_and_overwrite_guard(
     assert!(workflow.join("manifest.yaml").is_file());
     assert!(workflow.join("workflow.lua").is_file());
     assert!(workflow.join("prompts/route.md").is_file());
+    assert!(workflow.join("prompts/scope.md").is_file());
     assert!(workflow.join("tests/root.test.lua").is_file());
     assert!(!ws.join("manifest.yaml").exists());
     assert!(!ws.join("workflow.lua").exists());
@@ -1160,7 +1191,7 @@ fn cli_new_scaffolds_project_workflow_and_passes_check_test_and_overwrite_guard(
         .args(["test"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("13 passed, 0 failed"));
+        .stdout(predicate::str::contains(EVOLVE_TEST_SUMMARY));
 
     let manifest = std::fs::read_to_string(workflow.join("manifest.yaml")).unwrap();
     assert!(
@@ -1219,7 +1250,7 @@ fn cli_new_scaffolds_project_workflow_and_passes_check_test_and_overwrite_guard(
         .args(["test"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("13 passed, 0 failed"));
+        .stdout(predicate::str::contains(EVOLVE_TEST_SUMMARY));
 
     let no_lsp = tmp.path().join("no-lsp");
     std::fs::create_dir_all(&no_lsp).unwrap();
@@ -1773,6 +1804,7 @@ fn cli_init_noninteractive_show_and_new_inherits_the_global_default() {
     let output = AssertCommand::new(lazyhand_bin())
         .env("LAZYHAND_CONFIG_DIR", &config)
         .env("XDG_DATA_HOME", &data)
+        .env_remove("LAZYHAND_DATA_DIR")
         .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
         .args([
             "init",
@@ -1818,6 +1850,23 @@ fn cli_init_noninteractive_show_and_new_inherits_the_global_default() {
     assert!(share.join("schemas/manifest.schema.json").is_file());
     assert!(share.join("schemas/lazyhand.toml.schema.json").is_file());
     assert!(share.join("lua/lazyhand.d.lua").is_file());
+    assert!(share.join("lazyhand.toml").is_file());
+    assert!(share.join("workflows/evolve/manifest.yaml").is_file());
+    assert!(share.join("workflows/evolve/workflow.lua").is_file());
+    let evolve_manifest =
+        std::fs::read_to_string(share.join("workflows/evolve/manifest.yaml")).unwrap();
+    assert!(
+        evolve_manifest.contains("name: evolve"),
+        "{evolve_manifest}"
+    );
+    assert!(
+        evolve_manifest.contains("default: openai"),
+        "{evolve_manifest}"
+    );
+    assert!(
+        evolve_manifest.contains("allow: [openai]"),
+        "{evolve_manifest}"
+    );
     assert!(!config.join("manifest.schema.json").is_file());
     assert!(!config.join("Code").exists());
 
@@ -1847,7 +1896,7 @@ fn cli_init_noninteractive_show_and_new_inherits_the_global_default() {
         ])
         .assert()
         .success()
-        .stdout(predicate::str::contains("13 passed, 0 failed"))
+        .stdout(predicate::str::contains(EVOLVE_TEST_SUMMARY))
         .stdout(predicate::str::contains(
             "lazyhand run \"check git status\"",
         ));
@@ -1985,8 +2034,12 @@ fn cli_init_grok_saves_cli_fields_and_rejects_http_flags() {
         std::fs::set_permissions(&grok, perms).unwrap();
     }
 
+    let data = tmp.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
     AssertCommand::new(lazyhand_bin())
         .env("LAZYHAND_CONFIG_DIR", &config)
+        .env("XDG_DATA_HOME", &data)
+        .env_remove("LAZYHAND_DATA_DIR")
         .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
         .args([
             "init",
@@ -2009,6 +2062,8 @@ fn cli_init_grok_saves_cli_fields_and_rejects_http_flags() {
 
     AssertCommand::new(lazyhand_bin())
         .env("LAZYHAND_CONFIG_DIR", &config)
+        .env("XDG_DATA_HOME", &data)
+        .env_remove("LAZYHAND_DATA_DIR")
         .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
         .args([
             "init",
@@ -2021,6 +2076,113 @@ fn cli_init_grok_saves_cli_fields_and_rejects_http_flags() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("--base-url is not used"));
+}
+
+#[cfg(feature = "setup")]
+#[test]
+fn cli_init_evolve_install_is_idempotent_preserves_edits_and_rejects_corrupt() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("config");
+    let data = tmp.path().join("data");
+    let personal = tmp.path().join("personal");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+
+    AssertCommand::new(lazyhand_bin())
+        .env("LAZYHAND_CONFIG_DIR", &config)
+        .env("XDG_DATA_HOME", &data)
+        .env("LAZYHAND_DATA_DIR", &personal)
+        .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
+        .args(["init", "--show"])
+        .assert()
+        .success();
+    assert!(!personal.exists());
+
+    let port = spawn_models_ok();
+    let base = format!("http://127.0.0.1:{port}/v1");
+    AssertCommand::new(lazyhand_bin())
+        .env("LAZYHAND_CONFIG_DIR", &config)
+        .env("XDG_DATA_HOME", &data)
+        .env("LAZYHAND_DATA_DIR", &personal)
+        .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
+        .args([
+            "init",
+            "--non-interactive",
+            "--provider",
+            "openai",
+            "--base-url",
+            &base,
+            "--key-stdin",
+        ])
+        .write_stdin("sk-test")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("verify: PASS"));
+
+    let evolve_dir = personal.join("workflows/evolve");
+    assert!(evolve_dir.join("manifest.yaml").is_file());
+    let personal_toml = std::fs::read_to_string(personal.join("lazyhand.toml")).unwrap();
+    assert!(
+        personal_toml.contains("lazyhand.toml.schema.json"),
+        "{personal_toml}"
+    );
+    assert!(!personal_toml.contains("[providers."), "{personal_toml}");
+
+    let edited_prompt = "---\nname: evolve\noutput: { type: object }\n---\n# edited prompt\n";
+    let edited_toml = format!("{personal_toml}# keep me\n");
+    std::fs::write(evolve_dir.join("prompts/evolve.md"), edited_prompt).unwrap();
+    std::fs::write(personal.join("lazyhand.toml"), &edited_toml).unwrap();
+
+    AssertCommand::new(lazyhand_bin())
+        .env("LAZYHAND_CONFIG_DIR", &config)
+        .env("XDG_DATA_HOME", &data)
+        .env("LAZYHAND_DATA_DIR", &personal)
+        .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
+        .args([
+            "init",
+            "--non-interactive",
+            "--provider",
+            "openai",
+            "--base-url",
+            &base,
+            "--key-stdin",
+        ])
+        .write_stdin("sk-test")
+        .assert()
+        .success();
+    assert_eq!(
+        std::fs::read_to_string(evolve_dir.join("prompts/evolve.md")).unwrap(),
+        edited_prompt
+    );
+    assert_eq!(
+        std::fs::read_to_string(personal.join("lazyhand.toml")).unwrap(),
+        edited_toml
+    );
+
+    let corrupt = tmp.path().join("corrupt-personal");
+    std::fs::create_dir_all(corrupt.join("workflows/evolve")).unwrap();
+    std::fs::write(corrupt.join("workflows/evolve/workflow.lua"), "-- keep\n").unwrap();
+    AssertCommand::new(lazyhand_bin())
+        .env("LAZYHAND_CONFIG_DIR", &config)
+        .env("XDG_DATA_HOME", &data)
+        .env("LAZYHAND_DATA_DIR", &corrupt)
+        .env("LAZYHAND_DISABLE_KEYCHAIN", "1")
+        .args([
+            "init",
+            "--non-interactive",
+            "--provider",
+            "openai",
+            "--base-url",
+            &base,
+            "--key-stdin",
+        ])
+        .write_stdin("sk-test")
+        .assert()
+        .failure();
+    assert_eq!(
+        std::fs::read_to_string(corrupt.join("workflows/evolve/workflow.lua")).unwrap(),
+        "-- keep\n"
+    );
 }
 
 #[cfg(all(feature = "tui", feature = "setup"))]

@@ -77,11 +77,13 @@ jobs:
             '{issue_content:$issue_content, labels:$labels, open_issues:$open_issues}' > /tmp/triage-input.json
 
           set +e
-          lazyhand run examples/ci-issue-triage/workflows/ci-issue-triage --approve deny \
-            --output json \
-            --trace file:/tmp/triage-trace.jsonl \
-            --input "$(cat /tmp/triage-input.json)" \
-            > /tmp/triage-stdout.txt 2> /tmp/triage-stderr.txt
+          (
+            cd examples/ci-issue-triage
+            lazyhand run workflows/ci-issue-triage --approve deny \
+              --output json \
+              --trace file:/tmp/triage-trace.jsonl \
+              --input "$(cat /tmp/triage-input.json)"
+          ) > /tmp/triage-stdout.txt 2> /tmp/triage-stderr.txt
           status=$?
           set -e
           if [ "$status" -ne 0 ]; then

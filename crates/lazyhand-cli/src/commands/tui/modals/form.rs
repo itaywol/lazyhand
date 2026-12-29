@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use ratatui::prelude::*;
 
-use super::super::{editor::Editor, keymap::Action, next, theme::*};
+use super::super::{editor::Editor, keymap::Action, next, project::ProviderChoice, theme::*};
 use super::Sheet;
 use lazyhand_format::{FormField, FormFieldKind};
 
@@ -10,7 +10,34 @@ pub(in super::super) enum FormKind {
     New,
     Configure,
     AddWorkspace,
-    TestFiles { dir: PathBuf },
+    RemoveWorkspace,
+    Evolve,
+    RetryEvolve {
+        author: PathBuf,
+        paused_plan: Option<String>,
+    },
+    TestFiles {
+        dir: PathBuf,
+    },
+}
+
+pub(in super::super) struct ChoiceOption {
+    pub value: String,
+    pub label: String,
+    pub detail: Option<String>,
+    pub attention: Option<String>,
+}
+
+impl ChoiceOption {
+    fn plain(value: impl Into<String>) -> Self {
+        let value = value.into();
+        Self {
+            label: value.clone(),
+            value,
+            detail: None,
+            attention: None,
+        }
+    }
 }
 
 pub(in super::super) enum Field {
@@ -21,7 +48,7 @@ pub(in super::super) enum Field {
     },
     Choice {
         label: &'static str,
-        options: Vec<String>,
+        options: Vec<ChoiceOption>,
         index: usize,
     },
 }
@@ -42,7 +69,7 @@ fn fields_from_spec(spec: &[FormField]) -> Vec<Field> {
                 options: field
                     .choices
                     .iter()
-                    .map(|value| (*value).to_string())
+                    .map(|value| ChoiceOption::plain(*value))
                     .collect(),
                 index: field
                     .default
@@ -73,7 +100,7 @@ impl Form {
         {
             *options = crate::commands::new::template_names()
                 .into_iter()
-                .map(str::to_owned)
+                .map(ChoiceOption::plain)
                 .collect();
         }
         Self {
@@ -121,9 +148,129 @@ impl Form {
         }
     }
 
+    pub fn remove_workspace() -> Self {
+        Self {
+            kind: FormKind::RemoveWorkspace,
+            title: "Remove workspace",
+            fields: vec![Field::Text {
+                label: "Alias",
+                editor: Editor::default(),
+                placeholder: "registered alias",
+            }],
+            focus: 0,
+            scroll: Default::default(),
+        }
+    }
+
+    pub fn evolve(
+        workflows: Vec<String>,
+        providers: Vec<ProviderChoice>,
+        selected_provider: usize,
+    ) -> Self {
+        let providers: Vec<_> = providers
+            .into_iter()
+            .map(|choice| ChoiceOption {
+                value: choice.alias,
+                label: choice.label,
+                detail: choice.detail,
+                attention: choice.attention,
+            })
+            .collect();
+        let provider_index = if providers.is_empty() {
+            0
+        } else {
+            selected_provider.min(providers.len() - 1)
+        };
+        Self {
+            kind: FormKind::Evolve,
+            title: "Create or evolve workflow",
+            fields: vec![
+                Field::Text {
+                    label: "Task",
+                    editor: Editor::default(),
+                    placeholder: "describe the workflow to create or change",
+                },
+                Field::Choice {
+                    label: "Existing workflow",
+                    options: workflows.into_iter().map(ChoiceOption::plain).collect(),
+                    index: 0,
+                },
+                Field::Choice {
+                    label: "Provider",
+                    options: providers,
+                    index: provider_index,
+                },
+                Field::Text {
+                    label: "Roles",
+                    editor: Editor::default(),
+                    placeholder: "prompt=alias, prompt=alias",
+                },
+            ],
+            focus: 0,
+            scroll: Default::default(),
+        }
+    }
+
+    pub fn prefill_retry(
+        &mut self,
+        author: PathBuf,
+        task: &str,
+        roles: &str,
+        project: &str,
+        revision: Option<&str>,
+        paused_plan: Option<&str>,
+    ) {
+        self.kind = FormKind::RetryEvolve {
+            author,
+            paused_plan: paused_plan.map(str::to_owned),
+        };
+        self.title = "Retry authoring · review before starting";
+        if let Some(id) = paused_plan {
+            self.title = "Continue planning · share plan and feedback with the selected model";
+            let mut option = ChoiceOption::plain(task);
+            option.detail = Some(format!("Run {id} · fresh review, no approvals restored"));
+            self.fields[0] = Field::Choice {
+                label: "Original task",
+                options: vec![option],
+                index: 0,
+            };
+        } else if let Field::Text { editor, .. } = &mut self.fields[0] {
+            editor.replace(task);
+            editor.edit(super::super::editor::Edit::Start);
+        }
+        if let Field::Choice { options, index, .. } = &mut self.fields[1]
+            && let Some(label) = revision
+        {
+            *index = options
+                .iter()
+                .position(|option| option.value == label)
+                .unwrap_or_else(|| {
+                    let mut missing = ChoiceOption::plain(label);
+                    missing.attention =
+                        Some("Previous source unavailable. Choose a workflow or none.".into());
+                    options.push(missing);
+                    options.len() - 1
+                });
+        }
+        if let Field::Text { editor, .. } = &mut self.fields[3] {
+            editor.replace(roles);
+        }
+        self.add_project(project);
+    }
+
+    pub fn add_project(&mut self, project: &str) {
+        let mut editor = Editor::default();
+        editor.replace(project);
+        self.fields.push(Field::Text {
+            label: "Run in",
+            editor,
+            placeholder: "project directory",
+        });
+    }
+
     pub fn test_files(dir: PathBuf, files: Vec<String>) -> Self {
-        let mut options = vec!["all tests".into()];
-        options.extend(files);
+        let mut options = vec![ChoiceOption::plain("all tests")];
+        options.extend(files.into_iter().map(ChoiceOption::plain));
         Self {
             kind: FormKind::TestFiles { dir },
             title: "Run tests",
@@ -165,9 +312,10 @@ impl Form {
 
     pub fn choice(&self, index: usize) -> &str {
         match self.fields.get(index) {
-            Some(Field::Choice { options, index, .. }) => {
-                options.get(*index).map(String::as_str).unwrap_or("")
-            }
+            Some(Field::Choice { options, index, .. }) => options
+                .get(*index)
+                .map(|option| option.value.as_str())
+                .unwrap_or(""),
             _ => "",
         }
     }
@@ -185,26 +333,42 @@ impl Form {
             }
             Action::Next => {
                 self.focus = next(self.focus, self.fields.len(), true);
+                self.scroll.follow();
                 false
             }
             Action::Previous => {
                 self.focus = next(self.focus, self.fields.len(), false);
+                self.scroll.follow();
                 false
             }
             Action::Cycle(forward) => {
                 if let Some(Field::Choice { options, index, .. }) = self.fields.get_mut(self.focus)
                 {
                     *index = next(*index, options.len(), forward);
+                    self.scroll.follow();
                 }
                 false
             }
             Action::Edit(edit) => {
                 if let Some(Field::Text { editor, .. }) = self.fields.get_mut(self.focus) {
                     editor.edit(edit);
+                    self.scroll.follow();
                 }
                 false
             }
-            Action::Accept => true,
+            Action::Accept => {
+                if let Some(blocked) = self.fields.iter().position(|field| match field {
+                    Field::Choice { options, index, .. } => options
+                        .get(*index)
+                        .is_some_and(|option| option.attention.is_some()),
+                    Field::Text { .. } => false,
+                }) {
+                    self.focus = blocked;
+                    self.scroll.follow();
+                    return false;
+                }
+                true
+            }
             _ => false,
         }
     }
@@ -246,7 +410,8 @@ impl Form {
                     if i == self.focus {
                         focus = rows.len();
                     }
-                    let value = options.get(*index).map(String::as_str).unwrap_or("");
+                    let selected = options.get(*index);
+                    let value = selected.map(|option| option.label.as_str()).unwrap_or("");
                     let marker = if i == self.focus { "‹ " } else { "  " };
                     let end = if i == self.focus { " ›" } else { "" };
                     rows.push(
@@ -256,6 +421,13 @@ impl Form {
                             Color::Reset
                         }),
                     );
+                    if let Some(detail) = selected.and_then(|option| option.detail.as_deref()) {
+                        rows.push(Line::from(format!("  {detail}")).fg(MUTED));
+                    }
+                    if let Some(attention) = selected.and_then(|option| option.attention.as_deref())
+                    {
+                        rows.push(Line::from(format!("  ! {attention}")).fg(ATTENTION));
+                    }
                 }
             }
         }

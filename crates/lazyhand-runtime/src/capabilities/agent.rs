@@ -25,7 +25,9 @@ use tools::tool_definitions;
 use crate::capabilities::fault::{Fault, KIND_LIMIT};
 use crate::capabilities::prompt::{self, AgentBrief, estimate_text};
 use crate::capabilities::{CapabilityCx, SensitiveValue};
+#[cfg(test)]
 use crate::engine::RunMode;
+use crate::engine::execution::resolve_provider_alias;
 
 const AGENT_SYSTEM_OPENER: &str = "You are an agent running inside a Lazyhand workflow. You can act only through the tools listed below, within the grants and budgets shown; there is no other network, file, or shell access.";
 const TRUNCATED_EXCERPT_CHARS: usize = 2_000;
@@ -94,7 +96,18 @@ async fn run_agent(
         .get(prompt_id)
         .ok_or_else(|| mlua::Error::RuntimeError(format!("unknown prompt `{prompt_id}`")))?;
     let schema = output_schema(tpl).map_err(runtime)?;
-    let provider_alias = provider_alias(cx, opts.as_ref())?;
+    let provider_alias = provider_alias(cx, prompt_id, opts.as_ref())?;
+    if let Ok(provider) = cx.providers.get(&provider_alias) {
+        if crate::process::isolation::is_restricted(cx) {
+            crate::process::isolation::ensure_cli_provider_allowed(
+                &provider_alias,
+                provider.as_ref(),
+                "agent.run",
+            )
+            .map_err(runtime)?;
+        }
+        cx.check_model_host(provider.as_ref()).map_err(runtime)?;
+    }
     let limits = resolve_limits(cx, opts.as_ref(), &provider_alias).await?;
     let allow = resolve_allow(lua, cx, opts.as_ref())?;
     let inputs = extract_inputs(lua, opts.as_ref(), cx)?;
@@ -207,8 +220,22 @@ async fn run_agent(
         workflows: &workflows,
         fuller,
     };
-    let fuller_text = prompt::render_agent_brief(&brief(true));
-    let compact_text = prompt::render_agent_brief(&brief(false));
+    let run_dir = cx
+        .execution
+        .as_ref()
+        .map(|execution| execution.run_dir.display().to_string());
+    let project = cx
+        .execution
+        .as_ref()
+        .zip(run_dir.as_deref())
+        .map(|(execution, run_dir)| prompt::ProjectSemantics {
+            run_dir,
+            source: cx.pkg.root.as_str(),
+            restricted: execution.restricted,
+            authoring: execution.authoring,
+        });
+    let fuller_text = prompt::render_agent_brief_with_project(&brief(true), project.as_ref());
+    let compact_text = prompt::render_agent_brief_with_project(&brief(false), project.as_ref());
     let used = rendered_tokens(&rendered, &schema)
         + estimate_text(
             &context
@@ -368,18 +395,30 @@ async fn run_agent(
             cancel: cx.cancel.clone(),
             redactor: cx.trace.redactor().clone(),
         };
-        let reply = backend
-            .expect("agent backend")
-            .complete(
-                AgentCompletion {
-                    prompt_name: prompt_id.to_string(),
-                    messages: messages.clone(),
-                    tools: tools.clone(),
-                    max_tokens: Some(budget.completion_cap),
-                },
-                &call_cx,
+        let trace = cx.trace.clone();
+        let progress = |bytes: usize| {
+            trace.emit(
+                EventKind::AgentProgress,
+                json!({"prompt": prompt_id, "kind": "generation", "bytes": bytes}),
             )
-            .await;
+        };
+        let completion = backend.expect("agent backend").complete_with_progress(
+            AgentCompletion {
+                prompt_name: prompt_id.to_string(),
+                messages: messages.clone(),
+                tools: tools.clone(),
+                max_tokens: Some(budget.completion_cap),
+            },
+            &call_cx,
+            &progress,
+        );
+        let reply = match tokio::time::timeout_at(deadline.into(), completion).await {
+            Ok(reply) => reply,
+            Err(_) => {
+                stop_reason = "timeout".into();
+                break;
+            }
+        };
         let reported = match &reply {
             Ok(turn) => Some(&turn.usage),
             Err(ProviderError::WithUsage { usage, .. }) => Some(usage),
@@ -840,26 +879,25 @@ fn optional_u64(opts: Option<&Table>, key: &str) -> mlua::Result<Option<u64>> {
     };
     opts.get(key)
 }
-fn provider_alias(cx: &CapabilityCx, opts: Option<&Table>) -> mlua::Result<String> {
+fn provider_alias(
+    cx: &CapabilityCx,
+    prompt_id: &str,
+    opts: Option<&Table>,
+) -> mlua::Result<String> {
     let from_opts = match opts {
         Some(opts) => opts.get::<Option<String>>("provider")?,
         None => None,
     };
-    let alias = from_opts
-        .or_else(|| cx.provider_override.clone())
-        .or_else(|| cx.effective.providers.default.clone())
-        .ok_or_else(|| runtime(lazyhand_providers::missing_provider_message()))?;
-    if !cx.effective.providers.allow.is_empty()
-        && !cx.effective.providers.allow.contains(&alias)
-        && alias != "fixtures"
-        && cx.mode != RunMode::Test
-    {
-        return Err(runtime(format!(
-            "provider `{alias}` is not in allowed providers {:?}",
-            cx.effective.providers.allow
-        )));
-    }
-    Ok(alias)
+    resolve_provider_alias(
+        cx.execution.as_deref(),
+        prompt_id,
+        from_opts,
+        cx.provider_override.as_deref(),
+        cx.effective.providers.default.as_deref(),
+        &cx.effective.providers.allow,
+        cx.mode,
+    )
+    .map_err(runtime)
 }
 
 fn extract_inputs(
@@ -1184,5 +1222,241 @@ mod tests {
         let brief_pos = sys.find("Tools:\n- fs.read").expect("brief");
         assert_eq!(opener_pos, 0);
         assert!(opener_pos < prompt_pos && prompt_pos < brief_pos);
+    }
+
+    #[test]
+    fn agent_role_locks_provider_unless_authoring_and_preserves_fallback() {
+        use std::collections::BTreeMap;
+        use std::path::PathBuf;
+
+        use crate::engine::ExecutionContext;
+
+        let allow = vec!["openai".into(), "ollama".into()];
+        let roles = BTreeMap::from([("developer".into(), "openai".into())]);
+        let run_exec = ExecutionContext {
+            run_dir: PathBuf::from("/tmp/project"),
+            restricted: false,
+            authoring: false,
+            existing_workflow: None,
+            provider_inventory: json!({}),
+            roles: roles.clone(),
+        };
+        let auth_exec = ExecutionContext {
+            authoring: true,
+            ..run_exec.clone()
+        };
+
+        assert_eq!(
+            resolve_provider_alias(
+                Some(&run_exec),
+                "developer",
+                Some("ollama".into()),
+                Some("ollama"),
+                Some("ollama"),
+                &allow,
+                RunMode::Normal,
+            )
+            .unwrap(),
+            "openai"
+        );
+        assert_eq!(
+            resolve_provider_alias(
+                Some(&run_exec),
+                "reviewer",
+                None,
+                Some("ollama"),
+                Some("openai"),
+                &allow,
+                RunMode::Normal,
+            )
+            .unwrap(),
+            "ollama"
+        );
+        assert_eq!(
+            resolve_provider_alias(
+                Some(&auth_exec),
+                "developer",
+                None,
+                Some("ollama"),
+                Some("openai"),
+                &allow,
+                RunMode::Normal,
+            )
+            .unwrap(),
+            "ollama"
+        );
+
+        let err = resolve_provider_alias(
+            Some(&ExecutionContext {
+                roles: BTreeMap::from([("developer".into(), "grok".into())]),
+                ..run_exec.clone()
+            }),
+            "developer",
+            None,
+            None,
+            Some("openai"),
+            &allow,
+            RunMode::Normal,
+        )
+        .unwrap_err();
+        assert!(err.contains("not in allowed providers"), "{err}");
+
+        assert_eq!(
+            resolve_provider_alias(
+                Some(&ExecutionContext {
+                    roles: BTreeMap::from([("developer".into(), "grok".into())]),
+                    ..run_exec
+                }),
+                "developer",
+                None,
+                None,
+                Some("openai"),
+                &allow,
+                RunMode::Test,
+            )
+            .unwrap(),
+            "grok"
+        );
+    }
+
+    #[tokio::test]
+    async fn runtime_hosts_restrict_agent_providers_before_credentials_or_inference() {
+        use camino::Utf8Path;
+        use lazyhand_format::WorkflowPackage;
+        use lazyhand_providers::{ProviderRegistry, UserConfig};
+        use lazyhand_secrets::MapSecretProvider;
+
+        use crate::capabilities::TestMockState;
+        use crate::engine::{RunOptions, RunStatus, Runtime};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir(root.join("prompts")).unwrap();
+        std::fs::write(
+            root.join("prompts/dev.md"),
+            "---\nname: dev\noutput: { type: object }\n---\nBuild.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("workflow.lua"),
+            "function workflow.main() return agent.run('dev', {}) end\n",
+        )
+        .unwrap();
+        let config: UserConfig = serde_json::from_value(json!({"providers": {
+            "build": {"kind": "grok_build", "model": "grok-4.7"},
+            "aws": {"kind": "bedrock", "model": "us.xai.grok-4.7", "region": "us-east-1",
+                "role_arn": "arn:aws:iam::123456789012:role/Bedrock", "session_tags": {"team": "build"}}
+        }})).unwrap();
+        let secrets = Arc::new(MapSecretProvider::new());
+        let runtime = Runtime::new(
+            ProviderRegistry::from_user_config(&config, secrets.clone()),
+            secrets,
+        );
+        for (alias, allowed, expected) in [
+            ("build", "example.org", "no fixed endpoint"),
+            (
+                "aws",
+                "example.org",
+                "bedrock-runtime.us-east-1.amazonaws.com",
+            ),
+            (
+                "aws",
+                "bedrock-runtime.us-east-1.amazonaws.com",
+                "sts.us-east-1.amazonaws.com",
+            ),
+        ] {
+            std::fs::write(
+                root.join("manifest.yaml"),
+                format!("schema: lazyhand/1\nname: demo\nversion: 0.1.0\nproviders:\n  default: {alias}\nlimits:\n  limitRuntimeHosts: true\n  hosts: [{allowed}]\n"),
+            ).unwrap();
+            let pkg = WorkflowPackage::load(Utf8Path::from_path(root).unwrap()).unwrap();
+            let mocks = Arc::new(TestMockState::default());
+            let res = runtime
+                .run(
+                    &pkg,
+                    RunOptions {
+                        test_mocks: Some(mocks.clone()),
+                        ..RunOptions::default()
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status, RunStatus::Error);
+            let error = res.error.unwrap_or_default();
+            assert!(
+                error.contains("limitRuntimeHosts") && error.contains(expected),
+                "{error}"
+            );
+            assert_eq!(mocks.calls.lock().unwrap().agent, 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn restricted_cli_agent_refused_before_effects() {
+        use std::collections::BTreeMap;
+
+        use camino::Utf8Path;
+        use lazyhand_format::WorkflowPackage;
+        use lazyhand_providers::{GrokCliProvider, ProviderRegistry};
+        use lazyhand_secrets::MapSecretProvider;
+
+        use crate::capabilities::TestMockState;
+        use crate::engine::{ExecutionContext, RunOptions, RunStatus, Runtime};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg_dir = tmp.path().join("pkg");
+        let target_dir = tmp.path().join("target");
+        std::fs::create_dir_all(pkg_dir.join("prompts")).unwrap();
+        std::fs::create_dir_all(&target_dir).unwrap();
+        std::fs::write(
+            pkg_dir.join("manifest.yaml"),
+            "schema: lazyhand/1\nname: demo\nversion: 0.1.0\nproviders:\n  default: grok\n",
+        )
+        .unwrap();
+        std::fs::write(
+            pkg_dir.join("workflow.lua"),
+            "function workflow.main()\n  return agent.run('dev', {})\nend\n",
+        )
+        .unwrap();
+        std::fs::write(
+            pkg_dir.join("prompts").join("dev.md"),
+            "---\nname: dev\noutput:\n  type: object\n---\nBuild.\n",
+        )
+        .unwrap();
+
+        let pkg = WorkflowPackage::load(Utf8Path::from_path(&pkg_dir).unwrap()).unwrap();
+        let mut providers = ProviderRegistry::new();
+        providers.register(
+            "grok",
+            Arc::new(GrokCliProvider::new("grok", "/nonexistent/grok", "grok")),
+        );
+        let mocks = Arc::new(TestMockState::default());
+        let exec = Arc::new(ExecutionContext {
+            run_dir: target_dir,
+            restricted: true,
+            authoring: false,
+            existing_workflow: None,
+            provider_inventory: json!({}),
+            roles: BTreeMap::new(),
+        });
+        let runtime = Runtime::new(providers, Arc::new(MapSecretProvider::new()));
+        let res = runtime
+            .run(
+                &pkg,
+                RunOptions {
+                    execution: Some(exec),
+                    test_mocks: Some(Arc::clone(&mocks)),
+                    ..RunOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status, RunStatus::Error);
+        let err = res.error.as_deref().unwrap_or("");
+        assert!(
+            err.contains("restricted runs do not support CLI model provider"),
+            "{err}"
+        );
+        assert_eq!(mocks.calls.lock().unwrap().agent, 0);
     }
 }

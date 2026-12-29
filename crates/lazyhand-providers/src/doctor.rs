@@ -1,12 +1,16 @@
 use lazyhand_secrets::{Secret, SecretName, SecretProvider};
 use serde::Serialize;
 
-use crate::config::{DEFAULT_OLLAMA_MODEL, DEFAULT_OLLAMA_URL, ProviderKind, UserConfig};
+use crate::config::{
+    DEFAULT_OLLAMA_MODEL, DEFAULT_OLLAMA_URL, ProviderDef, ProviderKind, UserConfig,
+};
 use crate::ollama::OllamaProvider;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DoctorEntry {
     pub alias: String,
+    #[serde(skip)]
+    definition: ProviderDef,
     pub kind: ProviderKind,
     pub base_url: Option<String>,
     pub model: Option<String>,
@@ -18,6 +22,29 @@ pub struct DoctorEntry {
     pub ok: bool,
     pub installed_models: Vec<String>,
     pub detail: String,
+}
+
+impl DoctorEntry {
+    pub fn status_for(&self, alias: &str, definition: &ProviderDef) -> Option<&'static str> {
+        if self.alias != alias || &self.definition != definition {
+            return None;
+        }
+        Some(if self.ok && definition.role_arn.is_some() {
+            "source credentials OK, role untested"
+        } else if self.ok && self.kind.user_global_only() {
+            "auth OK, inference untested"
+        } else if self.ok {
+            "OK"
+        } else if self.api_key_present == Some(false) {
+            "missing key"
+        } else if self.detail.contains("authentication failed") {
+            "auth failed"
+        } else if self.kind.user_global_only() {
+            "setup required"
+        } else {
+            "failed"
+        })
+    }
 }
 
 pub async fn run_providers_doctor(
@@ -104,6 +131,35 @@ pub async fn run_providers_doctor(
                 ok = checked.ok;
                 checked.detail
             }
+            ProviderKind::Bedrock => {
+                let result = match def.validate() {
+                    Ok(()) => {
+                        crate::bedrock::check_credentials(
+                            def.region.as_deref().expect("validated region"),
+                            def.profile.as_deref(),
+                        )
+                        .await
+                    }
+                    Err(err) => Err(err),
+                };
+                ok = result.is_ok();
+                result.err().unwrap_or_else(|| {
+                    let scope = if def.role_arn.is_some() {
+                        "source credentials available; role, session tags and model access not tested"
+                    } else {
+                        "AWS credentials available; model access and billing not tested"
+                    };
+                    format!("{} · {scope}", def.usage_label())
+                })
+            }
+            ProviderKind::GrokBuild => {
+                let result = match def.validate() {
+                    Ok(()) => crate::grok_build::check_login().await,
+                    Err(err) => Err(err),
+                };
+                ok = result.is_ok();
+                result.err().unwrap_or_else(|| "Grok Build sandbox and sign-in verified; model and subscription quota not tested".into())
+            }
             ProviderKind::GrokCli => {
                 let command = def
                     .command
@@ -118,6 +174,7 @@ pub async fn run_providers_doctor(
 
         out.push(DoctorEntry {
             alias: alias.clone(),
+            definition: def.clone(),
             kind: def.kind,
             base_url: def.base_url.clone(),
             model: def.model.clone(),
@@ -388,6 +445,10 @@ mod tests {
             alias.into(),
             crate::config::ProviderDef {
                 kind: ProviderKind::OpenaiCompat,
+                region: None,
+                profile: None,
+                role_arn: None,
+                session_tags: Default::default(),
                 base_url: Some(base_url.into()),
                 model: Some("gpt-4o-mini".into()),
                 api_key: Some(crate::config::ApiKeyConfig {
@@ -408,6 +469,10 @@ mod tests {
             "grok".into(),
             crate::config::ProviderDef {
                 kind: ProviderKind::GrokCli,
+                region: None,
+                profile: None,
+                role_arn: None,
+                session_tags: Default::default(),
                 base_url: None,
                 model: Some("grok".into()),
                 api_key: None,
@@ -495,6 +560,10 @@ mod tests {
             "ollama".into(),
             crate::config::ProviderDef {
                 kind: ProviderKind::Ollama,
+                region: None,
+                profile: None,
+                role_arn: None,
+                session_tags: Default::default(),
                 base_url: Some(server.uri()),
                 model: Some("gpt-oss:20b".into()),
                 api_key: None,
@@ -546,6 +615,13 @@ mod tests {
             report[0].detail
         );
         assert!(!report[0].detail.contains("sk-or-test"));
+        let mut definition = report[0].definition.clone();
+        assert_eq!(
+            report[0].status_for("openrouter", &definition),
+            Some("auth failed")
+        );
+        definition.model = Some("different-model".into());
+        assert_eq!(report[0].status_for("openrouter", &definition), None);
 
         let live = MockServer::start().await;
         Mock::given(method("GET"))

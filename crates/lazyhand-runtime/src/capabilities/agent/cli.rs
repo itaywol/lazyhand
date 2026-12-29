@@ -90,6 +90,13 @@ pub(super) struct CliRun<'a> {
 }
 
 pub(super) async fn run_cli_agent(run: CliRun<'_>) -> Result<CliOutcome, String> {
+    if crate::process::isolation::is_restricted(run.cx) {
+        return Err(crate::process::isolation::restricted_cli_provider_error(
+            run.provider_alias,
+            &run.cli.command,
+            "agent.run",
+        ));
+    }
     let fold = !system_prompt_override_applies(run.cli.model.as_str());
     match run_cli_with_schema(&run, true, fold).await {
         Ok(outcome) if outcome_schema_rejected(&outcome) => {
@@ -420,6 +427,13 @@ fn spawn_grok(spawn: SpawnGrok<'_>) -> Result<tokio::process::Child, String> {
         use_json_schema,
         fold_system,
     } = spawn;
+    if crate::process::isolation::is_restricted(cx) {
+        return Err(crate::process::isolation::restricted_cli_provider_error(
+            "cli",
+            &command.display().to_string(),
+            "agent.run",
+        ));
+    }
     let mut cmd = Command::new(command);
     cmd.arg("-p").arg(user);
     if !fold_system {

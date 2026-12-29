@@ -48,7 +48,7 @@ use mcp::McpCapability;
 use permissions::PermissionsCapability;
 use shell::ShellCapability;
 
-pub(crate) use interaction::prepare_prompts;
+pub(crate) use interaction::{await_authoring_prompt, prepare_prompts};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -366,6 +366,9 @@ pub(crate) struct CapabilityCx {
     pub(crate) companion_channel: Option<Arc<dyn lazyhand_policy::InteractionChannel>>,
     pub(crate) nested_grants: Mutex<Vec<RecordedGrant>>,
     pub(crate) work_base: Option<std::path::PathBuf>,
+    pub(crate) execution: Option<std::sync::Arc<crate::engine::ExecutionContext>>,
+    pub(crate) consent: Option<std::sync::Arc<crate::consent::ProjectConsent>>,
+    pub(crate) authoring_session: Option<Arc<crate::AuthoringSession>>,
     pub(crate) protected_roots: Vec<std::path::PathBuf>,
     pub(crate) workspace: Option<lazyhand_format::Workspace>,
     pub(crate) events: lazyhand_telemetry::MemoryEventSink,
@@ -382,6 +385,72 @@ pub(crate) struct CapabilityCx {
 }
 
 impl CapabilityCx {
+    fn check_model_host(
+        &self,
+        provider: &dyn lazyhand_providers::DecisionProvider,
+    ) -> Result<(), String> {
+        let limits = self.policy.enforcer();
+        if !limits.limit_runtime_hosts() || !provider.capabilities().uses_network {
+            return Ok(());
+        }
+        let alias = provider.id();
+        let host = provider.base_url().and_then(lazyhand_providers::extract_host_from_url)
+            .ok_or_else(|| format!("provider `{alias}` has no fixed endpoint enforceable by limits.limitRuntimeHosts"))?;
+        for host in std::iter::once(host.as_str()).chain(provider.session_host()) {
+            limits.check_host(host).map_err(|err| {
+                format!(
+                    "provider `{alias}` host `{host}` refused by limits.limitRuntimeHosts: {err}"
+                )
+            })?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn project_dir(&self) -> &std::path::Path {
+        if let Some(base) = &self.work_base {
+            base
+        } else if let Some(execution) = &self.execution {
+            &execution.run_dir
+        } else {
+            self.policy.resolver().base_dir()
+        }
+    }
+
+    pub(crate) fn draft_workspace(&self) -> Option<&lazyhand_format::Workspace> {
+        if let Some(session) = &self.authoring_session {
+            session.workspace()
+        } else if self
+            .execution
+            .as_ref()
+            .is_some_and(|execution| execution.authoring)
+        {
+            None
+        } else {
+            self.workspace.as_ref()
+        }
+    }
+
+    pub(crate) fn require_draft_workspace(
+        &self,
+        method: &str,
+    ) -> Result<&lazyhand_format::Workspace, String> {
+        if let Some(workspace) = self.draft_workspace() {
+            return Ok(workspace);
+        }
+        if self.authoring_session.is_some()
+            || self
+                .execution
+                .as_ref()
+                .is_some_and(|execution| execution.authoring)
+        {
+            Err(format!(
+                "{method} is unavailable until a plan is accepted and an authoring destination is confirmed"
+            ))
+        } else {
+            Err(format!("{method} requires a workspace (lazyhand.toml)"))
+        }
+    }
+
     pub(crate) fn check_step(&self, label: &str, detail: &str) -> mlua::Result<()> {
         if self.cancel.is_cancelled() {
             return Err(mlua::Error::RuntimeError("run cancelled".into()));

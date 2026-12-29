@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, ensure};
 
+use lazyhand_format::WorkspaceSet;
+
 use super::{Catalog, TuiArgs};
 
 pub(super) struct WorkspaceEntry {
@@ -62,6 +64,18 @@ impl Source {
 }
 
 impl TuiArgs {
+    pub(super) fn explicit(&self) -> bool {
+        if !self.paths.is_empty() {
+            return true;
+        }
+        #[cfg(feature = "remote")]
+        {
+            !self.connect.is_empty()
+        }
+        #[cfg(not(feature = "remote"))]
+        false
+    }
+
     pub(super) fn entries(self) -> Result<Vec<WorkspaceEntry>> {
         let mut sources: Vec<_> = self.paths.into_iter().map(local).collect();
         #[cfg(feature = "remote")]
@@ -194,4 +208,80 @@ pub(super) fn open(entries: Vec<WorkspaceEntry>) -> Result<Vec<Catalog>> {
             Ok(catalog)
         })
         .collect()
+}
+
+pub(super) fn load_available(cwd: &Path) -> Result<Vec<Catalog>> {
+    let set = WorkspaceSet::load(cwd).map_err(anyhow::Error::msg)?;
+    let mut catalogs = Vec::new();
+    for entry in &set.entries {
+        if !entry.available {
+            if entry.alias != lazyhand_format::PERSONAL_ALIAS {
+                catalogs.push(Catalog::unavailable(
+                    entry.alias.clone(),
+                    entry.root.clone(),
+                ));
+            }
+            continue;
+        }
+        match Catalog::registered(&entry.root) {
+            Ok(mut catalog) => {
+                catalog.alias = entry.alias.clone();
+                catalogs.push(catalog);
+            }
+            Err(_) => catalogs.push(Catalog::unavailable(
+                entry.alias.clone(),
+                entry.root.clone(),
+            )),
+        }
+    }
+    if !catalogs.iter().any(|catalog| covers(catalog, cwd))
+        && let Ok(mut catalog) = Catalog::discover(cwd)
+    {
+        if catalog.alias.is_empty() {
+            catalog.alias = cwd
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "project".into());
+        }
+        catalogs.insert(0, catalog);
+    }
+    if catalogs.is_empty() {
+        catalogs.push(Catalog::discover(cwd)?);
+    }
+    Ok(catalogs)
+}
+
+pub(super) fn ensure_path(catalogs: &mut Vec<Catalog>, path: &Path) -> Result<()> {
+    if catalogs
+        .iter()
+        .any(|catalog| catalog.items.iter().any(|item| item.dir == path))
+    {
+        return Ok(());
+    }
+    let mut catalog = Catalog::discover(path)?;
+    if catalog.alias.is_empty() {
+        catalog.alias = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "workflow".into());
+    }
+    catalogs.insert(0, catalog);
+    Ok(())
+}
+
+fn covers(catalog: &Catalog, path: &Path) -> bool {
+    let Ok(path) = path.canonicalize() else {
+        return false;
+    };
+    catalog
+        .root
+        .canonicalize()
+        .ok()
+        .is_some_and(|root| path == root || path.starts_with(&root))
+        || catalog.items.iter().any(|item| {
+            item.dir
+                .canonicalize()
+                .ok()
+                .is_some_and(|dir| path == dir || path.starts_with(&dir))
+        })
 }

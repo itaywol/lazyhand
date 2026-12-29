@@ -14,29 +14,35 @@ use crate::engine::RunMode;
 pub(super) struct FsCapability;
 
 /// Lua must not write the grant store. Only the runtime persists `overrides/` and `manifest.yaml`.
+/// Protection follows real workflow roots, so a project file named `manifest.yaml` stays writable.
 pub(crate) fn is_protected_grant_path(
     root: &Path,
-    base: &Path,
-    requested: &str,
+    _base: &Path,
+    _requested: &str,
     resolved: &Path,
 ) -> bool {
-    if relative_grant_artifact(Path::new(requested)) {
+    let canon_root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    if path_under_grant_artifact(root, resolved) || path_under_grant_artifact(&canon_root, resolved)
+    {
         return true;
     }
-    for anchor in [root, base] {
-        if path_under_grant_artifact(anchor, resolved) {
-            return true;
-        }
-        if let Ok(canon) = dunce::canonicalize(resolved) {
-            let canon_anchor = dunce::canonicalize(anchor).unwrap_or_else(|_| anchor.to_path_buf());
-            if path_under_grant_artifact(&canon_anchor, &canon)
-                || path_under_grant_artifact(anchor, &canon)
-            {
-                return true;
-            }
-        }
+    if let Ok(canon) = dunce::canonicalize(resolved)
+        && (path_under_grant_artifact(&canon_root, &canon)
+            || path_under_grant_artifact(root, &canon))
+    {
+        return true;
     }
     false
+}
+
+fn path_under_dir(root: &Path, path: &Path) -> bool {
+    let canon_root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    if path.starts_with(root) || path.starts_with(&canon_root) {
+        return true;
+    }
+    dunce::canonicalize(path)
+        .ok()
+        .is_some_and(|canon| canon.starts_with(root) || canon.starts_with(&canon_root))
 }
 
 fn relative_grant_artifact(path: &Path) -> bool {
@@ -105,6 +111,16 @@ async fn authorize_fs_path(
     {
         opened.span.set_status(SpanStatus::Error);
         return Err(mlua::Error::RuntimeError(err.to_string()));
+    }
+
+    let current = cx
+        .policy
+        .resolver()
+        .resolve_path(raw_path)
+        .map_err(|err| mlua::Error::RuntimeError(err.to_string()))?;
+    if current != resolved {
+        opened.span.set_status(SpanStatus::Error);
+        return Err(mlua::Error::runtime("path changed while awaiting approval"));
     }
 
     Ok((resolved, opened.span))
@@ -189,9 +205,20 @@ impl Capability for FsCapability {
                         cx.policy.resolver().base_dir(),
                         &path,
                         &resolved_for_guard,
-                    );
+                    ) || cx.work_base.as_ref().is_some_and(|base| {
+                        is_protected_grant_path(
+                            base,
+                            cx.policy.resolver().base_dir(),
+                            &path,
+                            &resolved_for_guard,
+                        )
+                    });
+                    let project_workspace = lazyhand_format::Workspace::discover(cx.project_dir());
                     if protected
                         || cx.workspace.as_ref().is_some_and(|workspace| {
+                            blocks_promoted_source(workspace, &resolved_for_guard)
+                        })
+                        || project_workspace.as_ref().is_some_and(|workspace| {
                             blocks_promoted_source(workspace, &resolved_for_guard)
                         })
                     {
@@ -200,7 +227,17 @@ impl Capability for FsCapability {
                                 .into(),
                         ));
                     }
-                    if mentions_drafts(&path) || path_is_drafts(&resolved_for_guard) {
+                    let drafts_protected = cx.workspace.as_ref().is_some_and(|workspace| {
+                        path_under_dir(&workspace.drafts_dir(), &resolved_for_guard)
+                    }) || project_workspace
+                        .as_ref()
+                        .is_some_and(|workspace| {
+                            path_under_dir(&workspace.drafts_dir(), &resolved_for_guard)
+                        })
+                        || (cx.workspace.is_none()
+                            && cx.execution.is_none()
+                            && (mentions_drafts(&path) || path_is_drafts(&resolved_for_guard)));
+                    if drafts_protected {
                         return Err(mlua::Error::RuntimeError(
                             "fs.write cannot modify `_drafts/`; use drafts.write".into(),
                         ));
@@ -317,5 +354,46 @@ impl Capability for FsCapability {
 
         lua.globals().set("fs", tbl)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protects_workflow_metadata_under_the_package_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("pkg");
+        std::fs::create_dir_all(root.join("overrides")).unwrap();
+        std::fs::write(root.join("manifest.yaml"), "schema: lazyhand/1\n").unwrap();
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("manifest.yaml"), "name: app\n").unwrap();
+
+        assert!(is_protected_grant_path(
+            &root,
+            &project,
+            "manifest.yaml",
+            &root.join("manifest.yaml")
+        ));
+        assert!(is_protected_grant_path(
+            &root,
+            &project,
+            "overrides/grants.yaml",
+            &root.join("overrides").join("grants.yaml")
+        ));
+        assert!(!is_protected_grant_path(
+            &root,
+            &project,
+            "manifest.yaml",
+            &project.join("manifest.yaml")
+        ));
+        assert!(!is_protected_grant_path(
+            &root,
+            &project,
+            "./notes.txt",
+            &project.join("notes.txt")
+        ));
     }
 }

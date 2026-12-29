@@ -592,3 +592,476 @@ end
     assert!(graph.nodes.iter().any(|node| node.kind == NodeKind::Branch));
     assert_eq!(graph.nodes[0].label, "workflow.main");
 }
+
+#[test]
+fn input_plan_and_drafts_calls_are_capability_nodes() {
+    let graph = graph_of(
+        r#"function workflow.main(inputs)
+  input.plan { title = "Ship plan", content = "body" }
+  input.plan { title = inputs.title, content = "body" }
+  drafts.write("demo", "workflow.lua", "return {}")
+  drafts.check("demo")
+  drafts.test(inputs.slug)
+end
+"#,
+    );
+    assert_eq!(graph.nodes[1].kind, NodeKind::Capability);
+    assert_eq!(graph.nodes[1].label, "input.plan Ship plan");
+    assert_eq!(graph.nodes[1].meta["capability"], "input");
+    assert_eq!(graph.nodes[1].meta["action"], "input.plan");
+    assert_eq!(graph.nodes[1].meta["title"], "Ship plan");
+
+    assert_eq!(graph.nodes[2].kind, NodeKind::Capability);
+    assert_eq!(graph.nodes[2].label, "input.plan");
+    assert_eq!(graph.nodes[2].meta["action"], "input.plan");
+    assert!(!graph.nodes[2].meta.contains_key("title"));
+
+    assert_eq!(graph.nodes[3].kind, NodeKind::Capability);
+    assert_eq!(graph.nodes[3].label, "drafts.write demo/workflow.lua");
+    assert_eq!(graph.nodes[3].meta["capability"], "drafts");
+    assert_eq!(graph.nodes[3].meta["action"], "drafts.write");
+    assert_eq!(graph.nodes[3].meta["name"], "demo");
+    assert_eq!(graph.nodes[3].meta["path"], "workflow.lua");
+
+    assert_eq!(graph.nodes[4].kind, NodeKind::Capability);
+    assert_eq!(graph.nodes[4].label, "drafts.check demo");
+    assert_eq!(graph.nodes[4].meta["action"], "drafts.check");
+    assert_eq!(graph.nodes[4].meta["name"], "demo");
+
+    assert_eq!(graph.nodes[5].kind, NodeKind::Capability);
+    assert_eq!(graph.nodes[5].label, "drafts.test");
+    assert_eq!(graph.nodes[5].meta["action"], "drafts.test");
+    assert!(!graph.nodes[5].meta.contains_key("name"));
+}
+
+#[test]
+fn local_helpers_expand_with_caller_returns_luadoc_and_step_owner() {
+    let graph = graph_of(
+        r#"local function leaf(prompt)
+  local res = agent.run(prompt, { allow = {} })
+  if res.ok then
+    return res
+  end
+  return { ok = false }
+end
+
+local function pipeline(prompt)
+  --- Run inner phase
+  --- Detailed docs.
+  --- @group Phase
+  return step("inner_phase", function()
+    return leaf(prompt)
+  end)
+end
+
+function workflow.main()
+  local first = pipeline("alpha")
+  step("inline_step", function()
+    fs.read("local.txt")
+  end)
+  return pipeline("beta")
+end
+"#,
+    );
+    let steps: Vec<_> = graph
+        .nodes
+        .iter()
+        .filter(|node| node.kind == NodeKind::Step && node.meta["id"] == "inner_phase")
+        .collect();
+    assert_eq!(steps.len(), 2);
+    for step in &steps {
+        assert_eq!(step.label, "Run inner phase");
+        assert_eq!(step.meta["description"], "Detailed docs.");
+        assert_eq!(step.meta["group"], "Phase");
+        assert_eq!(step.line_start, 13);
+        assert!(!step.meta.contains_key("step_owner"));
+    }
+
+    let agents: Vec<_> = graph
+        .nodes
+        .iter()
+        .filter(|node| node.kind == NodeKind::Agent)
+        .collect();
+    assert_eq!(agents.len(), 2);
+    assert_eq!(agents[0].meta["prompt_id"], "alpha");
+    assert_eq!(agents[0].line_start, 2);
+    assert_eq!(agents[0].meta["step_owner"], json!(steps[0].id));
+    assert_eq!(agents[1].meta["prompt_id"], "beta");
+    assert_eq!(agents[1].line_start, 2);
+    assert_eq!(agents[1].meta["step_owner"], json!(steps[1].id));
+
+    let inline_read = graph
+        .nodes
+        .iter()
+        .find(|node| node.label == "fs.read local.txt")
+        .expect("inline fs.read");
+    assert!(!inline_read.meta.contains_key("step_owner"));
+
+    let exit = graph
+        .nodes
+        .iter()
+        .find(|node| node.kind == NodeKind::Exit)
+        .expect("exit");
+    let first_leaf_returns: Vec<_> = graph
+        .nodes
+        .iter()
+        .filter(|node| {
+            node.kind == NodeKind::Return
+                && (node.line_start == 4 || node.line_start == 6)
+                && node.meta.get("step_owner") == Some(&json!(steps[0].id))
+        })
+        .collect();
+    assert_eq!(first_leaf_returns.len(), 2);
+    for ret in first_leaf_returns {
+        assert!(
+            !graph
+                .edges
+                .iter()
+                .any(|edge| edge.from == ret.id && edge.to == exit.id),
+            "helper return {} must flow to caller, not workflow exit",
+            ret.id
+        );
+    }
+}
+
+#[test]
+fn helper_expansion_skips_pure_uncalled_shadowed_reassigned_and_cycles() {
+    let graph = graph_of(
+        r#"local function pure_helper(x)
+  if x then
+    return 1
+  end
+  return 2
+end
+
+local function uncalled_helper()
+  agent.run("never_called")
+end
+
+local function shadowed_fn()
+  agent.run("shadowed")
+end
+
+local function reassigned_fn()
+  agent.run("reassigned")
+end
+
+function global_helper()
+  agent.run("global")
+end
+
+local function rec(n)
+  agent.run("recursive")
+  if n > 0 then
+    return rec(n - 1)
+  end
+end
+
+function workflow.main(inputs)
+  local v = pure_helper(inputs.x)
+  local function shadowed_fn()
+    return 0
+  end
+  shadowed_fn()
+  reassigned_fn = function() return 1 end
+  reassigned_fn()
+  global_helper()
+  rec(3)
+  return v
+end
+"#,
+    );
+    let prompts: Vec<_> = graph
+        .nodes
+        .iter()
+        .filter(|node| node.kind == NodeKind::Agent)
+        .filter_map(|node| node.meta.get("prompt_id").and_then(|v| v.as_str()))
+        .collect();
+    assert_eq!(prompts, vec!["recursive"]);
+    assert!(
+        !graph.nodes.iter().any(|node| node.line_start <= 5),
+        "pure helper should not produce nodes"
+    );
+}
+
+#[test]
+fn helper_expansion_bounds_diamond_dag() {
+    let graph = graph_of(
+        r#"local function h0()
+  agent.run("leaf")
+end
+local function h1() h0() h0() end
+local function h2() h1() h1() end
+local function h3() h2() h2() end
+local function h4() h3() h3() end
+local function h5() h4() h4() end
+local function h6() h5() h5() end
+function workflow.main()
+  h6()
+  return { ok = true }
+end
+"#,
+    );
+    assert!(graph.nodes.len() <= 1040);
+    assert!(graph.nodes.iter().any(|node| node.kind == NodeKind::Agent));
+    assert!(graph.nodes.iter().any(|node| node.kind == NodeKind::Exit));
+}
+
+#[test]
+fn authoring_guard_branches_are_tagged_without_filtering() {
+    let graph = graph_of(
+        r#"local function dispatch(policy)
+  if policy.authoring then
+    agent.run("author")
+  else
+    agent.run("normal")
+  end
+end
+
+function workflow.main(inputs)
+  local policy = introspect.policy()
+  if policy.authoring then
+    agent.run("a1")
+  else
+    agent.run("a2")
+  end
+  if not policy.authoring then
+    agent.run("b1")
+  end
+  if introspect.policy().authoring then
+    agent.run("c1")
+  end
+  if not introspect.policy().authoring then
+    agent.run("d1")
+  end
+  if policy.authoring == false then
+    agent.run("e1")
+  end
+  if inputs.other then
+    agent.run("f1")
+  elseif policy.authoring then
+    agent.run("f2")
+  end
+  dispatch(policy)
+  if policy.authoring and inputs.fast then
+    agent.run("compound")
+  end
+  local fake = inputs.policy
+  if fake.authoring then
+    agent.run("fake")
+  end
+  policy = inputs.override
+  if policy.authoring then
+    agent.run("reassigned")
+  end
+end
+"#,
+    );
+    let tagged: Vec<_> = graph
+        .nodes
+        .iter()
+        .filter(|node| node.kind == NodeKind::Branch)
+        .map(|node| {
+            (
+                node.label.as_str(),
+                node.meta.get("authoring_when").and_then(|v| v.as_bool()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        tagged,
+        vec![
+            ("if policy.authoring", Some(true)),
+            ("if not policy.authoring", Some(false)),
+            ("if introspect.policy().authoring", Some(true)),
+            ("if not introspect.policy().authoring", Some(false)),
+            ("if policy.authoring == false", Some(false)),
+            ("if inputs.other", None),
+            ("elseif policy.authoring", Some(true)),
+            ("if policy.authoring", Some(true)),
+            ("if policy.authoring and inputs.fast", None),
+            ("if fake.authoring", None),
+            ("if policy.authoring", None),
+        ]
+    );
+    let first_guard = &graph.nodes[1];
+    assert!(
+        graph
+            .edges
+            .iter()
+            .any(|edge| edge.from == first_guard.id && edge.kind == EdgeKind::True)
+    );
+    assert!(
+        graph
+            .edges
+            .iter()
+            .any(|edge| edge.from == first_guard.id && edge.kind == EdgeKind::False)
+    );
+}
+
+#[test]
+fn step_direct_helper_callbacks_resolve_two_and_three_arg_forms() {
+    let graph = graph_of(
+        r#"local function worker()
+  return agent.run("work", { allow = {} })
+end
+
+function workflow.main(inputs)
+  step("two_arg", worker)
+  step("three_arg", inputs, worker)
+end
+"#,
+    );
+    let two = graph
+        .nodes
+        .iter()
+        .find(|node| node.kind == NodeKind::Step && node.meta["id"] == "two_arg")
+        .expect("two_arg step");
+    let three = graph
+        .nodes
+        .iter()
+        .find(|node| node.kind == NodeKind::Step && node.meta["id"] == "three_arg")
+        .expect("three_arg step");
+    let agents: Vec<_> = graph
+        .nodes
+        .iter()
+        .filter(|node| node.kind == NodeKind::Agent)
+        .collect();
+    assert_eq!(agents.len(), 2);
+    assert_eq!(agents[0].meta["step_owner"], json!(two.id));
+    assert_eq!(agents[1].meta["step_owner"], json!(three.id));
+}
+
+#[test]
+fn self_evolving_workflow_template_expands_authoring_and_drafting_helpers() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../lazyhand-cli/templates/self-evolving-workflow/workflows/root/workflow.lua"
+    );
+    let src = std::fs::read_to_string(path).unwrap_or_else(|err| panic!("{path}: {err}"));
+    let graph = graph_of(&src);
+
+    let guard = graph
+        .nodes
+        .iter()
+        .find(|node| {
+            node.kind == NodeKind::Branch && node.meta.get("authoring_when") == Some(&json!(true))
+        })
+        .expect("if policy.authoring guard");
+    assert!(
+        graph
+            .edges
+            .iter()
+            .any(|edge| edge.from == guard.id && edge.kind == EdgeKind::True)
+    );
+    assert!(
+        graph
+            .edges
+            .iter()
+            .any(|edge| edge.from == guard.id && edge.kind == EdgeKind::False)
+    );
+
+    let all_plan_steps: Vec<_> = graph
+        .nodes
+        .iter()
+        .filter(|node| {
+            node.kind == NodeKind::Step && node.meta.get("id") == Some(&json!("plan_workflow"))
+        })
+        .collect();
+    assert_eq!(all_plan_steps.len(), 3);
+    for step in all_plan_steps {
+        assert_eq!(step.label, "Collaborate on the workflow plan");
+        assert_eq!(step.meta["group"], "Planning");
+    }
+
+    assert!(
+        !graph
+            .nodes
+            .iter()
+            .any(|node| (15..=43).contains(&node.line_start)),
+        "pure helpers (non_empty/promoted_candidates/add_slug/budget) should not produce nodes"
+    );
+
+    let authoring = graph.for_authoring(true);
+    let authoring_nodes = &authoring.nodes;
+    let authoring_step_ids: Vec<_> = authoring_nodes
+        .iter()
+        .filter(|node| node.kind == NodeKind::Step)
+        .filter_map(|node| node.meta.get("id").and_then(|v| v.as_str()))
+        .collect();
+    assert_eq!(
+        authoring_step_ids,
+        vec![
+            "plan_workflow",
+            "draft_workflow",
+            "validate_drafts",
+            "review_drafts",
+        ]
+    );
+
+    let find_step = |step_id: &str| {
+        authoring_nodes
+            .iter()
+            .find(|node| {
+                node.kind == NodeKind::Step && node.meta.get("id") == Some(&json!(step_id))
+            })
+            .unwrap_or_else(|| panic!("missing step {step_id}"))
+    };
+    let plan = find_step("plan_workflow");
+    assert_eq!(plan.label, "Collaborate on the workflow plan");
+    assert_eq!(plan.meta["group"], "Planning");
+    assert!(!plan.meta.contains_key("step_owner"));
+
+    let draft = find_step("draft_workflow");
+    assert_eq!(draft.label, "Draft requested workflow");
+    assert_eq!(draft.meta["group"], "Drafting");
+    assert!(!draft.meta.contains_key("step_owner"));
+
+    let validate = find_step("validate_drafts");
+    assert_eq!(validate.label, "Validate drafts");
+    assert_eq!(validate.meta["group"], "Drafting");
+    assert_eq!(validate.meta["step_owner"], json!(draft.id));
+
+    let review = find_step("review_drafts");
+    assert_eq!(review.label, "Review drafts");
+    assert_eq!(review.meta["group"], "Drafting");
+    assert_eq!(review.meta["step_owner"], json!(draft.id));
+
+    assert!(authoring_nodes.iter().any(|node| {
+        node.kind == NodeKind::Agent
+            && node.meta.get("prompt_id") == Some(&json!("brainstorm"))
+            && node.meta.get("step_owner") == Some(&json!(plan.id))
+            && node.line_start < plan.line_start
+    }));
+    assert!(authoring_nodes.iter().any(|node| {
+        node.kind == NodeKind::Capability
+            && node.meta.get("action") == Some(&json!("input.plan"))
+            && node.meta.get("step_owner") == Some(&json!(plan.id))
+            && node.line_start < plan.line_start
+    }));
+    assert!(authoring_nodes.iter().any(|node| {
+        node.kind == NodeKind::Agent
+            && node.meta.get("prompt_id") == Some(&json!("criteria"))
+            && node.meta.get("step_owner") == Some(&json!(draft.id))
+    }));
+    assert!(authoring_nodes.iter().any(|node| {
+        node.kind == NodeKind::Agent
+            && node.meta.get("prompt_id") == Some(&json!("evolve"))
+            && node.meta.get("step_owner") == Some(&json!(draft.id))
+    }));
+    assert!(authoring_nodes.iter().any(|node| {
+        node.kind == NodeKind::Capability
+            && node.meta.get("action") == Some(&json!("drafts.check"))
+            && node.meta.get("step_owner") == Some(&json!(validate.id))
+    }));
+    assert!(authoring_nodes.iter().any(|node| {
+        node.kind == NodeKind::Capability
+            && node.meta.get("action") == Some(&json!("drafts.test"))
+            && node.meta.get("step_owner") == Some(&json!(validate.id))
+    }));
+    assert!(authoring_nodes.iter().any(|node| {
+        node.kind == NodeKind::Agent
+            && node.meta.get("prompt_id") == Some(&json!("acceptance"))
+            && node.meta.get("step_owner") == Some(&json!(review.id))
+    }));
+}

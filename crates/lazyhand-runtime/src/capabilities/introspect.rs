@@ -191,6 +191,14 @@ fn live_run(cx: &CapabilityCx) -> JsonValue {
     })
 }
 
+fn is_restricted_authoring(cx: &CapabilityCx) -> bool {
+    cx.depth == 0
+        && cx
+            .execution
+            .as_ref()
+            .is_some_and(|execution| execution.restricted && execution.authoring)
+}
+
 fn live_policy(cx: &CapabilityCx) -> JsonValue {
     let effective = &cx.effective;
     let channel = effective
@@ -198,7 +206,16 @@ fn live_policy(cx: &CapabilityCx) -> JsonValue {
         .default_channel
         .clone()
         .unwrap_or_else(|| "terminal".into());
-    json!({
+    let run_dir = cx.policy.resolver().base_dir().display().to_string();
+    let (authoring, provider_inventory, roles) = match cx.execution.as_ref() {
+        Some(execution) => (
+            execution.authoring,
+            execution.provider_inventory.clone(),
+            execution.roles.clone(),
+        ),
+        None => (false, json!({}), std::collections::BTreeMap::new()),
+    };
+    let mut policy = json!({
         "grants": effective.grants,
         "approvals": {
             "channel": channel,
@@ -210,7 +227,23 @@ fn live_policy(cx: &CapabilityCx) -> JsonValue {
             "allow": effective.providers.allow,
         },
         "mcp": effective.mcp,
-    })
+        "run_dir": run_dir,
+        "authoring": authoring,
+        "existing_workflow": cx.execution.as_ref().and_then(|execution| execution.existing_workflow.as_ref()),
+        "provider_inventory": provider_inventory,
+        "roles": roles,
+    });
+    if is_restricted_authoring(cx) {
+        policy["mcp_inventory"] = super::mcp::authoring_inventory(cx);
+        if let Some(notes) = cx
+            .authoring_session
+            .as_ref()
+            .and_then(|session| session.planning_notes.as_ref())
+        {
+            policy["planning_notes"] = notes.clone();
+        }
+    }
+    policy
 }
 
 fn live_workspace(cx: &CapabilityCx) -> Result<JsonValue, String> {
@@ -275,3 +308,6 @@ fn graph_summary(pkg: &WorkflowPackage) -> JsonValue {
         "subworkflows": subworkflows,
     })
 }
+
+#[cfg(test)]
+mod tests;

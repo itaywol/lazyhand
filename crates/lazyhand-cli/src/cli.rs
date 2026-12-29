@@ -28,15 +28,19 @@ use crate::commands::trace::TraceArgs;
 #[cfg(feature = "tui")]
 use crate::commands::tui::TuiArgs;
 use crate::commands::workflow::WorkflowArgs;
+use crate::commands::workspace::WorkspaceArgs;
 
 const HELP_GROUPS: &[(&str, &[&str])] = &[
     (
         "Getting started",
-        &["init", "new", "config", "setup", "completions"],
+        &["init", "new", "evolve", "config", "setup", "completions"],
     ),
     ("Build and run", &["run", "tui", "test", "check", "repl"]),
-    ("Inspect", &["graph", "trace", "workflow", "spec", "schema"]),
-    ("Drafts / permissions", &["grants"]),
+    (
+        "Inspect",
+        &["graph", "trace", "workflow", "workspace", "spec", "schema"],
+    ),
+    ("Drafts / permissions", &["grants", "approvals"]),
     ("Remote", &["daemon", "remote"]),
     ("Integrations", &["providers", "mcp"]),
 ];
@@ -60,6 +64,9 @@ pub(crate) enum Commands {
 
     /// Create a project from a built-in template.
     New(NewArgs),
+
+    /// Collaboratively create or evolve a workflow.
+    Evolve(crate::commands::evolve::EvolveArgs),
 
     /// Edit user or workspace configuration from the shared form spec.
     Config(crate::commands::config::ConfigArgs),
@@ -97,6 +104,9 @@ pub(crate) enum Commands {
     /// List, check, diff, and promote workspace workflows.
     Workflow(WorkflowArgs),
 
+    /// Manage local workflow workspaces.
+    Workspace(WorkspaceArgs),
+
     /// Print the version-locked manifest, overlay, prompt, and Lua API spec.
     Spec(SpecArgs),
 
@@ -105,6 +115,9 @@ pub(crate) enum Commands {
 
     /// Promote grants recorded during a run.
     Grants(GrantsArgs),
+
+    /// List or revoke remembered personal approvals.
+    Approvals(crate::commands::approvals::ApprovalsArgs),
 
     /// Serve workflow roots over HTTP.
     #[cfg(feature = "daemon")]

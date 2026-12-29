@@ -382,9 +382,36 @@ function introspect.spec(section, name) end
 ---@return table
 function introspect.workspace() end
 
---- Effective grants, approval rules and channel, limits, providers, and mcp allowlist.
+---@class LazyhandMcpInventoryEntry
+---@field configured boolean
+---@field declared boolean
+---@field transport_allowed boolean
+---@field tools string[] Explicit tools eligible for a call or approval, not verified live.
+
+---@class LazyhandPlanningNotes
+---@field original string
+---@field vision string
+---@field content string
+---@field feedback_log string[]
+---@field discussion string
+
+---@class LazyhandPolicy
+---@field grants table[]
+---@field approvals table
+---@field limits table
+---@field providers table
+---@field mcp table Manifest tool allowlist.
+---@field run_dir string
+---@field authoring boolean
+---@field existing_workflow? table
+---@field provider_inventory table
+---@field roles table<string, string>
+---@field mcp_inventory? table<string, LazyhandMcpInventoryEntry> Offline metadata for restricted top-level authoring only.
+---@field planning_notes? LazyhandPlanningNotes User-selected prior plan and feedback, never approvals.
+
+--- Effective policy and execution context.
 --- Grant `introspect` or `introspect.policy`. No secret values.
----@return table
+---@return LazyhandPolicy
 function introspect.policy() end
 
 ---@class McpCallResult
@@ -423,6 +450,7 @@ function mcp.list(server) end
 function mcp.search(query) end
 
 ---@class DraftCheckResult
+---@field files? table<string, string> Current on-disk source files, only for a draft owned by this authoring run.
 ---@field ok boolean
 ---@field loadable? boolean
 ---@field errors string[]

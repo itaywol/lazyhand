@@ -123,11 +123,22 @@ pub struct ApprovalRequest {
 #[derive(Debug, Clone)]
 pub struct TerminalChannel {
     id: String,
+    personal: bool,
 }
 
 impl TerminalChannel {
     pub fn new(id: impl Into<String>) -> Self {
-        Self { id: id.into() }
+        Self {
+            id: id.into(),
+            personal: false,
+        }
+    }
+
+    pub fn project() -> Self {
+        Self {
+            personal: true,
+            ..Self::default()
+        }
     }
 }
 
@@ -182,7 +193,7 @@ impl InteractionChannel for TerminalChannel {
     }
 
     async fn request(&self, req: InteractionRequest, deadline: Duration) -> InteractionResponse {
-        crate::terminal::request(req.payload, deadline).await
+        crate::terminal::request(req, deadline, self.personal).await
     }
 
     async fn finish(&self, _request_id: &str, _end: crate::PromptEnd) {}

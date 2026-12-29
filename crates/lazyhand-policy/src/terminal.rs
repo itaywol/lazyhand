@@ -11,11 +11,16 @@ use crate::{
 };
 
 pub(crate) async fn request(
-    payload: InteractionPayload,
+    req: crate::InteractionRequest,
     deadline: Duration,
+    personal: bool,
 ) -> InteractionResponse {
-    match payload {
-        InteractionPayload::Approval { request, .. } => {
+    let project_access = req.project_access.is_some();
+    match req.payload {
+        InteractionPayload::Approval {
+            request,
+            allow_persist,
+        } => {
             if !io::stdin().is_terminal() {
                 return ApprovalDecision::once(ApprovalOutcome::Denied).into();
             }
@@ -23,12 +28,23 @@ pub(crate) async fn request(
                 Some(a) => format!("{} ({})", a.kind(), a.target_summary()),
                 None => format!("{:?}", request.kind),
             };
+            let remember = if personal && allow_persist {
+                " / [p] remember for this workflow and project"
+            } else {
+                ""
+            };
             let prompt = format!(
-                "[lazyhand approval] Allow {summary}?\n  Reason: {}\n  [y]es once / [a]lways (this run) / [n]o: ",
+                "[lazyhand approval] Allow {summary}?\n  Reason: {}\n  [y]es once / [a]lways (this run){remember} / [n]o: ",
                 request.reason
             );
             let decision = match timeout(deadline, read_line(&prompt, false)).await {
                 Err(_) => ApprovalDecision::once(ApprovalOutcome::Timeout),
+                Ok(Ok(Some(line))) if !remember.is_empty() && line.trim() == "p" => {
+                    ApprovalDecision {
+                        persist: Some(crate::PersistTarget::Personal),
+                        ..ApprovalDecision::approved(crate::ApprovalScope::Run)
+                    }
+                }
                 Ok(Ok(Some(line))) => parse_approval_choice(&line),
                 _ => ApprovalDecision::once(ApprovalOutcome::Denied),
             };
@@ -41,13 +57,24 @@ pub(crate) async fn request(
             let suffix = match input.kind {
                 InputKind::Text => String::new(),
                 InputKind::Confirm => " [y/n]".into(),
+                InputKind::Choice if project_access => {
+                    format!("\n  [{}]", input.options.join("] / ["))
+                }
                 InputKind::Choice => format!(" [{}]", input.options.join(" / ")),
             };
             let hint = match &input.default {
+                Some(Value::String(text)) if project_access && !input.secret => {
+                    format!(" (default: {text})")
+                }
                 Some(value) if !input.secret => format!(" (default: {value})"),
                 _ => String::new(),
             };
-            let prompt = format!("[lazyhand input] {prompt}{suffix}{hint}: ");
+            let title = if project_access {
+                "project access"
+            } else {
+                "input"
+            };
+            let prompt = format!("[lazyhand {title}] {prompt}{suffix}{hint}: ");
             match timeout(deadline, read_line(&prompt, input.secret)).await {
                 Err(_) => InteractionResponse::closed(false, true),
                 Ok(Err(_)) => InteractionResponse::closed(false, false),

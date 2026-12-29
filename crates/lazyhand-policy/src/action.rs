@@ -61,6 +61,33 @@ pub enum Action {
     },
 }
 
+pub fn action_label(action: ActionKind) -> &'static str {
+    use ActionKind::*;
+    match action {
+        FsRead => "Read files",
+        FsWrite => "Write files",
+        ShellRun => "Run commands",
+        HttpRequest => "Make HTTP requests",
+        JudgeCall => "Ask a model",
+        SecretUse => "Use secrets",
+        DisableStrictMode => "Disable strict mode",
+        WorkflowRun => "Run child workflows",
+        Introspect => "Inspect workflow, policy and run data",
+        IntrospectRun => "Inspect this run",
+        IntrospectSpec => "Read the workflow specification",
+        IntrospectWorkspace => "List workspace workflows",
+        IntrospectPolicy => "Inspect permissions",
+        DraftsWrite => "Write drafts",
+        DraftsCheck => "Check drafts",
+        DraftsTest => "Test drafts",
+        Mcp => "Use MCP",
+        McpCall => "Call MCP tools",
+        McpList => "List MCP tools",
+        McpSearch => "Search MCP tools",
+        Custom => "Custom action",
+    }
+}
+
 impl Action {
     pub fn kind(&self) -> ActionKind {
         match self {

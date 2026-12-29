@@ -69,7 +69,7 @@ fn target_matches(pattern: &str, target: &str) -> bool {
         .is_some_and(|glob| glob.compile_matcher().is_match(&target))
 }
 
-pub(super) struct CompiledWhen {
+pub(in crate::engine) struct CompiledWhen {
     programs: Option<Vec<ProgramMatcher>>,
     dirs: Option<Vec<FolderRule>>,
     paths_within: Option<Vec<FolderRule>>,
@@ -85,7 +85,7 @@ pub(super) struct CompiledWhen {
 }
 
 impl CompiledWhen {
-    pub(super) fn compile(spec: &WhenSpec, resolver: &PathResolver) -> Self {
+    pub(in crate::engine) fn compile(spec: &WhenSpec, resolver: &PathResolver) -> Self {
         let mut valid = true;
 
         let programs = spec.program.as_ref().map(|list| {
@@ -130,7 +130,7 @@ impl CompiledWhen {
         }
     }
 
-    pub(super) fn is_open(&self) -> bool {
+    pub(in crate::engine) fn is_open(&self) -> bool {
         self.valid
             && self.programs.is_none()
             && self.dirs.is_none()
@@ -145,15 +145,19 @@ impl CompiledWhen {
             && self.tools.is_none()
     }
 
-    pub(super) fn matches(&self, action: &Action) -> bool {
+    pub(in crate::engine) fn matches(&self, action: &Action, resolver: &PathResolver) -> bool {
         if !self.valid {
             return false;
         }
         match action {
-            Action::FsRead { path } | Action::FsWrite { path } => self
-                .paths_within
-                .as_ref()
-                .is_none_or(|rules| rules.iter().any(|r| r.matches(path))),
+            Action::FsRead { path } | Action::FsWrite { path } => {
+                self.paths_within.as_ref().is_none_or(|rules| {
+                    let canon = resolver
+                        .canonicalize_path(path)
+                        .unwrap_or_else(|_| path.clone());
+                    rules.iter().any(|r| r.matches(&canon))
+                })
+            }
             Action::ShellRun {
                 program,
                 program_name,
@@ -169,10 +173,12 @@ impl CompiledWhen {
                         } => canonical == program || raw_name == program_name,
                     })
                 });
-                let dir_ok = self
-                    .dirs
-                    .as_ref()
-                    .is_none_or(|dirs| dirs.iter().any(|d| d.matches(cwd)));
+                let dir_ok = self.dirs.as_ref().is_none_or(|dirs| {
+                    let canon = resolver
+                        .canonicalize_path(cwd)
+                        .unwrap_or_else(|_| cwd.clone());
+                    dirs.iter().any(|d| d.matches(&canon))
+                });
                 prog_ok && dir_ok
             }
             Action::HttpRequest { host, .. } => self
@@ -203,10 +209,12 @@ impl CompiledWhen {
                 let name_ok = self.targets.as_ref().is_none_or(|patterns| {
                     patterns.iter().any(|pattern| target_matches(pattern, name))
                 });
-                let path_ok = self
-                    .paths_within
-                    .as_ref()
-                    .is_none_or(|rules| rules.iter().any(|rule| rule.matches(path)));
+                let path_ok = self.paths_within.as_ref().is_none_or(|rules| {
+                    let canon = resolver
+                        .canonicalize_path(path)
+                        .unwrap_or_else(|_| path.clone());
+                    rules.iter().any(|rule| rule.matches(&canon))
+                });
                 name_ok && path_ok
             }
             Action::Mcp { server, tool, .. } => {
@@ -217,19 +225,19 @@ impl CompiledWhen {
     }
 }
 
-pub(super) struct CompiledGrant {
-    pub(super) id: String,
-    pub(super) action: ActionKind,
-    pub(super) when: CompiledWhen,
-    pub(super) duration: GrantDuration,
-    pub(super) max_uses: Option<u32>,
+pub(in crate::engine) struct CompiledGrant {
+    pub(in crate::engine) id: String,
+    pub(in crate::engine) action: ActionKind,
+    pub(in crate::engine) when: CompiledWhen,
+    pub(in crate::engine) duration: GrantDuration,
+    pub(in crate::engine) max_uses: Option<u32>,
 }
 
-pub(super) struct CompiledRule {
-    pub(super) id: String,
-    pub(super) action: ActionKind,
-    pub(super) when: CompiledWhen,
-    pub(super) channel: String,
-    pub(super) effect: RuleEffect,
-    pub(super) reason: Option<String>,
+pub(in crate::engine) struct CompiledRule {
+    pub(in crate::engine) id: String,
+    pub(in crate::engine) action: ActionKind,
+    pub(in crate::engine) when: CompiledWhen,
+    pub(in crate::engine) channel: String,
+    pub(in crate::engine) effect: RuleEffect,
+    pub(in crate::engine) reason: Option<String>,
 }

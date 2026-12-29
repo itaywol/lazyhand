@@ -5,9 +5,9 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use camino::Utf8Path;
 use clap::Args;
-use lazyhand_format::WorkflowPackage;
+use lazyhand_format::{WorkflowPackage, Workspace, path_is_drafts};
 use lazyhand_runtime::{LuaTestSuiteResult, run_lua_tests};
-use lazyhand_secrets::EnvSecretProvider;
+use lazyhand_secrets::{EnvSecretProvider, MapSecretProvider, SecretProvider};
 
 use crate::commands::resolve_workflow_dir;
 
@@ -32,6 +32,20 @@ impl TestReport {
 }
 
 pub(crate) async fn run_workflow_tests(dir: &Path, file: Option<&str>) -> Result<TestReport> {
+    let is_draft = path_is_drafts(dir);
+    if is_draft {
+        let meta = std::fs::symlink_metadata(dir)
+            .with_context(|| format!("failed to inspect draft `{}`", dir.display()))?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            anyhow::bail!("draft `{}` must be a real directory", dir.display());
+        }
+        if let Some(ws) = Workspace::discover(dir)
+            && dir.parent() == Some(ws.drafts_dir().as_path())
+            && let Some(name) = dir.file_name().and_then(|n| n.to_str())
+        {
+            ws.inspect_draft(name).map_err(anyhow::Error::msg)?;
+        }
+    }
     let utf8 = Utf8Path::from_path(dir).context("workflow path is not UTF-8")?;
     let mut pkg = WorkflowPackage::load(utf8)?;
     if let Some(file) = file {
@@ -45,13 +59,26 @@ pub(crate) async fn run_workflow_tests(dir: &Path, file: Option<&str>) -> Result
         }
     }
     if pkg.test_files.is_empty() {
+        if is_draft {
+            anyhow::bail!(
+                "draft `{}` has no `tests/*.test.lua` files; generated drafts require tests",
+                dir.display()
+            );
+        }
         return Ok(TestReport {
             dir: dir.to_path_buf(),
             suite: None,
         });
     }
-    let secrets = Arc::new(EnvSecretProvider);
+    let secrets: Arc<dyn SecretProvider> = if is_draft {
+        Arc::new(MapSecretProvider::new())
+    } else {
+        Arc::new(EnvSecretProvider)
+    };
     let suite = run_lua_tests(&pkg, secrets).await?;
+    if is_draft && suite.cases.is_empty() {
+        anyhow::bail!("draft `{}` registered 0 tests", dir.display());
+    }
     Ok(TestReport {
         dir: dir.to_path_buf(),
         suite: Some(suite),

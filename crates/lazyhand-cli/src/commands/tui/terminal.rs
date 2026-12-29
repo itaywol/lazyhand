@@ -93,7 +93,7 @@ pub(super) fn run(mut app: App) -> Result<()> {
                 terminal.clear()?;
                 let reopen = app.reopen_review;
                 if let Err(e) = app.reload().and(result) {
-                    app.notice = e.to_string();
+                    app.report_error(e.to_string());
                 }
                 if reopen {
                     app.reopen_review = false;
@@ -108,7 +108,7 @@ pub(super) fn run(mut app: App) -> Result<()> {
                 app.finish_text_edit(result);
             }
             Ok(Effect::None) => {}
-            Err(e) => app.notice = format!("{e:#}"),
+            Err(e) => app.report_error(format!("{e:#}")),
         }
     }
 }

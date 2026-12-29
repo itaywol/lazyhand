@@ -14,7 +14,10 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use lazyhand_policy::{InputKind, InteractionPayload};
 use tokio::sync::oneshot;
 
+mod activity_scroll;
 mod commands;
+mod plan_review;
+mod project;
 mod workspaces;
 
 fn fixture() -> (TempDir, App) {
@@ -142,7 +145,12 @@ fn overview_keeps_configuration_in_the_inspector_and_inputs_in_the_form() {
     ] {
         assert!(!home.contains(hidden), "{home}");
     }
-    assert!(!home.contains(tmp.path().to_str().unwrap()));
+    let folder = tmp.path().file_name().unwrap().to_string_lossy();
+    assert!(
+        home.lines()
+            .any(|line| line.contains('/') && line.contains(folder.as_ref())),
+        "{home}"
+    );
     press(&mut app, Enter);
     assert!(render(&mut app, 70, 22).contains("note"));
     app.paste("unfinished");
@@ -453,7 +461,7 @@ fn canvas_tracks_live_waits_until_navigation_then_resumes_on_end() {
     );
     press(&mut app, PageUp);
     let manual = render(&mut app, 88, 18);
-    assert!(!manual.contains("Stage 10"));
+    assert!(!manual.contains("Stage 10"), "{manual}");
     assert_eq!(manual, render(&mut app, 88, 18));
     press(&mut app, End);
     assert!(render(&mut app, 88, 18).contains("? Stage 10"));
@@ -510,7 +518,9 @@ fn approval_shows_exact_target_and_only_persists_when_offered() {
         );
         let text = render(&mut app, 94, 24);
         assert!(
-            (text.contains("fs.read") || text.contains("╭─ fs"))
+            text.contains("Read files?")
+                && text.contains("fs.read")
+                && text.contains("Why: Read report")
                 && text.contains("data/example.txt"),
             "{text}"
         );
@@ -570,6 +580,9 @@ fn input_prompts_mask_text_select_choices_and_cancel() {
         );
         app.paste("private");
         press(&mut app, Down);
+        if kind == InputKind::Choice {
+            press(&mut app, Down);
+        }
         let text = render(&mut app, 48, 17);
         assert!(
             text.contains("Your answer?") && !text.contains("private"),
@@ -589,6 +602,80 @@ fn input_prompts_mask_text_select_choices_and_cancel() {
         );
         assert_eq!(value, expected);
     }
+}
+
+#[test]
+fn evolve_graph_follows_the_authoring_path_in_canvas_and_list() {
+    use lazyhand_telemetry::{EventKind::*, GraphEvent};
+    let (_tmp, mut app) = fixture();
+    let path = camino::Utf8Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("templates/self-evolving-workflow/workflows/root");
+    let pkg = lazyhand_format::WorkflowPackage::load(&path).unwrap();
+    let graph = crate::commands::graph::load_graph(&pkg, true).unwrap();
+    app.graph.reset(Some(graph));
+    press(&mut app, KeyCode::Char('z'));
+    for (event, id, parent, data) in [
+        (RunStarted, "run", None, json!({"authoring":true})),
+        (
+            StepStarted,
+            "plan",
+            Some("run"),
+            json!({"name":"plan_workflow"}),
+        ),
+        (
+            AgentStart,
+            "a",
+            Some("plan"),
+            json!({"prompt":"brainstorm"}),
+        ),
+        (
+            CapabilityStarted,
+            "tool",
+            Some("a"),
+            json!({"action":"introspect.spec"}),
+        ),
+        (
+            CapabilityFinished,
+            "tool",
+            Some("a"),
+            json!({"status":"ok"}),
+        ),
+        (
+            AgentProgress,
+            "progress",
+            Some("a"),
+            json!({"kind":"generation","bytes":6153}),
+        ),
+    ] {
+        app.graph.apply(&GraphEvent {
+            v: 1,
+            seq: 1,
+            trace_id: "trace".into(),
+            ts_ms: chrono::Utc::now().timestamp_millis() as u64,
+            run_id: "run".into(),
+            event,
+            span_id: id.into(),
+            parent_span_id: parent.map(str::to_owned),
+            data,
+        });
+    }
+    let canvas = render(&mut app, 99, 50);
+    for what in [
+        "Canvas",
+        "Collaborate on the workflow plan",
+        "brainstorm",
+        "spec",
+        "6153 bytes",
+    ] {
+        assert!(canvas.contains(what), "missing {what}\n{canvas}");
+    }
+    assert!(!canvas.contains("Route task"), "{canvas}");
+    let list = render(&mut app, 47, 38);
+    assert!(
+        list.contains("brainstorm") && list.contains("introspect.spec"),
+        "{list}"
+    );
+    assert!(!list.contains("Route task"), "{list}");
 }
 
 #[test]
@@ -977,20 +1064,30 @@ fn text_prompts_keep_newlines_wrap_and_submit_with_ctrl() {
 }
 
 #[test]
-fn idle_overview_animates_the_braille_mascot_until_a_run_starts() {
+fn workflow_overview_prioritizes_the_project_and_actions_over_decoration() {
     use lazyhand_telemetry::{EventKind::*, GraphEvent};
     let (_tmp, mut app) = fixture();
-    let idle = render(&mut app, 120, 35);
+    let idle = render(&mut app, 182, 44);
+    for text in [
+        "Overview",
+        "Source",
+        "Run in",
+        "Prepare run",
+        "Edit workflow files",
+        "Models and access",
+        "Create or evolve workflow",
+        "Tab actions",
+    ] {
+        assert!(idle.contains(text), "{text}: {idle}");
+    }
+    assert!(!idle.contains("⢀⣀⣀⣀⡤⣀") && !idle.contains("⢀⠾⣄"), "{idle}");
     assert!(
-        idle.contains("Overview") && idle.contains("⢀⣀⣀⣀⡤⣀"),
+        idle.lines().rev().nth(1).unwrap().matches('╰').count() >= 3,
         "{idle}"
     );
-    app.clock = std::time::Instant::now() - std::time::Duration::from_millis(330);
-    let next = render(&mut app, 120, 35);
-    assert!(next.contains("⢀⠾⣄"), "{next}");
     let small = render(&mut app, 56, 18);
     assert!(
-        small.contains("Overview") && !small.contains("⢀⣀⣀⣀⡤⣀") && !small.contains("⢀⠾⣄"),
+        small.contains("Overview") && small.contains("Prepare run") && !small.contains("Source"),
         "{small}"
     );
     app.activity.event(&GraphEvent {
@@ -1006,9 +1103,40 @@ fn idle_overview_animates_the_braille_mascot_until_a_run_starts() {
     });
     let running = render(&mut app, 120, 35);
     assert!(
-        running.contains("Activity") && !running.contains("⢀⣀⣀⣀⡤⣀") && !running.contains("⢀⠾⣄"),
+        running.contains("Activity") && !running.contains("Prepare run"),
         "{running}"
     );
+}
+
+#[test]
+fn overview_actions_follow_focus_and_shortcuts_without_switching_workflows() {
+    use KeyCode::*;
+    let (_tmp, mut app) = fixture();
+    app.key_overrides.insert("run".into(), "ctrl+r".into());
+    let home = render(&mut app, 165, 38);
+    assert!(home.contains("Ctrl+R    Prepare run"), "{home}");
+    press(&mut app, Enter);
+    assert!(!app.inputs.editing());
+    press(&mut app, Tab);
+    let actions = render(&mut app, 120, 30);
+    assert!(actions.contains("› Prepare run"), "{actions}");
+    press(&mut app, Down);
+    let compact = render(&mut app, 58, 18);
+    assert!(compact.contains("› Create or evolve workflow"), "{compact}");
+    press(&mut app, Enter);
+    assert!(matches!(app.form().unwrap().kind, modals::FormKind::Evolve));
+    assert_eq!(app.catalog().selected().unwrap().name, "first");
+    press(&mut app, Esc);
+    press(&mut app, Up);
+    press(&mut app, Enter);
+    assert!(app.inputs.editing());
+    press(&mut app, Char('+'));
+    assert_eq!(app.inputs.editor().unwrap().as_str(), "+");
+    press(&mut app, Esc);
+    press(&mut app, Esc);
+    press(&mut app, Char('+'));
+    assert!(matches!(app.form().unwrap().kind, modals::FormKind::Evolve));
+    assert!(app.live.is_none());
 }
 
 #[test]
@@ -1023,12 +1151,19 @@ fn empty_folder_opens_with_no_workflow_and_reload_picks_up_a_new_one() {
     assert!(app.pkg.is_none());
     let screen = render(&mut app, 120, 30);
     assert!(screen.contains("Workspaces"), "{screen}");
-    assert!(screen.contains("No workflow loaded"), "{screen}");
-    assert!(screen.contains("lazyhand new <name>"), "{screen}");
+    assert!(screen.contains("No workflows in"), "{screen}");
+    assert!(screen.contains("Create or evolve"), "{screen}");
+    assert!(!screen.contains("Graph ·"), "{screen}");
     assert!(!screen.contains("root"), "{screen}");
+    press(&mut app, Enter);
+    assert!(matches!(app.form().unwrap().kind, modals::FormKind::Evolve));
+    press(&mut app, Esc);
+    press(&mut app, Tab);
+    assert_eq!(app.view.focus, layout::Focus::Activity);
+    press(&mut app, Tab);
+    assert_eq!(app.view.focus, layout::Focus::Browse);
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
     for key in [
-        Enter,
-        Char('w'),
         Char('e'),
         Char('i'),
         Char('h'),
@@ -1778,6 +1913,102 @@ fn freezing_a_left_run_stops_the_graph_spinner() {
 }
 
 #[test]
+fn failed_plan_save_keeps_the_prompt_open_and_reports_in_activity() {
+    use KeyCode::*;
+    let (tmp, mut app) = fixture();
+    let mut reply = prompt(
+        &mut app,
+        InteractionPayload::PlanReview {
+            title: "Review".into(),
+            content: "Draft plan".into(),
+            summary: None,
+            path_hint: Some(
+                tmp.path()
+                    .join("manifest.yaml/plan.md")
+                    .display()
+                    .to_string(),
+            ),
+        },
+    );
+    press(&mut app, Char('s'));
+    let screen = render(&mut app, 148, 34);
+    for expected in [
+        "Graph ·",
+        "Activity",
+        "Could not save plan",
+        "Review plan",
+        "[a] accept",
+    ] {
+        assert!(screen.contains(expected), "{expected}: {screen}");
+    }
+    assert!(app.notice.is_empty() && reply.try_recv().is_err());
+    press(&mut app, Esc);
+    assert!(render(&mut app, 148, 34).contains("Could not save plan"));
+}
+
+#[test]
+fn failed_check_reveals_activity_even_when_graph_is_zoomed() {
+    use super::session::{Live, Update};
+    use lazyhand_telemetry::{EventKind::*, GraphEvent};
+    let (_tmp, mut app) = fixture();
+    press(&mut app, KeyCode::Char('z'));
+    assert!(app.view.zoom);
+    let (tx, updates) = tokio::sync::mpsc::unbounded_channel();
+    app.live = Some(Live {
+        cancel: Default::default(),
+        started: std::time::Instant::now(),
+        updates,
+        owned: true,
+    });
+    for (seq, event, id, parent, data) in [
+        (1, RunStarted, "root", None, json!({})),
+        (2, StepStarted, "s", Some("root"), json!({"name":"collect"})),
+        (
+            3,
+            CheckRecorded,
+            "check",
+            Some("s"),
+            json!({"name":"unexpected output", "passed":false}),
+        ),
+    ] {
+        tx.send(Update::Event(GraphEvent {
+            v: 1,
+            seq,
+            ts_ms: 0,
+            trace_id: "trace".into(),
+            run_id: "run".into(),
+            span_id: id.into(),
+            parent_span_id: parent.map(str::to_owned),
+            event,
+            data,
+        }))
+        .unwrap();
+    }
+    app.tick();
+    let screen = render(&mut app, 130, 24);
+    assert!(
+        screen.contains("Graph ·")
+            && screen.contains("Activity")
+            && screen.contains("unexpected output"),
+        "{screen}"
+    );
+    drop(tx);
+    app.tick();
+    assert_eq!(app.status, "Interrupted");
+    let stopped = render(&mut app, 130, 24);
+    assert!(
+        stopped.contains("Lost the run update stream") && stopped.contains("✗"),
+        "{stopped}"
+    );
+    assert!(
+        stopped
+            .lines()
+            .any(|line| line.contains("Step · collect") && line.contains("failed")),
+        "{stopped}"
+    );
+}
+
+#[test]
 fn failed_run_with_interrupted_in_the_error_is_not_labeled_interrupted() {
     use lazyhand_runtime::RunStatus;
     use tokio::sync::mpsc;
@@ -1817,6 +2048,86 @@ fn failed_run_with_interrupted_in_the_error_is_not_labeled_interrupted() {
     .unwrap();
     app.tick();
     assert_eq!(app.status, "Interrupted");
+}
+
+#[test]
+fn authoring_history_replays_errors_without_offering_to_repeat_approvals() {
+    use crossterm::event::KeyCode::*;
+    use lazyhand_telemetry::{SpanRecord, SpanStatus};
+
+    let (tmp, mut app) = fixture();
+    let project = tempfile::tempdir().unwrap();
+    let span = SpanRecord {
+        trace_id: "trace".into(),
+        span_id: "run".into(),
+        parent_span_id: None,
+        name: "lazyhand.run".into(),
+        start_time: chrono::Utc::now(),
+        duration_ms: 20,
+        status: SpanStatus::Error,
+        attributes: [
+            ("workflow.name".into(), json!("first")),
+            ("workflow.path".into(), json!(".")),
+            ("run.authoring".into(), json!(true)),
+            ("run.dir".into(), json!(project.path())),
+            ("inputs".into(), json!({"task": "Build a factory"})),
+            (
+                "error".into(),
+                json!("Authoring provider unavailable\nSaved diagnostic detail"),
+            ),
+        ]
+        .into(),
+        events: vec![],
+    };
+    let brainstorm = SpanRecord {
+        name: "lazyhand.agent".into(),
+        span_id: "agent".into(),
+        parent_span_id: Some("run".into()),
+        attributes: [
+            ("prompt.name".into(), json!("brainstorm")),
+            ("provider.alias".into(), json!("grok_build")),
+        ]
+        .into(),
+        ..span.clone()
+    };
+    lazyhand_telemetry::write_spans_jsonl(
+        &tmp.path().join("runs/author.jsonl"),
+        &[brainstorm, span],
+    )
+    .unwrap();
+    let runs = app.catalog().history(app.pkg.as_ref().unwrap(), 1).unwrap();
+    assert!(runs[0].authoring.is_some());
+    app.show(modals::Menu::Runs(runs.clone()));
+    press(&mut app, Enter);
+    let options = render(&mut app, 140, 28);
+    assert!(
+        options.contains("Replay this run") && options.contains("Retry authoring"),
+        "{options}"
+    );
+    assert!(!options.contains("Resume from step"), "{options}");
+    press(&mut app, Up);
+    press(&mut app, Enter);
+    let retry = app.form().unwrap();
+    assert_eq!(retry.text(0), "Build a factory");
+    assert_eq!(retry.choice(2), "grok_build");
+    assert_eq!(app.project_path(), project.path());
+    assert!(app.live.is_none());
+    press(&mut app, Esc);
+    assert_ne!(app.project_path(), project.path());
+    app.show(modals::Menu::Runs(runs));
+    press(&mut app, Enter);
+    press(&mut app, Enter);
+    assert!(app.view.replay && app.live.is_none());
+    assert_eq!(app.view.focus, layout::Focus::Activity);
+    let screen = render(&mut app, 140, 28);
+    assert!(
+        screen.contains("Authoring provider unavailable"),
+        "{screen}"
+    );
+    assert!(!screen.contains("Resume from step"), "{screen}");
+    assert!(!screen.contains("Saved diagnostic detail"), "{screen}");
+    press(&mut app, Enter);
+    assert!(render(&mut app, 140, 28).contains("Saved diagnostic detail"));
 }
 
 #[test]
@@ -1899,6 +2210,217 @@ fn plan_review_feedback_does_not_accept_on_letter_a() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn activity_folds_work_under_a_single_live_step_and_preserves_selection() {
+    use KeyCode::*;
+    use lazyhand_telemetry::{EventKind::*, GraphEvent};
+    let (_tmp, mut app) = fixture();
+    let (_tx, updates) = tokio::sync::mpsc::unbounded_channel();
+    app.live = Some(session::Live {
+        cancel: Default::default(),
+        started: std::time::Instant::now(),
+        updates,
+        owned: true,
+    });
+    let event = |event, id: &str, parent: &str, data| GraphEvent {
+        v: 1,
+        seq: 0,
+        ts_ms: 0,
+        run_id: "run".into(),
+        trace_id: "trace".into(),
+        span_id: id.into(),
+        parent_span_id: Some(parent.into()),
+        event,
+        data,
+    };
+    for e in [
+        event(StepStarted, "s", "root", json!({"name":"brainstorm"})),
+        event(AgentStart, "a", "s", json!({"prompt":"plan"})),
+        event(
+            AgentProgress,
+            "t1",
+            "a",
+            json!({"kind":"thinking","prompt":"plan","text":"Reading"}),
+        ),
+        event(
+            AgentProgress,
+            "t2",
+            "a",
+            json!({"kind":"thinking","prompt":"plan","text":" files"}),
+        ),
+        event(
+            AgentProgress,
+            "t3",
+            "a",
+            json!({"kind":"tool","text":"fs.read","arguments":{"path":"notes.txt"}}),
+        ),
+    ] {
+        app.activity.event(&e);
+    }
+    let folded = render(&mut app, 140, 25);
+    let step = folded
+        .lines()
+        .find(|line| line.contains("▸ Step · brainstorm"))
+        .unwrap();
+    assert!(
+        step.contains("3 events") && step.contains("running"),
+        "{folded}"
+    );
+    for hidden in [
+        "Agent · plan",
+        "Reasoning",
+        "Reading",
+        "fs.read",
+        "notes.txt",
+    ] {
+        assert!(!folded.contains(hidden), "{folded}");
+    }
+    press(&mut app, Right);
+    let expanded = render(&mut app, 140, 25);
+    assert!(
+        expanded.contains("▾ Step · brainstorm")
+            && expanded.contains("Agent · plan")
+            && expanded.contains("▸ Reasoning · plan")
+            && expanded.contains("▸ Tool · fs.read"),
+        "{expanded}"
+    );
+    assert!(!expanded.contains("Reading files") && !expanded.contains("notes.txt"));
+    press(&mut app, Down);
+    press(&mut app, Down);
+    press(&mut app, Enter);
+    app.activity.event(&event(
+        StepFinished,
+        "s",
+        "root",
+        json!({"name":"brainstorm","status":"ok","duration_ms":1250}),
+    ));
+    let finished = render(&mut app, 140, 25);
+    assert!(
+        finished.contains("Reading files") && finished.contains("done 1.2s"),
+        "{finished}"
+    );
+    assert_eq!(finished.matches("Step · brainstorm").count(), 1);
+    press(&mut app, Left);
+    press(&mut app, Left);
+    press(&mut app, Char(' '));
+    app.activity.event(&event(
+        LogEmitted,
+        "err",
+        "a",
+        json!({"level":"error","message":"provider unavailable"}),
+    ));
+    let refolded = render(&mut app, 140, 25);
+    assert!(
+        refolded.contains("▸ Step · brainstorm")
+            && refolded.contains("provider unavailable")
+            && !refolded.contains("Reasoning"),
+        "{refolded}"
+    );
+    press(&mut app, Char('Z'));
+    let all = render(&mut app, 140, 25);
+    assert!(
+        all.contains("Reading files") && all.contains("notes.txt"),
+        "{all}"
+    );
+    press(&mut app, Char('Z'));
+    assert!(!render(&mut app, 140, 25).contains("Reasoning"));
+}
+
+#[test]
+fn activity_fits_a_long_message_to_one_row_until_expanded() {
+    use KeyCode::*;
+    use lazyhand_telemetry::{EventKind, GraphEvent};
+    let (_tmp, mut app) = fixture();
+    app.activity.event(&GraphEvent {
+        v: 1, seq: 1, ts_ms: 0, trace_id: "trace".into(), run_id: "run".into(),
+        span_id: "message".into(), parent_span_id: None, event: EventKind::OutputMessage,
+        data: json!({"message": "Checking the project instructions before making changes to the selected repository."}),
+    });
+    press(&mut app, Tab);
+    let single = render(&mut app, 48, 28);
+    assert!(
+        single.contains("▸ Checking") && single.contains('…') && !single.contains("repository."),
+        "{single}"
+    );
+    press(&mut app, Right);
+    let expanded = render(&mut app, 48, 28);
+    assert!(expanded.contains("repository."), "{expanded}");
+    press(&mut app, Left);
+    assert_eq!(render(&mut app, 48, 28), single);
+}
+
+#[test]
+fn reasoning_stream_folds_as_one_row_and_keeps_selection_when_output_arrives() {
+    use KeyCode::*;
+    use lazyhand_telemetry::{EventKind::*, GraphEvent};
+    let (_tmp, mut app) = fixture();
+    let event = |n: u64, event, data| GraphEvent {
+        v: 1,
+        seq: n,
+        ts_ms: n,
+        trace_id: "trace".into(),
+        run_id: "run".into(),
+        parent_span_id: Some("agent".into()),
+        span_id: format!("point-{n}"),
+        event,
+        data,
+    };
+    for (n, text) in ["Reading", " ", "project", " fi", "les", "."]
+        .into_iter()
+        .enumerate()
+    {
+        app.activity.event(&event(
+            n as u64,
+            AgentProgress,
+            json!({
+                "kind": "thinking", "prompt": "review", "text": text,
+            }),
+        ));
+    }
+    app.activity.event(&event(
+        6,
+        LogEmitted,
+        json!({"level":"debug","message":"internal event"}),
+    ));
+    app.activity.event(&event(
+        7,
+        AgentProgress,
+        json!({
+            "kind": "tool", "text": "fs.read", "arguments": {"path": "README.md"},
+        }),
+    ));
+    let summary = render(&mut app, 120, 24);
+    assert_eq!(
+        summary.matches("▸ Reasoning · review").count(),
+        1,
+        "{summary}"
+    );
+    assert!(summary.contains("▸ Tool · fs.read"), "{summary}");
+    assert!(
+        !summary.contains("Reading") && !summary.contains("README.md"),
+        "{summary}"
+    );
+    press(&mut app, Tab);
+    press(&mut app, Up);
+    press(&mut app, Enter);
+    app.activity
+        .event(&event(8, OutputMessage, json!({"message": "Next step"})));
+    let expanded = render(&mut app, 120, 24);
+    assert!(
+        expanded.contains("Reading project files.") && !expanded.contains("README.md"),
+        "{expanded}"
+    );
+    press(&mut app, Char(' '));
+    let folded = render(&mut app, 120, 24);
+    assert!(!folded.contains("Reading project files."), "{folded}");
+    press(&mut app, Char('v'));
+    let detailed = render(&mut app, 120, 24);
+    assert!(
+        detailed.contains("Reading project files.") && detailed.contains("README.md"),
+        "{detailed}"
+    );
 }
 
 #[test]
@@ -1987,10 +2509,12 @@ fn resume_json_edit_keeps_previous_seed_when_invalid() {
     app.pending_text_edit = Some(app::PendingTextEdit::ResumeJson);
     app.finish_text_edit(Ok("{bad".into()));
     assert_eq!(app.resume_seed.as_ref().unwrap().1, json!({"n": 1}));
+    let screen = render(&mut app, 140, 30);
     assert!(
-        app.notice.contains("previous resume seed kept"),
-        "{}",
-        app.notice
+        app.notice.is_empty()
+            && screen.contains("Activity")
+            && screen.contains("previous resume seed kept"),
+        "{screen}"
     );
     app.pending_text_edit = Some(app::PendingTextEdit::ResumeJson);
     app.finish_text_edit(Ok("{\"n\":2}".into()));

@@ -7,6 +7,7 @@ use serde_json::Value;
 use crate::{EventKind, GraphEffect, GraphEvent, NodeRef};
 
 mod agent_calls;
+mod execution;
 #[cfg(test)]
 mod tests;
 mod types;
@@ -24,6 +25,8 @@ struct Frame {
     runtime: bool,
     pending_call: Option<String>,
     last_call: Option<String>,
+    last_step: Option<String>,
+    members: HashMap<String, Vec<String>>,
 }
 
 struct Span {
@@ -44,7 +47,7 @@ pub struct GraphProjector {
     active: HashMap<String, Span>,
     order: Vec<String>,
     now: u64,
-    static_frames: usize,
+    template: Graph,
 }
 
 impl GraphProjector {
@@ -54,10 +57,9 @@ impl GraphProjector {
             active: HashMap::new(),
             order: Vec::new(),
             now: 0,
-            static_frames: 0,
+            template: graph.clone(),
         };
         projector.add_frame(graph, false);
-        projector.static_frames = projector.frames.len();
         projector
     }
 
@@ -81,6 +83,8 @@ impl GraphProjector {
             runtime,
             pending_call: None,
             last_call: None,
+            last_step: None,
+            members: HashMap::new(),
         });
         for (id, child) in children {
             let child_index = self.add_frame(child, false);
@@ -120,7 +124,7 @@ impl GraphProjector {
         }
         let is_run = event.event == EventKind::RunStarted;
         if is_run && reference.parent_span_id.is_none() {
-            self.reset();
+            self.reset(event.data["authoring"].as_bool());
         }
         let parent_is_approval = reference
             .parent_span_id
@@ -154,9 +158,17 @@ impl GraphProjector {
                     .filter(|_| !is_run)
                     .and_then(|p| p.node.as_ref())
                     .and_then(|id| frame.graph.nodes.iter().find(|n| &n.id == id));
-                let node = frame.match_node(event, reference, parent_node)?;
-                let id = node.id.clone();
+                let owner = ancestors(&self.active, reference.parent_span_id)
+                    .find(|span| span.frame == Some(index) && span.kind == EventKind::StepStarted)
+                    .and_then(|span| span.node.as_deref());
+                let matched = frame
+                    .match_node(event, reference, parent_node)
+                    .map(|n| n.id.clone());
+                let id = frame.observe(event, reference, owner, matched)?;
                 let state = frame.states.get_mut(&id)?;
+                if matches!(event.event, EventKind::AgentStart | EventKind::JudgeStarted) {
+                    state.prompt = event.data["prompt"].as_str().map(str::to_owned);
+                }
                 state.started_at_ms.get_or_insert(event.ts_ms);
                 state.status = if is_run {
                     NodeStatus::Ok
@@ -174,7 +186,7 @@ impl GraphProjector {
                 NodeStatus::WaitingInput
             }
         });
-        let detail = if is_run || (wait && event.data["kind"] != "user_input") {
+        let detail = if is_run || wait {
             None
         } else {
             node.as_ref()
@@ -204,21 +216,16 @@ impl GraphProjector {
         );
     }
 
-    fn reset(&mut self) {
+    pub fn reset(&mut self, authoring: Option<bool>) {
         self.active.clear();
         self.order.clear();
-        self.frames.truncate(self.static_frames);
-        let static_frames = self.static_frames;
-        for frame in &mut self.frames {
-            frame.location = None;
-            frame.usage = UsageTotal::default();
-            frame.pending_call = None;
-            frame.last_call = None;
-            frame.children.retain(|_, child| *child < static_frames);
-            for state in frame.states.values_mut() {
-                *state = State::default();
-            }
-        }
+        self.frames.clear();
+        let graph = self.template.clone();
+        let graph = match authoring {
+            Some(mode) => graph.for_authoring(mode),
+            None => graph,
+        };
+        self.add_frame(graph, false);
     }
 
     fn finish(&mut self, event: &GraphEvent, reference: NodeRef<'_>) {
@@ -245,6 +252,7 @@ impl GraphProjector {
         };
         if span.kind == EventKind::RunStarted {
             let unsuccessful = status == NodeStatus::Error;
+            frame.close_observed_path();
             for node in &frame.graph.nodes {
                 let state = frame.states.get_mut(&node.id).unwrap();
                 if node.kind == NodeKind::Exit {
@@ -329,7 +337,16 @@ impl GraphProjector {
             let mut found: Option<String> = None;
             let mut mixed = false;
             for node in &self.frames[index].graph.nodes {
-                if node.id == step_id || !(start..=end).contains(&node.line_start) {
+                if node.id == step_id
+                    || !node
+                        .meta
+                        .get("step_owner")
+                        .and_then(Value::as_str)
+                        .map_or_else(
+                            || (start..=end).contains(&node.line_start),
+                            |owner| owner == step_id,
+                        )
+                {
                     continue;
                 }
                 let Some(source) = self.frames[index].states[&node.id].source.as_deref() else {
@@ -356,6 +373,14 @@ impl GraphProjector {
         }
         let id = self.owner(reference);
         let span = id.and_then(|id| self.active.get_mut(id));
+        if event.event == EventKind::AgentProgress && event.data["kind"] == "generation" {
+            if let Some(span) = span
+                && let Some(bytes) = event.data["bytes"].as_u64()
+            {
+                span.detail = Some(format!("receiving response · {bytes} bytes"));
+            }
+            return;
+        }
         if event.event == EventKind::AgentTurn {
             if let Some(span) = span
                 && let Some(turn) = event.data["turn"].as_u64()
@@ -410,59 +435,27 @@ impl GraphProjector {
     fn snapshot_frame(&self, index: usize, view: GraphView) -> GraphSnapshot {
         let frame = &self.frames[index];
         let graph = frame.view(view);
-        let mut nodes: Vec<_> = graph
+        let nodes = graph
             .nodes
             .iter()
             .cloned()
             .map(|node| {
-                let state = &frame.states[&node.id];
-                let mut status = state.status;
-                let mut duration_ms = state.duration_ms;
-                let mut active_detail = None;
-                if status == NodeStatus::Running {
-                    for id in &self.order {
-                        let span = &self.active[id];
-                        let matches =
-                            |s: &Span| s.frame == Some(index) && s.node.as_ref() == Some(&node.id);
-                        if matches(span) {
-                            duration_ms =
-                                duration_ms.saturating_add(self.now.saturating_sub(span.started));
-                            if span.kind == EventKind::AgentStart {
-                                active_detail.clone_from(&span.detail);
-                            }
-                        } else if !ancestors(&self.active, span.parent.as_deref()).any(matches) {
-                            continue;
-                        } else if span.detail.is_some() {
-                            active_detail.clone_from(&span.detail);
-                        }
-                        if let Some(waiting) = span.waiting {
-                            status = waiting;
-                        }
-                    }
+                let mut snapshot = self.snapshot_node(index, view, node);
+                if view == GraphView::Steps
+                    && snapshot.node.kind == NodeKind::Step
+                    && matches!(
+                        snapshot.status,
+                        NodeStatus::Running
+                            | NodeStatus::WaitingApproval
+                            | NodeStatus::WaitingInput
+                            | NodeStatus::Error
+                    )
+                {
+                    snapshot.subgraph = self.step_activity(index, &snapshot.node.id).map(Box::new);
                 }
-                let subgraph = frame.children.get(&node.id).map(|i| {
-                    let child_view = if self.frames[*i].runtime {
-                        GraphView::Detailed
-                    } else {
-                        view
-                    };
-                    Box::new(self.snapshot_frame(*i, child_view))
-                });
-                NodeSnapshot {
-                    node,
-                    status,
-                    started_at_ms: state.started_at_ms,
-                    duration_ms,
-                    usage: state.usage.value.clone(),
-                    active_detail,
-                    source: state.source.clone(),
-                    subgraph,
-                }
+                snapshot
             })
             .collect();
-        if view == GraphView::Steps && !frame.runtime {
-            self.attach_hidden_agent_calls(index, &mut nodes);
-        }
         GraphSnapshot {
             schema: "lazyhand.graph/1",
             workflow: graph.workflow.clone(),
@@ -470,6 +463,62 @@ impl GraphProjector {
             nodes,
             edges: graph.edges.clone(),
             usage: frame.usage.value.clone(),
+        }
+    }
+    fn snapshot_node(&self, index: usize, view: GraphView, mut node: GraphNode) -> NodeSnapshot {
+        let frame = &self.frames[index];
+        let state = &frame.states[&node.id];
+        if let Some(prompt) = &state.prompt {
+            let (key, prefix) = if node.kind == NodeKind::Agent {
+                ("prompt_id", "agent.run")
+            } else {
+                ("prompt", "judge")
+            };
+            if !node.meta.contains_key(key) {
+                node.label = format!("{prefix} {prompt}");
+                node.meta.insert(key.into(), Value::String(prompt.clone()));
+            }
+        }
+        let mut status = state.status;
+        let mut duration_ms = state.duration_ms;
+        let mut active_detail = None;
+        if status == NodeStatus::Running {
+            for id in &self.order {
+                let span = &self.active[id];
+                let matches =
+                    |s: &Span| s.frame == Some(index) && s.node.as_ref() == Some(&node.id);
+                if matches(span) {
+                    duration_ms = duration_ms.saturating_add(self.now.saturating_sub(span.started));
+                    if span.kind == EventKind::AgentStart {
+                        active_detail.clone_from(&span.detail);
+                    }
+                } else if !ancestors(&self.active, span.parent.as_deref()).any(matches) {
+                    continue;
+                } else if span.detail.is_some() {
+                    active_detail.clone_from(&span.detail);
+                }
+                if let Some(waiting) = span.waiting {
+                    status = waiting;
+                }
+            }
+        }
+        let subgraph = frame.children.get(&node.id).map(|i| {
+            let child_view = if self.frames[*i].runtime {
+                GraphView::Detailed
+            } else {
+                view
+            };
+            Box::new(self.snapshot_frame(*i, child_view))
+        });
+        NodeSnapshot {
+            node,
+            status,
+            started_at_ms: state.started_at_ms,
+            duration_ms,
+            usage: state.usage.value.clone(),
+            active_detail,
+            source: state.source.clone(),
+            subgraph,
         }
     }
 }
@@ -514,12 +563,18 @@ impl Frame {
         let matches = |node: &GraphNode| {
             let meta = |key: &str| node.meta.get(key).and_then(Value::as_str);
             let equal = |key: &str, value: &Value| meta(key).is_none_or(|v| value == v);
-            if let Some(parent) = parent
-                && (parent.kind == Agent
-                    || (parent.kind == Step
-                        && !(parent.line_start..=parent.line_end).contains(&node.line_start)))
-            {
-                return false;
+            if let Some(parent) = parent {
+                if parent.kind == Agent {
+                    return false;
+                }
+                if parent.kind == Step
+                    && !meta("step_owner").map_or_else(
+                        || (parent.line_start..=parent.line_end).contains(&node.line_start),
+                        |owner| owner == parent.id,
+                    )
+                {
+                    return false;
+                }
             }
             match event.event {
                 RunStarted => node.kind == Entry,
@@ -541,10 +596,20 @@ impl Frame {
                         && equal("server", &data["server"])
                 }
                 CheckRecorded => node.kind == Check && equal("check", &data["name"]),
+                InteractionRequested
+                    if data["action"]
+                        .as_str()
+                        .is_some_and(|s| s.starts_with("drafts.")) =>
+                {
+                    node.kind == Capability && meta("action") == data["action"].as_str()
+                }
                 InteractionRequested if data["kind"] == "user_input" => {
                     node.kind == Capability
                         && meta("action") == Some("input.ask")
                         && equal("prompt", &data["prompt"])
+                }
+                InteractionRequested if data["kind"] == "plan_review" => {
+                    node.kind == Capability && meta("action") == Some("input.plan")
                 }
                 ApprovalRequested | InteractionRequested => {
                     node.kind == Permission

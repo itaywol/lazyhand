@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use lazyhand_format::{McpAllow, mcp_permits};
@@ -197,6 +197,7 @@ pub(crate) async fn mcp_call(
             "`{server}.{tool}` is outside this agent allow"
         )));
     }
+    ensure_restricted_mcp_allowed(cx, server)?;
     let mut opened = cx
         .open_capability(
             mcp_action("call", server, tool),
@@ -234,6 +235,7 @@ pub(crate) async fn mcp_list(cx: &CapabilityCx, server: &str) -> Result<JsonValu
             "mcp server `{server}` is not in the manifest allowlist"
         )));
     }
+    ensure_restricted_mcp_allowed(cx, server)?;
     let mut opened = cx
         .open_capability(
             mcp_action("list", server, ""),
@@ -267,6 +269,18 @@ pub(crate) async fn mcp_search(
     query: &str,
     scope: Option<&McpScope>,
 ) -> Result<JsonValue, McpFail> {
+    for server in cx.effective.mcp.keys() {
+        if scope.is_some_and(|scope| {
+            !scope.entries.iter().any(|entry| match entry {
+                McpSelector::All => true,
+                McpSelector::Server(name) => name == server,
+                McpSelector::Tool { server: name, .. } => name == server,
+            })
+        }) {
+            continue;
+        }
+        ensure_restricted_mcp_allowed(cx, server)?;
+    }
     if scope.is_some() {
         let action = mcp_action("search", "", "");
         if let Some(reason) = cx.policy.explicit_denial(&action) {
@@ -321,6 +335,37 @@ pub(crate) fn load_hub(
     McpHub::load(root, secrets)
 }
 
+pub(super) fn authoring_inventory(cx: &CapabilityCx) -> JsonValue {
+    let servers: BTreeSet<_> = cx.mcp.configured_servers().collect();
+    let declared_servers: BTreeSet<_> = cx.effective.mcp.keys().map(String::as_str).collect();
+    let mut inventory = serde_json::Map::new();
+    for &server in servers.union(&declared_servers) {
+        let configured = servers.contains(server);
+        let allow = cx.effective.mcp.get(server);
+        let transport_allowed =
+            crate::process::isolation::ensure_mcp_server_allowed(&cx.mcp, server).is_ok();
+        let tools: BTreeSet<_> = match allow {
+            Some(McpAllow::Tools(names)) if configured && transport_allowed => names
+                .iter()
+                .filter(|tool| {
+                    !tool.is_empty() && !tool.contains('*') && call_covered(cx, server, tool)
+                })
+                .collect(),
+            _ => BTreeSet::new(),
+        };
+        inventory.insert(
+            server.to_string(),
+            json!({
+                "configured": configured,
+                "declared": allow.is_some(),
+                "transport_allowed": transport_allowed,
+                "tools": tools,
+            }),
+        );
+    }
+    JsonValue::Object(inventory)
+}
+
 fn ensure_declared(cx: &CapabilityCx, server: &str, tool: &str) -> Result<(), McpFail> {
     if mcp_permits(&cx.effective.mcp, server, tool) {
         Ok(())
@@ -329,6 +374,13 @@ fn ensure_declared(cx: &CapabilityCx, server: &str, tool: &str) -> Result<(), Mc
             "mcp tool `{server}.{tool}` is not in the manifest allowlist"
         )))
     }
+}
+
+fn ensure_restricted_mcp_allowed(cx: &CapabilityCx, server: &str) -> Result<(), McpFail> {
+    if cx.mode != RunMode::Normal || !crate::process::isolation::is_restricted(cx) {
+        return Ok(());
+    }
+    crate::process::isolation::ensure_mcp_server_allowed(&cx.mcp, server).map_err(McpFail::Message)
 }
 
 async fn invoke_call(
@@ -370,6 +422,7 @@ async fn invoke_call(
             "no mcp mock for `{server}.{tool}`"
         )));
     }
+    ensure_restricted_mcp_allowed(cx, server)?;
     match cx
         .mcp
         .call_tool(server, tool, args, cx.trace.redactor(), &cx.cancel)
@@ -575,6 +628,7 @@ async fn fetch_tools(cx: &CapabilityCx, server: &str) -> Result<Vec<McpToolInfo>
     if cx.mode == RunMode::DryRun {
         return Ok(Vec::new());
     }
+    ensure_restricted_mcp_allowed(cx, server)?;
     cx.mcp
         .list_tools(server, cx.trace.redactor(), &cx.cancel)
         .await

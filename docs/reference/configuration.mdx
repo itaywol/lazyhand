@@ -19,17 +19,35 @@ User config is `$LAZYHAND_CONFIG_DIR/lazyhand.toml`, or the platform config dire
 | `promote_to` | Destination directory for `lazyhand workflow promote` |
 | `default` | Workflow name used from the project folder when no workflow is named |
 
+### `[workspaces.<alias>]`
+
+Declares named local workflow workspaces in user `lazyhand.toml`:
+
+```toml
+[workspaces.team]
+path = "~/src/team-workflows"
+```
+
+| Key | Meaning |
+| --- | --- |
+| `path` | Workspace root directory, absolute or relative to the config file |
+
+`project` (nearest discovered `lazyhand.toml`) and `personal` (user data directory, or `LAZYHAND_DATA_DIR`) are reserved aliases. `lazyhand workspace add` / `remove` persist state-registered aliases in `workspaces.toml` under the Lazyhand state directory. Remembered personal approvals (`personal-approvals.json`) and private per-project external run history also live under the Lazyhand state directory.
+
 ### `[defaults]`
 
 | Key | Meaning |
 | --- | --- |
-| `provider` | Default provider alias for `lazyhand new`. Built-in aliases are `openai`, `openrouter`, `ollama`, `openai-compat`, and `grok`; any other alias must be defined under `[providers.<alias>]` |
+| `provider` | Default provider alias for `lazyhand new`. Built-in aliases are `openai`, `openrouter`, `ollama`, `openai-compat`, `grok`, `grok_build`, and `bedrock`; any other alias must be defined under `[providers.<alias>]` |
+| `evolve` | User-config-only qualified workflow reference (`<workspace>/<name>`, e.g. `team/author`) selecting the authoring workflow for `lazyhand evolve` and TUI `create or evolve workflow`. Must name a promoted workflow in `personal` or a user-registered workspace alias (`project` is rejected; invalid values or malformed packages fail). Defaults to installed `personal/evolve` |
 
 ### `[providers.<alias>]`
 
-Required key: `kind` (`mock`, `systemone`, `ollama`, `openai_compat`, `grok_cli`). Optional keys: `model`, `base_url`, `api_key.secret`, `reasoning_effort`, `max_context_tokens`, `max_output_tokens`, `command`, `bin`.
+Required key: `kind` (`mock`, `systemone`, `ollama`, `openai_compat`, `grok_cli`, `grok_build`, `bedrock`). Depending on the backend, supported keys include: `model`, `base_url`, `api_key.secret`, `reasoning_effort`, `max_context_tokens`, `max_output_tokens`, `command`, `bin`.
 
 `api_key.secret` is a secret name, not the key.
+
+`grok_build` and `bedrock` require an explicit `model` in **user config only**. They reject `api_key`, `command`/`bin` and `base_url`. Workspace settings cannot replace these definitions. `grok_build` uses an isolated Linux Grok Build login. `bedrock` requires `region`, accepts an optional AWS `profile`, and can assume a `role_arn` with `session_tags` (a table of up to 50 non-secret string pairs, requiring `role_arn`). See [provider examples](/concepts/providers-and-secrets).
 
 ### `[approvals]`
 
@@ -104,7 +122,7 @@ Callers can only narrow agent budgets.
 
 Each grant requires `action`. Optional fields: `id`, `when`, `duration` (`once` or `ongoing`, default `ongoing`), `max_uses`.
 
-`when` keys: `program`, `dir`, `path_within`, `host`, `provider`, `secret`, `custom_name`, `target`, `prompt`, `server`, `tool`. Relative `path_within` and `dir` values resolve from the workspace root. Prefix a path with `workflow://` to keep it inside the workflow directory.
+`when` keys: `program`, `dir`, `path_within`, `host`, `provider`, `secret`, `custom_name`, `target`, `prompt`, `server`, `tool`. Relative `path_within` and `dir` values resolve from the execution target (the workflow workspace root for in-workspace runs, or the selected project directory for external / `--dir` runs). Prefix a path with `workflow://` to keep it inside the workflow source directory.
 
 ### Approvals
 

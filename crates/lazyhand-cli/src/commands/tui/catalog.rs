@@ -46,17 +46,32 @@ pub(super) struct Catalog {
     pub standalone_trace: Option<PathBuf>,
     pub items: Vec<Item>,
     pub index: usize,
+    pub unavailable: bool,
     #[cfg(feature = "remote")]
     pub remote: Option<remote::Daemon>,
 }
 
 impl Catalog {
     pub fn discover(start: &Path) -> Result<Self> {
+        Self::discover_local(start, false)
+    }
+
+    pub fn registered(root: &Path) -> Result<Self> {
+        Self::discover_local(root, true)
+    }
+
+    fn discover_local(start: &Path, registered: bool) -> Result<Self> {
         let start = start
             .canonicalize()
             .with_context(|| format!("cannot open {}", start.display()))?;
         ensure!(start.is_dir(), "{} is not a directory", start.display());
-        let workspace = Workspace::discover(&start);
+        let workspace = if registered && !is_workflow_dir(&start) {
+            Some(Workspace::at(
+                Utf8Path::from_path(&start).context("non-UTF-8 workspace path")?,
+            ))
+        } else {
+            Workspace::discover(&start).filter(|ws| !registered || ws.root.as_std_path() == start)
+        };
         let mut items = Vec::new();
         let root = if let Some(ws) = &workspace {
             items.extend(
@@ -84,7 +99,7 @@ impl Catalog {
             let mut item = Item {
                 name: start.display().to_string(),
                 dir: start.clone(),
-                draft: false,
+                draft: lazyhand_format::path_is_drafts(&start),
                 remote: None,
             };
             if let Ok(pkg) = item.load() {
@@ -107,14 +122,30 @@ impl Catalog {
         })
     }
 
+    pub fn unavailable(alias: String, root: PathBuf) -> Self {
+        Self {
+            alias,
+            root,
+            unavailable: true,
+            ..Self::default()
+        }
+    }
+
     pub fn selected(&self) -> Result<&Item> {
+        if self.unavailable {
+            anyhow::bail!(
+                "Workspace `{}` is unavailable at {}",
+                self.alias,
+                self.root.display()
+            );
+        }
         self.items.get(self.index).context(
-            "No workflow loaded · create one with lazyhand new <name>, or open a workspace",
+            "No workflow loaded · create or evolve a workflow with Ctrl+P, or open a workspace",
         )
     }
 
     pub fn shows_sidebar(&self) -> bool {
-        self.workspace.is_some() || self.is_remote() || self.items.is_empty()
+        self.workspace.is_some() || self.is_remote() || self.items.is_empty() || self.unavailable
     }
 
     pub fn is_remote(&self) -> bool {
@@ -122,6 +153,21 @@ impl Catalog {
         return self.remote.is_some();
         #[cfg(not(feature = "remote"))]
         false
+    }
+
+    pub(super) fn is_folder(&self) -> bool {
+        !self.is_remote() && self.workspace.is_none() && self.items.is_empty() && !self.unavailable
+    }
+
+    pub(super) fn location(&self) -> String {
+        #[cfg(feature = "remote")]
+        if let Some(remote) = &self.remote {
+            return remote.origin.clone();
+        }
+        if self.root.as_os_str().is_empty() {
+            return String::new();
+        }
+        super::project::display_path(&self.root)
     }
 
     pub fn offline(&self) -> Option<&'static str> {
@@ -148,6 +194,22 @@ impl Catalog {
         *self = catalog;
         Ok(())
     }
+
+    pub fn contains_dir(&self, dir: &Path) -> bool {
+        let Ok(dir) = dir.canonicalize() else {
+            return self.items.iter().any(|item| item.dir == dir);
+        };
+        self.items.iter().any(|item| {
+            item.dir
+                .canonicalize()
+                .ok()
+                .is_some_and(|item_dir| item_dir == dir)
+        }) || self
+            .root
+            .canonicalize()
+            .ok()
+            .is_some_and(|root| dir == root || dir.starts_with(&root))
+    }
 }
 
 #[cfg(test)]
@@ -166,7 +228,7 @@ mod tests {
             Err(err) => err.to_string(),
         };
         assert!(missing.contains("No workflow loaded"), "{missing}");
-        assert!(missing.contains("lazyhand new <name>"), "{missing}");
+        assert!(missing.contains("create or evolve"), "{missing}");
         let absent = root.join("missing-path");
         let err = match Catalog::discover(&absent) {
             Ok(_) => panic!("expected missing path"),

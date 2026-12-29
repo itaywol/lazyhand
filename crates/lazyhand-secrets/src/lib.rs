@@ -13,7 +13,9 @@ pub use onepassword::{
     DEFAULT_OP_BIN, DEFAULT_OP_CACHE_TTL, DEFAULT_OP_FIELD, DEFAULT_OP_TIMEOUT,
     OnePasswordDiagnostic, OnePasswordProviderConfig, diagnose_onepassword,
 };
-pub use paths::{CONFIG_DIR_ENV, credentials_path, user_config_dir, user_config_path};
+pub use paths::{
+    CONFIG_DIR_ENV, STATE_DIR_ENV, credentials_path, state_dir, user_config_dir, user_config_path,
+};
 pub use provider::{
     ChainSecretProvider, EnvSecretProvider, MapSecretProvider, SecretChainPlan, SecretProvider,
 };

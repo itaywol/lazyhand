@@ -30,6 +30,13 @@
         }
       }
     },
+    "workspaces": {
+      "type": "object",
+      "description": "Named local workflow workspaces keyed by alias.",
+      "additionalProperties": {
+        "$ref": "#/$defs/workspaceRef"
+      }
+    },
     "approvals": {
       "type": "object",
       "additionalProperties": false,
@@ -88,6 +95,11 @@
           "type": "string",
           "minLength": 1,
           "description": "Default provider alias."
+        },
+        "evolve": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Qualified user workflow reference (<workspace>/<name>) used as the Evolve authoring workflow."
         }
       }
     },
@@ -229,10 +241,61 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["kind"],
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "enum": ["bedrock", "grok_build"] } } },
+          "then": {
+            "required": ["model"],
+            "properties": { "api_key": false, "base_url": false, "command": false, "bin": false }
+          }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "bedrock" } } },
+          "then": { "required": ["region"] },
+          "else": { "properties": { "region": false, "profile": false, "role_arn": false, "session_tags": false } }
+        },
+        {
+          "if": { "required": ["session_tags"] },
+          "then": { "required": ["role_arn"] }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "grok_build" } } },
+          "then": {
+            "properties": {
+              "model": { "pattern": "^grok-[a-zA-Z0-9.-]+$" },
+              "reasoning_effort": { "enum": ["none", "minimal", "low", "medium", "high", "xhigh", "max"] }
+            }
+          }
+        }
+      ],
       "properties": {
         "kind": {
           "type": "string",
-          "enum": ["mock", "systemone", "ollama", "openai_compat", "grok_cli"]
+          "enum": ["mock", "systemone", "ollama", "openai_compat", "grok_cli", "grok_build", "bedrock"]
+        },
+        "region": {
+          "type": "string",
+          "maxLength": 63,
+          "pattern": "^[a-z]{2,4}(-[a-z]+){1,2}-[1-9][0-9]?$",
+          "description": "Bedrock Runtime region, e.g. us-east-1. User config only."
+        },
+        "profile": {
+          "type": "string",
+          "minLength": 1,
+          "description": "AWS profile for Bedrock. Omit to use the default AWS credential chain."
+        },
+        "role_arn": {
+          "type": "string",
+          "pattern": "^arn:aws(-us-gov)?:iam::[0-9]{12}:role/[a-zA-Z0-9_+=,.@-]+(/[a-zA-Z0-9_+=,.@-]+)*$",
+          "maxLength": 2048,
+          "description": "Optional IAM role for Bedrock inference via regional STS AssumeRole."
+        },
+        "session_tags": {
+          "type": "object",
+          "maxProperties": 50,
+          "propertyNames": { "minLength": 1, "maxLength": 128, "pattern": "^(?![aA][wW][sS]:)" },
+          "additionalProperties": { "type": "string", "maxLength": 256 },
+          "description": "Non-secret AWS STS session tags for role_arn, e.g. map-migrated. User config only."
         },
         "model": {
           "type": "string",
@@ -257,7 +320,7 @@
         "reasoning_effort": {
           "type": "string",
           "minLength": 1,
-          "description": "Forwarded to OpenAI-compatible models that accept it."
+          "description": "Reasoning effort for supported OpenAI-compatible, Bedrock and Grok Build models."
         },
         "max_context_tokens": {
           "type": "integer",
@@ -370,6 +433,18 @@
           }
         }
       ]
+    },
+    "workspaceRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path"],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Workspace root directory, absolute or relative to this config file."
+        }
+      }
     }
   }
 }

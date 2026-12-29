@@ -1,0 +1,101 @@
+---
+title: Use on a project
+description: Author, review, promote, and run portable workflows against any local repository.
+---
+
+You can run Lazyhand from any repository, even one without a `lazyhand.toml`. Opening `lazyhand` does not scaffold files into the checkout.
+
+## Author or evolve a workflow
+
+Start collaborative authoring from the CLI or the TUI command palette (**Ctrl-P** -> `create or evolve workflow`):
+
+```bash
+lazyhand evolve "review staged changes and run unit tests" \
+  --dir . \
+  --provider openai \
+  --role developer=openai \
+  --role reviewer=openrouter
+```
+
+Pass `--from <path|alias/name|alias/_drafts/name>` to revise an existing workflow without changing the live version, or to resume an unfinished draft (for example `--from personal/_drafts/my-workflow`).
+
+- Authoring runs the installed disk-based workflow `personal/evolve` (`personal/workflows/evolve`), installed by `lazyhand init` or on first use after confirmation. User edits are preserved, and there is no ephemeral fallback.
+- To point authoring at a custom promoted workflow, set `[defaults].evolve = "team/author"` in user `lazyhand.toml` using `personal` or a user-registered workspace alias (`project` cannot override it). Malformed author packages or invalid `[defaults].evolve` entries fail.
+- `--provider` selects the authoring model alias.
+- `--role <prompt>=<alias>` (repeatable) binds individual prompts to configured provider aliases.
+- After you accept the plan in `input.plan`, Lazyhand asks where to save (`personal`, `project`, an available registered workspace alias, or `cancel`) and confirms before any generation writes.
+- `drafts.write`, `drafts.check`, and `drafts.test` then write and validate directly in `<destination>/_drafts/<name>/` (requiring at least one registered test case and no host secrets), and Lazyhand validates manifest and `--role` provider bindings against that destination.
+- Unfinished drafts stay in `_drafts/<name>/` so you can edit them directly and resume with `--from <alias>/_drafts/<name>` or the TUI **Existing workflow** dropdown. Lazyhand refuses to implicitly overwrite an existing draft.
+- Custom authors take a `task` input, return `draft_created`, and must call `input.plan`. During authoring, the host denies direct `fs.write`, `shell.run`, and `workflow.run`.
+- Saving a draft does not promote it and does not run it.
+
+### Scope the work before drafting
+
+Set **Run in** in the authoring form (or `--dir` in the CLI) to the checkout you want to investigate. For example: “Start from an idea or a Linear ticket. Check whether we need the change, find the relevant repositories in our organization, confirm scope with me, then implement and test. No builds or publishing.” Name the organization or ticket if you want a scoped lookup.
+
+The current template offers an approach, an alternative and a focused question. Correct its assumptions before it writes the plan. It can recommend integrations even if none are installed.
+
+- **Directory map:** If offered, confirm to share names from the project root and selected code, test and CI directories with the planning provider. The template reads no file contents for this map and skips it when the target is the author's own workspace.
+- **MCP:** No servers are enabled by the template. To enable a lookup, configure a trusted HTTP server for the author, list the exact tool in its manifest `mcp` table, and allow or prompt for `mcp.call` on that server and tool. The editable `DISCOVERY_SCOPE` table further narrows eligible lookups to selected GitHub and Linear reads. No wildcard expansion. Inspect the exact server, tool and arguments before confirming a call. A tool name is not a guarantee of read-only behavior; use read-only credentials. Results may go to the planning provider and private trace.
+
+After sending [plan feedback](/guides/plan-review), **revise** uses the comments, **explore** reopens the scope discussion, **pause** saves the conversation without drafting, and **cancel** ends the review. After three revisions there is no default choice. To continue, select the author, press **h**, select the paused run and choose **Continue planning…**. Or run `lazyhand evolve --continue-plan <RUN_ID> --dir .` with the same author, project and `--from` source. Review the provider and role bindings again. The new run uses the prior task, discussion, plan and comments, not prior discovery authorizations, plan acceptance or a destination.
+
+Existing authors are not overwritten. If yours predates these prompts, compare it with a fresh `lazyhand new` workspace and merge the updated `workflow.lua`, `planning_paused` output, prompts and tests into your editable author. Keep your own provider settings, limits, grants and workflow name.
+
+To diagnose an Evolve failure after closing the TUI, run `lazyhand trace last` in the project where you ran Evolve (the `--dir` target, if supplied). Or select the author workflow, press **h**, and open the authoring run. Traces live in private state, even when the target is the author's own workspace. Replay shows what happened without reusing approvals or writing drafts.
+
+## Review and promote
+
+Inspect the file, grant, and effective-config diff, then promote explicitly:
+
+```bash
+lazyhand workflow diff personal/my-workflow
+lazyhand workflow promote personal/my-workflow
+```
+
+In the TUI, press **d** to review a draft and **a** to promote after confirmation. Promotion checks and tests the files in `_drafts/`, verifies they still match the reviewed content, and replaces the live workflow transactionally. Promotion does not execute the workflow.
+
+## Run against a repository
+
+Workflow source files (`manifest.yaml`, `workflow.lua`, `prompts/`, `workflow://`) stay anchored to the source package. Relative paths (`./`, `fs.*`, folder grants, and default `shell.run` `cwd`) resolve against the execution target. Lua cannot change either root.
+
+```bash
+lazyhand run personal/my-workflow --dir /path/to/repo --role reviewer=openrouter
+```
+
+- **Interactive TUI:** select any workflow from `project`, `personal`, or a registered workspace, review or edit the **Run in** directory and access/model preview, then run.
+- **Headless / CI:** running a workflow from outside its own workspace requires an explicit `--dir <PROJECT>` target.
+- **REPL:** `lazyhand repl <workflow> --dir /path/to/repo` targets that checkout in dry-run mode.
+
+## Manage workspaces and personal approvals
+
+Register additional local workspaces so their workflows appear in `lazyhand workflow list --all` and the TUI:
+
+```bash
+lazyhand workspace add team ~/src/team-workflows
+lazyhand workspace list
+lazyhand workflow list --all
+```
+
+Running a workflow against an external or explicit `--dir` target starts a **restricted** run:
+
+- Interactive runs ask for project consent (`cancel`, `once`, or `remember`).
+- Remembered host consent and capability grants (`p` in the TUI) are scoped to the workflow source, revision, target directory, and effective configuration. CI and daemon runs ignore personal approvals.
+- List or revoke remembered approvals at any time:
+
+```bash
+lazyhand approvals list
+lazyhand approvals revoke <id>
+```
+
+External run traces are stored privately in the Lazyhand state directory per project so `lazyhand trace last`, `lazyhand graph --from-trace last`, and TUI history (`h`) stay target-aware without writing into the repository.
+
+## Isolation and current limits
+
+Restricted runs enforce an immutable host ceiling that cannot be widened by `--approve allow`, scripts, or personal approvals:
+
+- Strict mode cannot be disabled.
+- Writes are blocked to `.git`, Lazyhand host state/config, `lazyhand.toml`, live workflow sources, and `_drafts/`.
+- Restricted `shell.run` requires Linux `bwrap` (bubblewrap) on `PATH`. On other platforms or when `bwrap` is unavailable, restricted shell commands are refused rather than run uncontained.
+- Restricted runs refuse `grok_cli` and stdio MCP servers. Use isolated `grok_build` on Linux with Bubblewrap, or an API provider such as `bedrock`, and use HTTP MCP servers. See [provider setup](/concepts/providers-and-secrets).
+- Remote daemon runs (`--remote`) do not support local `--dir`, `--role`, or `--resume`. Hosted project targeting and built-in Git workflow installation are not included.

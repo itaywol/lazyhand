@@ -281,10 +281,18 @@ Write one file under
 Allowed paths:
 .IR manifest.yaml ,
 .IR workflow.lua ,
-.IR workflow.lua ,
 .IR prompts/*.md ,
 and
 .IR tests/*.lua .
+During authoring
+.RB ( "lazyhand evolve" ),
+drafts write directly to the destination workspace confirmed after
+.B input.plan
+acceptance without implicit overwrites, and the host denies
+.BR fs.write ,
+.BR shell.run ,
+and
+.BR workflow.run .
 Grant:
 .BR drafts.write .
 .TP
@@ -306,7 +314,8 @@ Grant:
 .BI drafts.test( name )
 Run
 .I _drafts/<name>/tests/*.test.lua
-in sandboxed test mode.
+in sandboxed test mode without host secrets.
+Requires at least one registered test case.
 Returns
 .IR ok ,
 .IR passed ,
@@ -344,7 +353,32 @@ Grant:
 .BR introspect.workspace .
 .TP
 .B introspect.policy()
-Effective grants, approval rules and channel, limits, providers, and MCP allowlist.
+Effective grants, approval rules and channel, limits, providers, MCP allowlist,
+plus execution context fields
+.IR run_dir ,
+.IR authoring ,
+.IR existing_workflow ,
+.IR provider_inventory ,
+and
+.IR roles .
+During explicit restricted authoring, also includes offline
+.I mcp_inventory
+(keyed by server alias over the union of configured and manifest-declared servers,
+with
+.IR configured ,
+.IR declared ,
+.IR transport_allowed ,
+and exact manifest-named eligible
+.I tools
+that configured HTTP transport and policy would allow or ask via
+.BR mcp.call ;
+no wildcards, no network, tool listing, logins, secret resolution, or lockfile access;
+never exposes commands, URLs, env, credentials, lock data, or secret names;
+eligibility only, not proof a tool is online or read-only, and does not change grants)
+and optional
+.I planning_notes
+.RI ( "{ original, vision, content, feedback_log, discussion }" ,
+user-selected prior plan notes only, never approvals).
 No secret values.
 Grant:
 .B introspect
@@ -355,9 +389,10 @@ or
 .TP
 .BI fs.read( path )
 Read a file.
-Relative paths resolve from the workspace root.
+Relative paths resolve from the execution target
+.RI ( run_dir ).
 .B workflow://
-is workflow-local.
+is anchored to the workflow source package.
 A directory path fails and points to
 .BR fs.list .
 Grant:
@@ -386,6 +421,14 @@ Grant:
 .TP
 .BI shell.run( opts )
 Run a program.
+Default
+.I cwd
+is the execution target.
+Restricted runs require Linux
+.B bwrap
+(bubblewrap) on
+.B PATH
+and refuse uncontained execution.
 .I opts
 requires
 .IR program .
@@ -500,6 +543,7 @@ Returns
 and optional
 .IR feedback .
 Local edit and save stay in the UI.
+During authoring, accepting a plan prompts for the destination workspace and confirms before any draft writes.
 .TP
 .BI input.ask( opts )
 Ask for input.
@@ -580,6 +624,7 @@ failed checks default to
 Record an output message.
 Does not write to the terminal.
 .SS mcp
+Restricted runs allow HTTP MCP servers and refuse stdio MCP servers.
 .TP
 .BI mcp.call( server ,\  tool ,\  args )
 Call an allowlisted MCP tool.

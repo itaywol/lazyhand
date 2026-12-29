@@ -22,7 +22,11 @@ lazyhand run <name>
 
 This workflow sets acceptance criteria before writing files. After static checks and mocked tests pass, a separate model call reviews the generated code, prompts and tests against the original contract and two examples. A failed review feeds the same bounded repair loop. Inspect `draft.acceptance` in the trace for the verdict and evidence.
 
-Planning and review use the configured model without tools. They do not run the generated workflow live or promote it. Check actual responses on representative inputs before relying on a draft.
+Explicit authoring (`lazyhand evolve`) skips routing. The `scope` prompt suggests an approach, an alternative, relevant integrations and one important question. The workflow can ask to share a directory map (names only) or confirm up to two specific MCP reads before `brainstorm` proposes the plan. The `DISCOVERY_SCOPE` table in `workflow.lua` narrows server/tool pairs and names the required scope argument. No MCP tools are enabled by default. A lookup needs a configured HTTP server, an exact manifest tool, `mcp.call` permission and separate confirmation of the arguments. Use trusted read-only servers.
+
+In the TUI, press `c` to comment on a plan line, `Ctrl-S` to keep the comment and `r` to send comments together. After feedback, choose **revise**, **explore**, **pause** or **cancel**. Continue a paused plan from the author's run history (`h`) or `lazyhand evolve --continue-plan <RUN_ID>` with the original project and `--from` source. This starts fresh with the proposal and feedback, not earlier approvals.
+
+Accepting `input.plan` prompts for the destination workspace and confirms before any generation writes. Drafting writes the manifest and Lua, prompt batches, and tests directly into `_drafts/<name>/`, and reviews the complete file set, including any seed from an existing workflow. Role bindings apply to the generated workflow, not the authoring calls. Unfinished drafts stay on disk so you can edit or resume them (`--from <alias>/_drafts/<name>`). Promotion is separate. Check actual responses on representative inputs before relying on a draft.
 
 ## Workspace layout
 

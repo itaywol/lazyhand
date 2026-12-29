@@ -17,6 +17,7 @@ mod secrets_config;
 mod share;
 mod spec;
 mod workspace;
+mod workspaces;
 pub mod yaml;
 
 pub use daemon_config::{
@@ -86,6 +87,11 @@ pub use workspace::{
     WorkspaceMember, blocks_promoted_source, format_grant, is_logical_workflow_name,
     is_workflow_dir, is_workflow_source_rel, mentions_drafts, path_is_drafts, resolve_draft_file,
     validate_workflow_name,
+};
+pub use workspaces::{
+    DATA_DIR_ENV, PERSONAL_ALIAS, PROJECT_ALIAS, ResolvedWorkflow, WORKSPACES_STATE_FILE,
+    WorkspaceEntry, WorkspaceSet, WorkspaceSource, personal_workspace_dir,
+    validate_workspace_alias,
 };
 
 #[cfg(test)]

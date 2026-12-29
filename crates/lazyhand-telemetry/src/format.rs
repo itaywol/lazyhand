@@ -200,6 +200,18 @@ pub fn format_trace_tree(spans: &[SpanRecord]) -> String {
     if let Some(roots) = children.get(&None) {
         for (idx, root) in roots.iter().enumerate() {
             render_node(root, "", idx + 1 == roots.len(), &children, &mut out);
+            if root.name == "lazyhand.run"
+                && root.status == SpanStatus::Error
+                && let Some(error) = root.attributes.get("error").and_then(Value::as_str)
+            {
+                out.push_str("Error: ");
+                out.extend(
+                    error
+                        .chars()
+                        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t')),
+                );
+                out.push('\n');
+            }
         }
     }
     out
@@ -254,6 +266,10 @@ fn summarize_span(span: &SpanRecord) -> String {
     match span.name.as_str() {
         "lazyhand.run" => {
             push_kv(&mut parts, attrs, "workflow.name", "workflow");
+            if attrs.get("run.authoring").and_then(Value::as_bool) == Some(true) {
+                push_kv(&mut parts, attrs, "run.id", "id");
+                push_kv(&mut parts, attrs, "run.dir", "project");
+            }
             push_kv(&mut parts, attrs, "run.mode", "mode");
             push_kv(&mut parts, attrs, "strict_mode", "strict");
         }
@@ -272,7 +288,7 @@ fn summarize_span(span: &SpanRecord) -> String {
             push_kv(&mut parts, attrs, "verdict", "verdict");
             push_kv(&mut parts, attrs, "exit_code", "exit");
         }
-        "lazyhand.judge" => {
+        "lazyhand.agent" | "lazyhand.judge" => {
             push_kv(&mut parts, attrs, "prompt.name", "prompt");
             push_kv(&mut parts, attrs, "provider.alias", "provider");
             push_kv(&mut parts, attrs, "model", "model");

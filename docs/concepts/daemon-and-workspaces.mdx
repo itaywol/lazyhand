@@ -3,7 +3,22 @@ title: Daemon and workspaces
 description: Local and remote daemons, bearer auth, workflow roots, and TUI workspaces.
 ---
 
-`lazyhand daemon` serves workflows over HTTP and server-sent events. The TUI can open local directories and remote daemons in one session.
+`lazyhand daemon` serves workflows over HTTP and server-sent events. Locally, Lazyhand also discovers and combines multiple workflow workspaces so you can run reusable workflows against any local project checkout.
+
+## Local workspace catalog
+
+`WorkspaceSet` combines four local sources in order (deduplicated by canonical path):
+
+1. `project` — the nearest `lazyhand.toml` discovered by walking up from the launch directory
+2. `personal` — your personal workspace in the user data directory (override with `LAZYHAND_DATA_DIR`), initialized when `lazyhand init` installs `workflows/evolve`, when you confirm first-use install in `lazyhand evolve` / TUI, or when you first save a draft there
+3. `[workspaces.<alias>]` entries in user `lazyhand.toml`
+4. State-registered aliases managed with `lazyhand workspace add <alias> <path>`, `lazyhand workspace list`, and `lazyhand workspace remove <alias>` (or TUI `add workspace` / `remove workspace`)
+
+Use `lazyhand workflow list --all` to list workflows across every available local workspace, and qualify drafts with `<alias>/<name>` or `<alias>/_drafts/<name>` for `workflow diff` and `workflow promote`.
+
+Discovery is not trust: only user config and the selected workflow's source workspace supply providers, secret resolution, MCP servers, and approval settings. A target project checkout does not reconfigure a running workflow.
+
+Remote daemon runs (`lazyhand run --remote`) preserve existing snapshot execution and do not support local `--dir`, `--role`, or `--resume`. Hosted project targeting and built-in Git workflow installation are not included.
 
 ## Start a daemon
 

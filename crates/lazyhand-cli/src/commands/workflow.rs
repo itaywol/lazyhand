@@ -1,3 +1,5 @@
+mod promote;
+
 use std::collections::HashSet;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -8,11 +10,11 @@ use anyhow::{Context, Result, bail};
 use camino::Utf8Path;
 use clap::{Args, Subcommand, ValueEnum};
 use lazyhand_format::{
-    GrantDiff, NodeKind, WorkflowPackage, Workspace, build_graph, format_grant,
-    is_logical_workflow_name,
+    EffectiveConfig, GrantDiff, NodeKind, WorkflowPackage, Workspace, WorkspaceSet, build_graph,
+    format_grant, is_logical_workflow_name,
 };
 use lazyhand_runtime::run_lua_tests;
-use lazyhand_secrets::EnvSecretProvider;
+use lazyhand_secrets::MapSecretProvider;
 use serde_json::json;
 
 use crate::commands::check::{print_check_summary, run_check_once};
@@ -45,21 +47,24 @@ enum WorkflowCommand {
         /// Output format (`text` or `json`).
         #[arg(long, value_enum, default_value_t = ListFormat::Text)]
         format: ListFormat,
-        /// Workspace root. Defaults to walking up from the current directory to `lazyhand.toml`.
+        /// Workspace root or catalog alias. Defaults to walking up from the current directory to `lazyhand.toml`.
         #[arg(long)]
-        workspace: Option<PathBuf>,
+        workspace: Option<String>,
+        /// List workflows from every available catalog workspace.
+        #[arg(long)]
+        all: bool,
     },
     /// Print the unified file diff and permissions diff for a draft.
     Diff {
-        /// Draft name under `_drafts/`.
+        /// Draft name, or `alias/name` / `alias/_drafts/name`.
         name: String,
-        /// Workspace root. Defaults to walking up from the current directory to `lazyhand.toml`.
+        /// Workspace root or catalog alias. Defaults to walking up from the current directory to `lazyhand.toml`.
         #[arg(long)]
-        workspace: Option<PathBuf>,
+        workspace: Option<String>,
     },
     /// Check, test, show the file and permissions diff, and promote a draft into the workspace.
     Promote {
-        /// Draft name under `_drafts/`.
+        /// Draft name, or `alias/name` / `alias/_drafts/name`.
         name: String,
         /// Skip the confirmation prompt.
         #[arg(long)]
@@ -67,9 +72,9 @@ enum WorkflowCommand {
         /// Skip the file and permissions review.
         #[arg(long)]
         no_diff: bool,
-        /// Workspace root. Defaults to walking up from the current directory to `lazyhand.toml`.
+        /// Workspace root or catalog alias. Defaults to walking up from the current directory to `lazyhand.toml`.
         #[arg(long)]
-        workspace: Option<PathBuf>,
+        workspace: Option<String>,
     },
 }
 
@@ -88,9 +93,13 @@ pub(crate) async fn execute(args: WorkflowArgs) -> Result<ExitCode> {
                 Ok(ExitCode::FAILURE)
             }
         }
-        WorkflowCommand::List { format, workspace } => list_members(format, workspace),
+        WorkflowCommand::List {
+            format,
+            workspace,
+            all,
+        } => list_members(format, workspace, all),
         WorkflowCommand::Diff { name, workspace } => {
-            let workspace = open_workspace(workspace)?;
+            let (workspace, name) = resolve_draft_target(&name, workspace.as_deref())?;
             print!("{}", drafts::review_named(&workspace, &name)?.text);
             Ok(ExitCode::SUCCESS)
         }
@@ -100,15 +109,18 @@ pub(crate) async fn execute(args: WorkflowArgs) -> Result<ExitCode> {
             no_diff,
             workspace,
         } => {
-            let workspace = open_workspace(workspace)?;
+            let (workspace, name) = resolve_draft_target(&name, workspace.as_deref())?;
             promote(&workspace, &name, Promotion::Cli { yes, no_diff }).await?;
             Ok(ExitCode::SUCCESS)
         }
     }
 }
 
-fn list_members(format: ListFormat, explicit: Option<PathBuf>) -> Result<ExitCode> {
-    let workspace = open_workspace(explicit)?;
+fn list_members(format: ListFormat, explicit: Option<String>, all: bool) -> Result<ExitCode> {
+    if all {
+        return list_all(format);
+    }
+    let workspace = open_workspace(explicit.as_deref())?;
     let members = workspace.members().map_err(anyhow::Error::msg)?;
     match format {
         ListFormat::Text => {
@@ -133,6 +145,43 @@ fn list_members(format: ListFormat, explicit: Option<PathBuf>) -> Result<ExitCod
     Ok(ExitCode::SUCCESS)
 }
 
+fn list_all(format: ListFormat) -> Result<ExitCode> {
+    let cwd = std::env::current_dir()?;
+    let set = WorkspaceSet::load(&cwd).map_err(anyhow::Error::msg)?;
+    let mut rows = Vec::new();
+    for entry in &set.entries {
+        if !entry.available {
+            continue;
+        }
+        for member in entry.members().map_err(anyhow::Error::msg)? {
+            rows.push((entry.alias.clone(), member.name, member.rel_path));
+        }
+    }
+    match format {
+        ListFormat::Text => {
+            let alias_width = rows.iter().map(|row| row.0.len()).max().unwrap_or(0);
+            let name_width = rows.iter().map(|row| row.1.len()).max().unwrap_or(0);
+            for (alias, name, path) in &rows {
+                println!(
+                    "{:<alias_width$}  {:<name_width$}  {path}",
+                    alias,
+                    name,
+                    alias_width = alias_width,
+                    name_width = name_width
+                );
+            }
+        }
+        ListFormat::Json => {
+            let entries: Vec<_> = rows
+                .iter()
+                .map(|(alias, name, path)| json!({ "alias": alias, "name": name, "path": path }))
+                .collect();
+            println!("{}", serde_json::to_string_pretty(&entries)?);
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 pub(super) fn draft_name<'a>(workspace: &Workspace, dir: &'a Path) -> Result<&'a str> {
     let name = dir
         .file_name()
@@ -146,6 +195,7 @@ pub(super) fn draft_name<'a>(workspace: &Workspace, dir: &'a Path) -> Result<&'a
     {
         bail!("expected a draft directory directly under `_drafts/`");
     }
+    workspace.inspect_draft(name).map_err(anyhow::Error::msg)?;
     Ok(name)
 }
 
@@ -174,42 +224,66 @@ pub(super) enum Promotion {
     Confirmed,
 }
 
-pub(super) async fn promote(workspace: &Workspace, name: &str, mode: Promotion) -> Result<PathBuf> {
+pub(super) async fn validate_set(
+    workspace: &Workspace,
+    name: &str,
+    session: Option<&lazyhand_runtime::AuthoringSession>,
+) -> Result<Vec<Draft>> {
     let ready = promotion_set(workspace, name)?;
+    if let Some(session) = session
+        && let Some(other) = ready.iter().find(|draft| !session.owns(&draft.name))
+    {
+        bail!(
+            "draft `{}` already exists and was not selected for this revision",
+            other.name
+        );
+    }
+    for item in &ready {
+        check_draft(item, false).await?;
+    }
+    Ok(ready)
+}
+
+pub(super) async fn promote(workspace: &Workspace, name: &str, mode: Promotion) -> Result<PathBuf> {
     let report = matches!(mode, Promotion::Cli { .. });
+    let ready = promotion_set(workspace, name)?;
+    let reviewed = drafts::review_named(workspace, name)?;
     for item in &ready {
         check_draft(item, report).await?;
     }
+    if drafts::review_named(workspace, name)? != reviewed {
+        bail!("draft changed during validation; review again before promoting");
+    }
     if let Promotion::Cli { yes, no_diff } = mode {
         if !no_diff {
-            print!("{}", drafts::review_named(workspace, name)?.text);
+            print!("{}", reviewed.text);
         }
         confirm_set(&ready, yes)?;
     }
-    for item in &ready {
-        if item.dest.exists() {
-            std::fs::remove_dir_all(&item.dest)
-                .with_context(|| format!("failed to replace `{}`", item.dest_rel))?;
-        }
-        if let Some(parent) = item.dest.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::rename(&item.draft, &item.dest).with_context(|| {
-            format!(
-                "failed to move `_drafts/{}` to `{}`",
-                item.name, item.dest_rel
-            )
-        })?;
-        let added = workspace
-            .append_member_to_toml(&item.dest_rel)
-            .map_err(anyhow::Error::msg)?;
-        if report {
-            if added {
-                println!("added `{}` to lazyhand.toml", item.dest_rel);
-            }
-            println!("promoted `_drafts/{}` -> `{}`", item.name, item.dest_rel);
-        }
+    if drafts::review_named(workspace, name)? != reviewed {
+        bail!("draft changed after review; review again before promoting");
     }
+    let txn_dir = tempfile::Builder::new()
+        .prefix(".lazyhand-promote-")
+        .tempdir_in(workspace.root.as_std_path())
+        .context("failed to create promotion transaction directory")?;
+    let staged_root = txn_dir.path().join("staged");
+    let mut staged_dirs = Vec::with_capacity(ready.len());
+    for (idx, item) in ready.iter().enumerate() {
+        let staged = staged_root.join(idx.to_string());
+        promote::stage_replacement(workspace, item, &staged)?;
+        staged_dirs.push(staged);
+    }
+    if drafts::review_snapshot(&ready, &staged_dirs)? != reviewed
+        || drafts::review_named(workspace, name)? != reviewed
+    {
+        bail!("draft changed before replacement; review again before promoting");
+    }
+    let rels: Vec<&str> = ready.iter().map(|item| item.dest_rel.as_str()).collect();
+    let toml_plan = workspace
+        .plan_append_members_to_toml(&rels)
+        .map_err(anyhow::Error::msg)?;
+    promote::commit_promotion_txn(workspace, txn_dir, &ready, &staged_dirs, toml_plan, report)?;
     Ok(ready.last().context("empty promotion set")?.dest.clone())
 }
 
@@ -233,7 +307,12 @@ fn walk_drafts(
         return Ok(());
     }
     let draft = workspace.draft_dir(name);
-    if !draft.is_dir() {
+    let draft_meta = draft.symlink_metadata();
+    if draft_meta
+        .as_ref()
+        .map(|meta| !meta.is_dir())
+        .unwrap_or(true)
+    {
         if workspace
             .find_member(name)
             .map_err(anyhow::Error::msg)?
@@ -261,14 +340,7 @@ fn walk_drafts(
     workspace
         .pattern_matches_rel(&dest_rel)
         .map_err(anyhow::Error::msg)?;
-    for path in dest
-        .ancestors()
-        .take_while(|path| *path != workspace.root.as_std_path())
-    {
-        if path.is_symlink() {
-            bail!("cannot promote through symlink `{}`", path.display());
-        }
-    }
+    promote::validate_dest_path(workspace, &dest)?;
     if let Some(existing) = workspace
         .find_member(&pkg.manifest.name)
         .map_err(anyhow::Error::msg)?
@@ -309,7 +381,12 @@ async fn check_draft(item: &Draft, report: bool) -> Result<()> {
             detail.as_deref().unwrap_or("invalid workflow")
         );
     }
-    let suite = run_lua_tests(&item.pkg, Arc::new(EnvSecretProvider)).await?;
+    let utf8 = Utf8Path::from_path(&item.draft).context("draft path is not UTF-8")?;
+    let pkg = WorkflowPackage::load(utf8)?;
+    let suite = run_lua_tests(&pkg, Arc::new(MapSecretProvider::new())).await?;
+    if suite.cases.is_empty() {
+        bail!("draft `_drafts/{name}` registered 0 tests");
+    }
     if report {
         for case in &suite.cases {
             if case.passed {
@@ -334,17 +411,70 @@ async fn check_draft(item: &Draft, report: bool) -> Result<()> {
     Ok(())
 }
 
-fn open_workspace(explicit: Option<PathBuf>) -> Result<Workspace> {
-    if let Some(path) = explicit {
-        let utf8 = Utf8Path::from_path(&path).context("workspace path is not UTF-8")?;
-        if !utf8.join("lazyhand.toml").is_file() {
-            bail!("`{}` has no lazyhand.toml", path.display());
+fn resolve_draft_target(spec: &str, workspace_flag: Option<&str>) -> Result<(Workspace, String)> {
+    let cwd = std::env::current_dir()?;
+    let set = WorkspaceSet::load(&cwd).map_err(anyhow::Error::msg)?;
+    let trimmed = spec.trim();
+    if let Some((alias, name)) = split_qualified_draft(trimmed) {
+        let workspace = open_workspace_from_set(&set, alias)?;
+        if let Some(flag) = workspace_flag {
+            let flagged = open_workspace_from_set(&set, flag)?;
+            if flagged.root != workspace.root {
+                bail!("`--workspace {flag}` does not match draft target `{trimmed}`");
+            }
         }
-        return Ok(Workspace::at(utf8));
+        return Ok((workspace, name.to_string()));
+    }
+    lazyhand_format::validate_workflow_name(trimmed).map_err(anyhow::Error::msg)?;
+    let workspace = if let Some(flag) = workspace_flag {
+        open_workspace_from_set(&set, flag)?
+    } else {
+        open_workspace(None)?
+    };
+    Ok((workspace, trimmed.to_string()))
+}
+
+fn split_qualified_draft(spec: &str) -> Option<(&str, &str)> {
+    let parts: Vec<&str> = spec.split('/').collect();
+    match parts.as_slice() {
+        [alias, drafts, name]
+            if *drafts == lazyhand_format::DRAFTS_DIR
+                && lazyhand_format::validate_workspace_alias(alias).is_ok()
+                && lazyhand_format::validate_workflow_name(name).is_ok() =>
+        {
+            Some((*alias, *name))
+        }
+        [alias, name]
+            if lazyhand_format::validate_workspace_alias(alias).is_ok()
+                && lazyhand_format::validate_workflow_name(name).is_ok() =>
+        {
+            Some((*alias, *name))
+        }
+        _ => None,
+    }
+}
+
+fn open_workspace(explicit: Option<&str>) -> Result<Workspace> {
+    if let Some(spec) = explicit {
+        let cwd = std::env::current_dir()?;
+        let set = WorkspaceSet::load(&cwd).map_err(anyhow::Error::msg)?;
+        return open_workspace_from_set(&set, spec);
     }
     let cwd = std::env::current_dir()?;
     Workspace::discover(&cwd)
         .context("no workspace found (walk up from the current directory to lazyhand.toml)")
+}
+
+fn open_workspace_from_set(set: &WorkspaceSet, spec: &str) -> Result<Workspace> {
+    if set.entry(spec).is_some() {
+        return set.resolve_workspace(spec).map_err(anyhow::Error::msg);
+    }
+    let path = PathBuf::from(spec);
+    let utf8 = Utf8Path::from_path(&path).context("workspace path is not UTF-8")?;
+    if utf8.join("lazyhand.toml").is_file() {
+        return Ok(Workspace::at(utf8));
+    }
+    bail!("`{spec}` is not a workspace alias or a directory with lazyhand.toml")
 }
 
 impl Draft {
@@ -372,6 +502,108 @@ impl Draft {
             lines.push(format!("  + {}", format_grant(grant)));
         }
         lines.join("\n")
+    }
+
+    pub(super) fn effective_diff(&self) -> String {
+        let previous =
+            Utf8Path::from_path(&self.dest).and_then(|path| WorkflowPackage::load(path).ok());
+        let next = EffectiveConfig::from_manifest(&self.pkg.manifest);
+        let name = &self.name;
+        let mut lines = if previous.is_some() {
+            vec![format!("effective diff for `{name}`:")]
+        } else {
+            vec![format!("effective config for new workflow `{name}`:")]
+        };
+        let prev = previous
+            .as_ref()
+            .map(|pkg| EffectiveConfig::from_manifest(&pkg.manifest));
+        push_effective_change(
+            &mut lines,
+            "strict",
+            prev.as_ref().map(|cfg| cfg.strict.to_string()),
+            next.strict.to_string(),
+        );
+        push_effective_change(
+            &mut lines,
+            "limits.timeout",
+            prev.as_ref().map(|cfg| cfg.limits.timeout.to_string()),
+            next.limits.timeout.to_string(),
+        );
+        push_effective_change(
+            &mut lines,
+            "providers.default",
+            prev.as_ref().map(|cfg| {
+                cfg.providers
+                    .default
+                    .clone()
+                    .unwrap_or_else(|| "(none)".into())
+            }),
+            next.providers
+                .default
+                .clone()
+                .unwrap_or_else(|| "(none)".into()),
+        );
+        push_effective_change(
+            &mut lines,
+            "providers.allow",
+            prev.as_ref().map(|cfg| join_or_none(&cfg.providers.allow)),
+            join_or_none(&next.providers.allow),
+        );
+        push_effective_change(
+            &mut lines,
+            "limits.hosts",
+            prev.as_ref().map(|cfg| join_or_none(&cfg.limits.hosts)),
+            join_or_none(&next.limits.hosts),
+        );
+        for (name, current, old) in [
+            (
+                "limits.folders",
+                json!(next.limits.folders),
+                prev.as_ref().map(|cfg| json!(cfg.limits.folders)),
+            ),
+            (
+                "approvals",
+                json!(next.approvals),
+                prev.as_ref().map(|cfg| json!(cfg.approvals)),
+            ),
+            (
+                "mcp",
+                json!(next.mcp),
+                prev.as_ref().map(|cfg| json!(cfg.mcp)),
+            ),
+        ] {
+            push_effective_change(
+                &mut lines,
+                name,
+                old.map(|v| v.to_string()),
+                current.to_string(),
+            );
+        }
+        if lines.len() == 1 {
+            lines.push("  (unchanged)".into());
+        }
+        lines.join("\n")
+    }
+}
+
+fn join_or_none(values: &[String]) -> String {
+    if values.is_empty() {
+        "(none)".into()
+    } else {
+        values.join(",")
+    }
+}
+
+fn push_effective_change(
+    lines: &mut Vec<String>,
+    field: &str,
+    previous: Option<String>,
+    next: String,
+) {
+    match previous {
+        Some(previous) if previous == next => {}
+        Some(previous) => lines.push(format!("  {field}: {previous} -> {next}")),
+        None => lines.push(format!("  {field}: {next}")),
     }
 }
 
@@ -412,6 +644,15 @@ mod tests {
         )
         .unwrap();
         std::fs::write(dir.join("workflow.lua"), lua).unwrap();
+    }
+
+    fn write_passing_test(dir: &std::path::Path, name: &str) {
+        std::fs::create_dir_all(dir.join("tests")).unwrap();
+        std::fs::write(
+            dir.join("tests").join(format!("{name}.test.lua")),
+            "require('lazyhand.test').test('pass', function() end)\n",
+        )
+        .unwrap();
     }
 
     #[test]
@@ -463,5 +704,293 @@ mod tests {
         let workspace = Workspace::at(Utf8Path::from_path(root).unwrap());
         let err = promotion_set(&workspace, "parent").unwrap_err();
         assert!(err.to_string().contains("missing"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn validate_set_rejects_drafts_with_zero_tests() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("lazyhand.toml"),
+            "[workspace]\nworkflows = [\"workflows/*\"]\n",
+        )
+        .unwrap();
+        write_workflow(
+            &root.join("_drafts").join("demo"),
+            "demo",
+            "function workflow.main() return {} end\n",
+        );
+        let workspace = Workspace::at(Utf8Path::from_path(root).unwrap());
+        let err = validate_set(&workspace, "demo", None).await.unwrap_err();
+        assert!(
+            err.to_string().contains("0 tests") || err.to_string().contains("no `tests"),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_replacement_restores_live_workflow_and_preserves_stale_backup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("lazyhand.toml"),
+            "[workspace]\nworkflows = [\"workflows/*\"]\npromote_to = \"workflows\"\n",
+        )
+        .unwrap();
+        let live = root.join("workflows").join("demo");
+        write_workflow(
+            &live,
+            "demo",
+            "function workflow.main() return { v = 1 } end\n",
+        );
+        let stale_backup = root.join("workflows").join(".demo.promote-backup");
+        std::fs::create_dir_all(&stale_backup).unwrap();
+        std::fs::write(stale_backup.join("keep.txt"), "do not delete\n").unwrap();
+
+        let draft = root.join("_drafts").join("demo");
+        write_workflow(
+            &draft,
+            "demo",
+            "function workflow.main() return { v = 2 } end\n",
+        );
+        write_passing_test(&draft, "demo");
+        let workspace = Workspace::at(Utf8Path::from_path(root).unwrap());
+        let ready = promotion_set(&workspace, "demo").unwrap();
+        let txn_dir = tempfile::Builder::new()
+            .prefix(".lazyhand-promote-")
+            .tempdir_in(root)
+            .unwrap();
+        let missing_staged = vec![txn_dir.path().join("staged/missing")];
+        let err = promote::commit_promotion_txn(
+            &workspace,
+            txn_dir,
+            &ready,
+            &missing_staged,
+            None,
+            false,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("rolled back"), "{err}");
+        assert!(live.join("workflow.lua").is_file());
+        let lua = std::fs::read_to_string(live.join("workflow.lua")).unwrap();
+        assert!(lua.contains("v = 1"), "{lua}");
+        assert!(draft.join("workflow.lua").is_file());
+        assert_eq!(
+            std::fs::read_to_string(stale_backup.join("keep.txt")).unwrap(),
+            "do not delete\n"
+        );
+    }
+
+    #[test]
+    fn multi_workflow_promotion_rolls_back_all_replacements_and_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let original_toml = "[workspace]\nworkflows = []\npromote_to = \"live\"\n";
+        std::fs::write(root.join("lazyhand.toml"), original_toml).unwrap();
+
+        let live_child = root.join("live").join("child");
+        write_workflow(
+            &live_child,
+            "child",
+            "function workflow.main() return { v = 1 } end\n",
+        );
+        let draft_child = root.join("_drafts").join("child");
+        write_workflow(
+            &draft_child,
+            "child",
+            "function workflow.main() return { v = 2 } end\n",
+        );
+        write_passing_test(&draft_child, "child");
+
+        let draft_parent = root.join("_drafts").join("parent");
+        write_workflow(
+            &draft_parent,
+            "parent",
+            "function workflow.main()\n  workflow.run(\"child\", {})\n  return { v = 2 }\nend\n",
+        );
+        write_passing_test(&draft_parent, "parent");
+
+        let workspace = Workspace::at(Utf8Path::from_path(root).unwrap());
+        let ready = promotion_set(&workspace, "parent").unwrap();
+        assert_eq!(ready.len(), 2);
+
+        let txn_dir = tempfile::Builder::new()
+            .prefix(".lazyhand-promote-")
+            .tempdir_in(root)
+            .unwrap();
+        let staged_child = txn_dir.path().join("staged/0");
+        promote::stage_replacement(&workspace, &ready[0], &staged_child).unwrap();
+        let missing_parent = txn_dir.path().join("staged/missing");
+        let rels: Vec<&str> = ready.iter().map(|item| item.dest_rel.as_str()).collect();
+        let toml_plan = workspace.plan_append_members_to_toml(&rels).unwrap();
+
+        let err = promote::commit_promotion_txn(
+            &workspace,
+            txn_dir,
+            &ready,
+            &[staged_child, missing_parent],
+            toml_plan,
+            false,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("rolled back"), "{err}");
+        assert!(
+            std::fs::read_to_string(live_child.join("workflow.lua"))
+                .unwrap()
+                .contains("v = 1")
+        );
+        assert!(draft_child.join("workflow.lua").is_file());
+        assert!(draft_parent.join("workflow.lua").is_file());
+        assert!(!root.join("live").join("parent").exists());
+        assert_eq!(
+            std::fs::read_to_string(root.join("lazyhand.toml")).unwrap(),
+            original_toml
+        );
+    }
+
+    #[tokio::test]
+    async fn promote_refuses_non_workflow_destination() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("lazyhand.toml"),
+            "[workspace]\nworkflows = [\"*\"]\npromote_to = \".\"\n",
+        )
+        .unwrap();
+        let docs = root.join("docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::write(docs.join("README.md"), "user docs\n").unwrap();
+
+        let draft = root.join("_drafts").join("docs");
+        write_workflow(&draft, "docs", "function workflow.main() return {} end\n");
+        write_passing_test(&draft, "docs");
+
+        let workspace = Workspace::at(Utf8Path::from_path(root).unwrap());
+        let err = promote(&workspace, "docs", Promotion::Confirmed)
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("not a workflow directory"),
+            "{err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(docs.join("README.md")).unwrap(),
+            "user docs\n"
+        );
+        assert!(draft.join("workflow.lua").is_file());
+    }
+
+    #[tokio::test]
+    async fn promote_preserves_overlays_and_extra_live_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("lazyhand.toml"),
+            "[workspace]\nworkflows = [\"workflows/*\"]\npromote_to = \"workflows\"\n",
+        )
+        .unwrap();
+        let live = root.join("workflows").join("demo");
+        write_workflow(
+            &live,
+            "demo",
+            "function workflow.main() return { v = 1 } end\n",
+        );
+        std::fs::create_dir_all(live.join("prompts")).unwrap();
+        std::fs::write(
+            live.join("prompts/old.md"),
+            "---\nname: old\nquestions:\n  ok: { type: noul, instructions: Check the result }\n---\nold prompt\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(live.join("tests")).unwrap();
+        std::fs::write(
+            live.join("tests/old.test.lua"),
+            "require('lazyhand.test').test('old', function() end)\n",
+        )
+        .unwrap();
+        let overlay = "v: 1\ncreated_at: \"2026-12-12T19:00:00Z\"\nreason: local\ngrants: []\n";
+        std::fs::create_dir_all(live.join("overrides")).unwrap();
+        std::fs::write(live.join("overrides/01-local.yaml"), overlay).unwrap();
+        std::fs::create_dir_all(live.join("work")).unwrap();
+        std::fs::write(live.join("work/out.txt"), "artifact\n").unwrap();
+        std::fs::write(live.join("notes.txt"), "user note\n").unwrap();
+
+        let draft = root.join("_drafts").join("demo");
+        write_workflow(
+            &draft,
+            "demo",
+            "function workflow.main() return { v = 2 } end\n",
+        );
+        std::fs::create_dir_all(draft.join("prompts")).unwrap();
+        std::fs::write(
+            draft.join("prompts/new.md"),
+            "---\nname: new\nquestions:\n  ok: { type: noul, instructions: Check the result }\n---\nnew prompt\n",
+        )
+        .unwrap();
+        write_passing_test(&draft, "new");
+
+        let workspace = Workspace::at(Utf8Path::from_path(root).unwrap());
+        promote(&workspace, "demo", Promotion::Confirmed)
+            .await
+            .unwrap();
+
+        assert!(
+            std::fs::read_to_string(live.join("workflow.lua"))
+                .unwrap()
+                .contains("v = 2")
+        );
+        assert!(!live.join("prompts/old.md").exists());
+        assert!(live.join("prompts/new.md").is_file());
+        assert!(!live.join("tests/old.test.lua").exists());
+        assert!(live.join("tests/new.test.lua").is_file());
+        assert_eq!(
+            std::fs::read_to_string(live.join("overrides/01-local.yaml")).unwrap(),
+            overlay
+        );
+        assert_eq!(
+            std::fs::read_to_string(live.join("work/out.txt")).unwrap(),
+            "artifact\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(live.join("notes.txt")).unwrap(),
+            "user note\n"
+        );
+        assert!(!draft.exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn promote_rejects_symlink_destinations_and_ancestors() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.join("lazyhand.toml"),
+            "[workspace]\nworkflows = [\"workflows/*\"]\npromote_to = \"workflows\"\n",
+        )
+        .unwrap();
+        symlink(outside.path(), root.join("workflows")).unwrap();
+
+        let draft = root.join("_drafts").join("demo");
+        write_workflow(&draft, "demo", "function workflow.main() return {} end\n");
+        write_passing_test(&draft, "demo");
+
+        let workspace = Workspace::at(Utf8Path::from_path(root).unwrap());
+        let err = promote(&workspace, "demo", Promotion::Confirmed)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("symlink"), "{err}");
+        assert!(draft.join("workflow.lua").is_file());
+    }
+
+    #[test]
+    fn qualified_draft_targets_split_alias_and_name() {
+        assert_eq!(split_qualified_draft("team/wip"), Some(("team", "wip")));
+        assert_eq!(
+            split_qualified_draft("team/_drafts/wip"),
+            Some(("team", "wip"))
+        );
+        assert_eq!(split_qualified_draft("wip"), None);
     }
 }

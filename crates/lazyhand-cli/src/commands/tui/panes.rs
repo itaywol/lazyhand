@@ -2,6 +2,7 @@ mod activity;
 mod document;
 mod graph;
 mod inputs;
+mod overview;
 mod workspace;
 
 use ratatui::{
@@ -14,6 +15,7 @@ pub(super) use activity::Activity;
 pub(super) use document::Document;
 pub(super) use graph::GraphPane;
 pub(super) use inputs::Inputs;
+pub(super) use overview::draw as overview;
 pub(super) use workspace::draw as sidebar;
 
 #[derive(Default)]
@@ -40,6 +42,15 @@ impl Viewport {
 
     pub fn pages(&mut self, delta: i16) {
         self.lines(delta.saturating_mul(self.page));
+    }
+
+    fn reveal(&mut self, range: std::ops::Range<usize>, height: usize) {
+        let first = range.start;
+        let last = range.end.saturating_sub(height);
+        self.top = usize::from(self.top)
+            .clamp(first.min(last), first.max(last))
+            .min(u16::MAX as usize) as u16;
+        self.manual = true;
     }
 
     pub fn draw(

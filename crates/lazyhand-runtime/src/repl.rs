@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::capabilities::subworkflow::install_workflow_run;
 use crate::capabilities::{CapabilityCx, install_fault_guards, register_all_capabilities};
-use crate::engine::{RunMode, Runtime};
+use crate::engine::{ExecutionContext, RunMode, Runtime};
 use crate::error::RuntimeError;
 use crate::strict::{apply_strict_mode, setup_non_strict_package_path};
 use crate::stubs::DryRunStubs;
@@ -62,7 +62,21 @@ impl Runtime {
         provider_override: Option<String>,
         approval_channel: Option<Arc<dyn ApprovalChannel>>,
     ) -> Result<ReplSession, RuntimeError> {
+        self.build_repl_session_with_context(pkg, provider_override, approval_channel, None)
+    }
+
+    /// Build a REPL session bound to an execution target.
+    pub fn build_repl_session_with_context(
+        &self,
+        pkg: &WorkflowPackage,
+        provider_override: Option<String>,
+        approval_channel: Option<Arc<dyn ApprovalChannel>>,
+        execution: Option<Arc<ExecutionContext>>,
+    ) -> Result<ReplSession, RuntimeError> {
         let effective = Arc::new(self.resolve_config(pkg, false)?);
+        if execution.as_ref().is_some_and(|ctx| ctx.restricted) && !effective.strict {
+            return Err(crate::engine::restricted_strict_error());
+        }
         let trace = TraceRecorder::new(Redactor::new());
         trace.add_sink(Arc::new(TtyProgressSink));
         let events = MemoryEventSink::new();
@@ -74,6 +88,7 @@ impl Runtime {
             None,
             None,
             HashMap::new(),
+            execution.as_deref(),
         )
         .with_unresolved_programs(true);
         let mut engine = PolicyEngine::from_effective(
@@ -85,6 +100,14 @@ impl Runtime {
         .map_err(RuntimeError::ApprovalScript)?;
         crate::capabilities::prepare_prompts(&mut engine, trace.clone());
         engine.set_identity(&pkg.manifest.name, ".", pkg.root.as_std_path());
+        if let Some(ctx) = execution.as_ref()
+            && ctx.restricted
+        {
+            engine.restrict_project(&ctx.run_dir, pkg.root.as_std_path(), None, None, None);
+            if ctx.authoring {
+                engine.restrict_authoring(Arc::new(std::sync::OnceLock::new()));
+            }
+        }
         let policy = Arc::new(engine);
 
         let lua = Lua::new();
@@ -119,6 +142,9 @@ impl Runtime {
             companion_channel: None,
             nested_grants: Mutex::new(Vec::new()),
             work_base: None,
+            execution,
+            consent: None,
+            authoring_session: None,
             protected_roots: vec![pkg.root.as_std_path().to_path_buf()],
             workspace,
             events,
@@ -151,5 +177,64 @@ impl Runtime {
             .exec()?;
 
         Ok(ReplSession { lua, trace })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use camino::Utf8Path;
+    use lazyhand_format::WorkflowPackage;
+    use lazyhand_providers::ProviderRegistry;
+    use lazyhand_secrets::MapSecretProvider;
+
+    use super::*;
+    use crate::engine::ExecutionContext;
+
+    fn write_pkg(dir: &std::path::Path, manifest: &str) -> WorkflowPackage {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("manifest.yaml"), manifest).unwrap();
+        std::fs::write(
+            dir.join("workflow.lua"),
+            "function workflow.main() return {} end\n",
+        )
+        .unwrap();
+        WorkflowPackage::load(Utf8Path::from_path(dir).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn restricted_repl_denies_non_strict() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("source");
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let pkg = write_pkg(
+            &source,
+            "schema: lazyhand/1\nname: loose-repl\nversion: 0.1.0\nstrict: false\n",
+        );
+        let ctx = ExecutionContext::resolve(&source, &project, Some(&project), false).unwrap();
+        let rt = Runtime::new(ProviderRegistry::new(), Arc::new(MapSecretProvider::new()));
+        let err = rt
+            .build_repl_session_with_context(&pkg, None, None, Some(Arc::new(ctx)))
+            .err()
+            .expect("restricted REPL must reject non-strict Lua");
+        assert!(
+            err.to_string()
+                .contains("restricted project runs require strict mode"),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_repl_session_still_builds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = write_pkg(
+            tmp.path(),
+            "schema: lazyhand/1\nname: repl-legacy\nversion: 0.1.0\n",
+        );
+        let rt = Runtime::new(ProviderRegistry::new(), Arc::new(MapSecretProvider::new()));
+        let repl = rt.build_repl_session(&pkg, None, None).unwrap();
+        assert_eq!(repl.eval_line("1 + 2").await.unwrap(), Some("3".into()));
     }
 }
