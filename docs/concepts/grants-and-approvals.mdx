@@ -29,10 +29,10 @@ Relative `path_within`, `dir`, and `limits.folders` paths resolve from the execu
 
 Running a workflow from outside its own workspace or passing `--dir <PROJECT>` starts a **restricted** run with an immutable host ceiling:
 
-- **Project consent:** interactive restricted runs prompt for host consent (`cancel`, `once`, or `remember`) with an access summary before execution starts. Headless external runs require an explicit `--dir <PROJECT>`.
+- **Project consent:** before an interactive restricted run, **Project access** identifies the workflow source and the project folder it will act on. Review the listed grants, approval rules, limits, and models. Choose `cancel` (default), `once`, or `remember`. This allows a workflow to start; it does not grant additional capabilities. Headless external runs require an explicit `--dir <PROJECT>`.
 - **Immutable ceiling:** `--approve allow`, scripts, `permissions.request`, child delegation, and personal approvals cannot widen the ceiling or disable strict mode (`--no-strict` is refused).
 - **Protected paths:** writes are blocked to `.git`, Lazyhand host state/config, `lazyhand.toml`, live workflow sources, and `_drafts/`.
-- **Process isolation (fail-closed):** restricted `shell.run` requires Linux `bwrap` (bubblewrap) on `PATH`. On non-Linux systems or without `bwrap`, restricted shell execution is refused. Restricted runs also refuse CLI model providers (such as `grok_cli`) and stdio MCP servers; use API providers and HTTP MCP servers instead.
+- **Process isolation (fail-closed):** restricted `shell.run` requires Linux `bwrap` (bubblewrap) on `PATH`. On non-Linux systems or without `bwrap`, restricted shell execution is refused. Restricted runs refuse the legacy `grok_cli` backend and stdio MCP. The isolated `grok_build` backend uses a separate sandbox with provider network access, no project mount, and Lazyhand-mediated tools. With `limits.limitRuntimeHosts`, `grok_build` is unavailable and Bedrock requires the regional runtime host plus the regional STS host when `role_arn` is set. See [providers and secrets](/concepts/providers-and-secrets).
 
 ## Personal approvals
 

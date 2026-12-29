@@ -361,6 +361,24 @@ plus execution context fields
 .IR provider_inventory ,
 and
 .IR roles .
+During explicit restricted authoring, also includes offline
+.I mcp_inventory
+(keyed by server alias over the union of configured and manifest-declared servers,
+with
+.IR configured ,
+.IR declared ,
+.IR transport_allowed ,
+and exact manifest-named eligible
+.I tools
+that configured HTTP transport and policy would allow or ask via
+.BR mcp.call ;
+no wildcards, no network, tool listing, logins, secret resolution, or lockfile access;
+never exposes commands, URLs, env, credentials, lock data, or secret names;
+eligibility only, not proof a tool is online or read-only, and does not change grants)
+and optional
+.I planning_notes
+.RI ( "{ original, vision, content, feedback_log, discussion }" ,
+user-selected prior plan notes only, never approvals).
 No secret values.
 Grant:
 .B introspect
@@ -606,6 +624,7 @@ failed checks default to
 Record an output message.
 Does not write to the terminal.
 .SS mcp
+Restricted runs allow HTTP MCP servers and refuse stdio MCP servers.
 .TP
 .BI mcp.call( server ,\  tool ,\  args )
 Call an allowlisted MCP tool.

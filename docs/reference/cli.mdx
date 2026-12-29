@@ -12,15 +12,18 @@ Default builds print a grouped command tree. `lazyhand <command> --help` lists f
 | `lazyhand init` | Configure the model provider, API key, and editor hints |
 | `lazyhand new [dir]` | Create a project from a built-in template |
 | `lazyhand evolve <task>` | Collaboratively create or evolve a workflow (interactive terminal required) |
+| `lazyhand evolve --continue-plan <RUN_ID>` | Start a fresh review with a paused plan and feedback from private history |
 | `lazyhand config [--user \| --workspace]` | Edit user or workspace configuration from the shared form spec |
 | `lazyhand setup` | Install editor support, or report what is already set up |
 | `lazyhand completions [shell]` | Print or install shell completions |
 
-`init` flags: `--show`, `--non-interactive`, `--provider`, `--model`, `--base-url`, `--command`, `--key-stdin`. `--provider` accepts `openai`, `openrouter`, `ollama`, `openai-compat`, or `grok`. `--base-url` and `--key-stdin` apply to HTTP and API presets. `--command` applies to `grok`. `init` also installs the editable `personal/evolve` workflow under `personal/workflows/evolve` without overwriting existing user edits.
+`init` flags: `--show`, `--non-interactive`, `--provider`, `--model`, `--base-url`, `--command`, `--key-stdin`, `--region`, `--profile`, `--role-arn`, `--session-tag`. `--provider` accepts `openai`, `openrouter`, `ollama`, `openai-compat`, `grok`, `grok-build` (alias `grok_build`), or `bedrock`. Bedrock alone accepts `--region` (default `us-east-1`), `--profile`, `--role-arn` and repeatable `--session-tag KEY=VALUE` (requires `--role-arn`). See [authentication and billing](/concepts/providers-and-secrets). `--base-url` and `--key-stdin` apply to HTTP and API presets. `--command` applies to `grok`. `init` also installs the editable `personal/evolve` workflow under `personal/workflows/evolve` without overwriting existing user edits.
 
-`new` flags: `--template`, `--provider`, `--force`, `--no-lsp`, `--non-interactive`. Templates: `self-evolving-workflow`, `agent`, `judge`, `router`, `pipeline`, `approval-gate`, `map-reduce`, `diff-watch`, `critic-loop`, `plan-execute-verify`, `best-of-n`, `council`, `guardrail`, `bare`, `daemon`. `--provider` accepts a built-in alias (`openai`, `openrouter`, `ollama`, `openai-compat`, `grok`) or an alias already defined in the user config. Cloud and CLI providers raise the default template budgets; `ollama` keeps the local ceilings. `--no-lsp` skips editor files and omits the `lazyhand.toml` `#:schema` header.
+`new` flags: `--template`, `--provider`, `--force`, `--no-lsp`, `--non-interactive`. Templates: `self-evolving-workflow`, `agent`, `judge`, `router`, `pipeline`, `approval-gate`, `map-reduce`, `diff-watch`, `critic-loop`, `plan-execute-verify`, `best-of-n`, `council`, `guardrail`, `bare`, `daemon`. `--provider` accepts a built-in alias (`openai`, `openrouter`, `ollama`, `openai-compat`, `grok`, `grok_build`, `bedrock`) or an alias already defined in the user config. Cloud and CLI providers raise the default template budgets; `ollama` keeps the local ceilings. `--no-lsp` skips editor files and omits the `lazyhand.toml` `#:schema` header.
 
 `evolve` flags: `--from <path|alias/name|alias/_drafts/name>` (revise an existing workflow or resume an unfinished draft without implicit overwrite), `--dir <PROJECT>` (project target and `project` destination), `--provider <alias>` (authoring model alias), and repeatable `--role <PROMPT=ALIAS>` (per-role model bindings). `evolve` runs the installed `personal/evolve` package (asking to install on first use if absent; never overwriting edits or using an ephemeral fallback) or a custom promoted author configured via `[defaults].evolve` in user config (`personal` or a user-registered alias; no `project` override; malformed packages or bad config fail). After `input.plan` is accepted, `evolve` prompts for a destination (`personal`, `project`, registered workspace alias, or `cancel`) and confirms before any generation writes, then runs `drafts.write`/`check`/`test` directly in `_drafts/<name>/`. Unfinished drafts persist for editing and resumption; custom authors take `task`, return `draft_created`, must use `input.plan`, and cannot call `fs.write`, `shell.run`, or `workflow.run`. Promotion is separate and never executes the workflow automatically.
+
+`--continue-plan` replaces the task argument. Use the same configured author, target (`--dir`) and revision (`--from`) as the prior run. Set `--provider` and `--role` as needed for the new run. Only the original task, vision, discussion, prior plan and feedback are imported; redacted or incomplete notes cannot be continued. No steps or approvals are replayed. Authors supporting this contract declare `planning_paused` as a boolean output, return it as `true` with `result` containing `status = "paused"`, `decision = "deny"`, `original`, `vision`, `discussion`, `content` and `feedback_log`, and read `introspect.policy().planning_notes` on continuation. See [project authoring](/guides/use-on-a-project).
 
 `setup` subcommands: `status`, `editors`, `lsp`. `editors` flags: `--print`, `--workspace`, `--uninstall`, `--dry-run`, `--non-interactive`, `--force`, `--dir`.
 
@@ -67,7 +70,11 @@ Default builds print a grouped command tree. `lazyhand <command> --help` lists f
 
 `graph` flags: `--format json|mermaid`, `--view steps|detailed`, `--expand`, `--from-trace`, `--output`.
 
+Static graphs follow direct calls to resolvable local Lua helpers without executing them. `--expand` additionally includes resolvable child workflows. `--from-trace` uses the recorded authoring mode to select the applicable branch and adds steps observed only at runtime. Use `--view steps` for the main stages or `--view detailed` to inspect individual calls.
+
 `trace` flags: `--summary`. Target is `last`, a run id, or a JSONL path. Looks up project-scoped private history in the Lazyhand state directory first, then falls back to `.lazyhand/last-trace.jsonl` and `runs/<id>.jsonl`.
+
+`lazyhand trace last` includes the recorded failure message. Evolve stores authoring results, including errors and cancellations during execution, in private history for the target project. Declining project access before execution does not replace the previous trace. Authoring does not support `--resume` from a step. Use **Retry authoring…** in TUI history to review the recorded inputs and start fresh, or `lazyhand evolve --from <alias>/_drafts/<name> "<task>"` to continue a draft.
 
 `workflow` subcommands: `check`, `list` (alias `ls`), `diff`, `promote`. `list` accepts `--format text|json`, `--workspace <path|alias>`, and `--all` (every available catalog workspace). `diff` and `promote` accept a draft name or qualified `<alias>/<name>` / `<alias>/_drafts/<name>` plus `--workspace <path|alias>`. `promote` also accepts `--yes` and `--no-diff`.
 
@@ -102,7 +109,7 @@ lazyhand approvals revoke <id>
 
 | Command | Purpose |
 | --- | --- |
-| `lazyhand providers doctor` | Check configured model providers, including OpenRouter key auth, `grok_cli` install plus login, and shared configuration hints |
+| `lazyhand providers doctor` | Check configured model providers, including OpenRouter key auth, `grok_cli` install plus login, sandboxed Grok Build login, Bedrock source credentials (not role assumption or inference), and shared configuration hints |
 | `lazyhand mcp lock [dir]` | Connect to workflow MCP servers and write `mcp.lock.json` |
 
 ## Hidden helper

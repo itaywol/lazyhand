@@ -3,7 +3,7 @@ title: Plan review
 description: Review a workflow plan before drafting, then accept, edit, or deny it.
 ---
 
-Drafting a workflow from a one-line task often invents an input contract the user never asked for. `input.plan` pauses the run, shows the proposed plan, and returns only the decision plus the final markdown.
+`input.plan` pauses the run so you can read a proposal, request changes or accept the final Markdown.
 
 ```lua
 local review = input.plan {
@@ -14,8 +14,18 @@ local review = input.plan {
 }
 ```
 
-The Lua result is `{ decision = "accept"|"deny", content, feedback? }`. Local **edit** and **save** stay in the TUI or CLI and never appear in that table.
+The Lua result is `{ decision = "accept"|"deny", content, feedback? }`. `content` includes any edits when you respond. Saving a copy and keeping a comment locally do not send a decision.
 
-In the TUI, **a** accepts, **e** opens `$EDITOR`, **s** saves a local copy using `path_hint`, and **d** opens a feedback field so letter shortcuts stay disabled until **Enter** or **Esc**. The CLI plan prompt offers the same **a** / **e** / **s** / **d** choices. A deny with feedback can send the evolver back to brainstorming.
+## TUI reader
 
-The default `self-evolving-workflow` template (and installed `personal/evolve` author) brainstorms with `introspect.spec`, the workspace inventory, and `input.ask`, then submits `input.plan` before writing Lua, manifests, or tests. During `lazyhand evolve`, accepting `input.plan` prompts for the destination workspace and confirms before any generation writes into `_drafts/<name>/`.
+In the TUI, `input.plan` opens expanded across the terminal by default, with a **Sections** outline sidebar on wide terminals when the plan has multiple Markdown headings. Press **z** to dock or expand the reader alongside the graph and Activity panes.
+
+- **Navigate:** **↑/↓** moves by line (stepping through wrapped lines), **PgUp/PgDn** scrolls by page, **Home** / **End** jumps to the start or end, and **Tab** / **Shift-Tab** moves between Markdown sections.
+- **Comment on lines:** Press **c** to add or edit a multiline comment on the focused line (**Enter** inserts a newline, **Ctrl-S** / **Ctrl-Enter** / **Alt-Enter** keeps it locally, **Esc** cancels). Press **n** to jump to the next comment and **x** to remove the comment on the focused line. Letter shortcuts stay disabled while editing a comment or feedback.
+- **Comment safety and semantics:** Comments stay local to the TUI session until sent. While unsent comments exist, **a** (accept) and **e** (external editor) are disabled so you cannot accidentally accept an unrevised plan or shift line anchors underneath comments, and **Esc** asks to confirm discarding them (**y** discards and denies; **Esc** keeps reviewing). Removing all comments restores **a** and **e**.
+- **Send comments or feedback:** Press **r** to send kept comments, or **d** to add an overall note (**Enter** sends both together; **Esc** returns to reading). Sending comments submits a batched `decision = "deny"` with `feedback` (quoting each commented line number, source line, and comment) and the original plan `content`. Comments are not automatic acceptance—the workflow decides how to interpret the feedback (for example, revising the plan or returning to brainstorming).
+- **Accept, edit, deny, or save:** When no comments exist, **a** accepts, **e** opens `$VISUAL` or `$EDITOR` to edit the plan locally, **d** requests changes with overall feedback, and **Esc** denies without feedback. **s** saves a local copy of the plan markdown using `path_hint` (or `plans/plan.md`) without sending a decision; it saves only the plan text, not local comments.
+
+The CLI plan prompt offers **a** (accept), **e** (edit), **s** (save), and **d** (deny with optional reason).
+
+The current Evolve template asks how to use submitted feedback. **Revise** requests a new proposal; **explore** discusses scope and discovery again. **Pause** keeps the plan and feedback in private history for [continuation](/guides/use-on-a-project), while **cancel** ends the review. Accepting a plan during `lazyhand evolve` opens the destination picker and a separate confirmation before any generation writes into `_drafts/<name>/`.

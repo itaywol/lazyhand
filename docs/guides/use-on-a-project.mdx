@@ -29,6 +29,21 @@ Pass `--from <path|alias/name|alias/_drafts/name>` to revise an existing workflo
 - Custom authors take a `task` input, return `draft_created`, and must call `input.plan`. During authoring, the host denies direct `fs.write`, `shell.run`, and `workflow.run`.
 - Saving a draft does not promote it and does not run it.
 
+### Scope the work before drafting
+
+Set **Run in** in the authoring form (or `--dir` in the CLI) to the checkout you want to investigate. For example: “Start from an idea or a Linear ticket. Check whether we need the change, find the relevant repositories in our organization, confirm scope with me, then implement and test. No builds or publishing.” Name the organization or ticket if you want a scoped lookup.
+
+The current template offers an approach, an alternative and a focused question. Correct its assumptions before it writes the plan. It can recommend integrations even if none are installed.
+
+- **Directory map:** If offered, confirm to share names from the project root and selected code, test and CI directories with the planning provider. The template reads no file contents for this map and skips it when the target is the author's own workspace.
+- **MCP:** No servers are enabled by the template. To enable a lookup, configure a trusted HTTP server for the author, list the exact tool in its manifest `mcp` table, and allow or prompt for `mcp.call` on that server and tool. The editable `DISCOVERY_SCOPE` table further narrows eligible lookups to selected GitHub and Linear reads. No wildcard expansion. Inspect the exact server, tool and arguments before confirming a call. A tool name is not a guarantee of read-only behavior; use read-only credentials. Results may go to the planning provider and private trace.
+
+After sending [plan feedback](/guides/plan-review), **revise** uses the comments, **explore** reopens the scope discussion, **pause** saves the conversation without drafting, and **cancel** ends the review. After three revisions there is no default choice. To continue, select the author, press **h**, select the paused run and choose **Continue planning…**. Or run `lazyhand evolve --continue-plan <RUN_ID> --dir .` with the same author, project and `--from` source. Review the provider and role bindings again. The new run uses the prior task, discussion, plan and comments, not prior discovery authorizations, plan acceptance or a destination.
+
+Existing authors are not overwritten. If yours predates these prompts, compare it with a fresh `lazyhand new` workspace and merge the updated `workflow.lua`, `planning_paused` output, prompts and tests into your editable author. Keep your own provider settings, limits, grants and workflow name.
+
+To diagnose an Evolve failure after closing the TUI, run `lazyhand trace last` in the project where you ran Evolve (the `--dir` target, if supplied). Or select the author workflow, press **h**, and open the authoring run. Traces live in private state, even when the target is the author's own workspace. Replay shows what happened without reusing approvals or writing drafts.
+
 ## Review and promote
 
 Inspect the file, grant, and effective-config diff, then promote explicitly:
@@ -82,5 +97,5 @@ Restricted runs enforce an immutable host ceiling that cannot be widened by `--a
 - Strict mode cannot be disabled.
 - Writes are blocked to `.git`, Lazyhand host state/config, `lazyhand.toml`, live workflow sources, and `_drafts/`.
 - Restricted `shell.run` requires Linux `bwrap` (bubblewrap) on `PATH`. On other platforms or when `bwrap` is unavailable, restricted shell commands are refused rather than run uncontained.
-- Restricted runs refuse CLI model providers (such as `grok_cli`) and stdio MCP servers because subprocess isolation is not supported for those launchers. Use API providers and HTTP MCP servers instead.
+- Restricted runs refuse `grok_cli` and stdio MCP servers. Use isolated `grok_build` on Linux with Bubblewrap, or an API provider such as `bedrock`, and use HTTP MCP servers. See [provider setup](/concepts/providers-and-secrets).
 - Remote daemon runs (`--remote`) do not support local `--dir`, `--role`, or `--resume`. Hosted project targeting and built-in Git workflow installation are not included.
