@@ -25,6 +25,7 @@ pub struct OpenAiCompatProvider {
     client: reqwest::Client,
     limits: TokenLimits,
     reasoning_effort: Option<String>,
+    bedrock: Option<crate::bedrock::BedrockAuth>,
 }
 
 impl OpenAiCompatProvider {
@@ -44,7 +45,28 @@ impl OpenAiCompatProvider {
             client: reqwest::Client::new(),
             limits: TokenLimits::default(),
             reasoning_effort: None,
+            bedrock: None,
         }
+    }
+
+    pub(crate) fn with_bedrock(mut self, auth: crate::bedrock::BedrockAuth) -> Self {
+        self.api_key_secret = None;
+        self.client = crate::bedrock::http_client();
+        self.bedrock = Some(auth);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_bedrock_transport(
+        mut self,
+        credentials: aws_credential_types::Credentials,
+        transport_base_url: impl Into<String>,
+    ) -> Self {
+        self.client = crate::bedrock::test_http_client();
+        if let Some(bedrock) = &mut self.bedrock {
+            bedrock.set_test_transport(credentials, transport_base_url.into());
+        }
+        self
     }
 
     pub fn with_token_limits(mut self, limits: TokenLimits) -> Self {
@@ -72,6 +94,11 @@ impl OpenAiCompatProvider {
     ) -> Result<Value, ProviderError> {
         if let Some(effort) = &self.reasoning_effort {
             body["reasoning_effort"] = json!(effort);
+        }
+        if let Some(bedrock) = &self.bedrock {
+            return bedrock
+                .post_json(&self.client, &self.id, &self.endpoint(), &body, cx)
+                .await;
         }
         let api_key = self
             .api_key_secret
@@ -129,6 +156,10 @@ impl DecisionProvider for OpenAiCompatProvider {
 
     fn base_url(&self) -> Option<&str> {
         Some(&self.base_url)
+    }
+
+    fn session_host(&self) -> Option<&str> {
+        self.bedrock.as_ref()?.sts_host()
     }
 
     fn as_agent(&self) -> Option<&dyn AgentBackend> {

@@ -389,6 +389,10 @@ impl DecisionProvider for RecordingProvider {
         self.inner.base_url()
     }
 
+    fn session_host(&self) -> Option<&str> {
+        self.inner.session_host()
+    }
+
     fn as_agent(&self) -> Option<&dyn AgentBackend> {
         self.inner.as_agent()
     }

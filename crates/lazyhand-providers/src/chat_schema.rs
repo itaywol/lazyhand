@@ -29,7 +29,15 @@ pub(crate) async fn post_json(
         http_req = http_req.bearer_auth(secret.expose());
     }
 
-    let send_fut = http_req.json(body).send();
+    send_json_request(provider_id, http_req.json(body), cx).await
+}
+
+pub(crate) async fn send_json_request(
+    provider_id: &str,
+    request: reqwest::RequestBuilder,
+    cx: &CallContext,
+) -> Result<Value, ProviderError> {
+    let send_fut = request.send();
     let resp = tokio::select! {
         _ = cx.cancel.cancelled() => {
             return Err(ProviderError::Cancelled { provider: provider_id.to_string() });
@@ -41,10 +49,16 @@ pub(crate) async fn post_json(
     };
 
     let status = resp.status();
-    let text = resp.text().await.map_err(|e| ProviderError::Http {
-        provider: provider_id.to_string(),
-        message: cx.redactor.redact(&e.to_string()),
-    })?;
+    let text_fut = resp.text();
+    let text = tokio::select! {
+        _ = cx.cancel.cancelled() => {
+            return Err(ProviderError::Cancelled { provider: provider_id.to_string() });
+        }
+        res = text_fut => res.map_err(|e| ProviderError::Http {
+            provider: provider_id.to_string(),
+            message: cx.redactor.redact(&e.to_string()),
+        })?,
+    };
     if !status.is_success() {
         return Err(ProviderError::ApiStatus {
             provider: provider_id.to_string(),
@@ -55,7 +69,9 @@ pub(crate) async fn post_json(
 
     serde_json::from_str(&text).map_err(|e| ProviderError::InvalidOutput {
         provider: provider_id.to_string(),
-        message: format!("response was not valid JSON: {e}"),
+        message: cx
+            .redactor
+            .redact(&format!("response was not valid JSON: {e}")),
     })
 }
 

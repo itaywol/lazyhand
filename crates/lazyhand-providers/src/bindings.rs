@@ -9,7 +9,7 @@ use lazyhand_format::{
 use lazyhand_secrets::MapSecretProvider;
 use serde_json::{Map, Value, json};
 
-use crate::config::{DEFAULT_OLLAMA_URL, ProviderDef, UserConfig, resolve_ollama_env_url};
+use crate::config::{ProviderDef, UserConfig};
 use crate::presets::valid_alias;
 use crate::registry::ProviderRegistry;
 use crate::types::DecisionProvider;
@@ -51,6 +51,9 @@ pub fn provider_inventory(source: &Path) -> Result<Value, String> {
 
         let mut entry = Map::new();
         entry.insert("kind".into(), json!(def.kind.as_str()));
+        if let Some(reason) = def.availability_issue(true) {
+            entry.insert("restricted_unavailable".into(), json!(reason));
+        }
         if let Some(model) = effective_model(def, provider.as_ref()) {
             entry.insert("model".into(), json!(model));
         }
@@ -245,18 +248,7 @@ fn load_destination_config(destination: &Path) -> Result<UserConfig, String> {
         .is_file()
         .then_some(destination);
     let loaded = load_effective_config(workspace_root)?;
-    let mut cfg: UserConfig = loaded
-        .raw
-        .try_into()
-        .map_err(|e| format!("invalid merged provider config: {e}"))?;
-    if let Some(existing) = cfg.providers.get_mut("ollama") {
-        if let Some(env_url) = resolve_ollama_env_url() {
-            existing.base_url = Some(env_url);
-        } else if existing.base_url.is_none() {
-            existing.base_url = Some(DEFAULT_OLLAMA_URL.into());
-        }
-    }
-    Ok(cfg)
+    UserConfig::from_effective(loaded.raw)
 }
 
 fn validate_role_entry(prompt: &str, alias: &str, raw: &str) -> Result<(), String> {

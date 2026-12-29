@@ -385,6 +385,27 @@ pub(crate) struct CapabilityCx {
 }
 
 impl CapabilityCx {
+    fn check_model_host(
+        &self,
+        provider: &dyn lazyhand_providers::DecisionProvider,
+    ) -> Result<(), String> {
+        let limits = self.policy.enforcer();
+        if !limits.limit_runtime_hosts() || !provider.capabilities().uses_network {
+            return Ok(());
+        }
+        let alias = provider.id();
+        let host = provider.base_url().and_then(lazyhand_providers::extract_host_from_url)
+            .ok_or_else(|| format!("provider `{alias}` has no fixed endpoint enforceable by limits.limitRuntimeHosts"))?;
+        for host in std::iter::once(host.as_str()).chain(provider.session_host()) {
+            limits.check_host(host).map_err(|err| {
+                format!(
+                    "provider `{alias}` host `{host}` refused by limits.limitRuntimeHosts: {err}"
+                )
+            })?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn project_dir(&self) -> &std::path::Path {
         if let Some(base) = &self.work_base {
             base

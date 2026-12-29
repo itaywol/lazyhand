@@ -135,6 +135,15 @@ pub trait AgentBackend: Send + Sync {
         req: AgentCompletion,
         cx: &CallContext,
     ) -> Result<AgentTurn, ProviderError>;
+
+    async fn complete_with_progress(
+        &self,
+        req: AgentCompletion,
+        cx: &CallContext,
+        _progress: &(dyn Fn(usize) + Send + Sync),
+    ) -> Result<AgentTurn, ProviderError> {
+        self.complete(req, cx).await
+    }
 }
 
 /// Validate `raw` against a JSON schema. Code fences are stripped first.

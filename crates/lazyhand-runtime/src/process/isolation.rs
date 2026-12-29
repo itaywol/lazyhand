@@ -72,7 +72,7 @@ pub(crate) fn restricted_run_dir(cx: &CapabilityCx) -> &Path {
 
 pub(crate) fn restricted_cli_provider_error(alias: &str, command: &str, surface: &str) -> String {
     format!(
-        "restricted runs do not support CLI model provider `{alias}` (`{command}`) for {surface} because CLI backend subprocess isolation is unsupported; configure an API provider (e.g. openai, anthropic, ollama) or run without restricted mode"
+        "restricted runs do not support CLI model provider `{alias}`\nLazyhand cannot isolate `{command}` for {surface} using the legacy CLI backend. Choose an allowed isolated or API provider."
     )
 }
 

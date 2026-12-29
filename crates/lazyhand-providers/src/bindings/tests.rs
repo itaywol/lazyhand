@@ -108,6 +108,80 @@ fn build_pkg(root: &Path, manifest: Value, lua: &str, prompts: &[(&str, bool)]) 
 }
 
 #[test]
+fn host_authenticated_providers_are_bound_to_the_user_config() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let user = root.join("user-config");
+    let workspace = root.join("project");
+    std::fs::create_dir(&user).unwrap();
+    std::fs::create_dir(&workspace).unwrap();
+    let local = workspace.join("lazyhand.toml");
+    let providers = r#"
+[providers.build]
+kind = "grok_build"
+model = "grok-4.7"
+[providers.cloud]
+kind = "bedrock"
+region = "us-east-1"
+profile = "private-org"
+model = "us.xai.grok-4.7"
+role_arn = "arn:aws:iam::123456789012:role/Bedrock"
+session_tags = { map-migrated = "mig123456789" }
+"#;
+    with_isolated_user_config(root, || {
+        std::fs::write(&local, providers).unwrap();
+        assert!(
+            provider_inventory(&workspace)
+                .unwrap_err()
+                .contains("user config")
+        );
+        assert!(load_destination_config(&workspace).is_err());
+        std::fs::write(user.join("lazyhand.toml"), providers).unwrap();
+        std::fs::write(&local, "").unwrap();
+        let inventory = provider_inventory(&workspace).unwrap();
+        assert!(!inventory.to_string().contains("private-org"));
+        assert!(!inventory.to_string().contains("123456789"));
+        assert!(!inventory.to_string().contains("map-migrated"));
+        for alias in ["build", "cloud"] {
+            assert_eq!(inventory[alias]["supports_agent"], true);
+            assert_eq!(inventory[alias]["cli_agent"], false);
+        }
+        for change in [
+            providers.replace("private-org", "other-account"),
+            providers.replace("mig123456789", "mig987654321"),
+            providers.replace("role/Bedrock", "role/Other"),
+            providers.replace("us-east-1", "us-west-2"),
+            providers.replace("grok_build", "openai_compat"),
+            providers.replace("grok-4.7", "grok-4.6"),
+        ] {
+            std::fs::write(&local, change).unwrap();
+            assert!(provider_inventory(&workspace).is_err());
+            assert!(load_destination_config(&workspace).is_err());
+        }
+    });
+}
+
+#[test]
+fn host_authenticated_providers_refuse_incompatible_settings() {
+    for base in [
+        r#"kind = "grok_build"
+model = "grok-4.7""#,
+        r#"kind = "bedrock"
+region = "us-east-1"
+model = "us.xai.grok-4.7""#,
+    ] {
+        for field in [
+            r#"bin = "other""#,
+            r#"base_url = "https://example.invalid""#,
+            r#"api_key = { secret = "XAI_API_KEY" }"#,
+        ] {
+            let def: ProviderDef = toml::from_str(&format!("{base}\n{field}")).unwrap();
+            assert!(def.validate().is_err());
+        }
+    }
+}
+
+#[test]
 fn role_bindings_parses_valid_and_rejects_malformed_or_duplicate() {
     let parsed =
         role_bindings(&["developer=openai".into(), " reviewer = ollama-fast ".into()]).unwrap();

@@ -113,6 +113,7 @@
               commonArgs
               // {
                 inherit cargoArtifacts;
+                nativeBuildInputs = commonArgs.nativeBuildInputs ++ lib.optional stdenv.isLinux pkgs.makeWrapper;
                 cargoExtraArgs = "--locked --package lazyhand-cli" + featureArgs;
                 # Unit tests run in ci.yml with rust-cache; keep Nix focused on
                 # packaging and the package-contents / module checks.
@@ -145,6 +146,10 @@
                       --zsh <($out/bin/lazyhand completions zsh) \
                       --fish <($out/bin/lazyhand completions fish)
                   '';
+
+                postFixup = lib.optionalString stdenv.isLinux ''
+                  wrapProgram "$out/bin/lazyhand" --prefix PATH : ${lib.makeBinPath [ pkgs.bubblewrap ]}
+                '';
 
                 meta = {
                   description = "Composable, self-evolving agentic workflows powered by an embedded Lua workflow runtime";
@@ -344,6 +349,7 @@
               pkgs.clippy
               pkgs.pkg-config
             ]
+            ++ pkgs.lib.optional pkgs.stdenv.isLinux pkgs.bubblewrap
             ++ pkgs.lib.optional (pkgs.lib.meta.availableOn pkgs.stdenv.hostPlatform pkgs.cargo-deny)
               pkgs.cargo-deny;
           };

@@ -51,6 +51,11 @@ clap_complete = "4.6.12"
 anyhow = "1.0.105"
 thiserror = "2.0.21"
 async-trait = "0.1.92"
+aws-config = { version = "1.8.14", default-features = false, features = ["default-https-client", "rt-tokio", "sso"] }
+aws-credential-types = "1"
+aws-sdk-sts = { version = "1.99.0", default-features = false, features = ["default-https-client", "rt-tokio"] }
+aws-sigv4 = "1.4.1"
+http = "1"
 indexmap = { version = "2.14.2", features = ["serde"] }
 camino = { version = "1.2.6", features = ["serde1"] }
 dunce = "1.0.5"

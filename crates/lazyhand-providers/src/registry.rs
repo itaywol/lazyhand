@@ -5,6 +5,7 @@ use indexmap::IndexMap;
 use lazyhand_secrets::{SecretName, SecretProvider};
 
 use crate::config::{DEFAULT_OLLAMA_MODEL, DEFAULT_OLLAMA_URL, ProviderKind, UserConfig};
+use crate::grok_build::GrokBuildProvider;
 use crate::grok_cli::{DEFAULT_GROK_COMMAND, GrokCliProvider};
 use crate::mock::{MockProvider, RecordingProvider};
 use crate::ollama::OllamaProvider;
@@ -15,6 +16,7 @@ use crate::types::{DecisionProvider, ProviderError, TokenLimits};
 #[derive(Clone, Default)]
 pub struct ProviderRegistry {
     providers: IndexMap<String, Arc<dyn DecisionProvider>>,
+    invalid: IndexMap<String, String>,
 }
 
 impl std::fmt::Debug for ProviderRegistry {
@@ -31,13 +33,19 @@ impl ProviderRegistry {
     }
 
     pub fn register(&mut self, alias: impl Into<String>, provider: Arc<dyn DecisionProvider>) {
-        self.providers.insert(alias.into(), provider);
+        let alias = alias.into();
+        self.invalid.shift_remove(&alias);
+        self.providers.insert(alias, provider);
     }
 
     pub fn from_user_config(cfg: &UserConfig, secrets: Arc<dyn SecretProvider>) -> Self {
         let mut reg = Self::new();
 
         for (alias, def) in &cfg.providers {
+            if let Err(error) = def.validate() {
+                reg.invalid.insert(alias.clone(), error);
+                continue;
+            }
             let key_name = def.api_key.as_ref().map(|k| SecretName::new(&k.secret));
             let limits = TokenLimits {
                 max_context_tokens: def.max_context_tokens,
@@ -69,6 +77,33 @@ impl ProviderRegistry {
                     )
                     .with_token_limits(limits),
                 ),
+                ProviderKind::Bedrock => {
+                    let region = def.region.as_deref().expect("validated Bedrock region");
+                    Arc::new(
+                        OpenAiCompatProvider::new(
+                            alias.clone(),
+                            crate::bedrock::base_url(region),
+                            def.model.clone().expect("validated Bedrock model"),
+                            None,
+                            Arc::clone(&secrets),
+                        )
+                        .with_bedrock(
+                            crate::bedrock::BedrockAuth::new(
+                                region.to_owned(),
+                                def.profile.clone(),
+                            )
+                            .with_role(def),
+                        )
+                        .with_reasoning_effort(def.reasoning_effort.clone())
+                        .with_token_limits(limits),
+                    )
+                }
+                ProviderKind::GrokBuild => Arc::new(GrokBuildProvider::new(
+                    alias.clone(),
+                    def.model.clone().expect("validated Grok Build model"),
+                    def.reasoning_effort.clone(),
+                    limits,
+                )),
                 ProviderKind::OpenaiCompat => Arc::new(
                     OpenAiCompatProvider::new(
                         alias.clone(),
@@ -121,6 +156,12 @@ impl ProviderRegistry {
     }
 
     pub fn get(&self, alias: &str) -> Result<Arc<dyn DecisionProvider>, ProviderError> {
+        if let Some(message) = self.invalid.get(alias) {
+            return Err(ProviderError::Unsupported {
+                provider: alias.to_owned(),
+                message: message.clone(),
+            });
+        }
         self.providers
             .get(alias)
             .cloned()

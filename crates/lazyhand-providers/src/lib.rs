@@ -1,8 +1,10 @@
 mod agent;
+mod bedrock;
 mod bindings;
 mod chat_schema;
 mod config;
 mod doctor;
+mod grok_build;
 mod grok_cli;
 mod hints;
 mod mock;

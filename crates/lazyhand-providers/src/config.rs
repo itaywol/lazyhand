@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
@@ -14,6 +15,8 @@ pub enum ProviderKind {
     Ollama,
     OpenaiCompat,
     GrokCli,
+    GrokBuild,
+    Bedrock,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,6 +27,14 @@ pub struct ApiKeyConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderDef {
     pub kind: ProviderKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_arn: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub session_tags: BTreeMap<String, String>,
     #[serde(default)]
     pub base_url: Option<String>,
     #[serde(default)]
@@ -42,6 +53,117 @@ pub struct ProviderDef {
     /// Optional CLI binary. `bin` is accepted as an alias. Defaults to `grok` on `PATH`.
     #[serde(default, alias = "bin", skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+}
+
+impl ProviderDef {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.kind != ProviderKind::Bedrock
+            && (self.profile.is_some()
+                || self.region.is_some()
+                || self.role_arn.is_some()
+                || !self.session_tags.is_empty())
+        {
+            return Err(
+                "region, profile, role_arn and session_tags are only valid for bedrock".into(),
+            );
+        }
+        if !self.kind.user_global_only() {
+            return Ok(());
+        }
+        if self.api_key.is_some() || self.command.is_some() || self.base_url.is_some() {
+            return Err(format!(
+                "{} uses host authentication; omit api_key, command and base_url",
+                self.kind.as_str()
+            ));
+        }
+        let model = self.model.as_deref().unwrap_or_default();
+        if model.is_empty()
+            || model.starts_with('-')
+            || model.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err("set an explicit model ID".into());
+        }
+        match self.kind {
+            ProviderKind::Bedrock => {
+                crate::bedrock::session::validate(self.role_arn.as_deref(), &self.session_tags)?;
+                if !self
+                    .region
+                    .as_deref()
+                    .is_some_and(crate::bedrock::valid_region)
+                {
+                    return Err("set a valid AWS region for bedrock".into());
+                }
+                if self
+                    .profile
+                    .as_deref()
+                    .is_some_and(|p| !crate::bedrock::valid_profile(p))
+                {
+                    return Err("invalid AWS profile name".into());
+                }
+            }
+            ProviderKind::GrokBuild => {
+                if !model.starts_with("grok-")
+                    || model == "grok-"
+                    || !model
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+                {
+                    return Err("grok_build requires a Grok model ID such as grok-4.7".into());
+                }
+                if let Some(effort) = self.reasoning_effort.as_deref()
+                    && !crate::grok_build::valid_effort(effort)
+                {
+                    return Err("invalid Grok Build reasoning effort".into());
+                }
+            }
+            _ => unreachable!(),
+        }
+        Ok(())
+    }
+
+    pub fn usage_label(&self) -> String {
+        match self.kind {
+            ProviderKind::Bedrock => {
+                let mut label = format!(
+                    "AWS billing · {} · {}",
+                    self.profile.as_deref().unwrap_or("AWS credential chain"),
+                    self.region.as_deref().unwrap_or("no region")
+                );
+                if let Some(role) = &self.role_arn {
+                    label.push_str(&format!(" · {role}"));
+                }
+                if !self.session_tags.is_empty() {
+                    label.push_str(&format!(
+                        " · session tags: {}",
+                        self.session_tags
+                            .keys()
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                }
+                label
+            }
+            ProviderKind::GrokBuild => "Grok Build · subscription".into(),
+            ProviderKind::GrokCli => "Grok CLI · unrestricted only".into(),
+            ProviderKind::Mock => "Mock · offline".into(),
+            ProviderKind::Ollama => "Ollama".into(),
+            ProviderKind::OpenaiCompat | ProviderKind::Systemone => "API billing".into(),
+        }
+    }
+
+    pub fn availability_issue(&self, restricted: bool) -> Option<String> {
+        if let Err(err) = self.validate() {
+            return Some(err);
+        }
+        match self.kind {
+            ProviderKind::GrokBuild => crate::grok_build::preflight().err(),
+            ProviderKind::GrokCli if restricted => {
+                Some("CLI unavailable for restricted runs".into())
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,7 +195,45 @@ impl UserConfig {
         }
         let text = std::fs::read_to_string(&path)
             .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-        toml::from_str(&text).map_err(|e| format!("invalid TOML in {}: {e}", path.display()))
+        let config: Self = toml::from_str(&text)
+            .map_err(|e| format!("invalid TOML in {}: {e}", path.display()))?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        for (alias, def) in &self.providers {
+            def.validate()
+                .map_err(|err| format!("provider `{alias}`: {err}"))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn from_effective(raw: toml::Value) -> Result<Self, String> {
+        let mut cfg: Self = raw
+            .try_into()
+            .map_err(|e| format!("invalid merged provider config: {e}"))?;
+        cfg.validate()?;
+        let global = Self::load_global()?;
+        for (alias, def) in cfg.providers.iter().chain(global.providers.iter()) {
+            if def.kind.user_global_only()
+                && global.providers.get(alias) != cfg.providers.get(alias)
+            {
+                return Err(format!(
+                    "provider `{alias}` uses host credentials; define it only in the user config and remove any workspace override"
+                ));
+            }
+        }
+        if let Some(existing) = cfg.providers.get_mut("ollama")
+            && existing.kind == ProviderKind::Ollama
+        {
+            if let Some(env_url) = resolve_ollama_env_url() {
+                existing.base_url = Some(env_url);
+            } else if existing.base_url.is_none() {
+                existing.base_url = Some(DEFAULT_OLLAMA_URL.into());
+            }
+        }
+        Ok(cfg)
     }
 
     pub fn load_with_defaults(project_root: Option<&Path>) -> Result<(Self, Vec<PathBuf>), String> {
@@ -88,21 +248,7 @@ impl UserConfig {
         if let Some(path) = loaded.workspace_path.filter(|path| path.is_file()) {
             loaded_paths.push(path);
         }
-        let mut cfg: UserConfig = loaded
-            .raw
-            .try_into()
-            .map_err(|e| format!("invalid merged provider config: {e}"))?;
-
-        let ollama_env_url = resolve_ollama_env_url();
-        if let Some(existing) = cfg.providers.get_mut("ollama") {
-            if let Some(env_url) = ollama_env_url {
-                existing.base_url = Some(env_url);
-            } else if existing.base_url.is_none() {
-                existing.base_url = Some(DEFAULT_OLLAMA_URL.into());
-            }
-        }
-
-        Ok((cfg, loaded_paths))
+        Ok((Self::from_effective(loaded.raw)?, loaded_paths))
     }
 
     #[cfg(test)]
@@ -292,6 +438,10 @@ model = "gpt-4o-mini"
         std::fs::write(&path, "[approvals]\nchannel = \"terminal\"\n").unwrap();
         let def = ProviderDef {
             kind: ProviderKind::OpenaiCompat,
+            region: None,
+            profile: None,
+            role_arn: None,
+            session_tags: Default::default(),
             base_url: Some("https://api.openai.com/v1".into()),
             model: Some("gpt-4o-mini".into()),
             api_key: Some(ApiKeyConfig {

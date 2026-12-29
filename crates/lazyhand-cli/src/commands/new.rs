@@ -901,7 +901,7 @@ fn prompt_for_template() -> Result<ProjectTemplate> {
 }
 
 fn scaffold_from(global: &UserConfig, explicit: Option<&str>) -> Result<Scaffold> {
-    let alias = if let Some(alias) = explicit {
+    let requested = if let Some(alias) = explicit {
         if !valid_alias(alias) {
             bail!("provider alias `{alias}` must be letters, digits, `_`, `.`, or `-`");
         }
@@ -917,9 +917,16 @@ fn scaffold_from(global: &UserConfig, explicit: Option<&str>) -> Result<Scaffold
         "ollama".to_string()
     };
 
-    let known = lazyhand_providers::ProviderPreset::from_alias(&alias);
-    let defined_globally = global.providers.contains_key(&alias);
+    let known = lazyhand_providers::ProviderPreset::from_alias(&requested);
     let spec = known.map(|preset| preset.spec());
+    let alias = if global.providers.contains_key(&requested) {
+        requested
+    } else if let Some(spec) = spec.as_ref() {
+        spec.alias.to_string()
+    } else {
+        requested
+    };
+    let defined_globally = global.providers.contains_key(&alias);
     let kind = global
         .providers
         .get(&alias)
@@ -927,13 +934,13 @@ fn scaffold_from(global: &UserConfig, explicit: Option<&str>) -> Result<Scaffold
         .or_else(|| spec.as_ref().map(|spec| spec.kind))
         .ok_or_else(|| {
             anyhow::anyhow!(
-                "unknown provider `{alias}`; add [providers.{alias}] to the user config or pass a built-in alias (openai, openrouter, ollama, openai-compat, grok)"
+                "unknown provider `{alias}`; add [providers.{alias}] to the user config or pass a built-in alias (openai, openrouter, ollama, openai-compat, grok, bedrock, grok_build)"
             )
         })?;
     Ok(Scaffold {
         alias,
         kind,
-        include_provider_block: !defined_globally && spec.is_some(),
+        include_provider_block: !defined_globally && spec.is_some() && !kind.user_global_only(),
         base_url: spec.as_ref().and_then(|spec| {
             spec.base_url.map(str::to_string).or_else(|| {
                 (spec.kind == ProviderKind::OpenaiCompat)
@@ -970,7 +977,7 @@ fn render_file(template: ProjectTemplate, rel: &str, raw: &str, scaffold: &Scaff
 fn render_simple(rel: &str, raw: &str, scaffold: &Scaffold) -> String {
     match rel {
         rel if rel.ends_with("manifest.yaml") => raw.replace("__PROVIDER__", &scaffold.alias),
-        "lazyhand.toml" if scaffold.include_provider_block => {
+        "lazyhand.toml" if scaffold.include_provider_block && !scaffold.kind.user_global_only() => {
             format!("{raw}\n{}", provider_block(scaffold))
         }
         _ => raw.to_string(),
@@ -1021,7 +1028,7 @@ fn allowed_provider_aliases(global: &UserConfig, primary: &str) -> Vec<String> {
 fn render_self_evolving_workflow(rel: &str, raw: &str, scaffold: &Scaffold) -> String {
     let raised = scaffold.kind.raised_limits();
     match rel {
-        "lazyhand.toml" if scaffold.include_provider_block => {
+        "lazyhand.toml" if scaffold.include_provider_block && !scaffold.kind.user_global_only() => {
             format!("{raw}\n{}", provider_block(scaffold))
         }
         rel if rel.ends_with("manifest.yaml") => {
@@ -1403,6 +1410,10 @@ mod tests {
                 max_context_tokens: None,
                 max_output_tokens: None,
                 command: None,
+                region: None,
+                profile: None,
+                role_arn: None,
+                session_tags: Default::default(),
             },
         );
         let raised = scaffold_from(&ollama_as_compat, Some("ollama")).unwrap();
@@ -1429,6 +1440,10 @@ mod tests {
                 max_context_tokens: None,
                 max_output_tokens: None,
                 command: None,
+                region: None,
+                profile: None,
+                role_arn: None,
+                session_tags: Default::default(),
             },
         );
         let local = scaffold_from(&openai_as_ollama, Some("openai")).unwrap();
@@ -1461,6 +1476,10 @@ mod tests {
                 max_context_tokens: Some(128_000),
                 max_output_tokens: Some(16_384),
                 command: None,
+                region: None,
+                profile: None,
+                role_arn: None,
+                session_tags: Default::default(),
             },
         );
         let inherited = scaffold_from(&global, None).unwrap();
@@ -1492,6 +1511,10 @@ mod tests {
                 max_context_tokens: None,
                 max_output_tokens: None,
                 command: None,
+                region: None,
+                profile: None,
+                role_arn: None,
+                session_tags: Default::default(),
             },
         );
         let inherited = scaffold_from(&configured, Some("grok")).unwrap();
@@ -1505,6 +1528,93 @@ mod tests {
             unknown.contains("unknown provider `missing-llm`"),
             "{unknown}"
         );
+    }
+
+    #[test]
+    fn bedrock_and_grok_build_never_emit_workspace_provider_blocks() {
+        let toml_raw = SELF_EVOLVING_WORKFLOW_FILES
+            .iter()
+            .find(|(rel, _)| *rel == "lazyhand.toml")
+            .unwrap()
+            .1;
+        let manifest_raw = SELF_EVOLVING_WORKFLOW_FILES
+            .iter()
+            .find(|(rel, _)| *rel == "workflows/root/manifest.yaml")
+            .unwrap()
+            .1;
+
+        let bedrock = scaffold_from(&UserConfig::default(), Some("bedrock")).unwrap();
+        assert_eq!(bedrock.alias, "bedrock");
+        assert_eq!(bedrock.kind, ProviderKind::Bedrock);
+        assert!(!bedrock.include_provider_block);
+        assert_eq!(
+            render_self_evolving_workflow("lazyhand.toml", toml_raw, &bedrock),
+            toml_raw
+        );
+        assert_eq!(render_simple("lazyhand.toml", toml_raw, &bedrock), toml_raw);
+        let bedrock_manifest =
+            render_self_evolving_workflow("workflows/root/manifest.yaml", manifest_raw, &bedrock);
+        assert!(bedrock_manifest.contains("default: bedrock"));
+        assert!(bedrock_manifest.contains("timeout: 15m"));
+
+        for flag in ["grok_build", "grok-build"] {
+            let gb = scaffold_from(&UserConfig::default(), Some(flag)).unwrap();
+            assert_eq!(gb.alias, "grok_build");
+            assert_eq!(gb.kind, ProviderKind::GrokBuild);
+            assert!(!gb.include_provider_block);
+            assert_eq!(
+                render_self_evolving_workflow("lazyhand.toml", toml_raw, &gb),
+                toml_raw
+            );
+            assert_eq!(render_simple("lazyhand.toml", toml_raw, &gb), toml_raw);
+            let gb_manifest =
+                render_self_evolving_workflow("workflows/root/manifest.yaml", manifest_raw, &gb);
+            assert!(gb_manifest.contains("default: grok_build"));
+            assert!(gb_manifest.contains("timeout: 15m"));
+        }
+
+        let mut global = UserConfig::default();
+        global.defaults.provider = Some("bedrock".into());
+        global.providers.insert(
+            "bedrock".into(),
+            lazyhand_providers::ProviderDef {
+                kind: ProviderKind::Bedrock,
+                base_url: None,
+                model: Some("us.xai.grok-4.7".into()),
+                api_key: None,
+                reasoning_effort: Some("medium".into()),
+                max_context_tokens: Some(128_000),
+                max_output_tokens: Some(16_384),
+                command: None,
+                region: Some("us-east-1".into()),
+                profile: None,
+                role_arn: None,
+                session_tags: Default::default(),
+            },
+        );
+        global.providers.insert(
+            "grok_build".into(),
+            lazyhand_providers::ProviderDef {
+                kind: ProviderKind::GrokBuild,
+                base_url: None,
+                model: Some("grok-4.7".into()),
+                api_key: None,
+                reasoning_effort: Some("medium".into()),
+                max_context_tokens: Some(128_000),
+                max_output_tokens: Some(16_384),
+                command: None,
+                region: None,
+                profile: None,
+                role_arn: None,
+                session_tags: Default::default(),
+            },
+        );
+        let inherited = scaffold_from(&global, None).unwrap();
+        assert_eq!(inherited.alias, "bedrock");
+        assert!(!inherited.include_provider_block);
+        let gb_from_flag = scaffold_from(&global, Some("grok-build")).unwrap();
+        assert_eq!(gb_from_flag.alias, "grok_build");
+        assert!(!gb_from_flag.include_provider_block);
     }
 
     #[test]
@@ -1575,6 +1685,10 @@ mod tests {
                 max_context_tokens: None,
                 max_output_tokens: None,
                 command: None,
+                region: None,
+                profile: None,
+                role_arn: None,
+                session_tags: Default::default(),
             },
         );
         global.providers.insert(
@@ -1588,6 +1702,10 @@ mod tests {
                 max_context_tokens: None,
                 max_output_tokens: None,
                 command: None,
+                region: None,
+                profile: None,
+                role_arn: None,
+                session_tags: Default::default(),
             },
         );
         let files = render_evolve_workflow_files_with(&global, None).unwrap();

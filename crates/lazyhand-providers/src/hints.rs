@@ -127,6 +127,10 @@ mod tests {
             "grok".into(),
             ProviderDef {
                 kind: ProviderKind::GrokCli,
+                region: None,
+                profile: None,
+                role_arn: None,
+                session_tags: Default::default(),
                 base_url: None,
                 model: Some(model.into()),
                 api_key: None,

@@ -97,15 +97,16 @@ async fn run_agent(
         .ok_or_else(|| mlua::Error::RuntimeError(format!("unknown prompt `{prompt_id}`")))?;
     let schema = output_schema(tpl).map_err(runtime)?;
     let provider_alias = provider_alias(cx, prompt_id, opts.as_ref())?;
-    if crate::process::isolation::is_restricted(cx)
-        && let Ok(provider) = cx.providers.get(&provider_alias)
-    {
-        crate::process::isolation::ensure_cli_provider_allowed(
-            &provider_alias,
-            provider.as_ref(),
-            "agent.run",
-        )
-        .map_err(runtime)?;
+    if let Ok(provider) = cx.providers.get(&provider_alias) {
+        if crate::process::isolation::is_restricted(cx) {
+            crate::process::isolation::ensure_cli_provider_allowed(
+                &provider_alias,
+                provider.as_ref(),
+                "agent.run",
+            )
+            .map_err(runtime)?;
+        }
+        cx.check_model_host(provider.as_ref()).map_err(runtime)?;
     }
     let limits = resolve_limits(cx, opts.as_ref(), &provider_alias).await?;
     let allow = resolve_allow(lua, cx, opts.as_ref())?;
@@ -394,18 +395,30 @@ async fn run_agent(
             cancel: cx.cancel.clone(),
             redactor: cx.trace.redactor().clone(),
         };
-        let reply = backend
-            .expect("agent backend")
-            .complete(
-                AgentCompletion {
-                    prompt_name: prompt_id.to_string(),
-                    messages: messages.clone(),
-                    tools: tools.clone(),
-                    max_tokens: Some(budget.completion_cap),
-                },
-                &call_cx,
+        let trace = cx.trace.clone();
+        let progress = |bytes: usize| {
+            trace.emit(
+                EventKind::AgentProgress,
+                json!({"prompt": prompt_id, "kind": "generation", "bytes": bytes}),
             )
-            .await;
+        };
+        let completion = backend.expect("agent backend").complete_with_progress(
+            AgentCompletion {
+                prompt_name: prompt_id.to_string(),
+                messages: messages.clone(),
+                tools: tools.clone(),
+                max_tokens: Some(budget.completion_cap),
+            },
+            &call_cx,
+            &progress,
+        );
+        let reply = match tokio::time::timeout_at(deadline.into(), completion).await {
+            Ok(reply) => reply,
+            Err(_) => {
+                stop_reason = "timeout".into();
+                break;
+            }
+        };
         let reported = match &reply {
             Ok(turn) => Some(&turn.usage),
             Err(ProviderError::WithUsage { usage, .. }) => Some(usage),
@@ -1304,6 +1317,78 @@ mod tests {
             .unwrap(),
             "grok"
         );
+    }
+
+    #[tokio::test]
+    async fn runtime_hosts_restrict_agent_providers_before_credentials_or_inference() {
+        use camino::Utf8Path;
+        use lazyhand_format::WorkflowPackage;
+        use lazyhand_providers::{ProviderRegistry, UserConfig};
+        use lazyhand_secrets::MapSecretProvider;
+
+        use crate::capabilities::TestMockState;
+        use crate::engine::{RunOptions, RunStatus, Runtime};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir(root.join("prompts")).unwrap();
+        std::fs::write(
+            root.join("prompts/dev.md"),
+            "---\nname: dev\noutput: { type: object }\n---\nBuild.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("workflow.lua"),
+            "function workflow.main() return agent.run('dev', {}) end\n",
+        )
+        .unwrap();
+        let config: UserConfig = serde_json::from_value(json!({"providers": {
+            "build": {"kind": "grok_build", "model": "grok-4.7"},
+            "aws": {"kind": "bedrock", "model": "us.xai.grok-4.7", "region": "us-east-1",
+                "role_arn": "arn:aws:iam::123456789012:role/Bedrock", "session_tags": {"team": "build"}}
+        }})).unwrap();
+        let secrets = Arc::new(MapSecretProvider::new());
+        let runtime = Runtime::new(
+            ProviderRegistry::from_user_config(&config, secrets.clone()),
+            secrets,
+        );
+        for (alias, allowed, expected) in [
+            ("build", "example.org", "no fixed endpoint"),
+            (
+                "aws",
+                "example.org",
+                "bedrock-runtime.us-east-1.amazonaws.com",
+            ),
+            (
+                "aws",
+                "bedrock-runtime.us-east-1.amazonaws.com",
+                "sts.us-east-1.amazonaws.com",
+            ),
+        ] {
+            std::fs::write(
+                root.join("manifest.yaml"),
+                format!("schema: lazyhand/1\nname: demo\nversion: 0.1.0\nproviders:\n  default: {alias}\nlimits:\n  limitRuntimeHosts: true\n  hosts: [{allowed}]\n"),
+            ).unwrap();
+            let pkg = WorkflowPackage::load(Utf8Path::from_path(root).unwrap()).unwrap();
+            let mocks = Arc::new(TestMockState::default());
+            let res = runtime
+                .run(
+                    &pkg,
+                    RunOptions {
+                        test_mocks: Some(mocks.clone()),
+                        ..RunOptions::default()
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status, RunStatus::Error);
+            let error = res.error.unwrap_or_default();
+            assert!(
+                error.contains("limitRuntimeHosts") && error.contains(expected),
+                "{error}"
+            );
+            assert_eq!(mocks.calls.lock().unwrap().agent, 0);
+        }
     }
 
     #[tokio::test]

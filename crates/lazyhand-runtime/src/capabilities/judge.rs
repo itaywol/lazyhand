@@ -97,23 +97,14 @@ impl Capability for JudgeCapability {
                     })?;
                 }
 
-                if cx.policy.enforcer().limit_runtime_hosts() && provider.capabilities().uses_network
-                    && let Some(base_url) = provider.base_url() {
-                        let host = extract_host_from_url(base_url).ok_or_else(|| {
-                            span.set_status(SpanStatus::Error);
-                            mlua::Error::RuntimeError(format!(
-                                "cannot parse host from provider `{provider_alias}` base_url `{base_url}`"
-                            ))
-                        })?;
-                        if let Err(limit_err) = cx.policy.enforcer().check_host(&host) {
-                            span.set_attr("runtime_host_refused", json!(host));
-                            span.set_status(SpanStatus::Error);
-                            span.finish();
-                            return Err(mlua::Error::RuntimeError(format!(
-                                "provider `{provider_alias}` host `{host}` refused by limits.limitRuntimeHosts: {limit_err}"
-                            )));
-                        }
-                    }
+                if let Err(err) = cx.check_model_host(provider.as_ref()) {
+                    span.set_attr(
+                        "runtime_host_refused",
+                        json!(provider.base_url().and_then(extract_host_from_url)),
+                    );
+                    span.set_status(SpanStatus::Error);
+                    return Err(mlua::Error::RuntimeError(err));
+                }
 
                 let prompt_inputs = extract_prompt_inputs(&lua, &opts, &cx).inspect_err(|_| {
                     span.set_status(SpanStatus::Error);
