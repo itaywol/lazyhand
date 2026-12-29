@@ -82,6 +82,11 @@ pub(crate) fn execute(args: GraphArgs) -> Result<ExitCode> {
             GraphFormat::Mermaid => annotated_graph(snapshot).to_mermaid(),
         }
     } else {
+        let graph = if super::evolve::install::is_author(pkg.root.as_std_path()) {
+            graph.for_authoring(true)
+        } else {
+            graph
+        };
         let graph = graph.filtered(view);
         match args.format {
             GraphFormat::Json => serde_json::to_string_pretty(&graph)?,

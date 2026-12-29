@@ -1,7 +1,7 @@
-use lazyhand_format::{EdgeKind, GRAPH_VERSION, Graph, GraphEdge, GraphNode, GraphView, NodeKind};
+use lazyhand_format::{EdgeKind, GRAPH_VERSION, Graph, GraphEdge, GraphNode, NodeKind};
 use serde_json::{Map, Value};
 
-use super::{GraphProjector, NodeSnapshot, NodeStatus};
+use super::{GraphProjector, NodeStatus};
 use crate::{EventKind, GraphEvent};
 
 impl GraphProjector {
@@ -129,34 +129,6 @@ impl GraphProjector {
         frame.states.insert(id.clone(), super::State::default());
         frame.last_call = Some(id.clone());
         id
-    }
-
-    pub(super) fn attach_hidden_agent_calls(&self, index: usize, nodes: &mut [NodeSnapshot]) {
-        let frame = &self.frames[index];
-        for agent in &frame.graph.nodes {
-            if agent.kind != NodeKind::Agent {
-                continue;
-            }
-            let Some(&child) = frame.children.get(&agent.id) else {
-                continue;
-            };
-            if self.frames[child].graph.nodes.is_empty() {
-                continue;
-            }
-            if nodes.iter().any(|node| node.node.id == agent.id) {
-                continue;
-            }
-            let subgraph = Box::new(self.snapshot_frame(child, GraphView::Detailed));
-            if let Some(step) = nodes.iter_mut().find(|node| {
-                node.node.kind == NodeKind::Step
-                    && node.node.file == agent.file
-                    && node.node.line_start <= agent.line_start
-                    && agent.line_end <= node.node.line_end
-                    && node.subgraph.is_none()
-            }) {
-                step.subgraph = Some(subgraph);
-            }
-        }
     }
 }
 

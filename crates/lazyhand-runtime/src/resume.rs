@@ -33,7 +33,9 @@ pub fn current_workflow_hash(pkg: &WorkflowPackage) -> Result<String, String> {
 }
 
 pub fn current_step_names(pkg: &WorkflowPackage) -> Result<Vec<String>, String> {
-    let graph = build_graph(pkg).map_err(|e| e.to_string())?;
+    let graph = build_graph(pkg)
+        .map_err(|e| e.to_string())?
+        .for_authoring(false);
     Ok(graph
         .nodes
         .into_iter()

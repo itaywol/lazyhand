@@ -40,6 +40,12 @@ pub struct GraphNode {
     pub subgraph: Option<Box<Graph>>,
 }
 
+impl GraphNode {
+    pub fn step_label(id: &str) -> String {
+        truncate(humanize(id))
+    }
+}
+
 /// How control enters or leaves a node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

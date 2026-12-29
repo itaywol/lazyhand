@@ -4,6 +4,7 @@ mod ast;
 mod build;
 mod builder;
 mod calls;
+mod mode;
 mod model;
 
 #[cfg(test)]

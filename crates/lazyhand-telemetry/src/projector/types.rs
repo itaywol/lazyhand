@@ -96,6 +96,7 @@ impl UsageTotal {
 #[derive(Default)]
 pub(super) struct State {
     pub(super) status: NodeStatus,
+    pub(super) prompt: Option<String>,
     pub(super) started_at_ms: Option<u64>,
     pub(super) duration_ms: u64,
     pub(super) usage: UsageTotal,
