@@ -682,7 +682,9 @@ impl InteractionChannel for ConsentChannel {
     async fn request(&self, req: InteractionRequest, _: Duration) -> InteractionResponse {
         *self.asks.lock().unwrap() += 1;
         match req.payload {
-            InteractionPayload::UserInput { input, .. } => {
+            InteractionPayload::UserInput { input, prompt } => {
+                let review = req.project_access.expect("local host consent");
+                assert!(prompt.starts_with(&review.summary()), "{prompt}");
                 assert_eq!(input.kind, lazyhand_policy::InputKind::Choice);
                 assert_eq!(input.default, Some(json!("cancel")));
                 InteractionResponse::UserInput {
@@ -736,6 +738,68 @@ impl Drop for StateDirGuard {
     }
 }
 
+#[test]
+fn consent_preview_names_conditions_and_models_without_exposing_credentials() {
+    let root = tempfile::tempdir().unwrap();
+    let target = tempfile::tempdir().unwrap();
+    let pkg = write_workflow(
+        root.path(),
+        &format!(
+            r#"{BASE}providers:
+  default: local_cli
+  allow: [local_cli, reviewer]
+grants:
+  - action: shell.run
+    when: {{ program: [git], dir: ["./"] }}
+    max_uses: 2
+approvals:
+  rules:
+    - action: fs.write
+      when: {{ path_within: ["./src"] }}
+      effect: ask
+    - action: fs.read
+      when: {{ path_within: ["./private"] }}
+      effect: deny
+"#
+        ),
+        "function workflow.main() return {} end\n",
+        &[],
+        &[(
+            "lazyhand.toml",
+            r#"
+[workspace]
+workflows = ["."]
+[providers.local_cli]
+kind = "grok_cli"
+[providers.reviewer]
+kind = "openai_compat"
+model = "review-model"
+base_url = "https://user:password@api.example.com/v1?token=hidden"
+api_key = { secret = "REVIEW_KEY" }
+"#,
+        )],
+    );
+    let mut ctx = ExecutionContext::resolve(root.path(), target.path(), None, false).unwrap();
+    ctx.roles.insert("qa".into(), "reviewer".into());
+    let text = project_access_summary(&pkg, &ctx);
+    for expected in [
+        "local_cli (CLI unavailable)",
+        "qa → reviewer · review-model · api.example.com",
+        "secret: REVIEW_KEY",
+        "Run commands",
+        "working folder: project folder",
+        "program: git",
+        "up to 2 uses",
+        "May ask: Write files (within: ./src)",
+        "Denied: Read files (within: ./private)",
+    ] {
+        assert!(text.contains(expected), "{expected}: {text}");
+    }
+    for hidden in ["WhenSpec", "None", "Some(", "password", "hidden", "Run in:"] {
+        assert!(!text.contains(hidden), "{hidden}: {text}");
+    }
+}
+
 #[tokio::test]
 async fn host_consent_headless_untrusted_cancel_and_remember() {
     let _state = StateDirGuard::new();
@@ -754,7 +818,7 @@ async fn host_consent_headless_untrusted_cancel_and_remember() {
     let effective = runtime().resolve_config(&pkg, false).unwrap();
     let cancel = CancellationToken::new();
 
-    let headless = ProjectConsent::authorize(&pkg, &ctx, &effective, None, None, &cancel)
+    let headless = ProjectConsent::authorize(&pkg, &ctx, &effective, None, None, None, &cancel)
         .await
         .unwrap();
     assert!(headless.is_none());
@@ -765,6 +829,7 @@ async fn host_consent_headless_untrusted_cancel_and_remember() {
         &pkg,
         &ctx,
         &effective,
+        None,
         None,
         Some(Arc::new(ConsentChannel {
             answer: "once",
@@ -783,6 +848,7 @@ async fn host_consent_headless_untrusted_cancel_and_remember() {
         &ctx,
         &effective,
         None,
+        None,
         Some(Arc::new(ConsentChannel {
             answer: "once",
             asks: Mutex::new(0),
@@ -792,12 +858,13 @@ async fn host_consent_headless_untrusted_cancel_and_remember() {
     )
     .await
     .unwrap_err();
-    assert!(untrusted.contains("trusted"), "{untrusted}");
+    assert!(untrusted.to_string().contains("trusted"), "{untrusted}");
 
     let cancelled = ProjectConsent::authorize(
         &pkg,
         &ctx,
         &effective,
+        None,
         None,
         Some(Arc::new(ConsentChannel {
             answer: "cancel",
@@ -808,7 +875,7 @@ async fn host_consent_headless_untrusted_cancel_and_remember() {
     )
     .await
     .unwrap_err();
-    assert!(cancelled.contains("cancelled"), "{cancelled}");
+    assert!(matches!(cancelled, ConsentError::Cancelled), "{cancelled}");
 
     let once = Arc::new(ConsentChannel {
         answer: "once",
@@ -816,10 +883,18 @@ async fn host_consent_headless_untrusted_cancel_and_remember() {
         trusted: true,
     });
     assert!(
-        ProjectConsent::authorize(&pkg, &ctx, &effective, None, Some(once.clone()), &cancel)
-            .await
-            .unwrap()
-            .is_some()
+        ProjectConsent::authorize(
+            &pkg,
+            &ctx,
+            &effective,
+            None,
+            None,
+            Some(once.clone()),
+            &cancel
+        )
+        .await
+        .unwrap()
+        .is_some()
     );
     assert_eq!(*once.asks.lock().unwrap(), 1);
 
@@ -834,6 +909,7 @@ async fn host_consent_headless_untrusted_cancel_and_remember() {
             &ctx,
             &effective,
             None,
+            None,
             Some(remember.clone()),
             &cancel
         )
@@ -847,10 +923,18 @@ async fn host_consent_headless_untrusted_cancel_and_remember() {
         trusted: true,
     });
     assert!(
-        ProjectConsent::authorize(&pkg, &ctx, &effective, None, Some(skipped.clone()), &cancel)
-            .await
-            .unwrap()
-            .is_some()
+        ProjectConsent::authorize(
+            &pkg,
+            &ctx,
+            &effective,
+            None,
+            None,
+            Some(skipped.clone()),
+            &cancel
+        )
+        .await
+        .unwrap()
+        .is_some()
     );
     assert_eq!(*skipped.asks.lock().unwrap(), 0);
 
@@ -871,6 +955,7 @@ async fn host_consent_headless_untrusted_cancel_and_remember() {
             &drifted,
             &ctx,
             &drifted_effective,
+            None,
             None,
             Some(again.clone()),
             &cancel
@@ -912,11 +997,18 @@ end"#,
         asks: Mutex::new(0),
         trusted: true,
     });
-    let consent =
-        ProjectConsent::authorize(&pkg, &ctx, &effective, None, Some(ui.clone()), &cancel)
-            .await
-            .unwrap()
-            .unwrap();
+    let consent = ProjectConsent::authorize(
+        &pkg,
+        &ctx,
+        &effective,
+        None,
+        None,
+        Some(ui.clone()),
+        &cancel,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert_eq!(*ui.asks.lock().unwrap(), 1);
     let skipped = Arc::new(ConsentChannel {
         answer: "cancel",
@@ -924,15 +1016,26 @@ end"#,
         trusted: true,
     });
     assert!(
-        ProjectConsent::authorize(&pkg, &ctx, &effective, None, Some(skipped.clone()), &cancel)
-            .await
-            .unwrap()
-            .is_some()
+        ProjectConsent::authorize(
+            &pkg,
+            &ctx,
+            &effective,
+            None,
+            None,
+            Some(skipped.clone()),
+            &cancel
+        )
+        .await
+        .unwrap()
+        .is_some()
     );
     assert_eq!(*skipped.asks.lock().unwrap(), 0);
 
     let summary = project_access_summary(&pkg, &ctx);
-    assert!(summary.contains("restricted: true"), "{summary}");
+    assert!(
+        summary.contains("Source:") && summary.contains("Read files"),
+        "{summary}"
+    );
 
     let first = runtime()
         .run(

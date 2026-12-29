@@ -506,7 +506,7 @@ t.test("does not accept malformed review results", function()
   end):fails_with("acceptance stopped without a result: invalid_output")
 end)
 
-local function authoring_policy(extra)
+local function authoring_policy(extra, scope, answers)
   local policy = {
     authoring = true,
     providers = { default = "ollama", allow = { "ollama", "openai" } },
@@ -523,6 +523,15 @@ local function authoring_policy(extra)
     spec = { lazyhand_version = "0.1.0", capabilities = {}, manifest = {} },
     policy = policy,
   })
+  t.mock.agent("scope", { turns = { { content = {
+    recommendation = "Start from a ticket or free text and validate the need.",
+    alternative = "Start with a manual intake.",
+    integrations = "GitHub for repository scope, Linear for tickets.",
+    question = "Should implementation include tests?",
+    inspect_project = scope and scope.inspect_project or false,
+    lookups = scope and scope.lookups or json.array(),
+  } } } })
+  t.mock.input(answers or { "Include development", "revise" })
 end
 
 local function staged_turns(slug, writes)
@@ -664,6 +673,83 @@ t.test("plan revisions keep the original task and cumulative feedback", function
     end
   end
   t.expect(brainstorms):equals(2)
+end)
+
+local function planning_turns(n)
+  local turns, reviews = {}, {}
+  for i = 1, n do
+    local content = "# Plan " .. i
+    turns[i] = { content = { title = "Proposal", summary = "Scope", content = content } }
+    reviews[i] = { decision = "deny", content = content, feedback = "Comment " .. i }
+  end
+  t.mock.agent("brainstorm", { turns = turns })
+  t.mock.plan(reviews)
+end
+
+t.test("third review can request another revision and pause without losing comments", function()
+  authoring_policy(nil, nil, { "Make it portable", "revise", "revise", "revise", "pause" })
+  planning_turns(4)
+  local out = t.run({ task = "Create a portable workflow" })
+  t.expect(out.draft_created):is_nil()
+  t.expect(out.result.status):equals("paused")
+  t.expect(out.result.feedback_log[4]):equals("Comment 4")
+  t.expect(out.result.content):equals("# Plan 4")
+  t.expect(out.result.vision):equals("Make it portable")
+  local spans = t.spans("lazyhand.agent")
+  t.expect(#spans):equals(5)
+  t.expect(spans[5].attributes.context.previous_plan):equals("# Plan 3")
+  t.expect(spans[5].attributes.context.feedback[3]):equals("Comment 3")
+end)
+
+t.test("continuation uses prior feedback, asks again and does not restore approval", function()
+  authoring_policy({ planning_notes = {
+    original = "Build it", content = "Earlier plan", vision = "Develop and verify",
+    discussion = "Prior question", feedback_log = { "Check GitHub repositories first" },
+  } }, nil, { "Use two roles", "cancel" })
+  planning_turns(1)
+  local out = t.run({ task = "Build it" })
+  local spans = t.spans("lazyhand.agent")
+  t.expect(spans[1].attributes["prompt.name"]):equals("scope")
+  t.expect(spans[1].attributes.context.feedback[1]):equals("Check GitHub repositories first")
+  local context = spans[2].attributes.context
+  t.expect(context.previous_plan):equals("Earlier plan")
+  t.expect(context.discussion):contains("Prior question")
+  t.expect(context.discussion):contains("Use two roles")
+  t.expect(out.result.decision):equals("deny")
+  t.expect(out.result.status):is_nil()
+  t.expect(out.draft_created):is_nil()
+end)
+
+t.test("discovery declines reads and filters unconfigured and non-discovery tools", function()
+  local policy = {
+    run_dir = "/sample",
+    mcp_inventory = {
+      github = { configured = true, declared = true, transport_allowed = true,
+        tools = { "search_repositories", "delete_repository", "*" } },
+      linear = { configured = false, declared = true, transport_allowed = false, tools = { "get_issue" } },
+    },
+  }
+  authoring_policy(policy, {
+    inspect_project = true,
+    lookups = {
+      { server = "github", tool = "delete_repository", arguments = '{"repo":"x"}' },
+      { server = "github", tool = "search_repositories", arguments = '{"query":"org:example"}' },
+    },
+  }, { "Include development", false, false, "pause" })
+  planning_turns(1)
+  local out = t.run({ task = "Develop a feature" })
+  local spans = t.spans("lazyhand.agent")
+  local eligible = spans[1].attributes.context.discovery_tools
+  t.expect(eligible["github.search_repositories"]):equals("query")
+  t.expect(eligible["github.delete_repository"]):is_nil()
+  t.expect(eligible["linear.get_issue"]):is_nil()
+  t.expect(#spans[1].attributes.allow):equals(0)
+  local discovery = spans[2].attributes.context.discovery
+  t.expect(discovery.project):equals("Not shared")
+  t.expect(discovery.lookups[1].result):equals("Unavailable for discovery")
+  t.expect(discovery.lookups[2].result):equals("Not shared")
+  t.expect(t.calls.mcp):equals(0)
+  t.expect(out.result.status):equals("paused")
 end)
 
 t.test("reviews large prompt batches before the final workflow contract", function()

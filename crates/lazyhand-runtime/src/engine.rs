@@ -393,6 +393,10 @@ impl Runtime {
                 ("run.id".into(), json!(run_id)),
                 ("run.dir".into(), json!(run_dir)),
                 ("run.mode".into(), json!(opts.mode.as_str())),
+                (
+                    "run.authoring".into(),
+                    json!(opts.authoring_session.is_some()),
+                ),
                 ("config.hash".into(), json!(effective.config_hash)),
                 (
                     "workflow.hash".into(),
@@ -406,6 +410,17 @@ impl Runtime {
             ]),
         );
 
+        if let Some(author) = &opts.authoring_session {
+            let provider = opts
+                .provider_override
+                .as_ref()
+                .or(effective.providers.default.as_ref());
+            run_span.set_attr("authoring.provider", json!(provider));
+            run_span.set_attr("authoring.from", json!(author.revision_path()));
+            if let Some(execution) = &opts.execution {
+                run_span.set_attr("authoring.roles", json!(execution.roles));
+            }
+        }
         let enforcer_handle = policy.enforcer().start(opts.cancel.clone());
         let run_cancel = enforcer_handle.cancel.clone();
 
@@ -568,7 +583,7 @@ impl Runtime {
 
         let call = main_fn.call_async::<LuaValue>(lua_inputs);
         tokio::pin!(call);
-        let exec_res = tokio::select! {
+        let mut exec_res = tokio::select! {
             res = &mut call => match res {
                 Ok(val) => match lua.from_value::<JsonValue>(val) {
                     Ok(outputs) => Ok(outputs),
@@ -593,15 +608,19 @@ impl Runtime {
         let recorded_grants =
             promote_grants(&trace, &policy, &nested, &opts, run_cancel.is_cancelled());
 
+        if let Ok(outputs) = &mut exec_res
+            && let Err(err) = validate_outputs(pkg, outputs, &trace)
+        {
+            if opts.authoring_session.is_none() {
+                run_span.set_attr("outputs", outputs.take());
+                run_span.set_status(SpanStatus::Error);
+                run_span.finish();
+                return Err(err);
+            }
+            exec_res = Err(err);
+        }
         match exec_res {
-            Ok(mut outputs) => {
-                if let Err(e) = validate_outputs(pkg, &mut outputs, &trace) {
-                    run_span.set_attr("outputs", outputs);
-                    run_span.set_status(SpanStatus::Error);
-                    run_span.finish();
-                    return Err(e);
-                }
-
+            Ok(outputs) => {
                 run_span.set_attr("outputs", outputs.clone());
                 run_span.set_status(SpanStatus::Ok);
                 run_span.finish();

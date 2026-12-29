@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use lazyhand_format::{McpAllow, mcp_permits};
@@ -333,6 +333,37 @@ pub(crate) fn load_hub(
     secrets: Arc<dyn lazyhand_secrets::SecretProvider>,
 ) -> McpHub {
     McpHub::load(root, secrets)
+}
+
+pub(super) fn authoring_inventory(cx: &CapabilityCx) -> JsonValue {
+    let servers: BTreeSet<_> = cx.mcp.configured_servers().collect();
+    let declared_servers: BTreeSet<_> = cx.effective.mcp.keys().map(String::as_str).collect();
+    let mut inventory = serde_json::Map::new();
+    for &server in servers.union(&declared_servers) {
+        let configured = servers.contains(server);
+        let allow = cx.effective.mcp.get(server);
+        let transport_allowed =
+            crate::process::isolation::ensure_mcp_server_allowed(&cx.mcp, server).is_ok();
+        let tools: BTreeSet<_> = match allow {
+            Some(McpAllow::Tools(names)) if configured && transport_allowed => names
+                .iter()
+                .filter(|tool| {
+                    !tool.is_empty() && !tool.contains('*') && call_covered(cx, server, tool)
+                })
+                .collect(),
+            _ => BTreeSet::new(),
+        };
+        inventory.insert(
+            server.to_string(),
+            json!({
+                "configured": configured,
+                "declared": allow.is_some(),
+                "transport_allowed": transport_allowed,
+                "tools": tools,
+            }),
+        );
+    }
+    JsonValue::Object(inventory)
 }
 
 fn ensure_declared(cx: &CapabilityCx, server: &str, tool: &str) -> Result<(), McpFail> {

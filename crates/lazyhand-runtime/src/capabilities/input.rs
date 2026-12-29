@@ -90,7 +90,16 @@ async fn ask(lua: &Lua, cx: &CapabilityCx, opts: Options) -> mlua::Result<Table>
             cx.trace.redactor().register_sensitive(text);
         }
     }
-    let channel = cx.policy.input_channel(cx.terminal_channel.clone());
+    let channel = if cx.authoring_session.is_some() {
+        let terminal = cx
+            .terminal_channel
+            .as_ref()
+            .filter(|channel| channel.is_terminal() && !channel.fans_out())
+            .ok_or_else(|| mlua::Error::runtime("authoring requires a local terminal or TUI"))?;
+        super::interaction::authoring_input(&cx.trace, terminal)
+    } else {
+        cx.policy.input_channel(cx.terminal_channel.clone())
+    };
     let limit = cx.effective.limits.timeout.as_duration();
     let timeout = match opts.timeout {
         None => limit,
@@ -233,7 +242,12 @@ async fn plan(lua: &Lua, cx: &CapabilityCx, spec: Table) -> mlua::Result<Table> 
         path_hint,
     };
     let req = InteractionRequest::new(&cx.run_id, payload, timeout);
-    match lazyhand_policy::await_prompt(channel.as_ref(), req, timeout, Some(&cx.cancel)).await {
+    let response = if cx.authoring_session.is_some() {
+        super::await_authoring_prompt(&cx.trace, channel.as_ref(), req, timeout, &cx.cancel).await
+    } else {
+        lazyhand_policy::await_prompt(channel.as_ref(), req, timeout, Some(&cx.cancel)).await
+    };
+    match response {
         InteractionResponse::PlanReview {
             mut decision,
             content,
@@ -248,7 +262,7 @@ async fn plan(lua: &Lua, cx: &CapabilityCx, spec: Table) -> mlua::Result<Table> 
                 && session.workspace().is_none()
             {
                 let selected = session
-                    .select(&cx.cancel)
+                    .select(&cx.cancel, &cx.trace)
                     .await
                     .map_err(mlua::Error::runtime)?;
                 if cx.cancel.is_cancelled() {

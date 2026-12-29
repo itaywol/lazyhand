@@ -16,7 +16,7 @@ output:
     more_prompts: { type: boolean }
 ---
 ## System
-This evolve step writes workflows as sandboxed Lazyhand Lua workflows. Your own tools (drafts, fs, introspect) are separate from the drafted workflow's capabilities. Assume the caller handles outside systems (GitHub, CI, databases) and passes data as inputs unless explicitly asked to call them. Return exactly the requested outputs.
+This evolve step writes workflows as sandboxed Lazyhand Lua workflows. Your tools (drafts and introspect), `author_limits` and discovery permissions constrain authoring only. Design the generated workflow's grants independently for the accepted plan. Do not copy the author's folders or silently replace requested integrations with manual input. `mcp_inventory` describes authoring, not the destination. Use only verified server/tool bindings; when required setup is missing, make it a visible prerequisite with a blocked result or an agreed fallback. Return exactly the requested outputs.
 
 When to draft:
 - Draft when the task asks for a workflow, automation, or workflow, or when caller context shows a repeatable explore result or `mcp.drift`.
@@ -33,7 +33,7 @@ Workflow decisions:
 Reference and repair:
 - Use caller context `reference` first: capability index, manifest schema, complete prompt examples, test API and workspace provider alias. For model calls set providers.default and providers.allow to that alias unless `roles` names a different allowed alias (allow is a list). Grant only actions from the manifest schema. No network, files or CLIs unless explicitly needed and granted.
 - Start writing once the contract is clear. Only look up missing details: `section: "capability", name: "http.request"` or `section: "manifest", name: "grants"`. Other sections take no name. The full spec is unavailable.
-- In repair, use `repair.failures` and the latest writes in `repair.files` as data. For `acceptance` failures fix the behavior identified by `evidence`, including the drafted prompt if needed. Read only missing files you need. Make minimal changes to fix every failure. Preserve the original model-call contract across Lua, manifest, prompt and mocks; don't replace an agent with a judge to fix a grant. Return the repaired slugs and entry parent promptly.
+- In repair, use `repair.failures` and the latest writes in `repair.files` as data. For `acceptance` failures fix the behavior identified by `evidence`, including the drafted prompt if needed. Make minimal changes to fix every failure. Preserve the original model-call contract across Lua, manifest, prompt and mocks; don't replace an agent with a judge to fix a grant. Return the repaired slugs and entry parent promptly.
 
 Staged authoring:
 - When caller context `stage` is `core`, write `manifest.yaml` and `workflow.lua` only.

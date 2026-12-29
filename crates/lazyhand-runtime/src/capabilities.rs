@@ -48,7 +48,7 @@ use mcp::McpCapability;
 use permissions::PermissionsCapability;
 use shell::ShellCapability;
 
-pub(crate) use interaction::prepare_prompts;
+pub(crate) use interaction::{await_authoring_prompt, prepare_prompts};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

@@ -37,6 +37,10 @@ const SELF_EVOLVING_WORKFLOW_FILES: &[(&str, &str)] = &[
         include_str!("../../templates/self-evolving-workflow/workflows/root/prompts/route.md"),
     ),
     (
+        "workflows/root/prompts/scope.md",
+        include_str!("../../templates/self-evolving-workflow/workflows/root/prompts/scope.md"),
+    ),
+    (
         "workflows/root/prompts/brainstorm.md",
         include_str!("../../templates/self-evolving-workflow/workflows/root/prompts/brainstorm.md"),
     ),

@@ -1,6 +1,6 @@
 local MAX_REPAIR_ROUNDS = 2
 local MAX_TOTAL_REPAIRS = 3
-local MAX_PLAN_ROUNDS = 3
+local PLAN_ROUNDS_BEFORE_CONFIRM = 3
 local EVOLVE_MAX_STEPS = 10
 local EVOLVE_MAX_TOKENS = 20480
 local REPAIR_MAX_STEPS = 8
@@ -33,8 +33,8 @@ local function add_slug(state, slug)
   end
 end
 
-local function budget(policy, steps, tokens)
-  local limits = (policy and policy.limits) or {}
+local function budget(limits, steps, tokens)
+  limits = limits or {}
   local max_steps = limits.max_agent_steps
   local max_tokens = limits.max_agent_tokens
   if type(max_steps) == "number" and steps > max_steps then steps = max_steps end
@@ -43,7 +43,7 @@ local function budget(policy, steps, tokens)
 end
 
 local function assess(prompt, task, context)
-  local steps, tokens = budget(context and context.policy, 2, 16384)
+  local steps, tokens = budget(context.author_limits, 2, 16384)
   local result = agent.run(prompt, {
     inputs = { task = task },
     context = context,
@@ -80,11 +80,11 @@ end
 local function draft_pass(state, task, context)
   context.criteria = state.criteria
   local repair = context.repair ~= nil
-  local steps, tokens = budget(context.policy, repair and REPAIR_MAX_STEPS or EVOLVE_MAX_STEPS, repair and REPAIR_MAX_TOKENS or EVOLVE_MAX_TOKENS)
+  local steps, tokens = budget(context.author_limits, repair and REPAIR_MAX_STEPS or EVOLVE_MAX_STEPS, repair and REPAIR_MAX_TOKENS or EVOLVE_MAX_TOKENS)
   local ok, result = pcall(agent.run, "evolve", {
     inputs = { task = task },
     context = context,
-    allow = { "drafts.write", "fs.read", "introspect.spec" },
+    allow = { "drafts.write", "introspect.spec" },
     max_steps = steps,
     max_tokens = tokens,
   })
@@ -309,33 +309,136 @@ end
 
 local function authoring_context(policy, extra)
   local context = extra or {}
-  context.policy = { limits = policy.limits, providers = policy.providers, mcp = policy.mcp }
-  context.roles = (policy and policy.roles) or {}
-  context.provider_inventory = (policy and policy.provider_inventory) or {}
-  context.existing_workflow = policy and policy.existing_workflow or nil
+  context.author_limits = policy.limits
+  context.roles = policy.roles or {}
+  context.provider_inventory = policy.provider_inventory or {}
+  context.mcp_inventory = policy.mcp_inventory or {}
+  context.existing_workflow = policy.existing_workflow
   return context
 end
 
-local function require_plan(draft)
-  if type(draft) ~= "table" or not non_empty(draft.title) or not non_empty(draft.summary) or not non_empty(draft.content) then
-    error("brainstorm returned an incomplete plan")
+local function project_map(policy, workspace)
+  if not non_empty(policy.run_dir) then return "No project selected" end
+  if policy.run_dir == workspace.root then
+    return "The target is the author's workspace. Confirm the intended checkout before assuming it is the project."
   end
+  local answer = input.ask {
+    prompt = "Share a directory map of " .. policy.run_dir .. " with the planning model?\n"
+      .. "Names only: top level, src, crates, packages, tests and GitHub workflows. No file contents.",
+    type = "confirm", default = false,
+  }
+  if answer.value ~= true then return "Not shared" end
+  local result = {}
+  local function list(path)
+    local ok, names = pcall(fs.list, path)
+    if not ok then result[path] = "Unavailable"; return end
+    local visible = {}
+    for _, name in ipairs(names) do
+      if #visible >= 32 then break end
+      if #name <= 80 and name:match("^[%w][%w_.%-]*$") then visible[#visible + 1] = name end
+    end
+    result[path] = visible
+  end
+  list("./")
+  for _, dir in ipairs({ "src", "crates", "packages", "tests", ".github/workflows" }) do
+    local ok, exists = pcall(fs.exists, "./" .. dir)
+    if ok and exists then list("./" .. dir) end
+  end
+  return result
+end
+
+local DISCOVERY_SCOPE = {
+  ["github.search_repositories"] = "query", ["github.list_repositories"] = "owner",
+  ["github.get_repository"] = "repo", ["github.list_directory"] = "repo",
+  ["github.list_workflows"] = "repo", ["linear.get_issue"] = "id",
+}
+
+local function discovery_tools(inventory)
+  local available = {}
+  for server, info in pairs(inventory or {}) do
+    if info.configured and info.declared and info.transport_allowed then
+      for _, tool in ipairs(info.tools or {}) do
+        local key = server .. "." .. tool
+        if DISCOVERY_SCOPE[key] then available[key] = DISCOVERY_SCOPE[key] end
+      end
+    end
+  end
+  return available
+end
+
+local function lookup(request, available)
+  local key = request.server .. "." .. request.tool
+  local field = available[key]
+  if not field or #request.arguments > 400 then return "Unavailable for discovery" end
+  local valid, args = pcall(json.decode, request.arguments)
+  if not valid or type(args) ~= "table" or not non_empty(args[field]) then return "Missing scope" end
+  local answer = input.ask {
+    prompt = "Call " .. key .. " once and share the result with the planning model?\n"
+      .. json.encode(args) .. "\nOnly allow if you trust this server and the exact read operation.",
+    type = "confirm", default = false,
+  }
+  if answer.value ~= true then return "Not shared" end
+  local ok, result = pcall(mcp.call, request.server, request.tool, args)
+  if not ok then return "Lookup failed or was denied" end
+  local encoded = json.encode(result)
+  if #encoded <= 4096 then return result end
+  return encoded:sub(1, 4096):gsub("[\194-\244][\128-\191]*$", "") .. "… (partial)"
+end
+
+local function explore_scope(original, policy, workspace, notes)
+  local available = discovery_tools(policy.mcp_inventory)
+  local own_workspace = non_empty(policy.run_dir) and policy.run_dir == workspace.root
+  local scope = assess("scope", original, {
+    author_limits = policy.limits, roles = policy.roles,
+    mcp_inventory = policy.mcp_inventory or {}, discovery_tools = available,
+    vision = notes.vision, discussion = notes.discussion, feedback = notes.feedback_log,
+    previous_plan = notes.content, project_is_author_workspace = own_workspace,
+    revising = type(policy.existing_workflow) == "table" and policy.existing_workflow.name or nil,
+  })
+  if not non_empty(scope.recommendation) or not non_empty(scope.alternative) or not non_empty(scope.question) then
+    error("scope returned no recommendation, alternative or question")
+  end
+  local suggestion = table.concat({
+    scope.recommendation, "Alternative: " .. scope.alternative,
+    "Integrations: " .. scope.integrations, scope.question,
+  }, "\n")
+  local access = ""
+  if scope.inspect_project and own_workspace then
+    access = "Run in points to the author's workspace. For local discovery, start with a project checkout.\n"
+  end
+  if not next(available) then access = access .. "No MCP lookups enabled for this discussion.\n" end
+  local answer = input.ask {
+    prompt = access .. suggestion .. "\nWhat should this workflow do differently? Submit an empty answer to use the recommendation.",
+    default = "Use the recommendation",
+  }
+  if answer.status ~= "answered" then return nil end
+  if not non_empty(notes.vision) then notes.vision = answer.value end
+  notes.discussion = (notes.discussion or "") .. suggestion .. "\nUser: " .. answer.value .. "\n"
+  local discovery = { lookups = {} }
+  if scope.inspect_project then discovery.project = project_map(policy, workspace) end
+  for i, request in ipairs(scope.lookups) do
+    if i > 2 then break end
+    discovery.lookups[i] = { server = request.server, tool = request.tool, result = lookup(request, available) }
+  end
+  return discovery
 end
 
 local function collaborate(original, policy)
   local spec = introspect.spec()
   local workspace = introspect.workspace()
-  local vision = input.ask {
-    prompt = "What should this workflow do, and which integrations, roles, and checkpoints matter?",
-    default = original,
-    fallback_default = true,
-  }
-  local feedback = {}
-  local previous
-  local asked = tostring(vision.value or original)
-  local rounds = 0
-  while rounds < MAX_PLAN_ROUNDS do
-    rounds = rounds + 1
+  local notes = type(policy.planning_notes) == "table" and policy.planning_notes
+    or { original = original, feedback_log = {} }
+  notes.decision = "deny"
+  local discovery, explore = {}, policy.authoring
+  if not policy.authoring then
+    local vision = input.ask { prompt = "Which integrations, roles and checkpoints matter?", default = original, fallback_default = true }
+    notes.vision = vision.value or original
+  end
+  while true do
+    if explore then
+      discovery = explore_scope(original, policy, workspace, notes)
+      if not discovery then return notes end
+    end
     local drafted = agent.run("brainstorm", {
       inputs = {
         task = original,
@@ -346,17 +449,21 @@ local function collaborate(original, policy)
       },
       context = authoring_context(policy, {
         original = original,
-        vision = asked,
-        feedback = feedback,
-        previous_plan = previous,
+        vision = notes.vision,
+        discussion = notes.discussion,
+        feedback = notes.feedback_log,
+        previous_plan = notes.content,
+        discovery = discovery,
       }),
       allow = { "introspect.spec", "introspect.workspace" },
     })
     if drafted.stop_reason ~= "finished" or type(drafted.artifact) ~= "table" then
       error("brainstorm stopped without a plan")
     end
-    require_plan(drafted.artifact)
     local draft = drafted.artifact
+    if not non_empty(draft.title) or not non_empty(draft.summary) or not non_empty(draft.content) then
+      error("brainstorm returned an incomplete plan")
+    end
     local review = input.plan {
       title = draft.title,
       summary = draft.summary,
@@ -365,19 +472,29 @@ local function collaborate(original, policy)
     }
     if review.decision == "accept" then
       if not non_empty(review.content) then error("accepted plan is empty") end
-      review.feedback_log = feedback
-      review.original = original
       return review
     end
-    if not non_empty(review.feedback) then
-      review.feedback_log = feedback
-      review.original = original
-      return review
-    end
-    previous = review.content
+    notes.content = review.content
+    if not non_empty(review.feedback) then return notes end
+    local feedback = notes.feedback_log
     feedback[#feedback + 1] = review.feedback
+    explore = false
+    if policy.authoring or #feedback >= PLAN_ROUNDS_BEFORE_CONFIRM then
+      local choice = input.ask {
+        prompt = policy.authoring
+          and "Use your feedback for another model turn? Revise the plan, explore scope again, pause without drafting, or cancel."
+          or "Use your feedback for another model turn?",
+        type = "choice",
+        options = policy.authoring and { "revise", "explore", "pause", "cancel" } or { "revise", "cancel" },
+        default = #feedback < PLAN_ROUNDS_BEFORE_CONFIRM and "revise" or nil,
+      }
+      explore = policy.authoring and choice.value == "explore"
+      if not explore and choice.value ~= "revise" then
+        if policy.authoring and choice.value ~= "cancel" then notes.status = "paused" end
+        return notes
+      end
+    end
   end
-  return { decision = "deny", content = "", feedback = "plan review rounds exhausted", original = original, feedback_log = feedback }
 end
 
 local function generate(state, task, context, staged)
@@ -536,7 +653,10 @@ local function draft_after_plan(task, outcome, drift, run, staged)
   if plan.decision ~= "accept" then
     return {
       result = plan,
-      next_step = "Plan was not accepted. Describe the workflow you want and try again.",
+      planning_paused = plan.status == "paused",
+      next_step = plan.status == "paused"
+        and "Planning paused. Open this author’s history (h) and choose Continue planning. No draft was written."
+        or "Plan was not accepted. Describe the workflow you want and try again.",
     }
   end
   --- Draft requested workflow

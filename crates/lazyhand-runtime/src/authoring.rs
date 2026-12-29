@@ -9,8 +9,9 @@ use camino::Utf8PathBuf;
 use lazyhand_format::{Workspace, WorkspaceSet, resolve_draft_file, validate_workflow_name};
 use lazyhand_policy::{
     InputKind, InputSpec, InputStatus, InteractionChannel, InteractionPayload, InteractionRequest,
-    InteractionResponse, await_prompt,
+    InteractionResponse,
 };
+use lazyhand_telemetry::TraceRecorder;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
@@ -19,6 +20,7 @@ pub struct AuthoringSession {
     channel: Arc<dyn InteractionChannel>,
     destination: Arc<OnceLock<Workspace>>,
     revision: Option<(String, PathBuf)>,
+    pub planning_notes: Option<Value>,
     claimed: Mutex<BTreeSet<String>>,
 }
 
@@ -33,6 +35,7 @@ impl AuthoringSession {
             channel,
             destination: Arc::default(),
             revision,
+            planning_notes: None,
             claimed: Mutex::default(),
         }
     }
@@ -47,6 +50,10 @@ impl AuthoringSession {
 
     pub fn revision_name(&self) -> Option<&str> {
         self.revision.as_ref().map(|(name, _)| name.as_str())
+    }
+
+    pub(crate) fn revision_path(&self) -> Option<&Path> {
+        self.revision.as_ref().map(|(_, path)| path.as_path())
     }
 
     pub fn revision_context(&self) -> Result<Option<Value>, String> {
@@ -81,13 +88,14 @@ impl AuthoringSession {
         kind: InputKind,
         options: Vec<String>,
         cancel: &CancellationToken,
+        trace: &TraceRecorder,
     ) -> Result<Option<Value>, String> {
         if !self.channel.is_terminal() || self.channel.fans_out() {
             return Err("select an authoring destination in the local terminal or TUI".into());
         }
         let timeout = Duration::from_secs(600);
         let request = InteractionRequest::new(
-            "evolve",
+            &trace.run_id(),
             InteractionPayload::UserInput {
                 prompt,
                 input: InputSpec {
@@ -100,7 +108,15 @@ impl AuthoringSession {
             },
             timeout,
         );
-        match await_prompt(self.channel.as_ref(), request, timeout, Some(cancel)).await {
+        match crate::capabilities::await_authoring_prompt(
+            trace,
+            self.channel.as_ref(),
+            request,
+            timeout,
+            cancel,
+        )
+        .await
+        {
             InteractionResponse::UserInput {
                 status: InputStatus::Answered,
                 value,
@@ -110,7 +126,11 @@ impl AuthoringSession {
         }
     }
 
-    pub(crate) async fn select(&self, cancel: &CancellationToken) -> Result<bool, String> {
+    pub(crate) async fn select(
+        &self,
+        cancel: &CancellationToken,
+        trace: &TraceRecorder,
+    ) -> Result<bool, String> {
         if self.workspace().is_some() {
             return Ok(true);
         }
@@ -135,6 +155,7 @@ impl AuthoringSession {
                 InputKind::Choice,
                 options,
                 cancel,
+                trace,
             )
             .await?
         else {
@@ -179,7 +200,7 @@ impl AuthoringSession {
         }
         preview.push_str("\nWrite these files?");
         if self
-            .ask(preview, InputKind::Confirm, vec![], cancel)
+            .ask(preview, InputKind::Confirm, vec![], cancel, trace)
             .await?
             != Some(Value::Bool(true))
         {
