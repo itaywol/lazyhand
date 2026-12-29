@@ -50,15 +50,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # macos-13 and macos-14 are retired. macos-15-intel and macos-15 are the
-          # native Intel and Apple Silicon replacements.
+          # macos-13 and macos-14 are retired. Both macOS targets build on
+          # macos-15-intel: the Apple Silicon binary is cross-compiled there
+          # because arm64 macOS runners (macos-15) can go unassigned until the
+          # job is cancelled, which skips publishing (v0.5.0 and v0.7.0).
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
           - os: macos-15-intel
             target: x86_64-apple-darwin
-          - os: macos-15
+          - os: macos-15-intel
             target: aarch64-apple-darwin
           - os: windows-latest
             target: x86_64-pc-windows-msvc
