@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0](https://github.com/itaywol/lazyhand/compare/v0.6.0...v0.7.0) (2026-12-29)
+
+
+### ⚠ BREAKING CHANGES
+
+* **workflows:** Outside the source workspace, interactive runs target the launch directory and headless runs require --dir. Pass the source workspace explicitly to keep the previous working directory. Check and promote drafts before running them.
+
+### Features
+
+* **workflows:** author and run workflows from any project ([#120](https://github.com/itaywol/lazyhand/issues/120)) ([0ad9eeb](https://github.com/itaywol/lazyhand/commit/0ad9eeb207e3b8077fcc42297f2a74a925e44e0c2cc231c82ffcd381b2d57913))
+
 ## [0.6.0](https://github.com/itaywol/lazyhand/compare/v0.5.0...v0.6.0) (2026-12-25)
 
 
