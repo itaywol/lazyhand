@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.1](https://github.com/itaywol/lazyhand/compare/v0.8.0...v0.8.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* treat macOS path aliases as the same location ([#128](https://github.com/itaywol/lazyhand/issues/128)) ([c328429](https://github.com/itaywol/lazyhand/commit/c3284298e60b767a68f8a0f7b53209543bba67bf6f22f00ee0f6fd40d8c069cc))
+
 ## [0.8.0](https://github.com/itaywol/lazyhand/compare/v0.7.0...v0.8.0) (2026-12-30)
 
 
