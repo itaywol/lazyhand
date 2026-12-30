@@ -10,6 +10,7 @@ mod manifest;
 mod merge;
 mod overlay;
 mod package;
+mod paths;
 mod prompt;
 mod registry;
 mod secret_chain;
@@ -63,6 +64,7 @@ pub use package::{
     LuaSource, ScannedAgentCall, ScannedJudgeCall, WorkflowPackage, is_builtin_module,
     scan_agent_calls, scan_judge_calls, scan_require_calls, scan_shell_programs,
 };
+pub use paths::{normalize_path, resolved_path, same_path};
 pub use prompt::{
     NoulCriteria, PromptError, PromptInputValue, PromptMeta, PromptSections, PromptTemplate,
     Question, RenderedPrompt, SanitizedInput, neutralize_data_markers,

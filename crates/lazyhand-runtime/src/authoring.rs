@@ -170,7 +170,7 @@ impl AuthoringSession {
                 "draft destination must be an absolute workspace root outside _drafts".into(),
             );
         }
-        let root = dunce::canonicalize(&root).unwrap_or(root);
+        let root = lazyhand_format::resolved_path(&root);
         let ws = Workspace::at(
             Utf8PathBuf::from_path_buf(root).map_err(|_| "draft destination must be UTF-8")?,
         );
@@ -179,7 +179,7 @@ impl AuthoringSession {
             ws.root
         );
         if let Some((name, source)) = &self.revision {
-            if ws.draft_dir(name) == *source {
+            if lazyhand_format::same_path(ws.draft_dir(name), source) {
                 preview.push_str(&format!(
                     "\nResume and edit the existing draft {name} in place."
                 ));
@@ -231,7 +231,7 @@ impl AuthoringSession {
                 draft.display()
             ));
         }
-        if source == Some(&draft) {
+        if source.is_some_and(|source| lazyhand_format::same_path(source, &draft)) {
             ws.inspect_draft(name)?;
         } else {
             if draft.try_exists().map_err(|err| err.to_string())? {
@@ -252,8 +252,16 @@ impl AuthoringSession {
 }
 
 fn initialize_destination(ws: &Workspace) -> std::io::Result<()> {
+    let expected = lazyhand_format::resolved_path(ws.root.as_std_path());
+    if ws.root.as_std_path().is_symlink() {
+        return Err(std::io::Error::other(
+            "destination changed after confirmation",
+        ));
+    }
     fs::create_dir_all(&ws.root)?;
-    if dunce::canonicalize(&ws.root)? != ws.root.as_std_path() {
+    if ws.root.as_std_path().is_symlink()
+        || lazyhand_format::resolved_path(ws.root.as_std_path()) != expected
+    {
         return Err(std::io::Error::other(
             "destination changed after confirmation",
         ));

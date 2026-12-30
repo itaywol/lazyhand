@@ -62,7 +62,9 @@ pub(crate) fn configured_author() -> Result<Option<PathBuf>> {
 }
 
 pub(crate) fn is_author(dir: &Path) -> bool {
-    if personal_workspace_dir().is_some_and(|root| root.join("workflows/evolve") == dir) {
+    if personal_workspace_dir()
+        .is_some_and(|root| lazyhand_format::same_path(root.join("workflows/evolve"), dir))
+    {
         return true;
     }
     let Ok(user) = load_effective_config(None) else {
@@ -76,9 +78,7 @@ pub(crate) fn is_author(dir: &Path) -> bool {
     };
     sources
         .resolve_workflow(&format!("{alias}/{name}"))
-        .is_ok_and(|source| {
-            source.dir == dir || source.dir.canonicalize().is_ok_and(|path| path == dir)
-        })
+        .is_ok_and(|source| lazyhand_format::same_path(&source.dir, dir))
 }
 
 fn inspect_existing_personal(personal: &Path, utf8_personal: &Utf8Path) -> Result<Option<PathBuf>> {

@@ -208,7 +208,7 @@ fn canonicalize_joined_depth(
 }
 
 fn canonicalize_dir(path: &Path) -> PathBuf {
-    dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    lazyhand_format::resolved_path(path)
 }
 
 pub fn strip_workflow_prefix(raw: &str) -> Option<&str> {

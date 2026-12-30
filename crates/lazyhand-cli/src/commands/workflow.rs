@@ -189,7 +189,7 @@ pub(super) fn draft_name<'a>(workspace: &Workspace, dir: &'a Path) -> Result<&'a
         .context("invalid draft path")?;
     lazyhand_format::validate_workflow_name(name).map_err(anyhow::Error::msg)?;
     let draft = workspace.draft_dir(name);
-    if dir != draft
+    if !lazyhand_format::same_path(dir, &draft)
         || !workspace.drafts_dir().symlink_metadata()?.is_dir()
         || !draft.symlink_metadata()?.is_dir()
     {

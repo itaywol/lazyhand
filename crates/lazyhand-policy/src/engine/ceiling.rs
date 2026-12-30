@@ -39,7 +39,9 @@ impl ProjectCeiling {
 
     fn drafts_root(&self) -> Option<PathBuf> {
         if let Some(binding) = &self.authoring_workspace {
-            binding.get().map(Workspace::drafts_dir)
+            binding
+                .get()
+                .map(|workspace| canonical_root(&workspace.drafts_dir()))
         } else {
             self.drafts.clone()
         }

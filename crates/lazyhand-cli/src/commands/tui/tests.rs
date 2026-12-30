@@ -586,7 +586,7 @@ fn input_prompts_mask_text_select_choices_and_cancel() {
     use KeyCode::*;
     let (_tmp, mut app) = fixture();
     for (kind, key, expected) in [
-        (InputKind::Text, Enter, json!("private")),
+        (InputKind::Text, Enter, json!("s3cret!")),
         (InputKind::Choice, Enter, json!("two")),
         (InputKind::Confirm, Char('n'), json!(false)),
         (InputKind::Text, Esc, Value::Null),
@@ -609,14 +609,14 @@ fn input_prompts_mask_text_select_choices_and_cancel() {
                 },
             },
         );
-        app.paste("private");
+        app.paste("s3cret!");
         press(&mut app, Down);
         if kind == InputKind::Choice {
             press(&mut app, Down);
         }
         let text = render(&mut app, 48, 17);
         assert!(
-            text.contains("Your answer?") && !text.contains("private"),
+            text.contains("Your answer?") && !text.contains("s3cret!"),
             "{text}"
         );
         send(&mut app, submit);
