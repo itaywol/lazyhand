@@ -169,15 +169,27 @@ fn wheel_moves_the_sidebar_and_scrolls_the_preview_beside_the_form() {
         show(&mut app);
     }
 
+    let preview = (0..48)
+        .map(|n| ("Granted", format!("permission-{n}")))
+        .collect();
+    app.inputs = panes::Inputs::local(
+        app.pkg.as_ref().unwrap(),
+        Some("/work/demo".into()),
+        preview,
+    );
     press(&mut app, Enter);
-    let before = render(&mut app, 120, 5);
+    let before = show(&mut app);
     let over = find(&before, "Access and models", "Access");
     wheel(&mut app, over, true);
-    let after = render(&mut app, 120, 5);
-    assert_ne!(
-        pane_text(&before, "Access and models"),
-        pane_text(&after, "Access and models"),
+    let after = show(&mut app);
+    let access = pane_text(&after, "Access and models");
+    assert!(
+        pane_text(&before, "Access and models").contains("permission-0"),
         "{before}"
+    );
+    assert!(
+        !access.contains("permission-0") && access.contains("permission-3"),
+        "{after}"
     );
     assert_eq!(
         pane_text(&before, "Run first"),
