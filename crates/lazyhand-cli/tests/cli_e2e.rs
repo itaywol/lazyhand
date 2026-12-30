@@ -329,30 +329,56 @@ fn cli_check_watch_reacts_to_edits_without_executing() {
         .spawn()
         .expect("spawn lazyhand check --watch");
 
-    std::thread::sleep(Duration::from_millis(350));
+    let stdout = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let stderr = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let mut stdout_pipe = child.stdout.take().expect("stdout");
+    let mut stderr_pipe = child.stderr.take().expect("stderr");
+    let stdout_buf = std::sync::Arc::clone(&stdout);
+    let stderr_buf = std::sync::Arc::clone(&stderr);
+    let stdout_handle = std::thread::spawn(move || {
+        let mut buf = [0; 1024];
+        while let Ok(n) = stdout_pipe.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            stdout_buf
+                .lock()
+                .unwrap()
+                .push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+    });
+    let stderr_handle = std::thread::spawn(move || {
+        let mut buf = [0; 1024];
+        while let Ok(n) = stderr_pipe.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            stderr_buf
+                .lock()
+                .unwrap()
+                .push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+    });
+
+    wait_for_output(&stdout, "OK (0 errors, 0 warnings)");
 
     std::fs::write(h.root().join("workflow.lua"), "function broken(\n").unwrap();
-    std::thread::sleep(Duration::from_millis(550));
+    wait_for_output(&stdout, "FAILED");
 
     std::fs::write(
         h.root().join("workflow.lua"),
         "function workflow.main() return { ok = true } end\n",
     )
     .unwrap();
-    std::thread::sleep(Duration::from_millis(550));
+    wait_for_output_count(&stdout, "OK (0 errors, 0 warnings)", 2);
 
     let _ = child.kill();
     let _ = child.wait();
+    let _ = stdout_handle.join();
+    let _ = stderr_handle.join();
 
-    let mut stdout = String::new();
-    let mut stderr = String::new();
-    if let Some(mut out) = child.stdout.take() {
-        let _ = out.read_to_string(&mut stdout);
-    }
-    if let Some(mut err) = child.stderr.take() {
-        let _ = err.read_to_string(&mut stderr);
-    }
-
+    let stdout = stdout.lock().unwrap().clone();
+    let stderr = stderr.lock().unwrap().clone();
     assert!(
         stdout.contains("OK (0 errors, 0 warnings)"),
         "expected initial OK in stdout, got:\n{stdout}\nstderr:\n{stderr}"
@@ -365,6 +391,24 @@ fn cli_check_watch_reacts_to_edits_without_executing() {
         !stdout.contains("must never execute") && !stderr.contains("must never execute"),
         "check --watch must never execute the workflow"
     );
+}
+
+fn wait_for_output(buf: &std::sync::Arc<std::sync::Mutex<String>>, needle: &str) {
+    wait_for_output_count(buf, needle, 1);
+}
+
+fn wait_for_output_count(
+    buf: &std::sync::Arc<std::sync::Mutex<String>>,
+    needle: &str,
+    count: usize,
+) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        if buf.lock().unwrap().matches(needle).count() >= count {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
 }
 
 #[test]

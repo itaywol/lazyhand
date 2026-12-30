@@ -30,8 +30,7 @@ pub(crate) fn write_spans_jsonl(path: &Path, spans: &[SpanRecord]) -> Result<()>
 }
 
 pub(crate) fn canonical_path(path: &Path) -> PathBuf {
-    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    strip_verbatim_prefix(resolved)
+    lazyhand_format::normalize_path(path)
 }
 
 fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {

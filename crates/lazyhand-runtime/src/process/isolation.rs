@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
+#[cfg(target_os = "linux")]
 use std::process::Stdio;
 
 use lazyhand_format::{LimitsSpec, RUNS_DIR, WORKFLOWS_DIR};
