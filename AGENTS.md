@@ -54,7 +54,7 @@ python3 scripts/check-docs-json.py
 ## Where to edit
 
 - CLI flags and subcommands: `crates/lazyhand-cli/src/cli.rs` and `src/commands/`.
-- TUI: start in `crates/lazyhand-cli/src/commands/tui/`. Layout is `layout.rs` / `ui.rs`, keys are `keymap.rs`, behavior is `app/actions.rs`, panes are `panes/`. See [CONTRIBUTING.md](.github/CONTRIBUTING.md).
+- TUI: start in `crates/lazyhand-cli/src/commands/tui/`. Layout is `layout.rs` / `ui.rs`, screens are `screens/`, header and footer are `chrome/`, keys are `keymap.rs`, behavior is `app/actions.rs`, panes are `panes/`. See [CONTRIBUTING.md](.github/CONTRIBUTING.md).
 - Templates: edit `crates/lazyhand-cli/templates/<name>/` and the matching `include_str!` lists in `src/commands/new.rs`. Workflow files live under `workflows/root/`; `lazyhand.toml`, `.gitignore`, and `README.md` stay at the template root. The default template is `self-evolving-workflow`.
 - Manifest schema: keep `assets/schema/manifest.schema.json` in sync with `generate_manifest_schema()` (`committed_manifest_schema_matches_generator`).
 - Lua API: update `assets/lua/lazyhand.d.lua` with capability changes.

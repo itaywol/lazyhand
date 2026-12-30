@@ -1,7 +1,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use lazyhand_policy::{ApprovalScope, InputKind, InteractionPayload, PersistTarget};
 
-use super::{App, editor::Edit, layout::Focus, modals::Menu};
+use super::{App, editor::Edit, layout::Focus, modals::Menu, session::Live};
 
 mod plan;
 
@@ -24,6 +24,7 @@ pub(super) enum Action {
     Zoom,
     Resize(i16),
     Sidebar,
+    Mouse,
     Graph,
     Canvas,
     InspectNode,
@@ -226,6 +227,9 @@ fn context_keys(app: &App) -> Vec<Binding> {
     }
     if app.inputs.editing() {
         let mut keys = text_submit(if app.inputs.last() { "run" } else { "next" }).to_vec();
+        if app.inputs.on_run_in() {
+            keys[0] = bind(Enter, Accept, "run");
+        }
         keys.extend([
             bind(Tab, Next, "next field"),
             back,
@@ -269,12 +273,15 @@ pub(super) fn hints(app: &App) -> Vec<Binding> {
     if app.prompt().is_some_and(|p| p.plan.is_some()) {
         return plan::hints(keys);
     }
-    if app.prompt().is_some()
-        || app.picker().is_some()
-        || app.form().is_some()
-        || app.inputs.editing()
-    {
+    if app.form().is_some() {
+        let wanted = [Accept, Next, Back, Cycle(false), Cycle(true), Previous];
+        return ordered(&keys, &wanted);
+    }
+    if app.prompt().is_some() || app.picker().is_some() || app.inputs.editing() {
         return keys;
+    }
+    if app.live.as_ref().is_some_and(Live::launching) {
+        keys.retain(|binding| binding.action != FocusNext);
     }
     if matches!(app.overlay, Some(super::app::Overlay::Node(_))) {
         return keys;
@@ -384,6 +391,7 @@ fn navigation(app: &App, focus: Focus) -> Vec<Binding> {
     let live = app.live.is_some();
     let browse = !live && !app.view.replay;
     let canvas = focus == Focus::Graph && app.graph.canvas();
+    let on_actions = browse && focus == Focus::Activity && !app.activity.has_run();
     let catalog = app.catalog();
     let draft = catalog.selected().is_ok_and(|item| item.draft);
     if app.view.zoom {
@@ -401,7 +409,7 @@ fn navigation(app: &App, focus: Focus) -> Vec<Binding> {
         if !app.view.showing_details() {
             keys.push(bind(Enter, Fold, "fold / expand"));
         }
-    } else if browse && focus == Focus::Activity {
+    } else if on_actions {
         keys.push(bind(Enter, Accept, "choose action"));
     } else if browse && focus == Focus::Browse {
         if catalog.items.is_empty() {
@@ -493,10 +501,12 @@ fn navigation(app: &App, focus: Focus) -> Vec<Binding> {
             bind(Char('K'), Pan(0, -3), "pan up"),
             bind(Char('J'), Pan(0, 3), "pan down"),
         ]);
-    } else if focus == Focus::Activity && browse && !app.activity.has_run() {
+    } else if on_actions {
         keys.extend([
             bind(Up, Cycle(false), "previous action"),
             bind(Down, Cycle(true), "next action"),
+            bind(Left, Cycle(false), "previous action"),
+            bind(Right, Cycle(true), "next action"),
         ]);
     } else if focus == Focus::Browse && browse && app.browse_count() > 1 {
         keys.extend([
@@ -519,7 +529,7 @@ fn navigation(app: &App, focus: Focus) -> Vec<Binding> {
             bind(Left, Collapse(true), "collapse workspace"),
             bind(Right, Collapse(false), "expand workspace"),
         ]);
-    } else if !canvas && (!app.view.zoom || focus == Focus::Graph) {
+    } else if !canvas && !on_actions && (!app.view.zoom || focus == Focus::Graph) {
         keys.extend([
             bind(Left, GraphLine(-1), "graph up"),
             bind(Right, GraphLine(1), "graph down"),
@@ -529,7 +539,7 @@ fn navigation(app: &App, focus: Focus) -> Vec<Binding> {
     {
         keys.push(bind(Char('b'), Sidebar, "toggle sidebar"));
     }
-    if !app.view.zoom {
+    if !app.view.zoom && app.showing_run() {
         keys.extend([
             bind(Char('['), Resize(-5), "grow graph"),
             bind(Char(']'), Resize(5), "grow activity"),
@@ -559,6 +569,15 @@ fn navigation(app: &App, focus: Focus) -> Vec<Binding> {
             keys.push(bind(Char('n'), Discard, "discard draft"));
         }
     }
+    keys.push(bind(
+        Char('m'),
+        Mouse,
+        if app.mouse.on {
+            "turn mouse off"
+        } else {
+            "turn mouse on"
+        },
+    ));
     if !live {
         keys.push(bind(Char('q'), Quit, "quit"));
     }
@@ -631,6 +650,7 @@ const BUILTIN_CHORDS: &[(&str, &str)] = &[
     ("discard", "n"),
     ("inspector", "i"),
     ("details", "v"),
+    ("mouse", "m"),
 ];
 
 pub(super) fn compile_key_overrides(

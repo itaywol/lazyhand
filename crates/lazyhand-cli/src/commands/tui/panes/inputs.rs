@@ -1,4 +1,9 @@
-use super::super::{editor::Editor, next, theme::*};
+use super::super::{
+    editor::Editor,
+    mouse::{HitMap, Target},
+    next,
+    theme::*,
+};
 use crate::inputs::parse_cli_inputs;
 #[cfg(feature = "remote")]
 use crate::inputs::parse_schema_inputs;
@@ -11,7 +16,10 @@ use ratatui::{
 };
 use serde_json::Value;
 
-use super::Viewport;
+use super::{Viewport, draw_access};
+
+const RUN_IN: &str = "Run in";
+const MAX_LABEL_WIDTH: usize = 18;
 
 struct FieldMeta {
     required: bool,
@@ -148,7 +156,7 @@ impl Inputs {
             .sum();
         if let Some(run_in) = &self.run_in {
             rows += self
-                .field_lines(self.fields.len(), "Run in", run_in)
+                .field_lines(self.fields.len(), RUN_IN, run_in)
                 .iter()
                 .map(|line| Paragraph::new(line.clone()).wrap(wrap).line_count(inner))
                 .sum::<usize>();
@@ -156,12 +164,21 @@ impl Inputs {
         rows.clamp(1, 12) as u16 + 2
     }
 
-    pub fn pages(&mut self, delta: i16) {
-        if self.has_preview() {
-            self.preview_scroll.pages(delta);
+    pub fn scroll(&mut self, preview: bool) -> &mut Viewport {
+        if preview {
+            &mut self.preview_scroll
         } else {
-            self.scroll.pages(delta);
+            &mut self.scroll
         }
+    }
+
+    pub fn pages(&mut self, delta: i16) {
+        self.scroll(self.has_preview()).pages(delta);
+    }
+
+    pub fn pick(&mut self, field: usize) {
+        self.field = Some(field);
+        self.scroll.hold();
     }
 
     pub fn scrollable(&self) -> bool {
@@ -194,6 +211,22 @@ impl Inputs {
             return self.run_in.as_mut();
         }
         self.fields.get_index_mut(field).map(|(_, field)| field)
+    }
+
+    pub fn on_run_in(&self) -> bool {
+        self.run_in.is_some() && self.field == Some(self.fields.len())
+    }
+
+    pub fn paste(&mut self, text: &str) {
+        let single_line = self.on_run_in();
+        let Some(editor) = self.editor() else {
+            return;
+        };
+        if single_line {
+            editor.insert(&text.replace(['\r', '\n'], ""));
+        } else {
+            editor.insert(text);
+        }
     }
 
     pub fn advance(&mut self, forward: bool) {
@@ -257,37 +290,54 @@ impl Inputs {
         })
     }
 
-    pub fn draw(&mut self, frame: &mut Frame, area: Rect) {
+    pub fn draw(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        title: &str,
+        focused: bool,
+        hits: &mut HitMap,
+    ) {
         let mut rows = vec![];
+        let mut targets = vec![];
         let mut focus = 0;
         for (i, (name, value)) in self.fields.iter().enumerate() {
             if self.field == Some(i) {
                 focus = rows.len() + value.cursor_row();
             }
             rows.extend(self.field_lines(i, name, value));
+            targets.resize(rows.len(), Some(Target::Field(i)));
         }
         if let Some(run_in) = &self.run_in {
             let index = self.fields.len();
             if self.field == Some(index) {
                 focus = rows.len() + run_in.cursor_row();
             }
-            rows.extend(self.field_lines(index, "Run in", run_in));
+            rows.extend(self.field_lines(index, RUN_IN, run_in));
+            targets.resize(rows.len(), Some(Target::Field(index)));
         }
         self.scroll
-            .draw(frame, area, panel("Input", ACCENT), rows, focus);
+            .draw(frame, area, panel(title, focused), rows, focus);
+        hits.clear();
+        hits.add(area, Target::Modal);
+        self.scroll.record(hits, targets);
     }
 
     pub fn draw_preview(&mut self, frame: &mut Frame, area: Rect) {
-        if !self.has_preview() || area.width == 0 || area.height == 0 {
-            return;
-        }
-        let rows = self
+        let fields = self
             .preview
             .iter()
-            .map(|(label, value)| access_field(label, value.clone(), area.width < 56))
-            .collect();
-        self.preview_scroll
-            .draw(frame, area, panel("Access and models", BORDER), rows, 0);
+            .map(|(label, value)| (*label, value.clone()));
+        draw_access(frame, area, fields, &mut self.preview_scroll);
+    }
+
+    fn label_width(&self) -> usize {
+        let names = self.fields.keys().map(|name| {
+            let required = self.meta.get(name).is_some_and(|meta| meta.required);
+            name.chars().count() + usize::from(required)
+        });
+        let run_in = self.run_in.as_ref().map(|_| RUN_IN.len());
+        names.chain(run_in).max().unwrap_or(0).min(MAX_LABEL_WIDTH)
     }
 
     fn field_lines(&self, index: usize, name: &str, value: &Editor) -> Vec<Line<'static>> {
@@ -299,6 +349,8 @@ impl Inputs {
             ""
         };
         let secret = meta.is_some_and(|meta| meta.sensitive);
+        let label = format!("{name}{required}");
+        let column = self.label_width();
         let mut body = value.rows(secret, focused);
         if value.as_str().is_empty() {
             if focused && body.first().is_some_and(|line| line.is_empty()) {
@@ -313,12 +365,8 @@ impl Inputs {
         body.into_iter()
             .enumerate()
             .map(|(line, text)| {
-                let label = if line == 0 {
-                    format!("{name}{required}  {text}")
-                } else {
-                    format!("  {text}")
-                };
-                selected(label, focused)
+                let label = if line == 0 { label.as_str() } else { "" };
+                selected(format!("{label:<column$}  {text}"), focused)
             })
             .collect()
     }
@@ -326,7 +374,7 @@ impl Inputs {
 
 #[cfg(test)]
 mod tests {
-    use super::Inputs;
+    use super::{HitMap, Inputs};
     use camino::Utf8Path;
     use lazyhand_format::WorkflowPackage;
     use ratatui::{Frame, Terminal, backend::TestBackend, layout::Rect};
@@ -427,7 +475,9 @@ mod tests {
 
         form.advance(true);
         form.editor().unwrap().insert("1234");
-        let input = render_panel(70, 6, |frame, area| form.draw(frame, area));
+        let input = render_panel(70, 6, |frame, area| {
+            form.draw(frame, area, "Run demo", true, &mut HitMap::default())
+        });
         assert!(
             input.contains("note") && input.contains("short note"),
             "{input}"
@@ -479,16 +529,22 @@ mod tests {
         assert!(!form.has_preview());
         form.focus();
 
-        let first = render_panel(40, 5, |frame, area| form.draw(frame, area));
+        let first = render_panel(40, 5, |frame, area| {
+            form.draw(frame, area, "Run demo", true, &mut HitMap::default())
+        });
         assert!(form.scrollable());
         assert!(first.contains("f0"), "{first}");
 
         form.pages(2);
-        let paged = render_panel(40, 5, |frame, area| form.draw(frame, area));
+        let paged = render_panel(40, 5, |frame, area| {
+            form.draw(frame, area, "Run demo", true, &mut HitMap::default())
+        });
         assert!(!paged.contains("f0") && paged.contains("f4"), "{paged}");
 
         form.editor().unwrap().insert("hi");
-        let followed = render_panel(40, 5, |frame, area| form.draw(frame, area));
+        let followed = render_panel(40, 5, |frame, area| {
+            form.draw(frame, area, "Run demo", true, &mut HitMap::default())
+        });
         assert!(
             followed.contains("f0") && followed.contains("hi▏"),
             "{followed}"

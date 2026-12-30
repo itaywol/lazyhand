@@ -1,4 +1,4 @@
-use super::App;
+use super::{App, Focus, Screen};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in super::super) struct BrowseRow {
@@ -7,6 +7,29 @@ pub(in super::super) struct BrowseRow {
 }
 
 impl App {
+    pub(in super::super) fn hides_sidebar(&self) -> bool {
+        self.live.is_some()
+            || self.view.replay
+            || self.view.after_run
+            || self.screen() == Screen::Launch
+    }
+
+    pub(in super::super) fn focus_pane(&mut self, focus: Focus) -> bool {
+        let focused = self.view.active_focus(self.live.is_some()) == focus;
+        if focus == Focus::Browse {
+            self.view.browse();
+        } else {
+            self.view.focus = focus;
+        }
+        focused
+    }
+
+    pub(in super::super) fn toggle_group(&mut self, workspace: usize) {
+        if let Some(collapsed) = self.collapsed.get_mut(workspace) {
+            *collapsed = !*collapsed;
+        }
+    }
+
     pub(in super::super) fn browse_count(&self) -> usize {
         self.catalogs
             .iter()

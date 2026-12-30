@@ -2,7 +2,9 @@ use std::path::PathBuf;
 
 use ratatui::prelude::*;
 
-use super::super::{editor::Editor, keymap::Action, next, project::ProviderChoice, theme::*};
+use super::super::{
+    editor::Editor, keymap::Action, mouse::Target, next, project::ProviderChoice, theme::*,
+};
 use super::Sheet;
 use lazyhand_format::{FormField, FormFieldKind};
 
@@ -284,6 +286,10 @@ impl Form {
         }
     }
 
+    pub fn is_evolve(&self) -> bool {
+        matches!(self.kind, FormKind::Evolve | FormKind::RetryEvolve { .. })
+    }
+
     pub fn last(&self) -> bool {
         self.focus + 1 == self.fields.len()
     }
@@ -320,8 +326,17 @@ impl Form {
         }
     }
 
+    pub fn pick(&mut self, field: usize) {
+        self.focus = field;
+        self.scroll.hold();
+    }
+
     pub fn handle(&mut self, action: Action) -> bool {
         match action {
+            Action::Line(delta) => {
+                self.scroll.lines(delta);
+                false
+            }
             Action::Page(delta) => {
                 self.scroll.pages(delta);
                 false
@@ -375,6 +390,7 @@ impl Form {
 
     pub fn sheet(&self, width: u16) -> Sheet {
         let mut rows = Vec::new();
+        let mut targets = Vec::new();
         let mut focus = 0;
         for (i, field) in self.fields.iter().enumerate() {
             match field {
@@ -394,7 +410,7 @@ impl Form {
                     };
                     let line = Line::from(format!("› {value}"));
                     rows.push(if i == self.focus {
-                        line.fg(ACCENT)
+                        line.fg(ACCENT).bg(SELECTION)
                     } else if editor.as_str().is_empty() {
                         line.fg(MUTED)
                     } else {
@@ -414,13 +430,12 @@ impl Form {
                     let value = selected.map(|option| option.label.as_str()).unwrap_or("");
                     let marker = if i == self.focus { "‹ " } else { "  " };
                     let end = if i == self.focus { " ›" } else { "" };
-                    rows.push(
-                        Line::from(format!("{marker}{value}{end}")).fg(if i == self.focus {
-                            ACCENT
-                        } else {
-                            Color::Reset
-                        }),
-                    );
+                    let line = Line::from(format!("{marker}{value}{end}"));
+                    rows.push(if i == self.focus {
+                        line.fg(ACCENT).bg(SELECTION)
+                    } else {
+                        line
+                    });
                     if let Some(detail) = selected.and_then(|option| option.detail.as_deref()) {
                         rows.push(Line::from(format!("  {detail}")).fg(MUTED));
                     }
@@ -430,7 +445,17 @@ impl Form {
                     }
                 }
             }
+            targets.resize(rows.len(), Some(Target::Field(i)));
         }
-        Sheet::new(self.title, rows, focus, ACCENT)
+        let mut title = self.title;
+        if title.chars().count() + 4 > usize::from(width)
+            && let Some((name, note)) = title.split_once(" · ")
+        {
+            title = name;
+            rows.insert(0, Line::from(note).fg(MUTED));
+            targets.insert(0, None);
+            focus += 1;
+        }
+        Sheet::new(title, rows, focus, ACCENT).targets(targets)
     }
 }

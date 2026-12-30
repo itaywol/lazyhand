@@ -4,7 +4,7 @@ use lazyhand_policy::{
     Action, ApprovalKind, ApprovalRequest, ApprovalScope, InputSpec, InputStatus,
     InteractionRequest, InteractionResponse, PersistTarget,
 };
-use ratatui::{Terminal, backend::TestBackend};
+use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -15,9 +15,12 @@ use lazyhand_policy::{InputKind, InteractionPayload};
 use tokio::sync::oneshot;
 
 mod activity_scroll;
+mod chrome;
 mod commands;
+mod mouse;
 mod plan_review;
 mod project;
+mod screens;
 mod workspaces;
 
 fn fixture() -> (TempDir, App) {
@@ -51,17 +54,46 @@ end"#,
     (tmp, app)
 }
 
-fn render(app: &mut App, width: u16, height: u16) -> String {
+fn draw(app: &mut App, width: u16, height: u16) -> Buffer {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal.draw(|frame| ui::draw(frame, app)).unwrap();
-    terminal
-        .backend()
-        .buffer()
+    terminal.backend().buffer().clone()
+}
+
+fn render(app: &mut App, width: u16, height: u16) -> String {
+    draw(app, width, height)
         .content
         .chunks(width.into())
         .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn pane_text(screen: &str, title: &str) -> String {
+    let rows: Vec<Vec<char>> = screen.lines().map(|line| line.chars().collect()).collect();
+    let heading: Vec<char> = format!("╭ {title} ").chars().collect();
+    let (top, left) = rows
+        .iter()
+        .enumerate()
+        .find_map(|(top, row)| {
+            let left = row
+                .windows(heading.len())
+                .position(|cells| cells == heading)?;
+            Some((top, left))
+        })
+        .unwrap_or_else(|| panic!("{title} missing\n{screen}"));
+    let right = left + rows[top][left..].iter().position(|c| *c == '╮').unwrap();
+    rows[top + 1..]
+        .iter()
+        .take_while(|row| row[left] == '│')
+        .flat_map(|row| {
+            let text: String = row[left + 1..right].iter().collect();
+            text.split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn press(app: &mut App, key: KeyCode) {
@@ -262,6 +294,7 @@ fn palette_filters_available_actions_and_editors_own_the_keyboard() {
     }
     assert_eq!(app.inputs.editor().unwrap().as_str(), "?qg]界");
     assert!(app.picker().is_none());
+    press(&mut app, Esc);
     assert!(render(&mut app, 100, 26).contains("Graph · Detailed"));
 }
 
@@ -269,6 +302,7 @@ fn palette_filters_available_actions_and_editors_own_the_keyboard() {
 fn split_resizes_in_both_orientations_and_survives_zoom() {
     use KeyCode::*;
     let (_tmp, mut app) = fixture();
+    app.activity.detail("Ready to resize".into());
     let split = |app: &mut App, width| {
         let text = render(app, width, 32);
         let (row, _line) = text
@@ -276,10 +310,7 @@ fn split_resizes_in_both_orientations_and_survives_zoom() {
             .enumerate()
             .find(|(_, s)| s.contains("Graph ·"))
             .unwrap();
-        let activity = text
-            .lines()
-            .find_map(|s| s.find("Overview").or_else(|| s.find("Activity")))
-            .unwrap_or(0);
+        let activity = text.lines().find_map(|s| s.find("Activity")).unwrap();
         (row, activity)
     };
     let wide = split(&mut app, 140);
@@ -524,7 +555,7 @@ fn approval_shows_exact_target_and_only_persists_when_offered() {
                 && text.contains("data/example.txt"),
             "{text}"
         );
-        assert_eq!(text.contains("[o] overrides"), allowed);
+        assert_eq!(text.contains("o  overrides"), allowed);
         assert!(!text.contains("PgDn"));
         app.paste("yaom");
         press(&mut app, KeyCode::Char('?'));
@@ -1031,7 +1062,7 @@ fn text_prompts_keep_newlines_wrap_and_submit_with_ctrl() {
             && screen.contains("first line")
             && screen.contains("second line")
             && screen.contains("third")
-            && screen.contains("Enter newline")
+            && screen.contains("Enter  newline")
             && screen.contains("Ctrl+S")
             && screen.contains("Ctrl+Enter"),
         "{screen}"
@@ -1053,7 +1084,7 @@ fn text_prompts_keep_newlines_wrap_and_submit_with_ctrl() {
     assert!(
         form.contains("alpha")
             && form.contains("beta")
-            && form.contains("Enter newline")
+            && form.contains("Enter  newline")
             && form.contains("Ctrl+S"),
         "{form}"
     );
@@ -1069,25 +1100,30 @@ fn workflow_overview_prioritizes_the_project_and_actions_over_decoration() {
     let (_tmp, mut app) = fixture();
     let idle = render(&mut app, 182, 44);
     for text in [
-        "Overview",
+        "╭ first ",
         "Source",
         "Run in",
-        "Prepare run",
-        "Edit workflow files",
-        "Models and access",
-        "Create or evolve workflow",
-        "Tab actions",
+        "Enter  Prepare run",
+        "e  Edit",
+        "i  Models",
+        "+  Evolve",
+        "h  History",
+        "Tab  actions",
     ] {
         assert!(idle.contains(text), "{text}: {idle}");
     }
     assert!(!idle.contains("⢀⣀⣀⣀⡤⣀") && !idle.contains("⢀⠾⣄"), "{idle}");
-    assert!(
-        idle.lines().rev().nth(1).unwrap().matches('╰').count() >= 3,
+    assert_eq!(
+        idle.lines().rev().nth(1).unwrap().matches('╰').count(),
+        2,
         "{idle}"
     );
     let small = render(&mut app, 56, 18);
     assert!(
-        small.contains("Overview") && small.contains("Prepare run") && !small.contains("Source"),
+        small.contains("Run in")
+            && small.contains("Prepare run")
+            && small.contains("h  History")
+            && small.contains("Graph ·"),
         "{small}"
     );
     app.activity.event(&GraphEvent {
@@ -1114,15 +1150,15 @@ fn overview_actions_follow_focus_and_shortcuts_without_switching_workflows() {
     let (_tmp, mut app) = fixture();
     app.key_overrides.insert("run".into(), "ctrl+r".into());
     let home = render(&mut app, 165, 38);
-    assert!(home.contains("Ctrl+R    Prepare run"), "{home}");
+    assert!(home.contains("  Ctrl+R  Prepare run"), "{home}");
     press(&mut app, Enter);
     assert!(!app.inputs.editing());
     press(&mut app, Tab);
     let actions = render(&mut app, 120, 30);
-    assert!(actions.contains("› Prepare run"), "{actions}");
+    assert!(actions.contains("›  Ctrl+R  Prepare run"), "{actions}");
     press(&mut app, Down);
     let compact = render(&mut app, 58, 18);
-    assert!(compact.contains("› Create or evolve workflow"), "{compact}");
+    assert!(compact.contains("›  +  Evolve"), "{compact}");
     press(&mut app, Enter);
     assert!(matches!(app.form().unwrap().kind, modals::FormKind::Evolve));
     assert_eq!(app.catalog().selected().unwrap().name, "first");
@@ -1670,8 +1706,8 @@ fn remote_history_attaches_without_cancelling_on_leave() {
         wait_for(&mut app, |app| app.prompt().is_some()).await;
         assert!(app.live.is_some());
         let footer = render(&mut app, 120, 30);
-        assert!(footer.contains("^C leave"), "{footer}");
-        assert!(!footer.contains("^C cancel"), "{footer}");
+        assert!(footer.contains("^C  leave"), "{footer}");
+        assert!(!footer.contains("^C  cancel"), "{footer}");
         send(
             &mut app,
             KeyEvent::new(KeyCode::Char('c'), crossterm::event::KeyModifiers::CONTROL),
@@ -1937,7 +1973,7 @@ fn failed_plan_save_keeps_the_prompt_open_and_reports_in_activity() {
         "Activity",
         "Could not save plan",
         "Review plan",
-        "[a] accept",
+        "a  accept",
     ] {
         assert!(screen.contains(expected), "{expected}: {screen}");
     }
@@ -1954,12 +1990,7 @@ fn failed_check_reveals_activity_even_when_graph_is_zoomed() {
     press(&mut app, KeyCode::Char('z'));
     assert!(app.view.zoom);
     let (tx, updates) = tokio::sync::mpsc::unbounded_channel();
-    app.live = Some(Live {
-        cancel: Default::default(),
-        started: std::time::Instant::now(),
-        updates,
-        owned: true,
-    });
+    app.live = Some(Live::new(Default::default(), updates, true));
     for (seq, event, id, parent, data) in [
         (1, RunStarted, "root", None, json!({})),
         (2, StepStarted, "s", Some("root"), json!({"name":"collect"})),
@@ -2017,12 +2048,7 @@ fn failed_run_with_interrupted_in_the_error_is_not_labeled_interrupted() {
 
     let (_tmp, mut app) = fixture();
     let (tx, updates) = mpsc::unbounded_channel();
-    app.live = Some(Live {
-        cancel: tokio_util::sync::CancellationToken::new(),
-        started: std::time::Instant::now(),
-        updates,
-        owned: true,
-    });
+    app.live = Some(Live::new(Default::default(), updates, true));
     tx.send(Update::Done(Ok(RunDone {
         status: RunStatus::Error,
         error: Some("lua error: interrupted by user callback".into()),
@@ -2034,12 +2060,7 @@ fn failed_run_with_interrupted_in_the_error_is_not_labeled_interrupted() {
     assert_ne!(app.status, "Interrupted");
 
     let (tx, updates) = mpsc::unbounded_channel();
-    app.live = Some(Live {
-        cancel: tokio_util::sync::CancellationToken::new(),
-        started: std::time::Instant::now(),
-        updates,
-        owned: true,
-    });
+    app.live = Some(Live::new(Default::default(), updates, true));
     tx.send(Update::Done(Ok(RunDone {
         status: RunStatus::Error,
         error: Some("interrupted by daemon restart".into()),
@@ -2218,12 +2239,7 @@ fn activity_folds_work_under_a_single_live_step_and_preserves_selection() {
     use lazyhand_telemetry::{EventKind::*, GraphEvent};
     let (_tmp, mut app) = fixture();
     let (_tx, updates) = tokio::sync::mpsc::unbounded_channel();
-    app.live = Some(session::Live {
-        cancel: Default::default(),
-        started: std::time::Instant::now(),
-        updates,
-        owned: true,
-    });
+    app.live = Some(session::Live::new(Default::default(), updates, true));
     let event = |event, id: &str, parent: &str, data| GraphEvent {
         v: 1,
         seq: 0,

@@ -1,5 +1,6 @@
 mod app;
 mod catalog;
+mod chrome;
 mod commands;
 mod drafts;
 mod editor;
@@ -7,8 +8,10 @@ mod external_editor;
 mod keymap;
 mod layout;
 mod modals;
+mod mouse;
 mod panes;
 mod project;
+mod screens;
 mod session;
 mod terminal;
 #[cfg(test)]

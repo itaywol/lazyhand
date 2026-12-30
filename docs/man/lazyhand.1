@@ -214,11 +214,16 @@ modules, and Lua syntax without executing the workflow.
 .TP
 .B tui \fR[[\fIalias\fR=]\fIpath\fR]... [\fB\-\-connect \fR[\fIalias\fR=]\fIurl\fR]...
 Explore workspace workflows, run workflows, and review drafts and traces.
+The Workflows screen lists workflows beside a summary card and graph. The Launch
+screen has the run form or the project access decision. The Run screen shows the
+graph beside Activity. The header shows the workspace and workflow, the current
+screen, the folder a local workflow runs in, token use and cost, and a status. On
+narrow terminals it shortens or omits parts, but keeps the workflow name and status.
 Activity shows run and provider setup errors, live steps, checks, and approved decisions.
 Failures restore the split view. Check, test, new and providers doctor show a summary
 in Activity; press Enter to expand the full report beside the graph. Run results
 highlight the reported outcome and next step when available.
-When input or approval is needed, the header names the decision and the prompt
+When input or approval is needed, the header status names the decision and the prompt
 shows the requesting step when available. The footer shows the relevant keys.
 Each step starts as one collapsed row with status, event count and duration when available.
 Expand it to see calls, tools, messages and grouped streams. Errors, warnings and
@@ -231,7 +236,7 @@ opens run details without changing the folds.
 .B h
 lists recorded runs and can replay, re-run, or edit the recorded inputs.
 .B f
-applies a configuration hint from the idle hints deck.
+applies a configuration hint listed under Hints.
 .B Enter
 or
 .B Space
@@ -240,7 +245,7 @@ folds the selected activity row, and
 folds or expands every activity row.
 Text answers for
 .B input.ask
-and workflow run inputs accept multiline paste:
+accept multiline paste:
 .B Enter
 inserts a newline, and
 .B Ctrl\-S
@@ -338,12 +343,21 @@ on the graph to fold child cards,
 to switch between steps and detailed control flow, or
 .B End
 to resume following the run.
-In Overview, press Tab to focus Actions, Up/Down to select, Enter to choose and Esc to return to browsing.
-Local workflows include an editable
+On the Workflows screen, press Tab to focus the summary card, an arrow key to select an action,
+Enter to choose it and Esc to return to browsing.
+The run form for a local workflow ends with an editable
 .B "Run in"
-project row. The project path in the header follows this row.
-PgUp/PgDn scrolls the separate Access and models preview while editing inputs.
-Before a restricted run, Project access shows the run folder, workflow source and permissions.
+folder. In a run input,
+.B Enter
+inserts a newline and
+.B Ctrl\-S
+moves to the next field, or starts the run from the last one. In
+.BR "Run in" ,
+.B Enter
+also starts the run.
+PgUp/PgDn scrolls the Access and models preview beside the form (below it on narrow terminals).
+Before a restricted run, Project access replaces the form and shows the run folder and any warnings.
+Access and models lists the workflow source, permissions and models.
 Use PgUp/PgDn to scroll and Up/Down followed by Enter to select
 .B Cancel
 (default, also Esc),
@@ -363,6 +377,23 @@ Offline daemons retry independently. Editing and draft actions are local only.
 follows an existing daemon run.
 Leaving an attached run does not cancel it.
 Ctrl-C on an attached run stops following.
+When a run ends, the Run screen stays open until you select another workflow or reload.
+Press Esc to return to the workflow list.
+During and after a run,
+.B [
+gives more space to the graph and
+.B ]
+to Activity.
+.B b
+shows or hides the workspace list on wide terminals.
+The mouse wheel scrolls the pane under the pointer, or moves the selection in the workspace list.
+Click to focus a pane, select a row, field or graph node, fold a workspace, or run a summary card action.
+Click a selected row again to do what Enter does. In a form, clicking only moves between fields.
+Drag the graph canvas to pan it, or its border with Activity to resize them.
+A click never answers project access, an approval, a question or a plan; confirm with the keyboard.
+Hold Shift and drag to select text.
+.B m
+turns the mouse off or on for the session.
 .B \-\-token \fIalias\fR=\fIsecret\fR
 selects the bearer-token secret name for one daemon. Repeat per daemon.
 Only a single daemon accepts an unqualified secret name or uses automatic

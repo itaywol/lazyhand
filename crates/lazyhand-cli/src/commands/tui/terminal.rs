@@ -5,8 +5,9 @@ use std::time::Duration;
 use anyhow::{Result, ensure};
 use crossterm::cursor::Show;
 use crossterm::event::{
-    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind,
-    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    Event, KeyEventKind, KeyboardEnhancementFlags, MouseEventKind, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -14,13 +15,15 @@ use crossterm::terminal::{
 };
 use ratatui::{Terminal, backend::CrosstermBackend};
 
-use super::{App, Effect, keymap, ui};
+use super::{App, Effect, keymap, mouse, ui};
 
-struct Screen;
+struct Screen {
+    mouse: bool,
+}
 
 impl Screen {
     fn enter() -> io::Result<Self> {
-        let screen = Self;
+        let screen = Self { mouse: false };
         enable_raw_mode()?;
         execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
         let _ = execute!(
@@ -28,6 +31,18 @@ impl Screen {
             PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
         );
         Ok(screen)
+    }
+
+    fn capture(&mut self, on: bool) -> io::Result<()> {
+        if self.mouse == on {
+            return Ok(());
+        }
+        self.mouse = on;
+        if on {
+            execute!(io::stdout(), EnableMouseCapture)
+        } else {
+            execute!(io::stdout(), DisableMouseCapture)
+        }
     }
 }
 
@@ -39,6 +54,7 @@ impl Drop for Screen {
 
 fn restore() {
     let _ = disable_raw_mode();
+    let _ = execute!(io::stdout(), DisableMouseCapture);
     let _ = execute!(
         io::stdout(),
         PopKeyboardEnhancementFlags,
@@ -62,6 +78,7 @@ pub(super) fn run(mut app: App) -> Result<()> {
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     loop {
         app.tick();
+        screen.capture(app.mouse.on)?;
         terminal.draw(|frame| ui::draw(frame, &mut app))?;
         let timeout = if app.live.is_some() || app.loading.is_some() {
             Duration::from_millis(80)
@@ -71,13 +88,20 @@ pub(super) fn run(mut app: App) -> Result<()> {
         if !event::poll(timeout)? {
             continue;
         }
-        let result = match event::read()? {
+        let mut next = event::read()?;
+        while matches!(next, Event::Mouse(mouse) if mouse.kind == MouseEventKind::Moved)
+            && event::poll(Duration::ZERO)?
+        {
+            next = event::read()?;
+        }
+        let result = match next {
             Event::Key(key) if key.kind != KeyEventKind::Release => {
                 let Some(action) = keymap::resolve(&app, key) else {
                     continue;
                 };
                 app.dispatch(action)
             }
+            Event::Mouse(event) => mouse::handle(&mut app, event),
             Event::Paste(text) => {
                 app.paste(&text);
                 continue;

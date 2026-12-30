@@ -1,12 +1,9 @@
-use std::time::Instant;
-
 use crossterm::event::{KeyCode::*, KeyEvent, KeyModifiers};
 use lazyhand_policy::{
     ApprovalKind, ApprovalRequest, ApprovalScope, InputKind, InputSpec, InteractionPayload,
     InteractionResponse, PersistTarget,
 };
 use tokio::sync::mpsc;
-use tokio_util::sync::CancellationToken;
 
 use super::super::project;
 use super::super::session::Live;
@@ -105,19 +102,14 @@ fn project_consent_is_local_and_escape_does_not_report_a_failed_run() {
     assert!(remote.project_access.is_none());
 
     let (tx, updates) = mpsc::unbounded_channel();
-    app.live = Some(Live {
-        cancel: CancellationToken::new(),
-        started: Instant::now(),
-        updates,
-        owned: true,
-    });
+    app.live = Some(Live::new(Default::default(), updates, true));
     let (reply, mut rx) = oneshot::channel();
     tx.send(session::Update::Prompt(Box::new(request), reply))
         .unwrap();
     app.tick();
     let screen = render(&mut app, 140, 28);
     assert!(
-        screen.contains("Workspaces") && screen.contains("Project access"),
+        !screen.contains("Workspaces") && screen.contains("Project access"),
         "{screen}"
     );
     press(&mut app, Down);
@@ -183,7 +175,7 @@ fn a_prompt_names_the_decision_and_step_and_keeps_the_answer_private() {
             "{screen}"
         );
         assert!(
-            screen.contains("Plan saved") && screen.contains("Esc cancel"),
+            screen.contains("Plan saved") && screen.contains("Esc  cancel"),
             "{screen}"
         );
         assert!(!screen.contains("private-value"), "{screen}");
@@ -204,12 +196,7 @@ fn provider_setup_errors_stay_in_activity_for_runs_and_authoring() {
     for authoring in [false, true] {
         let (_tmp, mut app) = fixture();
         let (tx, updates) = mpsc::unbounded_channel();
-        app.live = Some(Live {
-            cancel: CancellationToken::new(),
-            started: Instant::now(),
-            updates,
-            owned: true,
-        });
+        app.live = Some(Live::new(Default::default(), updates, true));
         let error = anyhow::anyhow!("unknown provider alias `openrouter`");
         tx.send(if authoring {
             session::Update::Authored(Err(error))
@@ -252,13 +239,12 @@ fn access_preview_is_separate_from_inputs_and_paging_preserves_the_editor() {
     app.paste("still editing");
     for width in [160, 65] {
         let screen = render(&mut app, width, 24);
-        let (top, bottom) = screen.split_once("╭ Input ").unwrap();
+        let access = pane_text(&screen, "Access and models");
+        let form = pane_text(&screen, "Run first");
+        assert!(access.contains("permission-0"), "{screen}");
+        assert!(!access.contains("still editing"), "{screen}");
         assert!(
-            top.contains("Access and models") && top.contains("permission-0"),
-            "{screen}"
-        );
-        assert!(
-            bottom.contains("still editing") && !bottom.contains("permission-"),
+            form.contains("still editing") && !form.contains("permission-"),
             "{screen}"
         );
         for _ in 0..12 {
@@ -282,7 +268,14 @@ fn project_header_uses_the_chosen_run_folder() {
     app.run_dir_explicit = true;
     app.sync_run_target();
     let screen = render(&mut app, 130, 30);
-    assert!(screen.contains("project /work/checkout"), "{screen}");
+    assert!(
+        screen
+            .lines()
+            .next()
+            .unwrap()
+            .contains("   /work/checkout "),
+        "{screen}"
+    );
 }
 
 #[test]
@@ -291,7 +284,11 @@ fn project_header_and_run_in_row_cover_zero_input_workflows() {
     zero_input(tmp.path());
     let mut app = App::new(Catalog::discover(tmp.path()).unwrap(), None);
     let home = render(&mut app, 120, 28);
-    assert!(home.contains("project"), "{home}");
+    let folder = app.project_path().file_name().unwrap().to_string_lossy();
+    assert!(
+        home.lines().next().unwrap().contains(folder.as_ref()),
+        "{home}"
+    );
     press(&mut app, Enter);
     assert!(app.inputs.editing(), "{}", app.notice);
     let form = render(&mut app, 90, 24);
@@ -425,12 +422,7 @@ fn choice_without_default_requires_explicit_selection() {
 fn personal_approval_is_offered_on_local_restricted_runs() {
     let (_tmp, mut app) = fixture();
     let (_tx, updates) = mpsc::unbounded_channel();
-    app.live = Some(Live {
-        cancel: CancellationToken::new(),
-        started: Instant::now(),
-        updates,
-        owned: true,
-    });
+    app.live = Some(Live::new(Default::default(), updates, true));
     app.run_restricted = true;
     let mut rx = prompt(
         &mut app,
@@ -451,7 +443,7 @@ fn personal_approval_is_offered_on_local_restricted_runs() {
         prompt.set_personal_scope("Personal scope · source demo · target project".into());
     }
     let screen = render(&mut app, 100, 24);
-    assert!(screen.contains("[p] remember personally"), "{screen}");
+    assert!(screen.contains("p  remember personally"), "{screen}");
     assert!(screen.contains("Personal scope"), "{screen}");
     press(&mut app, Char('p'));
     let InteractionResponse::Approval { persist, scope, .. } = rx.try_recv().unwrap() else {
@@ -518,26 +510,30 @@ fn palette_add(app: &mut App, alias: &str, path: &std::path::Path) {
     press(app, Enter);
 }
 
-#[test]
-fn authoring_retry_restores_only_reviewable_settings() {
-    let (tmp, mut app) = fixture();
-    let project = tempfile::tempdir().unwrap();
-    let mut run = catalog::Run {
-        path: tmp.path().join("trace.jsonl"),
+pub(super) fn authoring_run(source: &std::path::Path, project: &std::path::Path) -> catalog::Run {
+    catalog::Run {
+        path: source.join("trace.jsonl"),
         label: "previous request".into(),
         summary: "failed".into(),
         error: None,
         authoring: Some(Box::new(catalog::history::Authoring {
-            source: tmp.path().to_owned(),
+            source: source.to_owned(),
             provider: Some("old-provider".into()),
-            revision: Some(tmp.path().join("_drafts/demo")),
+            revision: Some(source.join("_drafts/demo")),
             roles: "developer=dev, reviewer=qa".into(),
             paused_plan: None,
         })),
         inputs: Some(json!({"task":"[sensitive]"})),
-        run_dir: Some(project.path().to_owned()),
+        run_dir: Some(project.to_owned()),
         remote_id: None,
-    };
+    }
+}
+
+#[test]
+fn authoring_retry_restores_only_reviewable_settings() {
+    let (tmp, mut app) = fixture();
+    let project = tempfile::tempdir().unwrap();
+    let mut run = authoring_run(tmp.path(), project.path());
     assert!(app.apply_history_choice(run.clone(), 3).is_err());
     app.apply_history_choice(run.clone(), 1).unwrap();
     let form = app.form().unwrap();
@@ -643,7 +639,7 @@ fn adopt_draft_and_promote_updates_saved_catalog_and_offers_separate_run() {
     assert!(
         confirm.contains("Delete draft?")
             && confirm.contains("_drafts/factory")
-            && confirm.contains("[n] keep draft"),
+            && confirm.contains("n  keep draft"),
         "{confirm}"
     );
     press(&mut app, Char('n'));
@@ -974,7 +970,8 @@ base_url = "https://api.openai.com/v1"
         choices,
         selected,
     )));
-    let initial = render(&mut app, 100, 26);
+    let title = "Create or evolve workflow";
+    let initial = pane_text(&render(&mut app, 100, 26), title);
     assert!(
         initial.contains("default (bedrock · anthropic.claude-sonnet-4-6)")
             && initial.contains("AWS billing · work · us-east-1")
@@ -987,7 +984,7 @@ base_url = "https://api.openai.com/v1"
     press(&mut app, Tab);
     press(&mut app, Right);
     assert_eq!(app.form().unwrap().choice(2), "bedrock");
-    let on_bedrock = render(&mut app, 100, 26);
+    let on_bedrock = pane_text(&render(&mut app, 100, 26), title);
     assert!(
         on_bedrock.contains("‹ bedrock · anthropic.claude-sonnet-4-6 ›")
             && on_bedrock.contains("AWS billing · work · us-east-1"),
@@ -996,7 +993,7 @@ base_url = "https://api.openai.com/v1"
 
     press(&mut app, Right);
     assert_eq!(app.form().unwrap().choice(2), "grok");
-    let on_grok = render(&mut app, 100, 26);
+    let on_grok = pane_text(&render(&mut app, 100, 26), title);
     assert!(
         on_grok.contains("Grok CLI · unrestricted only")
             && on_grok.contains("! CLI unavailable for restricted runs"),
@@ -1011,7 +1008,7 @@ base_url = "https://api.openai.com/v1"
     assert_eq!(app.form().unwrap().text(3), "review=openai");
     press(&mut app, Right);
     assert_eq!(app.form().unwrap().choice(2), "grok_build");
-    let on_gb = render(&mut app, 100, 26);
+    let on_gb = pane_text(&render(&mut app, 100, 26), title);
     assert!(
         on_gb.contains("‹ grok_build · grok-4.7 ›") && on_gb.contains("Grok Build · subscription"),
         "{on_gb}"
@@ -1145,9 +1142,8 @@ fn run_preview_and_consent_display_new_provider_billing_region_and_profile() {
         preview.clone(),
     );
     press(&mut app, Enter);
-    let preview_screen = render(&mut app, 130, 24);
+    let preview_screen = pane_text(&render(&mut app, 130, 24), "Access and models");
     for text in [
-        "Access and models",
         "AWS billing · work · us-east-1",
         "Grok Build",
         "subscription",
@@ -1168,9 +1164,10 @@ fn run_preview_and_consent_display_new_provider_billing_region_and_profile() {
         access.request(Duration::from_secs(60)),
         tx,
     ))));
-    let consent_screen = render(&mut app, 110, 22);
+    let consent = render(&mut app, 110, 22);
+    assert!(consent.contains("Project access"), "{consent}");
+    let consent_screen = pane_text(&consent, "Access and models");
     for text in [
-        "Project access",
         "AWS billing · work",
         "us-east-1",
         "Grok Build · subscription",

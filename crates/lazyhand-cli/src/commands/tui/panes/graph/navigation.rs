@@ -13,7 +13,7 @@ pub(super) struct Navigation {
     pub list: bool,
     positions: Vec<Point>,
     viewport: Point,
-    following: bool,
+    pub following: bool,
     center: bool,
 }
 
@@ -42,6 +42,11 @@ impl Navigation {
             (_, false) => Compact,
         };
         self.center = true;
+    }
+
+    pub fn pick(&mut self, index: usize) -> bool {
+        self.pan(0, 0);
+        std::mem::replace(&mut self.selected, index) == index
     }
 
     pub fn select(&mut self, dx: i16, dy: i16) {

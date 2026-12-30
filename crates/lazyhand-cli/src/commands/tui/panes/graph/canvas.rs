@@ -4,8 +4,11 @@ use lazyhand_format::{EdgeKind, NodeKind};
 use lazyhand_telemetry::NodeStatus;
 use ratatui::{prelude::*, widgets::Paragraph};
 
-use super::super::super::theme::*;
-use super::layout::{Card, NoteTone, Point, Scale, Scene};
+use super::super::super::{
+    mouse::{HitMap, Target},
+    theme::*,
+};
+use super::layout::{Card, NoteTone, Point, Scene};
 use super::status_icon;
 
 #[derive(Default)]
@@ -343,8 +346,8 @@ pub(super) fn paint(
     scene: &Scene,
     offset: Point,
     selected: Option<usize>,
-    _scale: Scale,
     spin: char,
+    hits: &mut HitMap,
 ) {
     let mut area = area;
     area.x += (area.width as usize).saturating_sub(scene.size.x) as u16 / 2;
@@ -368,6 +371,19 @@ pub(super) fn paint(
         let top = card.indent_top.min(card.top());
         if card.bottom() >= offset.y && top < offset.y + area.height as usize {
             surface.card(card, selected == Some(i), spin);
+            let left = card.center.x - card.width / 2;
+            let (start, end) = (left.max(offset.x), left + card.width);
+            let column = Rect {
+                x: area.x + start.saturating_sub(offset.x).min(area.width.into()) as u16,
+                width: end.saturating_sub(start).min(area.width.into()) as u16,
+                ..area
+            };
+            hits.add_rows(
+                column.intersection(area),
+                offset.y,
+                card.top()..card.top() + card.height,
+                Target::Node(i),
+            );
         }
     }
 }

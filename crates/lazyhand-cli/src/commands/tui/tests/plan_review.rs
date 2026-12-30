@@ -34,8 +34,8 @@ fn reading_uses_the_whole_terminal_and_preserves_anchors_across_resize_and_docki
         "Review plan",
         "Sections · Tab",
         "Step 15",
-        "[z] dock",
-        "[c] comment",
+        "z  dock",
+        "c  comment",
     ] {
         assert!(wide.contains(text), "{text}: {wide}");
     }
@@ -55,7 +55,7 @@ fn reading_uses_the_whole_terminal_and_preserves_anchors_across_resize_and_docki
     );
     press(&mut app, Char('z'));
     let docked = render(&mut app, 150, 36);
-    for text in ["Graph ·", "Review plan", "[z] expand", "Line 62 /"] {
+    for text in ["Graph ·", "Review plan", "z  expand", "Line 62 /"] {
         assert!(docked.contains(text), "{text}: {docked}");
     }
     press(&mut app, Char('z'));
@@ -91,10 +91,10 @@ fn comments_are_local_until_sent_and_request_revision_with_the_original_markdown
     keep_comment(&mut app);
     let marked = render(&mut app, 146, 32);
     assert!(
-        marked.contains("1 comment") && marked.contains("[r] send comments"),
+        marked.contains("1 comment") && marked.contains("r  send comments"),
         "{marked}"
     );
-    assert!(!marked.contains("[a] accept"));
+    assert!(!marked.contains("a  accept"));
     press(&mut app, Char('a'));
     press(&mut app, Char('e'));
     press(&mut app, Tab);
@@ -153,7 +153,7 @@ fn wrapped_lines_and_comment_edits_keep_their_source_line() {
     assert!(render(&mut app, 72, 22).contains("edited"));
     keep_comment(&mut app);
     press(&mut app, Char('x'));
-    assert!(render(&mut app, 90, 24).contains("[a] accept"));
+    assert!(render(&mut app, 90, 24).contains("a  accept"));
     press(&mut app, Char('a'));
     assert!(
         matches!(reply.try_recv(), Ok(InteractionResponse::PlanReview {
